@@ -11,6 +11,7 @@ import { useGitForWindowsCheck } from "@/lib/gitForWindows";
 const FloatingShell = lazy(() => import("@/components/floating/FloatingShell").then((m) => ({ default: m.FloatingShell })));
 const IssueConfirmation = lazy(() => import("@/components/issues/IssueConfirmation").then((m) => ({ default: m.IssueConfirmation })));
 const SupportReportDialog = lazy(() => import("@/components/SupportReportDialog").then((m) => ({ default: m.SupportReportDialog })));
+const SendFeedbackDialog = lazy(() => import("@/components/SendFeedbackDialog").then((m) => ({ default: m.SendFeedbackDialog })));
 
 /**
  * Every window loads this page. The main one draws the workbench; chat
@@ -32,6 +33,7 @@ export default function App() {
           <Suspense fallback={null}>
             <IssueConfirmation />
             <SupportReportDialog />
+            <SendFeedbackDialog />
           </Suspense>
         </>
       )}

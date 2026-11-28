@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   check: vi.fn(),
   relaunch: vi.fn(),
   openExternalWebUrl: vi.fn(async () => {}),
-  openStartupDiagnostics: vi.fn(),
+  openSendFeedback: vi.fn(),
   runtimeWork: vi.fn(),
   planUpdate: vi.fn(),
   handOverInstalled: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "0.2.43") 
 vi.mock("@/lib/nativeUpdater", () => ({ check: mocks.check }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
 vi.mock("@/lib/externalUrl", () => ({ openExternalWebUrl: mocks.openExternalWebUrl }));
-vi.mock("@/lib/startupDiagnostics", () => ({ openStartupDiagnostics: mocks.openStartupDiagnostics }));
+vi.mock("@/lib/localDiagnostics", () => ({ openSendFeedback: mocks.openSendFeedback }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   localRuntime: {
@@ -33,7 +33,7 @@ beforeEach(() => {
   mocks.check.mockReset();
   mocks.relaunch.mockReset().mockResolvedValue(undefined);
   mocks.openExternalWebUrl.mockReset().mockResolvedValue(undefined);
-  mocks.openStartupDiagnostics.mockReset();
+  mocks.openSendFeedback.mockReset();
   mocks.runtimeWork.mockReset().mockResolvedValue({ epoch: "e1", work: [], readAt: 1000 });
   mocks.planUpdate.mockReset().mockResolvedValue({});
   mocks.handOverInstalled.mockReset().mockResolvedValue(true);
@@ -183,10 +183,11 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     const { AboutUpdatesSection, AboutHelpSection } = await import("./AboutUpdateSection");
     const { getPrefs } = await import("@/lib/prefs");
 
+    const onOpenDiagnostics = vi.fn();
     render(
       <>
         <AboutUpdatesSection version="0.2.43" />
-        <AboutHelpSection />
+        <AboutHelpSection onOpenDiagnostics={onOpenDiagnostics} />
       </>,
     );
 
@@ -199,9 +200,9 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     expect(mocks.openExternalWebUrl).toHaveBeenCalledWith(expect.stringContaining("README.md"));
 
     fireEvent.click(screen.getByRole("button", { name: /Send feedback/i }));
-    expect(mocks.openExternalWebUrl).toHaveBeenCalledWith(expect.stringContaining("/issues/new"));
+    expect(mocks.openSendFeedback).toHaveBeenCalledOnce();
 
     fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(mocks.openStartupDiagnostics).toHaveBeenCalledOnce();
+    expect(onOpenDiagnostics).toHaveBeenCalledOnce();
   });
 });

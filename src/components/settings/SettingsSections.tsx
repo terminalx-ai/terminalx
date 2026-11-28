@@ -43,6 +43,7 @@ import { AppearanceTypographyRows } from "./AppearanceTypographyRows";
 import { AppearanceCodeMarkdownRows } from "./AppearanceCodeMarkdownRows";
 import { GeneralBehaviorRows, GeneralLowerBehaviorRows } from "./GeneralBehaviorSettings";
 import { AboutHelpSection, AboutUpdatesSection } from "./AboutUpdateSection";
+import { LocalDiagnosticsPage } from "./LocalDiagnosticsPage";
 import { SystemPowerRows } from "./SystemPowerSettings";
 import { TeamArtifactsPublishSetting } from "@/components/teamArtifacts/PublishSetting";
 import { teamArtifactOrg } from "@/lib/teamArtifacts";
@@ -587,11 +588,26 @@ export function IntegrationsTab() {
   );
 }
 
-export function AboutTab() {
+export function AboutTab({ row }: { row?: string | null }) {
   const [version, setVersion] = useState("");
+  const [showDiagnostics, setShowDiagnostics] = useState(() => row === "about.diagnostics");
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion("dev"));
   }, []);
+  useEffect(() => {
+    if (row === "about.diagnostics") setShowDiagnostics(true);
+    else if (row) setShowDiagnostics(false);
+  }, [row]);
+
+  if (showDiagnostics) {
+    return (
+      <RegisteredSetting setting="about.diagnostics">
+        <div>
+          <LocalDiagnosticsPage onBack={() => setShowDiagnostics(false)} />
+        </div>
+      </RegisteredSetting>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -615,7 +631,7 @@ export function AboutTab() {
 
       <RegisteredSetting setting="about.supportReport" control={<Button variant="outline" size="sm" onClick={openSupportReport}>Prepare report</Button>} />
 
-      <AboutHelpSection />
+      <AboutHelpSection onOpenDiagnostics={() => setShowDiagnostics(true)} />
 
       <div>
         <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">What's new</div>

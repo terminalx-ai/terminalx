@@ -67,6 +67,8 @@ mod cloud_agent_client;
 #[cfg(feature = "desktop")]
 mod cloud_diagnostics;
 #[cfg(feature = "desktop")]
+mod local_diagnostics;
+#[cfg(feature = "desktop")]
 mod support_reports;
 pub mod startup;
 #[cfg(feature = "desktop")]
@@ -925,6 +927,11 @@ pub fn run() {
             cloud_diagnostics::commands::cloud_diagnostics,
             cloud_diagnostics::commands::cloud_connection_diagnostics,
             cloud_diagnostics::commands::cloud_diagnostics_export,
+            local_diagnostics::commands::local_diagnostics_report,
+            local_diagnostics::commands::local_diagnostics_export_json,
+            local_diagnostics::commands::local_diagnostics_save_export,
+            local_diagnostics::commands::local_diagnostics_open_logs_folder,
+            local_diagnostics::commands::local_diagnostics_send_feedback,
             startup::commands::startup_diagnostics_status,
             startup::commands::startup_diagnostics_policy,
             startup::commands::startup_diagnostics_probe,

@@ -1,4 +1,5 @@
 import { openSupportReport } from "@/components/SupportReportDialog";
+import { openSendFeedback } from "@/lib/localDiagnostics";
 import { WorkspaceReassignedNotices } from "./WorkspaceReassignedNotices";
 import { MentionNotices } from "./MentionNotices";
 import { SettingsLeaveBoundaryContext, useSettingsLeaveBoundary } from "@/components/settings/settingsLeaveGuard";
@@ -102,7 +103,7 @@ import { bootMachineControl } from "@/lib/machineControl";
 import { useEditors } from "@/lib/editors";
 import { onTemplateSettingsRequest, openLocalProject } from "@/lib/projectStart";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { REPO_URL, repoFile } from "@/lib/repo";
+import { repoFile } from "@/lib/repo";
 import { workspaceKey, branchSessionsAsTabs } from "@/lib/tabLayouts";
 import { conversationBranch } from "@/lib/checkout";
 import { stepAttentionSession, stepVisibleSession } from "@/lib/sessionNavigation";
@@ -385,7 +386,7 @@ export function AppShell() {
   useShortcut("app.previousSession", () => { if (!canLeave()) return; setSettingsOpen(false); stepVisibleSession(-1); });
   useShortcut("app.docs", () => { void openExternalWebUrl(repoFile("README.md")).catch(console.error); });
   useShortcut("app.supportReport", openSupportReport);
-  useShortcut("app.reportIssue", () => { void openExternalWebUrl(`${REPO_URL}/issues/new`).catch(console.error); });
+  useShortcut("app.reportIssue", openSendFeedback);
   useShortcut("app.toggleSidebar", toggleSidebar);
   useShortcut("app.togglePanel", togglePanel);
   useShortcut("app.toggleMode", toggleMode);

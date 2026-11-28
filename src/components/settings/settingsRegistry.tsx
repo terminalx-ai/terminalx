@@ -210,9 +210,15 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "about.help", section: "about", title: "Help",
-    description: "Open documentation, send feedback, or inspect local startup diagnostics.",
+    description: "Open documentation, send feedback, or inspect local diagnostics.",
     searchTerms: ["about", "help", "documentation", "docs", "feedback", "diagnostics"], scope: "user",
-    storage: { kind: "action", location: "Documentation, issue tracker and local diagnostics" }, layout: "content",
+    storage: { kind: "action", location: "Documentation, feedback dialog and local diagnostics" }, layout: "content",
+  }),
+  defineSetting({
+    id: "about.diagnostics", section: "about", title: "Diagnostics",
+    description: "Local versions, agent paths, control socket state, health checks, recent log errors and redacted JSON export.",
+    searchTerms: ["about", "diagnostics", "health", "checks", "logs", "socket", "export", "json", "full disk access"], scope: "user",
+    storage: { kind: "action", location: "Local diagnostics report" }, layout: "content",
   }),
   defineSetting({
     id: "about.changelog", section: "about", title: "Changelog",

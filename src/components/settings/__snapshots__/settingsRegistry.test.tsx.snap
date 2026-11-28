@@ -14,6 +14,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "about.checkUpdates",
   "about.supportReport",
   "about.help",
+  "about.diagnostics",
   "about.changelog",
   "account.workStatus",
   "account.identity",
