@@ -6494,13 +6494,17 @@ impl SessionManager {
     /// its picker, Shift+Tab, a default it resolved at startup — reaches the
     /// tab.
     fn provider_settings(&self, rt: &mut TabRuntime, signal: Signal) {
+        self.provider_settings_with_fast_mode(rt, signal, None);
+    }
+
+    fn provider_settings_with_fast_mode(&self, rt: &mut TabRuntime, signal: Signal, fast_mode: Option<bool>) {
         // Identical reports from a replacement launch are still fresh
         // witnesses. Deduplicating the settings update must not retain the
         // previous launch's stance identity.
         if let (Signal::Permissions { stance }, Engine::Cli(cli)) = (&signal, &rt.engine) {
             rt.collaboration_stance = Some((cli.tail.clone(), stance.clone()));
         }
-        if rt.last_settings_report.as_ref() == Some(&signal) {
+        if fast_mode.is_none() && rt.last_settings_report.as_ref() == Some(&signal) {
             return;
         }
         let agent = agent_name(&rt.harness);
@@ -6534,6 +6538,9 @@ impl SessionManager {
                 self.update_settings(rt, |s| {
                     let model = model.as_deref().map(|reported| settings::canonical_model(s, reported, &models));
                     s.reported(model.as_deref(), effort.as_deref());
+                    if let Some(enabled) = fast_mode {
+                        s.reported_fast_mode(enabled);
+                    }
                 })
                 .map(|(_, now)| {
                     // A restart was meant to put the tab on something, and
@@ -6770,7 +6777,8 @@ impl SessionManager {
         }
         let turn_open = rt.turn_open;
         let stdio = self.codex_stdio_mode_change(session_id, tab_id, mode, turn_open)?;
-        let live_claude_plan = mode == "plan"
+        let live_claude_plan = !turn_open
+            && mode == "plan"
             && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none());
         let waits = self.carried_opencode(&rt)
             || live_claude_plan
@@ -9500,20 +9508,29 @@ impl SessionManager {
             if kind == CliKind::Claude && self.status.usage.ingest_claude(usage_account.as_deref(), &frame.payload) {
                 self.emit_usage();
             }
-            // The same frame names the model and effort in force, and the
-            // CLI sends it again whenever either changes, from either side.
-            if let Some(signal) = (kind == CliKind::Claude).then(|| claude::transcript::status_settings(&frame.payload)).flatten() {
-                let mut rt = rt_arc.lock().unwrap();
-                if !mine(&rt) { return HookReply::default(); }
-                if let Engine::Cli(p) = &mut rt.engine {
-                    p.status_names_model |= matches!(&signal, Signal::Current { model: Some(_), .. });
+            // The same frame names the model, effort and Fast mode in force, and
+            // the CLI sends it again whenever any changes, from either side.
+            // Combine them into one update so a single StatusLine frame emits
+            // at most one `session_updated` event.
+            if kind == CliKind::Claude {
+                let settings_signal = claude::transcript::status_settings(&frame.payload);
+                let fast_signal = claude::transcript::status_fast_mode(&frame.payload);
+                let fast_enabled = match fast_signal {
+                    Some(Signal::FastMode { enabled }) => Some(enabled),
+                    _ => None,
+                };
+                if let Some(signal) = settings_signal {
+                    let mut rt = rt_arc.lock().unwrap();
+                    if !mine(&rt) { return HookReply::default(); }
+                    if let Engine::Cli(p) = &mut rt.engine {
+                        p.status_names_model |= matches!(&signal, Signal::Current { model: Some(_), .. });
+                    }
+                    self.provider_settings_with_fast_mode(&mut rt, signal, fast_enabled);
+                } else if let Some(signal) = fast_signal {
+                    let mut rt = rt_arc.lock().unwrap();
+                    if !mine(&rt) { return HookReply::default(); }
+                    self.provider_settings(&mut rt, signal);
                 }
-                self.provider_settings(&mut rt, signal);
-            }
-            if let Some(signal) = (kind == CliKind::Claude).then(|| claude::transcript::status_fast_mode(&frame.payload)).flatten() {
-                let mut rt = rt_arc.lock().unwrap();
-                if !mine(&rt) { return HookReply::default(); }
-                self.provider_settings(&mut rt, signal);
             }
             return HookReply::default();
         }
