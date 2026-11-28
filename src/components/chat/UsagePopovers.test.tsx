@@ -31,12 +31,25 @@ async function openContext() {
 }
 
 describe("context popover", () => {
+  it.each(["claude-sonnet-4-6", "claude-opus-4-6"])("infers the extended window when %s reports 300K tokens without a variant", (model) => {
+    render(<ContextPopover {...base} tab={{ ...tab, front: "by_hand" }} reportedModel={model} max={undefined} used={300_000} />);
+    expect(screen.getByRole("button", { name: "Context about 30% used" }).textContent).toBe("≈30%");
+  });
+
+  it("uses the active 1M selection for a bare 4.6 ID even below 200K", () => {
+    const props = { ...base, reportedModel: "claude-sonnet-4-6", used: 100_000, max: undefined };
+    const view = render(<ContextPopover {...props} tab={{ ...tab, model: "sonnet[1m]" }} />);
+    expect(screen.getByRole("button", { name: "Context about 10% used" }).textContent).toBe("≈10%");
+    view.rerender(<ContextPopover {...props} tab={{ ...tab, model: "sonnet", requestedModel: "sonnet[1m]" }} />);
+    expect(screen.getByRole("button", { name: "Context about 50% used" }).textContent).toBe("≈50%");
+  });
+
   it("estimates usage for a shell-started Claude from the model that answered until its window is reported", async () => {
     const byHand = { ...base, tab: { ...tab, front: "by_hand" as const }, used: 44_455, max: undefined };
     const view = render(<ContextPopover {...byHand} reportedModel="claude-opus-5-5" />);
     expect(screen.getByRole("button", { name: "Context about 4% used" }).textContent).toBe("≈4%");
     const dialog = await openContext();
-    expect(dialog.textContent).toContain("Estimated from the model’s default context window.");
+    expect(dialog.textContent).toContain("This estimate assumes a 1M-token context window.");
     fireEvent.keyDown(dialog, { key: "Escape" });
     view.rerender(<ContextPopover {...byHand} reportedModel="claude-haiku-4-5-20251001" />);
     expect(screen.getByRole("button", { name: "Context about 22% used" }).textContent).toBe("≈22%");

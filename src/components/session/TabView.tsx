@@ -50,7 +50,7 @@ import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, t
 import { useSessionStore } from "@/lib/sessions";
 import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
-import type { RecoveryKind } from "@/types/events";
+import { contextMaxForUsage, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { ResetChatDialog } from "./ResetChatDialog";
@@ -1151,7 +1151,7 @@ export function TabView({
             modelsAreLocal: local,
             modelClient: backend.modelClient,
             contextUsed: transcript.contextUsed ?? tab.contextUsed ?? undefined,
-            contextMax: transcript.contextMax ?? tab.contextMax ?? undefined,
+            contextMax: contextMaxForUsage(tab.harness, transcript, tab.contextMax ?? undefined),
             handoffs,
             disabled: !!gate?.blocked,
             settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : null,

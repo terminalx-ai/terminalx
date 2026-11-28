@@ -12,7 +12,7 @@ import { useAgentAccounts, useLaunchAccountChoice } from "@/lib/useSessionAgent"
 import { tabAccount, type UsageWindow } from "@/lib/api";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { cn } from "@/lib/cn";
-import { claudeDefaultContextWindow, EFFORT_LABEL, modelLabel, pickerMode } from "@/lib/models";
+import { EFFORT_LABEL, estimatedClaudeContextWindow, modelLabel, pickerMode } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import type { Turn } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
@@ -162,7 +162,7 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
   const pending = useRef(false);
   const [error, setError] = useState(false);
   const estimate = useMemo(() => sessionEstimate(turns), [turns]);
-  const max = reportedMax ?? (used != null && tab.harness === "claude" ? claudeDefaultContextWindow(reportedModel || tab.model) : undefined);
+  const max = reportedMax ?? (used != null && tab.harness === "claude" ? estimatedClaudeContextWindow(reportedModel || tab.model, used, tab.model) : undefined);
   const percent = used != null && max != null && max > 0 ? Math.min(100, Math.max(0, Math.round(used / max * 100))) : null;
   const estimated = percent != null && reportedMax == null;
   const percentText = percent == null ? null : `${estimated ? "≈" : ""}${percent}%`;
@@ -205,7 +205,7 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
           <span className="font-mono tabular-nums text-muted-foreground">{used != null && max != null ? `${compact(used)} of ${compact(max)}${percentText ? ` · ${percentText}` : ""}` : "No context data yet"}</span>
         </div>
         <Bar percent={percent ?? 0} high={(percent ?? 0) > 85} label="Context used" />
-        {estimated && <p className="mt-1 text-faint">Estimated from the model’s default context window.</p>}
+        {estimated && max != null && <p className="mt-1 text-faint">This estimate assumes a {compact(max)}-token context window.</p>}
         {used != null && max != null && <p className="sr-only">{count(used)} of {count(max)} tokens</p>}
         {(tab.harness === "claude" || tab.harness === "codex") && <div className="mt-3 flex items-center gap-2.5">
           <Button size="sm" disabled={compactDisabled || compacting || sending} onClick={() => void runCompact()}><Shrink />{compacting ? "Compacting…" : sending ? "Sending…" : "Compact now"}</Button>

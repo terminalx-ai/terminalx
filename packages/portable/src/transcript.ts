@@ -1,4 +1,5 @@
 import type { AgentEvent, BackgroundTask, BotMessage, FileEdit, FileRef, Goal, HandoffNote, Payload, PermissionOption, Question, ScreenPrompt, ToolResult, Usage } from "./events";
+import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
 
@@ -689,7 +690,7 @@ export class TranscriptReducer {
         if (payload.status !== "ok" && payload.detail) turn.detail = payload.detail;
         if (payload.usage) {
           if (payload.usage.contextUsed != null) this.contextUsed = payload.usage.contextUsed;
-          if (payload.usage.contextMax != null) this.contextMax = payload.usage.contextMax;
+          this.contextMax = contextMaxForUsage(event.harness, payload.usage, this.contextMax);
           if (payload.usage.model) this.model = payload.usage.model;
           turn.usage = payload.usage;
           turn.model = payload.usage.model ?? turn.model;
@@ -767,7 +768,7 @@ export class TranscriptReducer {
         break;
       case "usage_update":
         if (payload.contextUsed != null) this.contextUsed = payload.contextUsed;
-        if (payload.contextMax != null) this.contextMax = payload.contextMax;
+        this.contextMax = contextMaxForUsage(event.harness, payload, this.contextMax);
         if (payload.model) this.model = payload.model;
         break;
       case "context_compaction_started":
