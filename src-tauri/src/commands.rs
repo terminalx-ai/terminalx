@@ -6632,6 +6632,7 @@ pub async fn set_experimental_settings(
     local_vm_tasks: Option<bool>,
     opencode: Option<bool>,
     bots: Option<bool>,
+    matrix_working_indicator: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -6658,6 +6659,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = local_vm_tasks {
         settings.experimental.local_vm_tasks = on;
+    }
+    if let Some(on) = matrix_working_indicator {
+        settings.experimental.matrix_working_indicator = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched

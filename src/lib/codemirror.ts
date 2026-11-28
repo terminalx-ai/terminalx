@@ -10,14 +10,20 @@ export const diffPhrases: Extension = EditorState.phrases.of({ "$ unchanged line
 /** Editor chrome drawn from the app's tokens so it follows the theme. */
 export const raccoonTheme: Extension = EditorView.theme({
   "&": { backgroundColor: "transparent", color: "var(--foreground)", fontSize: "12.5px" },
-  ".cm-content": { fontFamily: "var(--font-mono)", padding: "6px 0", caretColor: "var(--foreground)" },
-  ".cm-gutters": { backgroundColor: "transparent", color: "var(--ink-faint)", border: "none", fontFamily: "var(--font-mono)" },
+  ".cm-content": {
+    fontFamily: "var(--font-code, var(--font-mono))",
+    fontFeatureSettings: "var(--font-code-ligatures)",
+    fontVariantLigatures: "var(--font-code-variant-ligatures)",
+    padding: "6px 0",
+    caretColor: "var(--foreground)",
+  },
+  ".cm-gutters": { backgroundColor: "transparent", color: "var(--ink-faint)", border: "none", fontFamily: "var(--font-code, var(--font-mono))" },
   ".cm-activeLine": { backgroundColor: "var(--veil-raised)" },
   ".cm-activeLineGutter": { backgroundColor: "transparent" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--selection) !important" },
   ".cm-cursor": { borderLeftColor: "var(--foreground)" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "36px" },
-  ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.55" },
+  ".cm-scroller": { fontFamily: "var(--font-code, var(--font-mono))", lineHeight: "1.55" },
   ".cm-changedLine": { backgroundColor: "color-mix(in oklab, var(--accent-add) 12%, transparent)" },
   ".cm-deletedChunk": { backgroundColor: "color-mix(in oklab, var(--destructive) 12%, transparent)" },
   ".cm-insertedLine, .cm-changedLine": { backgroundColor: "color-mix(in oklab, var(--accent-add) 12%, transparent)" },

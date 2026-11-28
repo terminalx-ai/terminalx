@@ -3448,6 +3448,8 @@ export interface ExperimentalSettings {
   opencode?: boolean;
   /** Bots, AI employees with standing roles (PRO-459). Off, the app shows nothing of them and `terminalx bots` says so. */
   bots?: boolean;
+  /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
+  matrixWorkingIndicator?: boolean;
 }
 
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
@@ -3461,6 +3463,7 @@ export const experimental = {
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
+  setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

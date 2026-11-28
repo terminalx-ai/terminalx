@@ -14,6 +14,7 @@ import { CloseUndoNotices } from "@/components/ui/CloseUndoNotices";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { DeviceStatus } from "@/components/pairing/DeviceStatus";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { BypassDialog } from "@/components/session/BypassDialog";
 import { NewSessionView } from "@/components/session/NewSessionView";
 import { QuickChatMenuItems, RenameSessionItem } from "@/components/session/QuickChatMenuItems";
@@ -26,6 +27,7 @@ import { cn } from "@/lib/cn";
 import { confirmDeleteSession } from "@/lib/deleteSessionFlow";
 import { bootFloating, hideFloatingWindow, saveFloatingSettings, setFloatingSession, useFloating } from "@/lib/floating";
 import { hasEscapeOverlay, inTerminal, useShortcut } from "@/lib/hotkeys";
+import { toggleMode } from "@/lib/theme";
 import { loadModels } from "@/lib/models";
 import { startNotifications } from "@/lib/notify";
 import { bootPairing } from "@/lib/pairing";
@@ -119,6 +121,7 @@ export function FloatingShell() {
     requestAnimationFrame(focusPrompt);
   }, []);
   useShortcut("app.newSession", newChat);
+  useShortcut("app.toggleMode", toggleMode);
 
   // Shown again (the shortcut, the tray, a notification): ready to type.
   const visible = standalone || floating.visible;
@@ -171,7 +174,7 @@ export function FloatingShell() {
         </main>
       ) : (
         <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-          <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2" style={{ paddingLeft: TITLEBAR_INSET }}>
+          <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }}>
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm">
               <QuickChatSwitcher current={null} onNew={newChat} />
             </div>

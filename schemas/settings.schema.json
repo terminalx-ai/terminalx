@@ -79,6 +79,10 @@
           "description": "Settings → Local VMs, picking the computer a tab’s agent uses, and Local VM task cards in a conversation.",
           "type": "boolean"
         },
+        "matrixWorkingIndicator": {
+          "description": "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
+          "type": "boolean"
+        },
         "nativeCodex": {
           "description": "New Codex sessions connect to Codex directly, so the chat shows when it compacts. Needs Codex 0.164.0 or newer; opening the terminal view moves a session to Codex’s own terminal.",
           "type": "boolean"
@@ -467,6 +471,20 @@
     "preferences": {
       "additionalProperties": false,
       "properties": {
+        "accent": {
+          "description": "Buttons, focus rings and the working indicator.",
+          "enum": [
+            "default",
+            "amber",
+            "blue",
+            "emerald",
+            "coral",
+            "violet",
+            "teal",
+            "rose"
+          ],
+          "type": "string"
+        },
         "aiEditor": {
           "description": "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
           "type": "boolean"
@@ -474,6 +492,12 @@
         "animations": {
           "description": "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
           "type": "boolean"
+        },
+        "appZoom": {
+          "description": "Scales every window. Window controls stay where they are.",
+          "maximum": 300,
+          "minimum": 50,
+          "type": "integer"
         },
         "autocorrect": {
           "description": "Your keyboard's spelling correction, smart quotes and dashes, and text replacements apply in prompts, answers to an agent's questions, and notes. Off leaves what you type exactly as typed.",
@@ -484,6 +508,47 @@
           "enum": [
             "tabs",
             "sidebar"
+          ],
+          "type": "string"
+        },
+        "codeFont": {
+          "description": "Monospace font for editors, diffs and code blocks.",
+          "enum": [
+            "geist-mono",
+            "ia-writer-mono",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "codeFontCustom": {
+          "description": "Monospace font for editors, diffs and code blocks.",
+          "type": "string"
+        },
+        "codeLigatures": {
+          "description": "Join character pairs such as => and != in editors and diffs. Needs a font with ligatures.",
+          "type": "boolean"
+        },
+        "codeTheme": {
+          "description": "Syntax highlighting palette for editors, diffs and chat code blocks.",
+          "enum": [
+            "den",
+            "catppuccin-mocha",
+            "dracula",
+            "nord",
+            "tokyo-night",
+            "gruvbox-dark",
+            "solarized-dark",
+            "catppuccin-latte",
+            "github-light"
+          ],
+          "type": "string"
+        },
+        "colourVision": {
+          "description": "Remaps additions, removals, success and warning colours, including diffs.",
+          "enum": [
+            "default",
+            "red-green",
+            "blue-yellow"
           ],
           "type": "string"
         },
@@ -523,6 +588,18 @@
         "linkBrowserChosen": {
           "description": "Choose a browser for website links, or ask each time.",
           "type": "boolean"
+        },
+        "lowContrast": {
+          "description": "Softer text and borders in dark palettes.",
+          "type": "boolean"
+        },
+        "markdownStyle": {
+          "description": "How markdown file previews render. Chat transcripts stay in the default style.",
+          "enum": [
+            "default",
+            "tufte"
+          ],
+          "type": "string"
         },
         "mode": {
           "description": "System follows macOS and switches with it.",
@@ -590,6 +667,16 @@
         "tabStrip": {
           "description": "A session's agents, terminals and browser pages as a row of tabs under the title bar, in the same order as the sidebar. Off leaves them in the sidebar only.",
           "type": "boolean"
+        },
+        "terminalFont": {
+          "description": "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
+          "type": "string"
+        },
+        "terminalFontSize": {
+          "description": "Font size inside every terminal tab, from 10 to 20 px.",
+          "maximum": 20,
+          "minimum": 10,
+          "type": "integer"
         },
         "theme": {
           "description": "Choose the application color palette.",

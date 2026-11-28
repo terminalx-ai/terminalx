@@ -3,6 +3,9 @@ import { useSyncExternalStore } from "react";
 import { appWindow } from "@/lib/appWindow";
 import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { SHORTCUTS_VERSION, migrateShortcuts, shortcutsVersionOf } from "@/lib/shortcutMigration";
+import { applyTypographyVars, clampTerminalFontSize, coerceCodeFont, DEFAULT_TERMINAL_FONT_SIZE, sanitizeFontName } from "@/lib/fonts";
+import { applyCodeThemeCss, coerceCodeTheme, coerceMarkdownStyle } from "@/lib/codeThemes";
+import { syncAppZoom, zoomFactorToPercent, zoomPercentToFactor } from "@/lib/appZoom";
 import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
@@ -57,6 +60,22 @@ export interface Prefs {
   sounds: boolean;
   animations: boolean;
   fontScale: "sm" | "md" | "lg";
+  /** App-wide webview zoom percentage (50–300 in 10% steps, PRO-165). */
+  appZoom: number;
+  /** Code font preset for editors, diffs and code blocks (PRO-165). */
+  codeFont: "geist-mono" | "ia-writer-mono" | "custom";
+  /** Custom font family name when `codeFont` is "custom" (PRO-165). */
+  codeFontCustom: string;
+  /** Enable programming ligatures in editors, diffs and code blocks (PRO-165). */
+  codeLigatures: boolean;
+  /** Syntax highlighting theme for editors, diffs and chat code blocks (PRO-168). */
+  codeTheme: "den" | "catppuccin-mocha" | "dracula" | "nord" | "tokyo-night" | "gruvbox-dark" | "solarized-dark" | "catppuccin-latte" | "github-light";
+  /** Document style for markdown file previews only (PRO-168). */
+  markdownStyle: "default" | "tufte";
+  /** Optional custom terminal font family name; empty uses Geist Mono (PRO-165). */
+  terminalFont: string;
+  /** Terminal font size in pixels, 10–20 (PRO-165). */
+  terminalFontSize: number;
   transcriptLayout: "wide" | "chat";
   foldToolCalls: boolean;
   /** Under each finished turn, a chip per file it changed with the lines added and removed. */
@@ -201,6 +220,14 @@ const DEFAULTS: Prefs = {
   sounds: true,
   animations: true,
   fontScale: "md",
+  appZoom: 100,
+  codeFont: "geist-mono",
+  codeFontCustom: "",
+  codeLigatures: false,
+  codeTheme: "den",
+  markdownStyle: "default",
+  terminalFont: "",
+  terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
   transcriptLayout: "chat",
   // On: a settled turn's steps fold behind one summary row; opened, they read in the order the agent did them.
   foldToolCalls: true,
@@ -345,6 +372,14 @@ function load(legacyOnly = false): Prefs {
     prefs.diffWrap = prefs.diffWrap !== false;
     prefs.editorWrap = prefs.editorWrap === true;
     prefs.editorShowWhitespace = prefs.editorShowWhitespace === true;
+    prefs.appZoom = zoomFactorToPercent(zoomPercentToFactor(typeof prefs.appZoom === "number" ? prefs.appZoom : 100));
+    prefs.codeFont = coerceCodeFont(prefs.codeFont);
+    prefs.codeFontCustom = typeof prefs.codeFontCustom === "string" ? sanitizeFontName(prefs.codeFontCustom) : "";
+    prefs.codeLigatures = prefs.codeLigatures === true;
+    prefs.codeTheme = coerceCodeTheme(prefs.codeTheme);
+    prefs.markdownStyle = coerceMarkdownStyle(prefs.markdownStyle);
+    prefs.terminalFont = typeof prefs.terminalFont === "string" ? sanitizeFontName(prefs.terminalFont) : "";
+    prefs.terminalFontSize = clampTerminalFontSize(prefs.terminalFontSize);
     prefs.diffWrapFiles = prefs.diffWrapFiles && typeof prefs.diffWrapFiles === "object" && !Array.isArray(prefs.diffWrapFiles)
       ? Object.fromEntries(Object.entries(prefs.diffWrapFiles).filter(([, value]) => typeof value === "boolean")) : {};
     prefs.cloudSections = cleanCloudSections(prefs.cloudSections);
@@ -414,7 +449,7 @@ const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 type FileWriter = (patch: Record<string, unknown>) => void;
 let fileWriter: FileWriter | null = null;
-const fileKeys = Object.keys(userPreferenceDefaults).filter((key) => key !== "theme" && key !== "mode") as (keyof Prefs)[];
+const fileKeys = Object.keys(userPreferenceDefaults).filter((key) => key !== "theme" && key !== "mode" && key !== "accent" && key !== "colourVision" && key !== "lowContrast") as (keyof Prefs)[];
 
 /** Only choices actually kept by the old build, with its migrations applied. */
 export function legacyUserPreferences(): Record<string, unknown> {
@@ -439,8 +474,10 @@ export function applyFilePreferences(values: Record<string, unknown>, persist = 
   let own: Partial<Prefs> = {};
   try { own = windowChoices(JSON.parse(localStorage.getItem(windowKey()) ?? "{}")); } catch { /* Ignore a broken window record. */ }
   state = { ...state, ...patch, ...own };
+  if (typeof values.appZoom === "number") syncAppZoom(zoomPercentToFactor(values.appZoom));
   if (persist) persistLocal();
   applyFontScale();
+  applyTypography();
   for (const listener of listeners) listener();
 }
 
@@ -479,6 +516,7 @@ export function setPrefs(patch: Partial<Prefs>) {
   const saved = Object.fromEntries(Object.entries(patch).filter(([key]) => fileKeys.includes(key as keyof Prefs) && !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number])));
   if (Object.keys(saved).length) fileWriter?.(saved);
   applyFontScale();
+  applyTypography();
   for (const l of listeners) l();
 }
 
@@ -488,7 +526,19 @@ function applyFontScale() {
   document.documentElement.style.setProperty("--fs-base", scale);
 }
 
+function applyTypography() {
+  applyTypographyVars({
+    codeFont: state.codeFont,
+    codeFontCustom: state.codeFontCustom,
+    codeLigatures: state.codeLigatures,
+    terminalFont: state.terminalFont,
+  });
+  const mode = typeof document !== "undefined" && document.documentElement.getAttribute("data-mode") === "light" ? "light" : "dark";
+  applyCodeThemeCss(state.codeTheme, mode);
+}
+
 applyFontScale();
+applyTypography();
 
 // Another window of the app changed the preferences: take them here too, so a
 // shortcut changed in one window is the shortcut in every window at once.
@@ -498,6 +548,7 @@ if (typeof window !== "undefined") {
     const fileValues = fileWriter ? Object.fromEntries(fileKeys.filter((key) => !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number])).map((key) => [key, state[key]])) : {};
     state = { ...load(), ...fileValues };
     applyFontScale();
+    applyTypography();
     for (const l of listeners) l();
   });
 }

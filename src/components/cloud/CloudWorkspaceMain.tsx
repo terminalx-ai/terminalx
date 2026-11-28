@@ -5,6 +5,7 @@ import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { workspaceRowState } from "@/components/layout/cloud/rowState";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { NotSharedNotice } from "./CloudCollab";
@@ -195,7 +196,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       <header
         data-tauri-drag-region="deep"
         className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline px-2"
-        style={{ paddingLeft: sidebarOpen ? 8 : TITLEBAR_INSET }}
+        style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
       >
         {!sidebarOpen && (
           <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">

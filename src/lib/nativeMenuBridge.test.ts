@@ -204,4 +204,19 @@ describe("native menu integration", () => {
     expect(mocks.setZoom).toHaveBeenLastCalledWith(1);
     localStorage.removeItem(ZOOM_STORAGE_KEY);
   });
+
+  it("preserves settings.json appZoom on mount when localStorage lacks terminalx.zoom", async () => {
+    const { ZOOM_STORAGE_KEY } = await import("./nativeMenuBridge");
+    const { getAppZoom, resetAppZoom, syncAppZoom } = await import("./appZoom");
+    localStorage.removeItem(ZOOM_STORAGE_KEY);
+    syncAppZoom(1.5);
+
+    const { unmount } = renderHook(useNativeMenus);
+    cleanups.push(unmount);
+    expect(getAppZoom()).toBe(1.5);
+    expect(mocks.setZoom).toHaveBeenCalledWith(1.5);
+
+    resetAppZoom();
+    localStorage.removeItem(ZOOM_STORAGE_KEY);
+  });
 });

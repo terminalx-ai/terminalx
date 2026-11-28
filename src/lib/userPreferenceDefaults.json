@@ -9,6 +9,14 @@
   "sounds": true,
   "animations": true,
   "fontScale": "md",
+  "appZoom": 100,
+  "codeFont": "geist-mono",
+  "codeFontCustom": "",
+  "codeLigatures": false,
+  "codeTheme": "den",
+  "markdownStyle": "default",
+  "terminalFont": "",
+  "terminalFontSize": 13,
   "transcriptLayout": "chat",
   "foldToolCalls": true,
   "turnChanges": true,
@@ -25,5 +33,8 @@
   "shortcuts": {},
   "shortcutsVersion": 2,
   "theme": "den",
-  "mode": "system"
+  "mode": "system",
+  "accent": "default",
+  "colourVision": "default",
+  "lowContrast": false
 }

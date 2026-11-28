@@ -35,6 +35,7 @@ import type { Run } from "@/types/orchestration";
 import { BotMenu } from "./BotMenu";
 import { BotSettings } from "./BotSettings";
 import { WindowControls } from "@/components/layout/WindowControls";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 
 export type BotTab = "home" | "chat" | "duties" | "role" | "settings";
 
@@ -246,7 +247,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
 function TitleStrip({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; onToggleSidebar: () => void; inset: number }) {
   if (sidebarOpen) return null;
   return (
-    <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center px-2" style={{ paddingLeft: inset }}>
+    <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center px-2" style={{ paddingLeft: unscaledTitlebarInset(inset) }}>
       <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
         <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}><PanelLeft /></Button>
       </WithTooltip>

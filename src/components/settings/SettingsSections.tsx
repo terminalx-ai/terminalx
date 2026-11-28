@@ -37,6 +37,10 @@ import { openStartupDiagnostics } from "@/lib/startupDiagnostics";
 import { QuickChatSettings } from "./FloatingWindowSettings";
 import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
+import { AppearanceAccentRow } from "./AppearanceAccentRow";
+import { AppearanceAccessibilityRows } from "./AppearanceAccessibilityRows";
+import { AppearanceTypographyRows } from "./AppearanceTypographyRows";
+import { AppearanceCodeMarkdownRows } from "./AppearanceCodeMarkdownRows";
 
 export function GeneralTab() {
   const prefs = usePrefs();
@@ -326,6 +330,10 @@ export function AppearanceTab() {
         disabled={!light}
         control={<ModeSelect value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
       />
+      <AppearanceAccentRow />
+      <AppearanceAccessibilityRows />
+      <AppearanceTypographyRows />
+      <AppearanceCodeMarkdownRows />
       <RegisteredSetting setting="appearance.colourLineCounts"
         control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
       />

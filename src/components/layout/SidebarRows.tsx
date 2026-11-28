@@ -88,6 +88,7 @@ export function StatusStripe({ status, size }: { status: TabStatus; size: "row" 
   return (
     <span
       aria-hidden
+      data-working-stripe={status === "in_progress" ? "" : undefined}
       className={cn(
         size === "row" ? "absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full" : "absolute left-0 top-1/2 h-3 w-0.5 -translate-y-1/2 rounded-full",
         status === "waiting" && "bg-warning",

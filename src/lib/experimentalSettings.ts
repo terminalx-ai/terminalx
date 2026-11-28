@@ -27,7 +27,7 @@ function boot(): Promise<void> {
       // No event bus (a test, the demo): the read below still answers.
     }
     try {
-      const read = await experimental.settings();
+      const read = await experimental?.settings?.();
       if (read) set(read);
     } catch {
       booted = null;

@@ -93,6 +93,7 @@ import { conversationBranch } from "@/lib/checkout";
 import { stepAttentionSession, stepVisibleSession } from "@/lib/sessionNavigation";
 import { WindowControls } from "./WindowControls";
 import { AppMenu } from "./AppMenu";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { isMac } from "@/lib/platform";
 
 const StatusBar = lazy(() => import("@/components/layout/StatusBar").then((module) => ({ default: module.StatusBar })));
@@ -644,7 +645,7 @@ function UnselectedWorkspace({
         <header
           data-tauri-drag-region="deep"
           className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2"
-          style={{ paddingLeft: sidebarOpen ? 8 : TITLEBAR_INSET }}
+          style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && <AppMenu />}
           {!sidebarOpen && (

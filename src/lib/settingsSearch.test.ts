@@ -68,7 +68,13 @@ describe("settings row search", () => {
     const ids = searchSettings("font").map((match) => match.id);
     expect(ids).toContain("general.textSize");
     // Not every row whose description happens to hold an f, an o, an n and a t in order.
-    expect(ids).toEqual(["general.textSize"]);
+    expect(new Set(ids)).toEqual(new Set([
+      "general.textSize",
+      "appearance.codeFont",
+      "appearance.codeLigatures",
+      "appearance.terminalFont",
+      "appearance.terminalFontSize",
+    ]));
   });
 
   it("finds nothing for a mistyped second word, as the empty state expects", () => {
