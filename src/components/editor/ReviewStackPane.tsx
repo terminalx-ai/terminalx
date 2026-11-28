@@ -11,6 +11,9 @@ import { cn } from "@/lib/cn";
 import { diffFileKey, useDiffOptions } from "@/lib/diffOptions";
 import { openFile as openWorkspaceFile, openDiff, updateDiffRange, type DiffEditorEntry } from "@/lib/editors";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
+import { isEditable } from "@/lib/hotkeys";
+import { focusAdjacentComment } from "@/lib/onDemandReview";
+import { matchesShortcut } from "@/lib/shortcuts";
 import { useSessionStore } from "@/lib/sessions";
 import { useViewedChanges } from "@/lib/viewedChanges";
 import { selectSessionTab } from "@/lib/terminal";
@@ -143,8 +146,52 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
     if (!range) return;
     openDiff(entry.sessionId, entry.root, file.path, live ? { scope: "all", range, oldPath: file.oldPath, target, uncommitted } : { scope: "turn", range, oldPath: file.oldPath, turnLabel });
   };
+  const [activeFile, setActiveFile] = useState<string>(entry.rel);
+  useEffect(() => { setActiveFile(entry.rel); }, [entry.rel, focus]);
+  const scrollToFile = useCallback((path: string) => {
+    const el = scroller.current;
+    if (!el) return;
+    const section = [...el.querySelectorAll<HTMLElement>("[data-review-file]")].find((s) => s.dataset.reviewFile === path);
+    if (!section) return;
+    anchor.current = { section, offset: 0 };
+    settle(true);
+    write(el, section.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop);
+  }, [settle, write]);
+  const onStackKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || isEditable(e.target) || !files?.length) return;
+    const inEditor = e.target instanceof Element && !!e.target.closest(".cm-content");
+    const currentIdx = Math.max(0, files.findIndex((f) => f.path === activeFile));
+    if (matchesShortcut(e.nativeEvent, "review.nextFile") || (!inEditor && e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = files[Math.min(files.length - 1, currentIdx + 1)];
+      if (next) { setActiveFile(next.path); scrollToFile(next.path); }
+    } else if (matchesShortcut(e.nativeEvent, "review.previousFile") || (!inEditor && e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = files[Math.max(0, currentIdx - 1)];
+      if (prev) { setActiveFile(prev.path); scrollToFile(prev.path); }
+    } else if (matchesShortcut(e.nativeEvent, "review.nextComment")) {
+      if (focusAdjacentComment(scroller.current, 1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.previousComment")) {
+      if (focusAdjacentComment(scroller.current, -1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.toggleViewed")) {
+      const targetFile = files[currentIdx];
+      if (targetFile?.blobHash) {
+        e.preventDefault();
+        e.stopPropagation();
+        viewed.set(targetFile, !viewed.status(targetFile).viewed);
+      }
+    }
+  };
 
-  return <div className="flex h-full min-h-0 flex-col" data-testid="review-stack">
+  return <div tabIndex={-1} onKeyDown={onStackKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="review-stack">
     <div className="flex h-[34px] shrink-0 items-center gap-1 border-b border-hairline px-3">
       <DiffViewToggles />
       {live && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label="Refresh review" disabled={refreshing} onClick={() => void refresh()}><RefreshCw className={cn(refreshing && "animate-spin")} /></Button>}

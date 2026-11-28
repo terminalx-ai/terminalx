@@ -312,6 +312,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "localStorage", location: "raccoon.prefs#favouriteModelSlots" }, layout: "content",
   }),
   defineSetting({
+    id: "defaultModels.reviewModel", section: "defaultModels", title: "Review model",
+    description: "Used when you press Review or ask for a second opinion.",
+    searchTerms: ["review", "model", "default models", "second opinion", "reviewer", "diff"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#reviewModel" },
+  }),
+  defineSetting({
     id: "defaultModels.claudeOutputStyle", section: "defaultModels", title: "Claude output style",
     description: "Passed to new Claude Code chats via --settings outputStyle.",
     searchTerms: ["claude", "output style", "proactive", "concise", "explanatory", "learning", "default models"], scope: "user",

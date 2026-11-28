@@ -10,6 +10,7 @@ import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
 import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
+import type { ReviewModelChoice } from "@/lib/onDemandReview";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
 
 /**
@@ -147,6 +148,8 @@ export interface Prefs {
   lastEffort: Record<string, string>;
   /** Five favourite model slots (PRO-219): agent, model, effort and Claude Fast mode. */
   favouriteModelSlots: (FavouriteModelSlot | null)[];
+  /** Model used by on-demand Review and second-opinion actions (PRO-242); null follows the default model. */
+  reviewModel: ReviewModelChoice | null;
   /**
    * The permission mode new chats start in: the last one the reader picked,
    * and Ask every time on a profile where they never picked one.
@@ -301,6 +304,7 @@ const DEFAULTS: Prefs = {
   lastModel: {},
   lastEffort: {},
   favouriteModelSlots: emptyFavouriteSlots(),
+  reviewModel: null,
   lastMode: FIRST_RUN_PERMISSION_MODE,
   prActivityOrder: "newest",
   issueProvider: "github",
@@ -462,6 +466,20 @@ function load(legacyOnly = false): Prefs {
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
     prefs.favouriteModelSlots = normalizeFavouriteSlots(prefs.favouriteModelSlots);
+    const rawReview = prefs.reviewModel as unknown;
+    prefs.reviewModel =
+      rawReview && typeof rawReview === "object" && !Array.isArray(rawReview)
+        && ((rawReview as Record<string, unknown>).agent === "claude" || (rawReview as Record<string, unknown>).agent === "codex")
+        && typeof (rawReview as Record<string, unknown>).model === "string"
+        && ((rawReview as Record<string, unknown>).model as string).trim().length > 0
+        ? {
+            agent: (rawReview as Record<string, unknown>).agent as "claude" | "codex",
+            model: ((rawReview as Record<string, unknown>).model as string).trim(),
+            effort: typeof (rawReview as Record<string, unknown>).effort === "string" && ((rawReview as Record<string, unknown>).effort as string).trim()
+              ? ((rawReview as Record<string, unknown>).effort as string).trim()
+              : null,
+          }
+        : null;
     prefs.favouriteSlots = Array.isArray(prefs.favouriteSlots) ? prefs.favouriteSlots.slice(0, 5).map((slot: Partial<FavouriteSlot> | null) =>
       slot && typeof slot.agent === "string" && typeof slot.model === "string"
         ? { agent: slot.agent, model: slot.model, effort: typeof slot.effort === "string" ? slot.effort : null, mode: typeof slot.mode === "string" ? slot.mode : null, fast: slot.fast === true }
