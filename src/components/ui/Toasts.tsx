@@ -8,6 +8,7 @@ import { useSessionStore } from "@/lib/sessions";
 import { WorkspaceSetupToasts } from "@/components/terminal/WorkspaceSetupNotice";
 import { AgentLoginToasts } from "@/components/settings/AgentLoginToasts";
 import { SettingsLinkToasts } from "@/components/settings/SettingsLinkToasts";
+import { ShortcutSaveToasts } from "@/components/settings/ShortcutSaveToasts";
 import { copyText } from "@/lib/clipboard";
 import { dismissAttachmentNotice, useAttachmentNotices, type AttachmentNotice } from "@/lib/attachmentNotices";
 import { dismissError, errorToastText, runErrorAction, useErrorToasts, type ErrorToast, type ErrorToastAction } from "@/lib/errorToasts";
@@ -23,6 +24,7 @@ export function Toasts() {
       <WorkspaceSetupToasts />
       <AgentLoginToasts />
       <SettingsLinkToasts />
+      <ShortcutSaveToasts />
       <MachineToasts />
       {notices.map((n) => {
         if (n.action === "open") return <MachineNoticeCard key={n.id} notice={n} />;

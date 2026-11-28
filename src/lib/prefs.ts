@@ -28,6 +28,8 @@ export interface Prefs {
   shareOnboarded: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
+  /** Zen mode (PRO-134): hides sidebar, right panel, tab strip and status bar across session switches. */
+  zenMode: boolean;
   colourLineCounts: boolean;
   panelOpen: boolean;
   /** A session's tabs as a row under the title bar. Off leaves them to the sidebar alone. */
@@ -183,6 +185,7 @@ const DEFAULTS: Prefs = {
   shareOnboarded: false,
   sidebarOpen: true,
   sidebarWidth: 268,
+  zenMode: false,
   colourLineCounts: false,
   panelOpen: false,
   tabStrip: true,
@@ -332,6 +335,7 @@ function load(legacyOnly = false): Prefs {
     if (!legacyOnly) hasSidebarSortChoice = ["updated", "created", "custom"].includes(parsed.sidebarSort);
     prefs.sidebarProject = typeof prefs.sidebarProject === "string" ? prefs.sidebarProject : null;
     prefs.sidebarShowArchived = prefs.sidebarShowArchived === true;
+    prefs.zenMode = prefs.zenMode === true;
     for (const key of ["sidebarFilters", "sidebarSections"] as const) {
       if (!prefs[key] || typeof prefs[key] !== "object" || Array.isArray(prefs[key])) prefs[key] = {};
     }
@@ -412,7 +416,7 @@ function load(legacyOnly = false): Prefs {
 let state: Prefs = load();
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-type FileWriter = (patch: Record<string, unknown>) => void;
+type FileWriter = (patch: Record<string, unknown>) => Promise<void> | void;
 let fileWriter: FileWriter | null = null;
 const fileKeys = Object.keys(userPreferenceDefaults).filter((key) => key !== "theme" && key !== "mode") as (keyof Prefs)[];
 
@@ -430,7 +434,9 @@ export function preferenceDefault(key: string): unknown {
   return Object.hasOwn(DEFAULTS, key) ? (DEFAULTS as unknown as Record<string, unknown>)[key] : undefined;
 }
 
-export function connectPreferenceFile(writer: FileWriter) { fileWriter = writer; }
+export function connectPreferenceFile(writer: FileWriter | null) { fileWriter = writer; }
+
+export function hasPreferenceFileWriter(): boolean { return fileWriter !== null; }
 
 /** Apply a complete file view: removing a key restores its default. */
 export function applyFilePreferences(values: Record<string, unknown>, persist = true) {
@@ -472,14 +478,31 @@ export function getSidebarSortChoice(): Prefs["sidebarSort"] | null {
   return hasSidebarSortChoice ? state.sidebarSort : null;
 }
 
-export function setPrefs(patch: Partial<Prefs>) {
+function writePrefs(patch: Partial<Prefs>): Promise<void> | null {
   if (patch.sidebarSort !== undefined) hasSidebarSortChoice = true;
   state = { ...state, ...patch };
   persistLocal(patch);
   const saved = Object.fromEntries(Object.entries(patch).filter(([key]) => fileKeys.includes(key as keyof Prefs) && !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number])));
-  if (Object.keys(saved).length) fileWriter?.(saved);
+  let pendingWrite: Promise<void> | null = null;
+  if (Object.keys(saved).length && fileWriter) {
+    const result = fileWriter(saved);
+    if (result && typeof (result as Promise<void>).then === "function") {
+      pendingWrite = result;
+    }
+  }
   applyFontScale();
   for (const l of listeners) l();
+  return pendingWrite;
+}
+
+export function setPrefs(patch: Partial<Prefs>) {
+  const pendingWrite = writePrefs(patch);
+  if (pendingWrite) void pendingWrite.catch(() => {});
+}
+
+/** Like `setPrefs`, returning a Promise that rejects if the settings file write fails (PRO-302). */
+export function setPrefsWithResult(patch: Partial<Prefs>): Promise<void> {
+  return writePrefs(patch) ?? Promise.resolve();
 }
 
 function applyFontScale() {

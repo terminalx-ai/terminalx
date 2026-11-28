@@ -94,6 +94,7 @@ vi.mock("@/lib/sessions", () => ({
   startIdleArchive: vi.fn(),
   useSessionStore: () => sessionStore,
   getSessionStore: () => sessionStore,
+  subscribeSessionStore: () => () => {},
   archiveSession: machineSessions.archiveLocal,
 }));
 // The latest handler registered for each shortcut, so a test can press one.
