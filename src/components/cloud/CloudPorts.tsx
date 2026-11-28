@@ -3,8 +3,10 @@ import { thisComputer } from "@/lib/platform";
 import { Hash, Loader2, PlugZap } from "@/icons";
 import type { ListedPort, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Switch } from "@/components/ui/controls";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { api, type CloudPortForward, type CloudPortSettings } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { openSettingRow } from "@/lib/settingsLinks";
 import {
   copyForwardUrl,
   dropPortForwards,
@@ -68,9 +70,33 @@ export function connectionText(state: WorkspaceConnectionState): { text: string;
   }
 }
 
+function errorCodeOf(error: unknown): string {
+  return typeof error === "string"
+    ? error
+    : error && typeof error === "object" && "code" in error
+      ? String((error as { code: unknown }).code)
+      : String(error);
+}
+
+export function parseRangeExhaustedError(error: unknown): { from: number; to: number } | null {
+  const match = /^cloud_port_range_exhausted:(\d+):(\d+)$/.exec(errorCodeOf(error));
+  if (!match) return null;
+  return { from: Number(match[1]), to: Number(match[2]) };
+}
+
+export function parseOtherWorkspaceActiveError(error: unknown): { connectionId: string; workspaceId: string } | null {
+  const match = /^cloud_port_other_workspace_active:([^:]+):(.*)$/.exec(errorCodeOf(error));
+  if (!match) return null;
+  return { connectionId: match[1]!, workspaceId: match[2] ?? "" };
+}
+
 /** What a refused forward means, in words. `port` is the workspace's port; on a paired machine the words name it. */
 export function portErrorMessage(error: unknown, port: number, machine: MachinePlace | null = null, localPort?: number, phase2 = false): string {
-  const code = typeof error === "string" ? error : error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : String(error);
+  const exhausted = parseRangeExhaustedError(error);
+  if (exhausted) {
+    return `No free local port in ${exhausted.from}–${exhausted.to} · widen the range in Settings › Connections`;
+  }
+  const code = errorCodeOf(error);
   switch (code) {
     case "cloud_port_in_use":
       if (phase2) return localPort === undefined
@@ -180,6 +206,13 @@ export interface PortsInputs {
   phase2?: boolean;
 }
 
+export interface PendingWorkspaceSwitch {
+  port: number;
+  localPort?: number;
+  row?: boolean;
+  workspaceName: string;
+}
+
 export interface PortsModel {
   machine: MachinePlace | null;
   connected: boolean;
@@ -200,11 +233,15 @@ export interface PortsModel {
   settings: CloudPortSettings;
   busy: number | null;
   error: string | null;
+  rangeExhausted: { from: number; to: number } | null;
+  pendingSwitch: PendingWorkspaceSwitch | null;
+  confirmSwitch: () => void;
+  cancelSwitch: () => void;
   rowFailures: ReadonlyMap<number, string>;
   copied: number | null;
   sameNumber: boolean;
   setSameNumber: (value: boolean) => void;
-  forward: (port: number, options?: { localPort?: number; row?: boolean }) => Promise<boolean>;
+  forward: (port: number, options?: { localPort?: number; row?: boolean; replaceOtherWorkspaces?: boolean }) => Promise<boolean>;
   stop: (port: number) => void;
   copy: (localPort: number, port: number) => void;
   open: (localPort: number) => void;
@@ -233,6 +270,8 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
   const [detected, setDetected] = useState(true);
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [rangeExhausted, setRangeExhausted] = useState<{ from: number; to: number } | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<PendingWorkspaceSwitch | null>(null);
   const [rowFailures, setRowFailures] = useState<ReadonlyMap<number, string>>(() => new Map());
   const [copied, setCopied] = useState<number | null>(null);
   // Ask for the remote port's own number on this Mac, and refuse if taken.
@@ -283,15 +322,17 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
     };
   }, [active, usable, client, connectionId, generation]);
 
-  const forward = async (port: number, options?: { localPort?: number; row?: boolean }): Promise<boolean> => {
+  const forward = async (port: number, options?: { localPort?: number; row?: boolean; replaceOtherWorkspaces?: boolean }): Promise<boolean> => {
     if (!connectionId) return false;
     if (phase2 && port === 22) {
       setError(SSH_PORT_RESERVED);
+      setRangeExhausted(null);
       return false;
     }
     const localPort = options?.localPort ?? (sameNumber ? port : undefined);
     setBusy(port);
     setError(null);
+    setRangeExhausted(null);
     if (rowFailures.has(port)) {
       setRowFailures((previous) => {
         const next = new Map(previous);
@@ -301,16 +342,32 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
     }
     try {
       if (options?.localPort === undefined) {
-        await forwardPort(connectionId, port, sameNumber);
+        await forwardPort(connectionId, port, sameNumber, options?.replaceOtherWorkspaces ? { replaceOtherWorkspaces: true } : undefined);
       } else {
-        await api.cloudPortForward(connectionId, port, { localPort: options.localPort, exact: true });
+        await api.cloudPortForward(connectionId, port, {
+          localPort: options.localPort,
+          exact: true,
+          ...(options.replaceOtherWorkspaces ? { replaceOtherWorkspaces: true } : {}),
+        });
         await readPortForwards(connectionId);
       }
       return true;
     } catch (failure) {
       if (mounted.current) {
+        const other = parseOtherWorkspaceActiveError(failure);
+        if (other && !options?.replaceOtherWorkspaces) {
+          setPendingSwitch({
+            port,
+            localPort: options?.localPort,
+            row: options?.row,
+            workspaceName: other.workspaceId || "the other workspace",
+          });
+          return false;
+        }
+        const exhausted = parseRangeExhaustedError(failure);
         const message = portErrorMessage(failure, port, machine, localPort, phase2);
-        if (phase2 && options?.row) setRowFailures((previous) => new Map(previous).set(port, message));
+        if (exhausted) setRangeExhausted(exhausted);
+        if (phase2 && options?.row && !exhausted) setRowFailures((previous) => new Map(previous).set(port, message));
         else setError(message);
       }
       return false;
@@ -318,6 +375,15 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
       if (mounted.current) setBusy(null);
     }
   };
+
+  const confirmSwitch = () => {
+    const pending = pendingSwitch;
+    if (!pending) return;
+    setPendingSwitch(null);
+    void forward(pending.port, { localPort: pending.localPort, row: pending.row, replaceOtherWorkspaces: true });
+  };
+
+  const cancelSwitch = () => setPendingSwitch(null);
 
   const stop = (port: number) => {
     if (!connectionId) return;
@@ -379,6 +445,10 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
     settings,
     busy,
     error,
+    rangeExhausted,
+    pendingSwitch,
+    confirmSwitch,
+    cancelSwitch,
     rowFailures,
     copied,
     sameNumber,
@@ -528,6 +598,38 @@ export { PortsUnavailable };
  * Opening a forward only listens here and shows its address; a page opens,
  * in TerminalX's built-in browser, only when the person asks (Open).
  */
+export function RangeExhaustedError({ from, to }: { from: number; to: number }) {
+  return (
+    <span data-testid="cloud-port-range-exhausted">
+      No free local port in {from}–{to} · widen the range in{" "}
+      <button
+        type="button"
+        className="underline underline-offset-2 hover:text-foreground"
+        onClick={() => openSettingRow("integrations.portForwardingRange")}
+      >
+        Settings › Connections
+      </button>
+    </span>
+  );
+}
+
+export function StopOtherWorkspaceDialog({ model }: { model: PortsModel }) {
+  const pending = model.pendingSwitch;
+  return (
+    <ConfirmDialog
+      open={!!pending}
+      title={pending ? `Stop forwarding for ${pending.workspaceName}?` : ""}
+      action="Stop and forward"
+      destructive
+      busy={model.busy !== null}
+      onAction={model.confirmSwitch}
+      onCancel={model.cancelSwitch}
+    >
+      One workspace at a time is turned on in Settings › Connections. Forwarding here will stop every forwarded port on {pending?.workspaceName}.
+    </ConfirmDialog>
+  );
+}
+
 export function CloudPortsView(props: PortsInputs) {
   const { workspaceKey, state, mayOpen } = props;
   const model = usePorts(props);
@@ -560,9 +662,10 @@ export function CloudPortsView(props: PortsInputs) {
       {!model.connected && unavailable}
       {model.error && (
         <p className="px-3.5 pt-2 text-xs text-destructive" role="alert">
-          {model.error}
+          {model.rangeExhausted ? <RangeExhaustedError from={model.rangeExhausted.from} to={model.rangeExhausted.to} /> : model.error}
         </p>
       )}
+      <StopOtherWorkspaceDialog model={model} />
       {model.forwarded.length > 0 && (
         <section aria-label="Forwarded">
           <PortSection>Forwarded</PortSection>

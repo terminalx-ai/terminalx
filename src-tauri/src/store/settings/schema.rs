@@ -43,6 +43,8 @@ pub(crate) enum Rule {
     KnownWords(#[cfg_attr(not(test), allow(dead_code))] &'static [&'static str]),
     /// True, false, or null for not answered.
     BoolOrNull,
+    /// Fixed remote -> local port mappings (PRO-189).
+    FixedPortMappings,
 }
 
 pub(crate) struct Constraint {
@@ -130,6 +132,15 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     Constraint { key: "machines.listen", rule: Rule::KnownWords(&["relay", "tailscale", "lan", "all"]), why: "expected one of relay, tailscale, lan or all" },
     Constraint { key: "machines.allowPublic", rule: Rule::BoolOrNull, why: "expected true or false" },
     Constraint { key: "pairing.remoteControl", rule: Rule::BoolOrNull, why: "expected true or false" },
+    // PRO-189: cloud workspace port forwarding settings.
+    one_of("portForwarding.strategy", &super::PORT_FORWARDING_STRATEGIES),
+    whole("portForwarding.rangeFrom", 1, 65535, "expected a port from 1 to 65535"),
+    whole("portForwarding.rangeTo", 1, 65535, "expected a port from 1 to 65535"),
+    Constraint {
+        key: "portForwarding.fixedMappings",
+        rule: Rule::FixedPortMappings,
+        why: "expected fixed port mappings with ports from 1 to 65535 and no duplicates",
+    },
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {
@@ -153,6 +164,32 @@ impl Rule {
             Rule::Cap { max } => super::Cap::from_value(value).is_some_and(|cap| cap.at().is_none_or(|v| v.is_finite() && v > 0.0 && v <= *max)),
             Rule::StringOrNull | Rule::KnownWords(_) => value.is_string() || value.is_null(),
             Rule::BoolOrNull => value.is_boolean() || value.is_null(),
+            Rule::FixedPortMappings => {
+                let Some(items) = value.as_array() else { return false };
+                let mut remotes = std::collections::HashSet::new();
+                let mut locals = std::collections::HashSet::new();
+                for item in items {
+                    let Some(obj) = item.as_object() else { return false };
+                    if obj.keys().any(|k| !matches!(k.as_str(), "remotePort" | "localPort" | "note")) {
+                        return false;
+                    }
+                    let Some(remote) = obj.get("remotePort").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)) else {
+                        return false;
+                    };
+                    let Some(local) = obj.get("localPort").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)) else {
+                        return false;
+                    };
+                    if let Some(note) = obj.get("note") {
+                        if !note.is_string() {
+                            return false;
+                        }
+                    }
+                    if !remotes.insert(remote) || !locals.insert(local) {
+                        return false;
+                    }
+                }
+                true
+            }
         }
     }
 }
@@ -201,6 +238,19 @@ pub(crate) mod generator {
                     json!({"type": ["string", "null"], "enum": choices})
                 }
                 Rule::BoolOrNull => json!({"type": ["boolean", "null"]}),
+                Rule::FixedPortMappings => json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["remotePort", "localPort"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "remotePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                            "localPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                            "note": {"type": "string"}
+                        }
+                    }
+                }),
             }
         }
     }

@@ -42,6 +42,96 @@ const KEEP: Duration = Duration::from_secs(10 * 60);
 const SSH_PATIENCE: Duration = Duration::from_secs(8);
 
 static KNOWN: Mutex<Option<HashMap<PathBuf, (Instant, GithubIdentity)>>> = Mutex::new(None);
+static ACCOUNT_KNOWN: Mutex<Option<(Instant, AccountGithubIdentity)>> = Mutex::new(None);
+
+/// Summary of the GitHub identity TerminalX acts as on this computer (PRO-161, PRO-260).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountGithubIdentity {
+    /// Active GitHub username TerminalX uses for local `gh`/PR operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    /// Where the active login came from: `"pat"` or `"gh"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// OAuth scopes reported by `gh` or the configured PAT.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Whether a GitHub personal access token is stored in the Keychain.
+    pub pat_configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pat_kind: Option<String>,
+    /// Whether the `gh` CLI is installed on PATH.
+    pub gh_installed: bool,
+    /// Active account in `gh` itself (even when overridden by a PAT).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gh_login: Option<String>,
+    pub hostname: String,
+}
+
+/// Drop cached GitHub identities after credentials change (e.g. PAT set/removed).
+pub fn invalidate_cache() {
+    if let Ok(mut known) = KNOWN.lock() {
+        *known = None;
+    }
+    if let Ok(mut account) = ACCOUNT_KNOWN.lock() {
+        *account = None;
+    }
+}
+
+/// The global GitHub identity TerminalX acts as on this computer: PAT when
+/// configured, otherwise the `gh` CLI's active account.
+pub fn account_identity(refresh: bool) -> AccountGithubIdentity {
+    let _request = crate::github_process::scope();
+    if !refresh {
+        let known = ACCOUNT_KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, answer)) = known.as_ref() {
+            if at.elapsed() < KEEP {
+                return answer.clone();
+            }
+        }
+    }
+    let pat = crate::github_pat::ensure_loaded();
+    let gh_installed = crate::github::available();
+    let hostname = std::env::var("GH_HOST")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or_else(|| "github.com".into());
+    let (gh_login, gh_scopes) = if gh_installed {
+        gh_active_status_without_pat(&hostname)
+    } else {
+        (None, Vec::new())
+    };
+    let answer = if pat.configured {
+        AccountGithubIdentity {
+            login: pat.login.clone(),
+            source: Some("pat".into()),
+            scopes: pat.scopes.clone(),
+            pat_configured: true,
+            pat_kind: pat.token_kind.clone(),
+            gh_installed,
+            gh_login,
+            hostname,
+        }
+    } else {
+        AccountGithubIdentity {
+            source: gh_login.as_ref().map(|_| "gh".into()),
+            login: gh_login.clone(),
+            scopes: gh_scopes,
+            pat_configured: false,
+            pat_kind: None,
+            gh_installed,
+            gh_login,
+            hostname,
+        }
+    };
+    if !crate::github_process::ticket().valid() {
+        return answer;
+    }
+    let mut known = ACCOUNT_KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    *known = Some((Instant::now(), answer.clone()));
+    answer
+}
 
 /// The account the project at `cwd` is connected to; a fresh answer when `refresh`.
 pub fn identity(cwd: &Path, refresh: bool) -> GithubIdentity {
@@ -80,8 +170,13 @@ fn look_up(cwd: &Path) -> GithubIdentity {
     match greeted {
         Some(login) => GithubIdentity { login: Some(login), source: Some("ssh".into()), email, repo, remote_host },
         None => {
-            let login = gh_active_login();
-            GithubIdentity { source: login.as_ref().map(|_| "gh".into()), login, email, repo, remote_host }
+            let pat = crate::github_pat::cached_status();
+            if pat.configured && pat.login.is_some() {
+                GithubIdentity { login: pat.login, source: Some("pat".into()), email, repo, remote_host }
+            } else {
+                let login = gh_active_login();
+                GithubIdentity { source: login.as_ref().map(|_| "gh".into()), login, email, repo, remote_host }
+            }
         }
     }
 }
@@ -274,12 +369,57 @@ fn ssh_greeting(cwd: &Path, host: &str) -> Option<String> {
     Some(text)
 }
 
+/// The active account's token scopes in `gh auth status` (`Token scopes: 'repo', 'read:org'`).
+pub fn active_scopes_in_status(text: &str) -> Vec<String> {
+    let mut active_block = false;
+    let mut current_scopes = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.contains("Logged in to ") {
+            if active_block && !current_scopes.is_empty() {
+                return current_scopes;
+            }
+            active_block = false;
+            current_scopes.clear();
+        } else if line.contains("Active account: true") {
+            active_block = true;
+        } else if let Some(rest) = line.split("Token scopes:").nth(1) {
+            current_scopes = rest
+                .split(',')
+                .map(|part| part.trim().trim_matches('\'').trim_matches('"').trim())
+                .filter(|scope| !scope.is_empty())
+                .map(String::from)
+                .collect();
+        }
+    }
+    if active_block { current_scopes } else { Vec::new() }
+}
+
+fn gh_active_status_without_pat(hostname: &str) -> (Option<String>, Vec<String>) {
+    let Some(gh) = crate::binpath::resolve("gh") else { return (None, Vec::new()); };
+    let mut command = Command::new(gh);
+    command
+        .env("PATH", crate::binpath::login_path())
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .args(["auth", "status", "--hostname", hostname]);
+    let Ok(out) = crate::github_process::output(command, crate::github_process::TIMEOUT, None) else {
+        return (None, Vec::new());
+    };
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (active_login_in_status(&text), active_scopes_in_status(&text))
+}
+
 fn gh_active_login() -> Option<String> {
     let gh = crate::binpath::resolve("gh")?;
     let mut command = Command::new(gh);
     command.env("PATH", crate::binpath::login_path())
         .env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1")
         .args(["auth", "status", "--hostname", "github.com"]);
+    crate::github_pat::apply_to_command(&mut command);
     let out = crate::github_process::output(command, crate::github_process::TIMEOUT, None).ok()?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -358,6 +498,12 @@ mod tests {
         assert_eq!(active_login_in_status(second).as_deref(), Some("two"));
         assert_eq!(active_login_in_status("  ✓ Logged in to github.com as older-gh (oauth_token)\n  - Active account: true\n").as_deref(), Some("older-gh"));
         assert_eq!(active_login_in_status("You are not logged into any GitHub hosts. Run gh auth login to authenticate.\n"), None);
+    }
+
+    #[test]
+    fn active_scopes_are_parsed_from_gh_auth_status() {
+        let status = "github.com\n  ✓ Logged in to github.com account pareshd (keyring)\n  - Active account: true\n  - Token scopes: 'repo', 'read:org', 'workflow'\n";
+        assert_eq!(active_scopes_in_status(status), vec!["repo", "read:org", "workflow"]);
     }
 
     #[test]

@@ -1172,6 +1172,11 @@ pub(crate) fn session_environment(overrides: &std::collections::BTreeMap<String,
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     set.extend(fallback_locale(|name| std::env::var(name).ok(), overrides));
+    if !overrides.contains_key("GH_TOKEN") {
+        if let Some(token) = crate::github_pat::current_token() {
+            set.push(("GH_TOKEN".into(), token.to_string()));
+        }
+    }
     set.push(("PATH".into(), crate::binpath::login_path()));
     (set, &UNINHERITED_ENV)
 }

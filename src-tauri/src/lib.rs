@@ -147,6 +147,8 @@ mod branch_overview;
 #[cfg(feature = "desktop")]
 mod branch_step;
 mod git;
+mod github_pat;
+mod linear_oauth;
 mod fork_allocation;
 #[cfg(feature = "desktop")]
 mod repo_mirror;
@@ -587,10 +589,20 @@ pub fn run() {
                 let app_handle = app.handle().clone();
                 let links = desktop_links::DesktopLinks::for_identifier(&app.config().identifier);
                 let account = account.clone();
+                let linear_oauth = linear_oauth::global();
                 let joining = pairing.clone();
+                // Preload Keychain-backed integration credentials on a blocking thread (PRO-161, PRO-260).
+                {
+                    let linear_boot = linear_oauth.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = crate::github_pat::boot_load();
+                        linear_boot.ensure_loaded();
+                    });
+                }
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
                     for url in urls {
                         if links.is_join_link(&url) { let _ = joining.set_pending_join(url.to_string()); }
+                        else if linear_oauth.handle_deep_link(&app_handle, &url) { log::info!("received TerminalX Linear callback"); }
                         else if let Some(link) = links.route(&url) { offer_desktop_link(&app_handle, link); }
                     }
                 }
@@ -605,6 +617,8 @@ pub fn run() {
                                 offer_desktop_link(&app_handle, link);
                             } else if links.is_launch_link(&url) {
                                 log::info!("received TerminalX launch link");
+                            } else if linear_oauth.handle_deep_link(&app_handle, &url) {
+                                log::info!("received TerminalX Linear callback");
                             } else if account.handle_deep_link(&app_handle, &url) {
                                 log::info!("received TerminalX account callback");
                             } else {
@@ -918,6 +932,11 @@ pub fn run() {
             cloud_remote::cloud_port_forwards,
             cloud_remote::cloud_port_settings,
             cloud_remote::cloud_port_set_settings,
+            cloud_remote::cloud_port_active_workspaces,
+            cloud_remote::cloud_port_stop_workspace,
+            cloud_remote::port_forwarding_settings_get,
+            cloud_remote::port_forwarding_settings_set,
+            cloud_remote::port_forwarding_check_local_port,
             support_reports::support_report_preview,
             support_reports::support_report_submit,
             support_reports::support_report_local,
@@ -1452,9 +1471,18 @@ pub fn run() {
             commands::issue_templates,
             commands::linear_status,
             commands::linear_set_api_key,
+            commands::linear_oauth_start,
+            commands::linear_oauth_paste_callback,
+            commands::linear_oauth_disconnect,
+            commands::linear_oauth_refresh,
+            commands::linear_oauth_cancel,
             commands::linear_teams,
             commands::github_repo,
             commands::github_identity,
+            commands::github_account_identity,
+            commands::github_pat_status,
+            commands::github_pat_set,
+            commands::github_pat_remove,
             transcription::commands::transcription_personalization_load,
             transcription::commands::transcription_detector,
             transcription::commands::transcription_personalization_save,

@@ -66,6 +66,13 @@ impl DesktopLinks {
         }
     }
 
+    pub fn linear_redirect_uri(self) -> &'static str {
+        match self {
+            Self::Release => "terminalx://linear/callback",
+            Self::Dev => "terminalx-dev://linear/callback",
+        }
+    }
+
     pub fn accepts_scheme(self, scheme: &str) -> bool {
         match self {
             Self::Release => matches!(scheme, "terminalx" | "terminalx-next"),
@@ -82,6 +89,12 @@ impl DesktopLinks {
     pub fn is_auth_callback(self, url: &Url) -> bool {
         self.accepts_scheme(url.scheme())
             && url.host_str() == Some("auth")
+            && url.path() == "/callback"
+    }
+
+    pub fn is_linear_callback(self, url: &Url) -> bool {
+        self.accepts_scheme(url.scheme())
+            && url.host_str() == Some("linear")
             && url.path() == "/callback"
     }
 
@@ -224,7 +237,7 @@ const MAX_LINK_SLOTS_LEN: usize = 4096;
 
 /// Routes handled natively, outside the router: never `Invalid`, whatever their shape,
 /// so an auth callback's code is never handed on.
-const NATIVE_ROUTES: [&str; 3] = ["auth", "launch", "join"];
+const NATIVE_ROUTES: [&str; 4] = ["auth", "linear", "launch", "join"];
 
 /// A plausible Git branch name, as `git check-ref-format --branch` would take it.
 fn is_branch_name(name: &str) -> bool {
@@ -514,6 +527,9 @@ mod tests {
             );
             assert_eq!(links.redirect_uri(), format!("{scheme}://auth/callback"));
             assert!(links.is_auth_callback(&Url::parse(links.redirect_uri()).unwrap()));
+            assert_eq!(links.linear_redirect_uri(), format!("{scheme}://linear/callback"));
+            assert!(links.is_linear_callback(&Url::parse(links.linear_redirect_uri()).unwrap()));
+            assert_eq!(links.route(&Url::parse(&format!("{scheme}://linear/callback?code=secret&state=st")).unwrap()), None);
             assert!(links.is_launch_link(&Url::parse(&format!("{scheme}://launch")).unwrap()));
             assert_eq!(
                 links.settings_link(&Url::parse(&format!("{scheme}://settings/general.sounds")).unwrap()),

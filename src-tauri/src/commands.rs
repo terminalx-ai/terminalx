@@ -5481,16 +5481,10 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 
 // ------------------------------------------------------------------ issues
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LinearStatus {
-    pub connected: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub viewer: Option<String>,
-}
+pub type LinearStatus = crate::linear_oauth::LinearStatus;
 
 fn linear_key() -> CmdResult<String> {
-    store::settings::load().linear_api_key.filter(|k| !k.trim().is_empty()).ok_or_else(|| "Linear is not connected. Add an API key in Settings → Integrations.".to_string())
+    crate::linear_oauth::require_auth_header().map_err(err)
 }
 
 #[tauri::command]
@@ -5606,19 +5600,16 @@ pub async fn issue_templates(project_path: String) -> IssueOpResult<Vec<crate::i
 
 #[tauri::command]
 pub async fn linear_status() -> CmdResult<LinearStatus> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let s = store::settings::load();
-        let connected = s.linear_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false);
-        LinearStatus { connected, viewer: if connected { s.linear_viewer } else { None } }
-    })
-    .await
-    .map_err(err)
+    tauri::async_runtime::spawn_blocking(|| crate::linear_oauth::global().status())
+        .await
+        .map_err(err)
 }
 
 /// Store a key after checking it answers; an empty key disconnects.
 #[tauri::command]
 pub async fn linear_set_api_key(window: tauri::WebviewWindow, key: String) -> CmdResult<LinearStatus> {
     require_main_window(&window)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let key = key.trim().to_string();
         let mut s = store::settings::load();
@@ -5626,16 +5617,78 @@ pub async fn linear_set_api_key(window: tauri::WebviewWindow, key: String) -> Cm
             s.linear_api_key = None;
             s.linear_viewer = None;
             store::settings::save(&s).map_err(err)?;
-            return Ok(LinearStatus { connected: false, viewer: None });
+            let status = crate::linear_oauth::global().status();
+            crate::linear_oauth::global().emit(&app);
+            return Ok(status);
         }
         let viewer = crate::issues::linear_viewer(&key).map_err(err)?;
         s.linear_api_key = Some(key);
-        s.linear_viewer = Some(viewer.clone());
+        s.linear_viewer = Some(viewer);
         store::settings::save(&s).map_err(err)?;
-        Ok(LinearStatus { connected: true, viewer: Some(viewer) })
+        let status = crate::linear_oauth::global().status();
+        crate::linear_oauth::global().emit(&app);
+        Ok(status)
     })
     .await
     .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_start(window: tauri::WebviewWindow) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::linear_oauth::global().start_oauth(&app).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_paste_callback(window: tauri::WebviewWindow, link: String) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::linear_oauth::global().paste_callback(&app, &link).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_disconnect(window: tauri::WebviewWindow, clear_api_key: Option<bool>) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    let clear = clear_api_key.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = crate::linear_oauth::global().disconnect(clear).map_err(err)?;
+        crate::linear_oauth::global().emit(&app);
+        Ok(status)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_refresh(window: tauri::WebviewWindow) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = crate::linear_oauth::global().refresh_status().map_err(err)?;
+        crate::linear_oauth::global().emit(&app);
+        Ok(status)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_cancel(window: tauri::WebviewWindow) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = crate::linear_oauth::global().cancel_pending();
+        crate::linear_oauth::global().emit(&app);
+        status
+    })
+    .await
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -5656,6 +5709,37 @@ pub async fn github_identity(project_path: String, refresh: Option<bool>) -> Cmd
     github_work(move || crate::github_identity::identity(Path::new(&project_path), refresh.unwrap_or(false)))
         .await
         .map_err(err)
+}
+
+/// Global GitHub identity TerminalX acts as on this computer (PRO-161, PRO-260).
+#[tauri::command]
+pub async fn github_account_identity(refresh: Option<bool>) -> CmdResult<crate::github_identity::AccountGithubIdentity> {
+    github_work(move || crate::github_identity::account_identity(refresh.unwrap_or(false)))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn github_pat_status() -> CmdResult<crate::github_pat::GitHubPatStatus> {
+    tauri::async_runtime::spawn_blocking(crate::github_pat::ensure_loaded)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn github_pat_set(window: tauri::WebviewWindow, token: String) -> CmdResult<crate::github_pat::GitHubPatStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::github_pat::set_pat(&token).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn github_pat_remove(window: tauri::WebviewWindow) -> CmdResult<crate::github_pat::GitHubPatStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| crate::github_pat::remove_pat().map_err(err))
+        .await
+        .map_err(err)?
 }
 
 // ------------------------------------------------------------------ issue pipelines

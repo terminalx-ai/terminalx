@@ -82,6 +82,49 @@ pub struct Settings {
     /// Operating this computer from another one (PRO-338). The runtime opens
     /// its listener and relay registration only while this says so.
     pub machines: MachinesSettings,
+    /// Cloud workspace port forwarding preferences (PRO-189).
+    pub port_forwarding: PortForwardingSettings,
+}
+
+pub const PORT_FORWARDING_STRATEGIES: [&str; 2] = ["same", "range"];
+pub const DEFAULT_PORT_FORWARDING_STRATEGY: &str = "same";
+pub const DEFAULT_PORT_FORWARDING_RANGE_FROM: u16 = 20000;
+pub const DEFAULT_PORT_FORWARDING_RANGE_TO: u16 = 29999;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FixedPortMapping {
+    pub remote_port: u16,
+    pub local_port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PortForwardingSettings {
+    /// `"same"` (try remote port, fall back to range) or `"range"` (always from range).
+    pub strategy: String,
+    /// Inclusive lower bound of the local port range (1..=65535).
+    pub range_from: u16,
+    /// Inclusive upper bound of the local port range (1..=65535).
+    pub range_to: u16,
+    /// Forwarding a second cloud workspace stops the first after confirmation.
+    pub one_workspace_at_a_time: bool,
+    /// Pinned remote-to-local port mappings.
+    pub fixed_mappings: Vec<FixedPortMapping>,
+}
+
+impl Default for PortForwardingSettings {
+    fn default() -> Self {
+        Self {
+            strategy: DEFAULT_PORT_FORWARDING_STRATEGY.into(),
+            range_from: DEFAULT_PORT_FORWARDING_RANGE_FROM,
+            range_to: DEFAULT_PORT_FORWARDING_RANGE_TO,
+            one_workspace_at_a_time: true,
+            fixed_mappings: Vec::new(),
+        }
+    }
 }
 
 /// Other computers that operate this one (docs/MACHINES.md decisions 4 and 9).
@@ -905,6 +948,7 @@ impl Default for Settings {
             orchestrator: OrchestratorSettings::default(),
             pairing: PairingSettings::default(),
             machines: MachinesSettings::default(),
+            port_forwarding: PortForwardingSettings::default(),
         }
     }
 }
@@ -947,6 +991,7 @@ impl std::fmt::Debug for Settings {
             .field("orchestrator", &self.orchestrator)
             .field("pairing", &self.pairing)
             .field("machines", &self.machines)
+            .field("port_forwarding", &self.port_forwarding)
             .finish()
     }
 }

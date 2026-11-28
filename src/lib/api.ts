@@ -671,10 +671,21 @@ export const api = {
    * refuses instead (`cloud_port_in_use`). The forward closes when the workspace
    * stops, access goes or the active organization changes.
    */
-  cloudPortForward: (connectionId: string, port: number, options: { localPort?: number; exact?: boolean } = {}) =>
-    invoke<CloudPortForward>("cloud_port_forward", { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false }),
+  cloudPortForward: (connectionId: string, port: number, options: { localPort?: number; exact?: boolean; replaceOtherWorkspaces?: boolean } = {}) =>
+    invoke<CloudPortForward>(
+      "cloud_port_forward",
+      options.replaceOtherWorkspaces
+        ? { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false, replaceOtherWorkspaces: true }
+        : { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false },
+    ),
   cloudPortUnforward: (connectionId: string, port: number) => invoke<boolean>("cloud_port_unforward", { connectionId, port }),
   cloudPortForwards: (connectionId: string) => invoke<CloudPortForward[]>("cloud_port_forwards", { connectionId }),
+  cloudPortActiveWorkspaces: (excludeConnectionId?: string | null) =>
+    invoke<ActiveForwardWorkspace[]>("cloud_port_active_workspaces", { excludeConnectionId: excludeConnectionId ?? null }),
+  cloudPortStopWorkspace: (connectionId: string) => invoke<void>("cloud_port_stop_workspace", { connectionId }),
+  portForwardingSettingsGet: () => invoke<PortForwardingSettings>("port_forwarding_settings_get"),
+  portForwardingSettingsSet: (settings: PortForwardingSettings) => invoke<PortForwardingSettings>("port_forwarding_settings_set", { settings }),
+  portForwardingCheckLocalPort: (port: number) => invoke<boolean>("port_forwarding_check_local_port", { port }),
   /** The connection's forwarding switches (PRO-355). */
   cloudPortSettings: (connectionId: string) => invoke<CloudPortSettings>("cloud_port_settings", { connectionId }),
   /** Change either switch; answers the switches as they now are. */
@@ -3230,11 +3241,55 @@ export interface GitHubConnectionStatus {
   hostname?: string;
 }
 
+export interface AccountGithubIdentity {
+  login?: string | null;
+  source?: "pat" | "gh" | string | null;
+  scopes: string[];
+  patConfigured: boolean;
+  patKind?: string | null;
+  ghInstalled: boolean;
+  ghLogin?: string | null;
+  hostname: string;
+}
+
+export interface GitHubPatStatus {
+  configured: boolean;
+  login?: string | null;
+  scopes: string[];
+  tokenKind?: string | null;
+}
+
+export interface FixedPortMapping {
+  remotePort: number;
+  localPort: number;
+  note?: string;
+}
+
+export type PortForwardingStrategy = "same" | "range";
+
+export interface PortForwardingSettings {
+  strategy: PortForwardingStrategy;
+  rangeFrom: number;
+  rangeTo: number;
+  oneWorkspaceAtATime: boolean;
+  fixedMappings: FixedPortMapping[];
+}
+
+export interface ActiveForwardWorkspace {
+  connectionId: string;
+  workspaceId?: string | null;
+  forwardCount: number;
+}
+
 export const gh = {
   checkAuthority: () => invoke<CheckAuthority>("pr_check_authority"),
   search: (cwd: string, query: string) => invoke<PullRequest[]>("pr_search", { cwd, query }),
   attach: (cwd: string, number: number) => invoke<string>("pr_attach", { cwd, number }),
   connectionStatus: (cwd?: string) => invoke<GitHubConnectionStatus>("gh_connection_status", { cwd: cwd ?? null }),
+  accountIdentity: (refresh = false) => invoke<AccountGithubIdentity>("github_account_identity", { refresh }),
+  patStatus: () => invoke<GitHubPatStatus>("github_pat_status"),
+  patSet: (token: string) => invoke<GitHubPatStatus>("github_pat_set", { token }),
+  patRemove: () => invoke<GitHubPatStatus>("github_pat_remove"),
   loginStart: (id: string, hostname: string) => invoke<void>("gh_login_start", { id, hostname }),
   createRepository: (cwd: string, name: string, privateRepo: boolean) => invoke<void>("gh_create_repository", { cwd, name, private: privateRepo }),
   conversation: (url: string): PrConversationAccess => ({
@@ -3569,15 +3624,28 @@ export interface IssueFilter {
   /** `updated` (the default), `created` (newest), `created_asc` (oldest), `priority` (Linear). */
   sort?: string | null;
 }
+export const LINEAR_STATUS_EVENT = "linear_status";
+
 export interface LinearStatus {
   connected: boolean;
+  method?: "oauth" | "api_key" | string | null;
   viewer?: string | null;
+  workspace?: string | null;
+  scopes?: string[];
+  hasApiKey?: boolean;
+  connecting?: boolean;
+  lastError?: string | null;
 }
 export const issues = {
   list: (projectPath: string, provider: string, filter: IssueFilter) => invoke<Issue[]>("issues_list", { projectPath, provider, filter }),
   details: (projectPath: string, provider: string, id: string) => invoke<Issue>("issue_details", { projectPath, provider, id }),
   linearStatus: () => invoke<LinearStatus>("linear_status"),
   linearSetApiKey: (key: string) => invoke<LinearStatus>("linear_set_api_key", { key }),
+  linearOAuthStart: () => invoke<LinearStatus>("linear_oauth_start"),
+  linearOAuthPasteCallback: (link: string) => invoke<LinearStatus>("linear_oauth_paste_callback", { link }),
+  linearOAuthDisconnect: (clearApiKey = true) => invoke<LinearStatus>("linear_oauth_disconnect", { clearApiKey }),
+  linearOAuthRefresh: () => invoke<LinearStatus>("linear_oauth_refresh"),
+  linearOAuthCancel: () => invoke<LinearStatus>("linear_oauth_cancel"),
   linearTeams: () => invoke<IssueTeam[]>("linear_teams"),
   githubRepo: (projectPath: string) => invoke<string | null>("github_repo", { projectPath }),
   /** The GitHub account a project is connected to: the one its pushes land as, else the CLI's. */
