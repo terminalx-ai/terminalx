@@ -877,6 +877,20 @@ pub fn list_branches(cwd: &Path) -> Result<Vec<BranchInfo>> {
     Ok(v)
 }
 
+/// Configured Git remote names for `cwd`, sorted and deduplicated (PRO-181).
+pub fn list_remotes(cwd: &Path) -> Result<Vec<String>> {
+    let out = run(cwd, &["remote"])?;
+    let mut remotes: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect();
+    remotes.sort();
+    remotes.dedup();
+    Ok(remotes)
+}
+
 /// Tree id of the working tree right now, via a temp index so the real index,
 /// working tree and stash are untouched. Copying the index rather than starting
 /// empty keeps this fast: the copy carries git's stat cache. Only paths under
@@ -1670,8 +1684,9 @@ pub fn taken_worktree_names(project: &Path, index_names: &[String]) -> Vec<Strin
     v
 }
 
-/// Base ref for a new worktree: `origin/<default>` when it exists, else the
-/// local default branch, else HEAD.
+/// Base ref for a new worktree: explicit `requested` ref, else the repository's
+/// configured default base branch (PRO-181), else `<remote>/<default>` when it
+/// exists, else the local default branch, else HEAD.
 pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
     if let Some(r) = requested.filter(|r| !r.is_empty()) {
         reject_dash_arg("base ref", r)?;
@@ -1680,10 +1695,37 @@ pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
         }
         return Ok(r.to_string());
     }
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    let preferred_remote = repo_settings
+        .remote
+        .as_deref()
+        .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
+        .unwrap_or("origin");
+    if let Some(configured) = repo_settings
+        .default_base_branch
+        .as_deref()
+        .filter(|b| !b.is_empty() && reject_dash_arg("base ref", b).is_ok())
+    {
+        if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{configured}^{{commit}}")]) {
+            return Ok(configured.to_string());
+        }
+        let remote_prefixed = format!("{preferred_remote}/{configured}");
+        if !configured.starts_with(&format!("{preferred_remote}/"))
+            && run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote_prefixed}^{{commit}}")])
+        {
+            return Ok(remote_prefixed);
+        }
+    }
     if let Some(d) = default_branch(project).filter(|d| reject_dash_arg("branch", d).is_ok()) {
-        let remote = format!("origin/{d}");
+        let remote = format!("{preferred_remote}/{d}");
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote}^{{commit}}")]) {
             return Ok(remote);
+        }
+        if preferred_remote != "origin" {
+            let origin = format!("origin/{d}");
+            if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{origin}^{{commit}}")]) {
+                return Ok(origin);
+            }
         }
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{d}^{{commit}}")]) {
             return Ok(d);
@@ -3962,6 +4004,43 @@ mod tests {
         assert!(p.join("a.txt").exists());
         assert!(p.join(".git").is_dir());
         assert!(p.join(".RACCOON-other").exists());
+    }
+
+    #[test]
+    fn new_worktree_starts_from_repository_default_base_branch_and_lists_remotes() {
+        let _home = crate::store::temp_home();
+        let dir = repo();
+        let p = dir.path();
+        let project = crate::store::projects::add(p.to_str().unwrap()).unwrap();
+        // Create a `develop` branch with an extra commit ahead of `main`.
+        run(p, &["checkout", "-b", "develop"]).unwrap();
+        std::fs::write(p.join("develop.txt"), "from develop\n").unwrap();
+        run(p, &["add", "develop.txt"]).unwrap();
+        run(p, &["commit", "-m", "develop commit"]).unwrap();
+        let develop_sha = run(p, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(p, &["checkout", "main"]).unwrap();
+
+        run(p, &["remote", "add", "upstream", "https://example.test/acme/repo.git"]).unwrap();
+        assert_eq!(list_remotes(p).unwrap(), vec!["upstream".to_string()]);
+
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    default_base_branch: Some("develop".into()),
+                    remote: Some("upstream".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(resolve_base(p, None).unwrap(), "develop");
+        let created = create_worktree(p, "from-default-base", None).unwrap();
+        let wt_head = run(Path::new(&created.path), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        assert_eq!(wt_head, develop_sha);
+        assert!(Path::new(&created.path).join("develop.txt").is_file());
     }
 
     fn log_and_commit() {

@@ -516,12 +516,27 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
             }
         },
         ResolveConflicts | FixChecks | AddressReview => {
-            let task = match request.action {
-                ResolveConflicts => "Reconcile this branch with its upstream and base, and resolve any conflicts while preserving both sides' work. Do not force push.",
-                FixChecks => "Inspect the pull request's failing checks, fix their causes and run the relevant checks locally.",
-                _ => "Read the pull request's requested changes, address them and run the relevant checks locally.",
+            let repo_prompts = crate::store::projects::repository_prompts(Path::new(&session.project_path));
+            let (task, extra) = match request.action {
+                ResolveConflicts => (
+                    "Reconcile this branch with its upstream and base, and resolve any conflicts while preserving both sides' work. Do not force push.",
+                    repo_prompts.resolve_conflicts.as_deref(),
+                ),
+                FixChecks => (
+                    "Inspect the pull request's failing checks, fix their causes and run the relevant checks locally.",
+                    repo_prompts.fix_checks.as_deref(),
+                ),
+                _ => (
+                    "Read the pull request's requested changes, address them and run the relevant checks locally.",
+                    repo_prompts.review.as_deref(),
+                ),
             };
-            return Ok(Outcome::Prompt(format!("{task}\nBranch: {:?}. Base: {:?}. Pull request: {:?}.\nDo not push, merge a pull request or open a new pull request. Report the changes and any remaining failures.", now.branch, now.base, now.pr.as_ref().map(|p| &p.url))));
+            let suffix = extra
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| format!("\n\nRepository instructions:\n{text}"))
+                .unwrap_or_default();
+            return Ok(Outcome::Prompt(format!("{task}\nBranch: {:?}. Base: {:?}. Pull request: {:?}.\nDo not push, merge a pull request or open a new pull request. Report the changes and any remaining failures.{suffix}", now.branch, now.base, now.pr.as_ref().map(|p| &p.url))));
         }
     }
     Ok(Outcome::Done("Git action completed.".into()))

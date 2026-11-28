@@ -2844,6 +2844,11 @@ pub async fn list_branches(cwd: String) -> CmdResult<Vec<git::BranchInfo>> {
 }
 
 #[tauri::command]
+pub async fn list_remotes(cwd: String) -> CmdResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || git::list_remotes(Path::new(&cwd)).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn worktree_disposition(session_id: String) -> CmdResult<git::WorktreeDisposition> {
     tauri::async_runtime::spawn_blocking(move || {
         let s = index::get(&session_id).map_err(err)?;

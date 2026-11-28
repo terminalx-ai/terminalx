@@ -913,6 +913,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].actions" }, layout: "content",
   }),
   defineSetting({
+    id: "repositories.prompts", section: "repositories", title: "Action prompts",
+    description: "General instructions and per-action prompts for agents working in this repository.",
+    searchTerms: ["repository", "project", "prompts", "instructions", "general", "review", "create pr", "fix checks", "resolve conflicts", "branch names"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.prompts" }, layout: "content",
+  }),
+  defineSetting({
     id: "repositories.previewUrls", section: "repositories", title: "Preview URLs",
     description: "Addresses to open for this project's sessions; $PORT and $PORT_n use the session's ports. On the project's General page.",
     searchTerms: ["repository", "projects", "general", "preview", "urls", "localhost", "port", "browser"], scope: "repository",
@@ -923,6 +929,24 @@ export const SETTINGS_ROWS = [
     description: "Environment variables for this repository's agents and shells, and the ones its settings file documents.",
     searchTerms: ["repository", "environment", "variables", "env", "secrets", "keychain", "dotenv"], scope: "repository",
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names, repository scope)` }, layout: "content",
+  }),
+  defineSetting({
+    id: "repositories.defaultBaseBranch", section: "repositories", title: "Base branch for new workspaces",
+    description: "New workspaces branch from here unless you pick another base.",
+    searchTerms: ["repository", "project", "git", "base", "branch", "default", "workspaces"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.defaultBaseBranch" },
+  }),
+  defineSetting({
+    id: "repositories.remote", section: "repositories", title: "Remote",
+    description: "Preferred Git remote used when resolving the default base branch.",
+    searchTerms: ["repository", "project", "git", "remote", "origin", "upstream"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.remote" },
+  }),
+  defineSetting({
+    id: "repositories.branchPrefix", section: "repositories", title: "Branch name prefix",
+    description: "Put in front of every new workspace branch in this repository.",
+    searchTerms: ["repository", "project", "git", "branch", "prefix", "naming"], scope: "repository",
+    storage: { kind: "file", location: ".terminalx/settings*.json#branchPrefix" }, layout: "content",
   }),
   defineSetting({
     id: "repositories.removeWorkspaceBehavior", section: "repositories", title: "When removing a workspace",

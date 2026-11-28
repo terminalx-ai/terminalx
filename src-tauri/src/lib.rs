@@ -1018,6 +1018,7 @@ pub fn run() {
             commands::branch_fetch,
             commands::branch_merge_into,
             commands::list_branches,
+            commands::list_remotes,
             commands::worktree_disposition,
             commands::sessions_sharing_worktree,
             commands::relocate_session,

@@ -626,7 +626,10 @@ impl SessionManager {
             let computer = crate::computer_targets::launch_args(session, retained)?;
             (computer, crate::bots::chat::launch_note(&entry, retained), entry)
         };
-        let note = crate::bots::chat::join_notes(&[sparse.as_deref(), bot.as_deref()]);
+        let repo_prompt = project
+            .as_deref()
+            .and_then(|p| crate::store::projects::repository_general_prompt(Path::new(p)));
+        let note = crate::bots::chat::join_notes(&[repo_prompt.as_deref(), sparse.as_deref(), bot.as_deref()]);
         let mut native = native_launch(&grant, &config, &computer, note.as_deref());
         // In a workspace Codex signs in with the workspace's credential, in a
         // home of its own with no Raccoon hooks; on a Mac, the reader's home.

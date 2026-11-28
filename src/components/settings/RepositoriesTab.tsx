@@ -45,9 +45,14 @@ export const projectPages = (project: Pick<Project, "kind">) => project.kind ===
 /** The page a project's row lives on: Preview URLs, Files to copy, cleanup and the rest live on General (PRO-131). */
 export function projectPageForRow(row: string | null | undefined): ProjectPage {
   if (row === "repositories.scripts") return "scripts";
-  if (row === "repositories.actions") return "actions";
+  if (row === "repositories.actions" || row === "repositories.prompts") return "actions";
   if (row === "repositories.environment") return "environment";
-  if (row === "repositories.removeWorkspaceBehavior") return "git";
+  if (
+    row === "repositories.defaultBaseBranch"
+    || row === "repositories.remote"
+    || row === "repositories.branchPrefix"
+    || row === "repositories.removeWorkspaceBehavior"
+  ) return "git";
   return "general";
 }
 

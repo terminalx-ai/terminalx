@@ -195,6 +195,72 @@ pub fn scripts(path: &Path) -> Result<RepositoryScripts> {
         .and_then(|project| project.scripts).unwrap_or_default())
 }
 
+const MAX_PROMPT_BYTES: usize = 16 * 1024;
+
+/// Per-repository agent prompts (PRO-181): general instructions passed at launch
+/// plus action prompts read by Git actions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RepositoryPrompts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub general: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub create_pr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix_checks: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolve_conflicts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_names: Option<String>,
+}
+
+impl RepositoryPrompts {
+    pub fn is_empty(&self) -> bool {
+        self.general.is_none()
+            && self.review.is_none()
+            && self.create_pr.is_none()
+            && self.fix_checks.is_none()
+            && self.resolve_conflicts.is_none()
+            && self.branch_names.is_none()
+    }
+
+    fn normalize_and_validate(&mut self) -> Result<()> {
+        for (name, slot) in [
+            ("General instructions", &mut self.general),
+            ("Review", &mut self.review),
+            ("Create pull request", &mut self.create_pr),
+            ("Fix failing checks", &mut self.fix_checks),
+            ("Resolve conflicts", &mut self.resolve_conflicts),
+            ("Branch names", &mut self.branch_names),
+        ] {
+            *slot = match slot.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => {
+                    anyhow::ensure!(!raw.contains('\0'), "{name} prompt cannot contain NUL bytes.");
+                    anyhow::ensure!(raw.len() <= MAX_PROMPT_BYTES, "{name} prompt must be at most 16 KiB.");
+                    Some(raw.trim().to_string())
+                }
+                _ => None,
+            };
+        }
+        Ok(())
+    }
+}
+
+fn validate_git_ref_setting(label: &str, value: Option<&str>, max_len: usize) -> Result<Option<String>> {
+    let Some(trimmed) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(trimmed.len() <= max_len, "{label} is too long.");
+    anyhow::ensure!(!trimmed.starts_with('-'), "{label} cannot start with '-'.");
+    anyhow::ensure!(
+        !trimmed.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "{label} cannot contain whitespace or control characters."
+    );
+    Ok(Some(trimmed.to_string()))
+}
+
 /// Repository choices stored with the project, keyed by its canonical path.
 /// Keep this layer separate from effective settings supplied by repository files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,12 +270,34 @@ pub struct RepositorySettings {
     /// Per-project override for where new worktrees go (PRO-202). Absent follows global `worktreeDir`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_dir: Option<String>,
+    /// Default base branch/ref for new workspaces in this repository (PRO-181).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_base_branch: Option<String>,
+    /// Preferred Git remote for this repository (PRO-181). Absent uses `origin`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// Repository-level general and Git-action prompts (PRO-181).
+    #[serde(default, skip_serializing_if = "RepositoryPrompts::is_empty")]
+    pub prompts: RepositoryPrompts,
 }
 
 pub fn repository_settings(path: &Path) -> Result<RepositorySettings> {
     let canonical = canonical_directory(&path.to_string_lossy())?;
     Ok(load()?.projects.into_iter().find(|p| p.path == canonical)
         .map(|p| p.repository_settings).unwrap_or_default())
+}
+
+/// Per-repository prompts for `path` (falling back to default when unattached).
+pub fn repository_prompts(path: &Path) -> RepositoryPrompts {
+    repository_settings(path).map(|s| s.prompts).unwrap_or_default()
+}
+
+/// Per-repository General prompt to append at agent tab launch (PRO-181).
+pub fn repository_general_prompt(path: &Path) -> Option<String> {
+    repository_prompts(path)
+        .general
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
 }
 
 /// The kinds of change a project marks as always needing a person to merge.
@@ -430,6 +518,9 @@ pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
             Some(raw) => Some(crate::worktree_dir::validate(raw, Some(Path::new(path)))?),
             None => None,
         };
+        settings.default_base_branch = validate_git_ref_setting("Default base branch", settings.default_base_branch.as_deref(), 256)?;
+        settings.remote = validate_git_ref_setting("Remote", settings.remote.as_deref(), 128)?;
+        settings.prompts.normalize_and_validate()?;
     }
     if let Some(actions) = &patch.actions {
         validate_actions(actions)?;
@@ -440,7 +531,10 @@ pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
     let mut f = load()?;
     let p = f.projects.iter_mut().find(|p| p.path == path).with_context(|| format!("project {path} is not attached"))?;
     if let Some(settings) = &patch.repository_settings {
-        let only_files_patch = settings.worktree_dir == p.repository_settings.worktree_dir;
+        let only_files_patch = settings.worktree_dir == p.repository_settings.worktree_dir
+            && settings.default_base_branch == p.repository_settings.default_base_branch
+            && settings.remote == p.repository_settings.remote
+            && settings.prompts == p.repository_settings.prompts;
         if (settings.files_to_copy != p.repository_settings.files_to_copy || only_files_patch)
             && crate::worktree_files::has_include_file(Path::new(path))?
         {

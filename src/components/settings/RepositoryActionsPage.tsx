@@ -4,6 +4,8 @@ import { showError } from "@/lib/errorToasts";
 import { updateProject, useSessionStore } from "@/lib/sessions";
 import type { RepositoryAction, RepositoryPreviewUrl } from "@/lib/repositoryActions";
 import { RepositoryActionsSettings } from "./RepositoryActionsSettings";
+import { RepositoryPromptsSection } from "./RepositoryPromptsSection";
+import { RegisteredSetting } from "./settingsRegistry";
 
 const NO_ACTIONS: RepositoryAction[] = [];
 export const NO_PREVIEW_URLS: RepositoryPreviewUrl[] = [];
@@ -53,7 +55,7 @@ export function RepositoryActionsPage({ projectPath, readRepositoryFile, header 
       throw new Error(errorMessage(cause));
     }
   };
-  // Design 11.06: the page title and what it holds, then the Run actions card. Action prompts are not built yet.
+  // Design 11.06: the page title and what it holds, then Run actions and Action prompts.
   return <div className="flex flex-col gap-6">
     {header && <header className="min-w-0">
       <h3 className="text-xl font-semibold tracking-tight">Actions</h3>
@@ -65,5 +67,8 @@ export function RepositoryActionsPage({ projectPath, readRepositoryFile, header 
       onChange={save}
       onReset={fileActions ? () => save(fileActions) : undefined}
     />
+    <RegisteredSetting setting="repositories.prompts" instance={project.path}>
+      <div><RepositoryPromptsSection key={project.path} project={project} /></div>
+    </RegisteredSetting>
   </div>;
 }
