@@ -11,6 +11,7 @@
   "completionSound": "two-tone",
   "sendKey": "enter",
   "hideSycophanticOpener": false,
+  "mentionNotifications": true,
   "animations": true,
   "fontScale": "md",
   "appZoom": 100,

@@ -12,6 +12,10 @@ export interface PickerItem {
   /** Optional group header label; items sharing consecutive groups appear under one heading. */
   group?: string;
   icon?: React.ReactNode;
+  /** A heading of its own above the first row of each section (People, then Files). */
+  section?: string;
+  /** Detail on its own line under the label (a person: email, role, where they are). */
+  stacked?: boolean;
 }
 
 /**
@@ -28,6 +32,7 @@ export function PickerMenu({
   empty,
   note = null,
   embedded = false,
+  emptyContent = null,
   footer = null,
 }: {
   items: PickerItem[];
@@ -40,7 +45,9 @@ export function PickerMenu({
   note?: string | null;
   /** Render inside an external popover container (e.g. CaretPopover) instead of absolute-positioning above a composer. */
   embedded?: boolean;
-  /** Optional custom empty or footer content (e.g. Terminal output empty state actions). */
+  /** Optional custom empty state content (e.g. Terminal output empty state actions). */
+  emptyContent?: React.ReactNode;
+  /** A quiet line pinned under the list (the @ menu's hint, design 13.02). */
   footer?: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -48,7 +55,7 @@ export function PickerMenu({
     ref.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
 
-  const hasGroups = items.some((it) => !!it.group);
+  const hasGroups = items.some((it) => !!(it.group || it.section));
 
   return (
     <div
@@ -62,22 +69,25 @@ export function PickerMenu({
     >
       {!hasGroups && <div className="px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint">{title}</div>}
       {items.length === 0 && (
-        footer ?? <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>
+        emptyContent ?? <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>
       )}
       {items.map((it, i) => {
-        const showGroup = !!it.group && (i === 0 || items[i - 1].group !== it.group);
+        const groupLabel = it.group ?? it.section;
+        const prevGroupLabel = i > 0 ? (items[i - 1].group ?? items[i - 1].section) : undefined;
+        const showGroup = !!groupLabel && (i === 0 || prevGroupLabel !== groupLabel);
         return (
           <Fragment key={it.id}>
             {showGroup && (
               <div
                 role="presentation"
                 data-picker-group={it.group}
+                data-testid={it.section ? "picker-section" : undefined}
                 className={cn(
                   "px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint",
                   i > 0 && "mt-1 border-t border-hairline pt-2",
                 )}
               >
-                {it.group}
+                {groupLabel}
               </div>
             )}
             <div
@@ -96,8 +106,17 @@ export function PickerMenu({
               )}
             >
               {it.icon && <span className="shrink-0 text-muted-foreground">{it.icon}</span>}
-              <span className="min-w-0 shrink-0 truncate font-medium">{it.label}</span>
-              {it.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{it.detail}</span>}
+              {it.stacked ? (
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-medium">{it.label}</span>
+                  {it.detail && <span className="truncate text-2xs text-muted-foreground">{it.detail}</span>}
+                </span>
+              ) : (
+                <>
+                  <span className="min-w-0 shrink-0 truncate font-medium">{it.label}</span>
+                  {it.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{it.detail}</span>}
+                </>
+              )}
               {it.badge && (
                 <span className="ml-auto shrink-0 rounded bg-veil px-1.5 py-0.5 text-2xs text-muted-foreground">
                   {it.badge}
@@ -112,7 +131,11 @@ export function PickerMenu({
           </Fragment>
         );
       })}
-      {items.length > 0 && footer}
+      {footer && (
+        <div className="mt-1 flex flex-wrap gap-x-4 border-t border-hairline px-2 pt-1.5 pb-0.5 text-2xs text-faint" data-testid="picker-footer">
+          {footer}
+        </div>
+      )}
       {note && (
         <div className="px-2 py-1.5 text-2xs text-muted-foreground" data-testid="picker-note">
           {note}

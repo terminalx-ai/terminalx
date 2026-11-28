@@ -23,6 +23,7 @@ use crate::desktop_links::DesktopLinks;
 use crate::keychain::{Keychain, SecretStore};
 
 pub(crate) mod organization_delete;
+mod profile;
 
 pub const STATUS_EVENT: &str = "account_status";
 
@@ -139,6 +140,7 @@ pub struct AccountStatus {
     agent_command_wake: bool,
     /// The account service implements shared issue work status.
     work_claims: bool,
+    phase2_readiness: BTreeMap<String, Vec<&'static str>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -150,6 +152,88 @@ pub struct OnboardingContext {
     /// state belongs to when every member Organization is live (CS-18).
     account: String,
 }
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrganizationPlan {
+    plan: OrganizationPlanTier,
+    seats_used: u32,
+    #[serde(deserialize_with = "required_member_limit")]
+    member_limit: Option<u32>,
+    catalog: OrganizationPlanCatalog,
+    upgrade_target: OrganizationUpgradeTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    links: Option<OrganizationPlanLinks>,
+}
+
+fn required_member_limit<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<u32>, D::Error> {
+    Option::<u32>::deserialize(decoder)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum OrganizationPlanTier { Free, Pro, Teams }
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum OrganizationUpgradeTarget { Plans }
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OrganizationPlanCatalog {
+    teams: OrganizationTeamsPrice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pro: Option<OrganizationProPrice>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OrganizationProPrice {
+    currency: OrganizationProCurrency,
+    unit_amount_minor: u32,
+    interval: OrganizationPlanInterval,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+enum OrganizationProCurrency {
+    #[serde(rename = "USD")]
+    Usd,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OrganizationPlanLinks {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_console_plan_url")]
+    upgrade: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_console_plan_url")]
+    manage: Option<String>,
+}
+
+fn optional_console_plan_url<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(decoder)?.and_then(|raw| {
+        let url = Url::parse(&raw).ok()?;
+        (raw.starts_with("https://")
+            && url.scheme() == "https"
+            && url.host_str() == Some("console.terminalx.ai")
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none())
+            .then(|| url.to_string())
+    }))
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OrganizationTeamsPrice {
+    currency: String,
+    unit_amount_minor: u32,
+    interval: OrganizationPlanInterval,
+    member_limit: u32,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum OrganizationPlanInterval { Month }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +252,8 @@ pub struct OrganizationSummary {
     pub computer_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<OrganizationPlan>,
 }
 
 /// What creating an organization did (PRO-16): the organization, and whether
@@ -317,14 +403,100 @@ struct Organization {
     computer_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     computer_color: Option<String>,
+    #[serde(default, skip_serializing)]
+    plan: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Capabilities {
+    // Readiness is process-local and must be refreshed after launch.
+    #[serde(default, skip_serializing)]
+    phase2_readiness: serde_json::Value,
     #[serde(default)]
     flags: BTreeMap<String, bool>,
     refreshed_at: i64,
+}
+
+pub(crate) const PHASE2_EVENTS: &str = "team.events.v1";
+pub(crate) const PHASE2_PRESENCE: &str = "team.presence.v1";
+pub(crate) const PHASE2_FOLLOW_REASSIGN: &str = "team.follow-reassign.v1";
+/// Chat @mentions (PRO-141): ids to the server, the quote read from the local transcript.
+pub(crate) const PHASE2_MENTIONS: &str = "team.mentions.v1";
+pub(crate) const PHASE2_RESTART_DETAILS: &str = "cloud.workspaces.restart-details.v1";
+pub(crate) const PHASE2_FRESH_WORKSPACE: &str = "cloud.automations.fresh-workspace.v1";
+pub(crate) const PHASE2_GITHUB_TRIGGER: &str = "cloud.automations.github-trigger.v1";
+pub(crate) const PHASE2_WEBHOOK_TRIGGER: &str = "cloud.automations.webhook-trigger.v1";
+pub(crate) const PHASE2_WORKSPACE_GROUPS: &str = "cloud.workspace-groups.v1";
+pub(crate) const PHASE2_AFFECTED_WORKSPACES: &str = "cloud.agent-logins.affected-workspaces.v1";
+pub(crate) const PHASE2_GENERAL_ACCESS: &str = "cloud.workspaces.general-access.v1";
+pub(crate) const PHASE2_PRECREATE_USAGE: &str = "cloud.workspaces.precreate-usage.v1";
+pub(crate) const PHASE2_ADMIN_SHARE: &str = "cloud.workspaces.admin-share.v1";
+pub(crate) const PHASE2_ORGANIZATION_AUTOMATIONS: &str = "cloud.automations.organization.v1";
+const PHASE2_TEAMS_PLAN: &str = "organization.teams-plan.v1";
+pub(crate) const PHASE2_NUDGES: &str = "team.nudges.v1";
+pub(crate) const PHASE2_SHARED_SETUPS: &str = "team.shared-setups.v1";
+/// Settings › MCP and its shared servers (PRO-239).
+pub(crate) const PHASE2_MCP_SERVERS: &str = "organization.mcp-servers.v1";
+pub(crate) const PHASE2_DESKTOP_BILLING: &str = "organization.desktop-billing.v1";
+pub(crate) const PHASE2_WORKSPACE_SSH: &str = "cloud.workspaces.ssh.v1";
+/// Amazon Bedrock as an organization's Claude Code login (PRO-200).
+pub(crate) const PHASE2_AGENT_LOGIN_BEDROCK: &str = "cloud.agent-logins.bedrock.v1";
+/// The usage-limit card over a cloud tab on an organization's login (PRO-200).
+pub(crate) const PHASE2_AGENT_USAGE_LIMIT_CARD: &str = "cloud.agent-logins.usage-limit-card.v1";
+/// The workspace switch for agents using Chrome on the cloud desktop (PRO-209).
+pub(crate) const PHASE2_AGENT_BROWSER: &str = "cloud.desktop.agent-browser.v1";
+/// Team artifacts and templates (PRO-158).
+pub(crate) const PHASE2_TEAM_ARTIFACTS: &str = "team.artifacts.v1";
+/// Organization model routes (PRO-310): custom providers owners set for everyone.
+pub(crate) const PHASE2_ORGANIZATION_ROUTES: &str = "cloud.agent-routes.organization.v1";
+/// Invitations in Settings and the invite-and-welcome card (PRO-175).
+pub(crate) const PHASE2_INVITES_WELCOME: &str = "organization.invites-welcome.v1";
+/// PRO-241: the sidebar's announcement card.
+pub(crate) const PHASE2_ANNOUNCEMENTS: &str = "desktop.announcements.v1";
+const PHASE2_FEATURES: [&str; 34] = [
+    PHASE2_AGENT_LOGIN_BEDROCK,
+    PHASE2_AGENT_USAGE_LIMIT_CARD,
+    PHASE2_ORGANIZATION_ROUTES,
+    PHASE2_TEAMS_PLAN,
+    PHASE2_TEAM_ARTIFACTS,
+    PHASE2_INVITES_WELCOME,
+    PHASE2_DESKTOP_BILLING,
+    PHASE2_ANNOUNCEMENTS,
+    PHASE2_SHARED_SETUPS,
+    PHASE2_MCP_SERVERS,
+    PHASE2_ORGANIZATION_AUTOMATIONS,
+    PHASE2_NUDGES,
+    PHASE2_WORKSPACE_SSH,
+    PHASE2_EVENTS, PHASE2_PRESENCE, PHASE2_FOLLOW_REASSIGN, PHASE2_MENTIONS, PHASE2_RESTART_DETAILS,
+    PHASE2_FRESH_WORKSPACE, PHASE2_GITHUB_TRIGGER, PHASE2_WEBHOOK_TRIGGER,
+    "cloud.environment-info.v1",
+    "cloud.workspaces.start-progress.v1",
+    "cloud.workspaces.start-recovery.v1",
+    PHASE2_WORKSPACE_GROUPS,
+    "cloud.workspaces.access-request-copy.v1",
+    PHASE2_AFFECTED_WORKSPACES,
+    PHASE2_GENERAL_ACCESS,
+    PHASE2_ADMIN_SHARE,
+    "cloud.workspaces.session-placement.v1",
+    "cloud.workspaces.transfer-to-local.v1",
+    PHASE2_PRECREATE_USAGE,
+    "cloud.desktop.v1",
+    PHASE2_AGENT_BROWSER,
+];
+
+fn phase2_organizations(session: &DesktopSession) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    let readiness = &session.capabilities.phase2_readiness;
+    if readiness.get("version")?.as_u64()? != 1 { return None; }
+    readiness.get("organizations")?.as_object()
+}
+
+fn phase2_enabled(session: &DesktopSession, feature: &str, org: Option<&str>) -> bool {
+    let Some(organizations) = phase2_organizations(session) else { return false };
+    session.organizations.iter().any(|member| {
+        org.is_none_or(|org| org == member.org_id)
+            && organizations.get(&member.org_id).and_then(|flags| flags.get(feature)).and_then(serde_json::Value::as_bool) == Some(true)
+    })
 }
 
 /// What `POST /v1/desktop/auth/capabilities` answers: a session without tokens.
@@ -429,6 +601,8 @@ pub struct AccountManager {
     /// order. Taken before `inner`, never while holding it.
     store_gate: Mutex<()>,
     refresh_gate: Mutex<()>,
+    // Serialize display-name writes without blocking session refresh during the request.
+    display_name_gate: Mutex<()>,
     /// When the server last answered with organizations and roles. Held while
     /// asking, so concurrent callers share one answer.
     roles_refreshed: Mutex<Option<Instant>>,
@@ -480,6 +654,7 @@ impl AccountManager {
             capabilities: Capabilities {
                 flags: BTreeMap::from([("relay.use".into(), context.relay_entitled)]),
                 refreshed_at: 1,
+                phase2_readiness: serde_json::Value::Null,
             },
         });
     }
@@ -491,7 +666,7 @@ impl AccountManager {
         let session = inner.session.as_mut().expect("signed in");
         session.organizations = organizations
             .iter()
-            .map(|id| Organization { org_id: (*id).into(), name: (*id).into(), role: "member".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None })
+            .map(|id| Organization { org_id: (*id).into(), name: (*id).into(), role: "member".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None })
             .collect();
         session.capabilities.flags.insert(MULTI_ORG_CAPABILITY.into(), multi_org);
     }
@@ -551,6 +726,22 @@ impl AccountManager {
         self.refresh_roles_with(true, Instant::now(), |_| Ok(body))
     }
 
+    #[cfg(test)]
+    pub(crate) fn apply_phase2_readiness_for_test(&self, readiness: serde_json::Value) {
+        let (generation, session) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.generation, inner.session.clone().expect("signed in"))
+        };
+        let mut capabilities = session.capabilities.clone();
+        capabilities.phase2_readiness = readiness;
+        let body = SessionBody {
+            cloud: session.cloud.clone(),
+            organizations: session.organizations.clone(),
+            capabilities,
+        };
+        assert!(self.apply_session_body(generation, &session, body).0);
+    }
+
     pub fn configure(&self, app_identifier: &str) -> Result<()> {
         let wanted = keychain_service_name(app_identifier);
         if let Some(current) = self.service.get() {
@@ -582,7 +773,7 @@ impl AccountManager {
     /// token to near its expiry. The answer is saved, so the next launch
     /// starts from it, and announced when it changes what the webview sees.
     ///
-    /// A routine call is throttled; `force` asks at once. No token rotates.
+    /// A routine call is throttled. `force` uses the shorter refresh interval.
     pub fn refresh_roles(&self, app: &AppHandle, force: bool) -> RolesRefresh {
         self.attach_app(app);
         self.ensure_loaded();
@@ -590,58 +781,53 @@ impl AccountManager {
         RolesRefresh { status: self.snapshot(), fresh }
     }
 
+    fn refresh_roles_after_context_change(&self) {
+        *self.roles_refreshed.lock().unwrap() = None;
+        self.refresh_roles_with(true, Instant::now(), fetch_session_body);
+    }
+
     /// True when the server answered with the current organizations and roles.
     fn refresh_roles_with(&self, force: bool, now: Instant, fetch: impl FnOnce(&DesktopSession) -> Result<SessionBody, CloudError>) -> bool {
         if crate::data_privacy::enabled() { return false; }
-        let (fresh, generation, changed, save_failed) = {
+        let rotated = self.refresh_if_needed();
+        let (fresh, generation, changed) = {
             let mut refreshed = self.roles_refreshed.lock().unwrap();
-            // A token rotation brings the same body: nothing more to ask.
-            let token = |manager: &Self| manager.inner.lock().unwrap().session.as_ref().map(|session| session.access_token.clone());
-            let before = token(self);
-            if let Some((generation, changed)) = self.rotate_if_needed() {
-                let after = token(self);
-                let rotated = after.is_some() && after != before;
-                if rotated {
-                    *refreshed = Some(now);
-                }
-                (rotated, generation, changed, Some(REFRESH_NOT_SAVED))
-            } else {
-                // Keep the capability snapshot/request/application in the same
-                // gate as explicit selection. Otherwise a delayed no-selection
-                // response after deletion can overwrite a newer selection.
-                // roles_refreshed is always acquired before refresh_gate.
-                let _selection_gate = self.refresh_gate.lock().unwrap();
-                if !roles_refresh_due(*refreshed, now, force) {
-                    return false;
-                }
-                let Some((generation, session)) = ({
-                    let inner = self.inner.lock().unwrap();
-                    inner.session.clone().map(|session| (inner.generation, session))
-                }) else {
-                    return false;
-                };
-                match fetch(&session) {
-                    Ok(body) => {
-                        let (applied, changed) = self.apply_session_body(generation, &session, body);
-                        if applied {
-                            *refreshed = Some(now);
-                        }
-                        // A relaunch that starts from the roles at sign-in is
-                        // corrected by its first read: not an error to show.
-                        (applied, generation, changed, None)
+            if rotated { *refreshed = None; }
+            // Keep the capability snapshot/request/application in the same
+            // gate as explicit selection. Otherwise a delayed no-selection
+            // response after deletion can overwrite a newer selection.
+            // roles_refreshed is always acquired before refresh_gate.
+            let _selection_gate = self.refresh_gate.lock().unwrap();
+            if !roles_refresh_due(*refreshed, now, force) {
+                return false;
+            }
+            let Some((generation, session)) = ({
+                let inner = self.inner.lock().unwrap();
+                inner.session.clone().map(|session| (inner.generation, session))
+            }) else {
+                return false;
+            };
+            match fetch(&session) {
+                Ok(body) => {
+                    let (applied, changed) = self.apply_session_body(generation, &session, body);
+                    if applied {
+                        *refreshed = Some(now);
                     }
-                    Err(error) => {
-                        // Not a sign-out and not an error to show: the roles shown are
-                        // the last known ones, and the token refresh owns expiry.
-                        log::debug!("could not refresh TerminalX organizations and roles: {error}");
-                        return false;
-                    }
+                    // A relaunch that starts from the roles at sign-in is
+                    // corrected by its first read: not an error to show.
+                    (applied, generation, changed)
+                }
+                Err(error) => {
+                    // Not a sign-out and not an error to show: the roles shown are
+                    // the last known ones, and the token refresh owns expiry.
+                    log::debug!("could not refresh TerminalX organizations and roles: {error}");
+                    return false;
                 }
             }
         };
         // The Keychain write waits for no lock a caller of this holds: a slow
         // one delays neither the next refresh nor any read of the account.
-        self.settle(generation, changed, save_failed);
+        self.settle(generation, changed, None);
         fresh
     }
 
@@ -669,7 +855,10 @@ impl AccountManager {
             return (false, false);
         }
         let before = serde_json::to_value(snapshot(&inner)).ok();
-        let stored_changed = serde_json::to_value(&candidate).ok() != serde_json::to_value(current).ok();
+        let stored_changed = serde_json::to_value(&candidate).ok() != serde_json::to_value(current).ok()
+            || candidate.capabilities.phase2_readiness != current.capabilities.phase2_readiness
+            || candidate.organizations.iter().map(|org| &org.plan)
+                .ne(current.organizations.iter().map(|org| &org.plan));
         if stored_changed {
             // Saved so a relaunch starts from the current roles, not the ones at sign-in.
             inner.set_session(Some(candidate));
@@ -684,6 +873,10 @@ impl AccountManager {
         self.ensure_loaded();
         self.adopt_runtime_rotation();
         self.refresh_if_needed();
+        self.cached_context()
+    }
+
+    fn cached_context(&self) -> Option<AccountContext> {
         let inner = self.inner.lock().unwrap();
         inner.session.as_ref().map(|session| AccountContext {
             access_token: session.access_token.clone(),
@@ -735,6 +928,27 @@ impl AccountManager {
         }
         context.organization_id = organization_id.to_string();
         Ok((context, if scope.multi_org { OrgAccess::Member } else { OrgAccess::Active }))
+    }
+
+    /// The organizations reporting `feature`, for work that spans them.
+    pub(crate) fn phase2_ready_orgs(&self, feature: &str) -> Vec<String> {
+        if crate::data_privacy::enabled() || !PHASE2_FEATURES.contains(&feature) { return Vec::new(); }
+        let inner = self.inner.lock().unwrap();
+        inner.session.as_ref().map(|session| {
+            session.organizations.iter().map(|org| org.org_id.clone())
+                .filter(|org| phase2_enabled(session, feature, Some(org)))
+                .collect()
+        }).unwrap_or_default()
+    }
+
+    pub(crate) fn phase2_ready(&self, feature: &str, org: Option<&str>, context: Option<&AccountContext>) -> bool {
+        if crate::data_privacy::enabled() || !PHASE2_FEATURES.contains(&feature) { return false; }
+        let inner = self.inner.lock().unwrap();
+        inner.session.as_ref().is_some_and(|session| {
+            context.is_none_or(|context| {
+                inner.generation == context.generation && session.access_token == context.access_token
+            }) && phase2_enabled(session, feature, org)
+        })
     }
 
     /// PRO-125 authorizes read markers by membership even on an inactive target.
@@ -878,7 +1092,9 @@ impl AccountManager {
             json!({ "orgId": organization_id }),
             Some(&context.access_token),
             None,
-        ))
+        ))?;
+        self.refresh_roles_after_context_change();
+        Ok(())
     }
 
     fn select_organization_with(&self, organization_id: &str, context: &AccountContext,
@@ -903,6 +1119,7 @@ impl AccountManager {
                 return Err(anyhow!("account context changed while selecting organization"));
             }
             let mut session = inner.session.clone().ok_or_else(|| anyhow!("account is signed out"))?;
+            session.capabilities.phase2_readiness = serde_json::Value::Null;
             session.cloud.active_org_id = body.cloud.active_org_id;
             session.cloud.active_org_name = body.cloud.active_org_name;
             if !body.organizations.is_empty() {
@@ -1182,6 +1399,7 @@ impl AccountManager {
             self.emit(app);
         }
         self.sync_runtime_copy();
+        self.refresh_roles_after_context_change();
     }
 
     /// Take a sign-in's outcome, in memory. False when the sign-in it belongs
@@ -1212,18 +1430,20 @@ impl AccountManager {
     fn apply_refresh(&self, generation: u64, session: &DesktopSession, result: Result<DesktopSession, CloudError>) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let before = serde_json::to_value(snapshot(&inner)).ok();
-        let unchanged = inner.generation == generation
-            && inner
-                .session
-                .as_ref()
-                .map(|current| current.refresh_token.as_str())
-                == Some(session.refresh_token.as_str());
-        if !unchanged {
+        let Some(current) = inner.session.as_ref() else { return false };
+        if inner.generation != generation || current.refresh_token != session.refresh_token {
             return false;
         }
 
         match result {
-            Ok(refreshed) => {
+            Ok(mut refreshed) => {
+                // Token rotation does not include the readiness snapshot. Keep
+                // the latest capabilities read for this user and profile.
+                if refreshed.cloud.user_id == current.cloud.user_id
+                    && refreshed.cloud.cloud_profile_id == current.cloud.cloud_profile_id
+                {
+                    refreshed.capabilities.phase2_readiness = current.capabilities.phase2_readiness.clone();
+                }
                 inner.last_error = None;
                 inner.set_session(Some(refreshed));
             }
@@ -1241,24 +1461,29 @@ impl AccountManager {
     /// Rotate the tokens when they are about to expire; true when it asked.
     fn refresh_if_needed(&self) -> bool {
         if crate::data_privacy::enabled() { return false; }
-        let Some((generation, changed)) = self.rotate_if_needed() else { return false };
+        let Some((generation, changed)) = self.rotate_if_needed(None) else { return false };
         self.settle(generation, changed, Some(REFRESH_NOT_SAVED));
         true
     }
 
-    /// Ask for new tokens when the held ones are about to expire and take the
-    /// answer in memory. Returns the generation it was asked for and whether
+    /// Rotate expiring tokens or the exact token rejected by a profile save,
+    /// then take the answer in memory. Returns the generation it was asked for and whether
     /// what the webview sees changed; the caller stores it with
     /// [`Self::settle`] once it holds no lock.
-    fn rotate_if_needed(&self) -> Option<(u64, bool)> {
+    fn rotate_if_needed(&self, rejected: Option<(u64, &str)>) -> Option<(u64, bool)> {
         // Refresh tokens rotate. Serializing this section prevents two status
         // reads from submitting the same token family at once.
         let _gate = self.refresh_gate.lock().unwrap();
         let due = || {
             let inner = self.inner.lock().unwrap();
             inner.session.as_ref().and_then(|session| {
-                should_refresh(session.expires_at, now_ms())
-                    .then(|| (inner.generation, session.clone()))
+                let due = match rejected {
+                    Some((generation, token)) => {
+                        inner.generation == generation && session.access_token == token
+                    }
+                    None => should_refresh(session.expires_at, now_ms()),
+                };
+                due.then(|| (inner.generation, session.clone()))
             })
         };
         due()?;
@@ -1641,11 +1866,28 @@ fn snapshot(inner: &Inner) -> AccountStatus {
             let account = account_key(&session.cloud.user_id, &session.cloud.cloud_profile_id);
             OnboardingContext { revision: format!("{scope}:{}", inner.generation), scope, account }
         }),
-        organizations: inner.session.as_ref().map(|session| session.organizations.iter().map(|org| OrganizationSummary { id: org.org_id.clone(), name: org.name.clone(), role: org.role.clone(), is_personal: org.is_personal, cloud: org.cloud.clone(), computer_name: org.computer_name.clone(), computer_color: org.computer_color.clone() }).collect()).unwrap_or_default(),
+        organizations: inner.session.as_ref().map(|session| session.organizations.iter().map(|org| OrganizationSummary { id: org.org_id.clone(), name: org.name.clone(), role: org.role.clone(), is_personal: org.is_personal, cloud: org.cloud.clone(), computer_name: org.computer_name.clone(), computer_color: org.computer_color.clone(),
+            plan: if phase2_enabled(session, PHASE2_TEAMS_PLAN, Some(&org.org_id)) {
+                org.plan.clone().and_then(|plan| serde_json::from_value::<OrganizationPlan>(plan).ok())
+                    .filter(|plan| plan.catalog.teams.currency == "USD" && plan.catalog.teams.member_limit > 0)
+            } else {
+                None
+            },
+        }).collect()).unwrap_or_default(),
         multi_org: inner.session.as_ref().is_some_and(multi_org),
         catalog_feed: inner.session.as_ref().is_some_and(catalog_feed),
         member_workspaces: inner.session.as_ref().is_some_and(|session| session.capabilities.flags.get(MEMBER_WORKSPACES_CAPABILITY) == Some(&true)),
         agent_command_wake: inner.session.as_ref().is_some_and(|session| session.capabilities.flags.get(AGENT_COMMAND_WAKE_CAPABILITY) == Some(&true)),
+        phase2_readiness: inner.session.as_ref().and_then(|session| {
+            let readiness = phase2_organizations(session)?;
+            Some(session.organizations.iter().filter_map(|org| {
+                let flags = readiness.get(&org.org_id)?;
+                let features: Vec<_> = PHASE2_FEATURES.into_iter()
+                    .filter(|key| flags.get(key).and_then(serde_json::Value::as_bool) == Some(true))
+                    .collect();
+                (!features.is_empty()).then(|| (org.org_id.clone(), features))
+            }).collect())
+        }).unwrap_or_default(),
         work_claims: inner.session.as_ref().is_some_and(|session| session.capabilities.flags.get(crate::work_claims::CAPABILITY) == Some(&true)),
     }
 }
@@ -1790,8 +2032,17 @@ fn post_json<T: DeserializeOwned>(
     body: serde_json::Value,
     access_token: Option<&str>,
 ) -> Result<T, CloudError> {
+    request_json("POST", &endpoint(path), body, access_token)
+}
+
+fn request_json<T: DeserializeOwned>(
+    method: &str,
+    url: &str,
+    body: serde_json::Value,
+    access_token: Option<&str>,
+) -> Result<T, CloudError> {
     let mut request = cloud_agent()
-        .post(&endpoint(path))
+        .request(method, url)
         .set("content-type", "application/json");
     if let Some(token) = access_token {
         request = request.set("authorization", &format!("Bearer {token}"));
@@ -1967,7 +2218,7 @@ mod tests {
 
     #[test]
     fn a_created_organization_says_whether_it_was_selected() {
-        let organization = OrganizationSummary { id: "org-1".into(), name: "Team".into(), role: "owner".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None };
+        let organization = OrganizationSummary { id: "org-1".into(), name: "Team".into(), role: "owner".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None };
         let unselected = OrganizationCreated { organization: organization.clone(), selected: false };
         assert_eq!(
             serde_json::to_value(&unselected).unwrap(),
@@ -2406,6 +2657,108 @@ mod tests {
     }
 
     #[test]
+    fn phase2_teams_plan_is_scoped_and_never_persisted() {
+        let manager = signed_in("org-a");
+        let mut answer = body("member");
+        let plan = json!({
+            "plan": "teams", "seatsUsed": 4, "memberLimit": 7, "upgradeTarget": "plans",
+            "catalog": { "teams": { "currency": "USD", "unitAmountMinor": 2300, "interval": "month", "memberLimit": 7 } }
+        });
+        answer.organizations[0].plan = Some(plan.clone());
+        let mut other = answer.organizations[0].clone();
+        other.org_id = "org-b".into();
+        answer.organizations.push(other);
+        answer.capabilities.phase2_readiness = json!({
+            "version": 1, "organizations": {
+                "org-a": { (PHASE2_TEAMS_PLAN): true },
+                "org-b": { (PHASE2_TEAMS_PLAN): false }
+            }
+        });
+        assert!(serde_json::to_value(&answer.organizations[0]).unwrap().get("plan").is_none());
+        let start = Instant::now();
+        assert!(manager.refresh_roles_with(true, start, |_| Ok(answer.clone())));
+        let projected = serde_json::to_value(manager.snapshot()).unwrap();
+        assert_eq!(projected["organizations"][0]["plan"], plan);
+        assert!(projected["organizations"][1].get("plan").is_none());
+
+        answer.organizations[0].plan.as_mut().unwrap()["payer"] = json!("sensitive");
+        assert!(manager.refresh_roles_with(true, start + ROLES_REFRESH_FLOOR, |_| Ok(answer)));
+        assert!(manager.snapshot().organizations[0].plan.is_none());
+    }
+
+    #[test]
+    fn phase2_teams_plan_accepts_optional_pro_price_and_only_console_links() {
+        let plan = json!({
+            "plan": "free", "seatsUsed": 1, "memberLimit": null, "upgradeTarget": "plans",
+            "catalog": {
+                "teams": { "currency": "USD", "unitAmountMinor": 2300, "interval": "month", "memberLimit": 7 },
+                "pro": { "currency": "USD", "unitAmountMinor": 1500, "interval": "month" }
+            },
+            "links": { "upgrade": "https://console.terminalx.ai/plans", "manage": "https://console.terminalx.ai/billing" }
+        });
+        let parse = |value| serde_json::to_value(serde_json::from_value::<OrganizationPlan>(value).unwrap()).unwrap();
+        assert_eq!(parse(plan.clone()), plan);
+        for unsafe_url in [
+            "/plans", "http://console.terminalx.ai/plans", "https://console.terminalx.ai.evil.test/plans",
+            "https://console.terminalx.ai@evil.test/plans", "https://user@console.terminalx.ai/plans",
+            "https://console.terminalx.ai:444/plans",
+        ] {
+            let mut answer = plan.clone();
+            answer["links"]["upgrade"] = json!(unsafe_url);
+            let projected = parse(answer);
+            assert!(projected["links"].get("upgrade").is_none(), "{unsafe_url}");
+            assert_eq!(projected["links"]["manage"], plan["links"]["manage"]);
+        }
+    }
+
+    #[test]
+    fn phase2_readiness_is_independent_and_fails_closed_on_refresh() {
+        let manager = signed_in("org-a");
+        let start = Instant::now();
+        assert!(manager.refresh_roles_with(true, start, |_| Ok(body("member"))));
+        let context = manager.context().unwrap();
+        for key in PHASE2_FEATURES {
+            assert!(!manager.phase2_ready(key, Some("org-a"), Some(&context)));
+        }
+
+        for (index, enabled_key) in PHASE2_FEATURES.into_iter().enumerate() {
+            let mut answer = body("member");
+            let mut inactive = answer.organizations[0].clone();
+            inactive.org_id = "org-b".into();
+            answer.organizations.push(inactive);
+            answer.capabilities.phase2_readiness = json!({
+                "version": 1,
+                "organizations": {
+                    "org-a": { (enabled_key): "true" },
+                    "org-b": { (enabled_key): true },
+                    "org-nonmember": { (enabled_key): true }
+                }
+            });
+            let now = start + ROLES_REFRESH_FLOOR * (index as u32 * 2 + 1);
+            assert!(manager.refresh_roles_with(true, now, |_| Ok(answer.clone())));
+            for key in PHASE2_FEATURES {
+                assert_eq!(manager.phase2_ready(key, None, Some(&context)), key == enabled_key);
+                assert_eq!(manager.phase2_ready(key, Some("org-b"), Some(&context)), key == enabled_key);
+                assert!(!manager.phase2_ready(key, Some("org-a"), Some(&context)));
+                assert!(!manager.phase2_ready(key, Some("org-nonmember"), Some(&context)));
+            }
+            assert_eq!(manager.snapshot().phase2_readiness["org-b"], [enabled_key]);
+            answer.capabilities.phase2_readiness["organizations"]["org-b"][enabled_key] = json!(false);
+            assert!(manager.refresh_roles_with(true, now + ROLES_REFRESH_FLOOR, |_| Ok(answer)));
+            assert!(!manager.phase2_ready(enabled_key, None, Some(&context)));
+            assert!(manager.snapshot().phase2_readiness.is_empty());
+        }
+
+        let mut answer = body("member");
+        answer.capabilities.phase2_readiness = json!({
+            "version": 2,
+            "organizations": { "org-a": { (PHASE2_EVENTS): true } }
+        });
+        assert!(manager.refresh_roles_with(true, start + ROLES_REFRESH_FLOOR * (PHASE2_FEATURES.len() as u32 * 2 + 1), |_| Ok(answer)));
+        assert!(!manager.phase2_ready(PHASE2_EVENTS, None, None));
+    }
+
+    #[test]
     fn a_demoted_admins_role_is_read_again_without_rotating_the_token() {
         let manager = signed_in("org-a");
         let start = Instant::now();
@@ -2556,8 +2909,36 @@ mod tests {
         let mut session = from.clone();
         session.access_token = "rotated-access".into();
         session.refresh_token = "rotated-refresh".into();
-        session.organizations = vec![Organization { org_id: "org-a".into(), name: "Acme".into(), role: role.into(), is_personal: false, cloud: None, computer_name: None, computer_color: None }];
+        session.organizations = vec![Organization { org_id: "org-a".into(), name: "Acme".into(), role: role.into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None }];
         session
+    }
+
+    #[test]
+    fn token_rotation_preserves_readiness_only_for_the_same_user_and_profile() {
+        for (user, profile, expected) in [
+            ("user", "profile", true),
+            ("other-user", "profile", false),
+            ("user", "other-profile", false),
+        ] {
+            let manager = signed_in("org-a");
+            manager.set_memberships_for_test(&["org-a"], true);
+            manager.apply_phase2_readiness_for_test(json!({
+                "version": 1,
+                "organizations": { "org-a": { (PHASE2_EVENTS): true } }
+            }));
+            assert!(manager.phase2_ready(PHASE2_EVENTS, Some("org-a"), None));
+            let current = manager.inner.lock().unwrap().session.clone().unwrap();
+            let mut refreshed = rotated(&current, "member");
+            refreshed.cloud.user_id = user.into();
+            refreshed.cloud.cloud_profile_id = profile.into();
+            // Model the actual response shape, which omits phase2Readiness.
+            let refreshed = serde_json::from_value(serde_json::to_value(refreshed).unwrap()).unwrap();
+            manager.apply_refresh(7, &current, Ok(refreshed));
+
+            let context = manager.context().unwrap();
+            assert_eq!(context.access_token, "rotated-access");
+            assert_eq!(manager.phase2_ready(PHASE2_EVENTS, Some("org-a"), Some(&context)), expected);
+        }
     }
 
     #[test]

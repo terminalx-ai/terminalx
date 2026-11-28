@@ -1,20 +1,31 @@
-# Native collaboration v2 (production held)
+# Native collaboration v2
 
 The coordinated contract is `collaboration: {v:2, revision, members}` on the
 existing bootstrap refresh response. The request remains `{}`. Revision is a
 canonical nonnegative decimal bigint string in `0..=9223372036854775807`,
 ordered and bounded without numeric conversion.
 Members contain `userId`, `role`, independent `canApprove`, and required nullable
-`writeSource` (`explicit`, `everyone`, `implicit`). No prepare/ack protocol,
-endpoint, or client-supplied generation is introduced.
+`writeSource` (`explicit`, `everyone`, `implicit`). For a runtime advertising
+`collaboration-v2-everyone-write-per-tab`, a member with `canApprove: true`
+must include `approvalSource`. Use `"explicit"` for approval from an explicit
+share, independently of drive provenance. Use `"implicit"` for approval from
+being the workspace creator or an organization owner/admin. The implicit marker
+requires `role: "manager"` and `writeSource: "implicit"`. General access never
+grants approval. A member with `canApprove: false` must omit the field.
+Missing, null, unknown, or contradictory approval
+provenance retires the previous policy and refuses the replacement snapshot.
+The existing endpoints and runtime generation fencing still apply.
 
-Production continues to advertise `collaboration-v1` and `collab/1` only.
-The host refresh path preserves and installs the complete v2 response under
-its captured authenticated runtime generation before processing attachments,
-only when native request context records collaboration-v2 negotiation. Production
-request context comes from the unchanged v1-only capability header: unsolicited
-v2 fails closed. There is no activation setting or response-supplied negotiation.
-Tests inject negotiated request context through the same bootstrap/host path.
+The authenticated runtime capability header advertises `collaboration-v1`,
+`collaboration-v2`, and `collaboration-v2-everyone-write-per-tab`. The runtime
+advertisement identifies enforcement support. Everyone Write still requires the
+server's per-organization `cloud.workspaces.general-access-write.v1` readiness
+flag, which defaults off. The desktop RPC capability remains `collab/1`.
+
+The host refresh path installs the complete v2 response under its captured
+authenticated runtime generation before processing attachments, only when
+native request context records collaboration-v2 negotiation. Unsolicited v2
+fails closed.
 V1 manager approval coercion is preserved at its parsing boundary. V2 managers
 without approval keep lifecycle/Manage report authority but cannot configure or
 approve an agent. Everyone drive provenance does not erase independent approval.
@@ -27,11 +38,15 @@ member/provenance. Queued work keeps its original stamp rather than acquiring a
 new one at delivery. Generation changes and legacy responses invalidate active
 v2 authorization.
 
-Admission is per tab. Everyone prose requires an owned supported engine, known
-stored and pending modes, and a raw current provider stance. Claude `dontAsk`,
-bypass, unknown modes, Codex `never`, unknown approval/sandbox combinations,
-shells and hand-started/adopted engines fail closed. Approval counts do not prove
-safety. A raw terminal write taints that PTY launch until managed replacement;
+Admission is per tab. Everyone prose requires an owned supported engine, a
+stored Ask mode (`manual`, `plan`, or `acceptEdits` and their aliases), an
+Ask mode for any pending change, and a compatible raw current provider stance.
+Auto, Claude `dontAsk`, bypass, unknown modes, Codex `never`, unknown
+approval/sandbox combinations, shells, and hand-started or adopted engines fail
+closed. Refused drives return `everyone-tab-read-only` as direct RPC
+`error.data.reason` or mailbox receipt category. Tab creation and raw
+terminal input return `everyone-explicit-access-required` to participants
+whose drive authority comes from Everyone. Approval counts do not prove safety. A raw terminal write taints that PTY launch until managed replacement;
 a delayed safe provider report cannot clear that latch.
 
 Mailbox judgment/application and follow-up dispatch serialize against policy
@@ -61,13 +76,14 @@ requires lead review of all apply paths and race tests.
 The additive v2 lease Actor has `collaborationRevision` and required nullable
 `writeSource`. Native checks its generation, bounded canonical revision, user,
 role, independent approval and drive source against the installed snapshot
-before decrypting/applying input. Missing, stale, future or conflicting fields
+before decrypting/applying input. The snapshot is the authority for approval
+provenance. The Actor's approval bit cannot grant approval on its own. Missing, stale, future or conflicting fields
 fail closed with `collaboration-provenance-unavailable`; a role-only Actor
 cannot inherit local explicit authority. Explicit null is distinct from a
 missing source, including viewer approvals. V1 Actor behavior is unchanged.
 
-The existing lease request uses the same capabilities header as refresh, whose
-production value still advertises v1 only. There is no new endpoint or ack.
+The existing lease request uses the same runtime capabilities header as refresh.
+The same lease endpoint serves v1 and v2 actors.
 Encrypted-lease regressions exercise both matching admission and refusal of a
 fresh Everyone Actor against stale explicit bootstrap authority. The server
 implementation and production availability remain pending; design acceptance

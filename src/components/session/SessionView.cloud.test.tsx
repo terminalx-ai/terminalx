@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accessibilityPress, mouseClick } from "@/test/press";
@@ -12,10 +13,14 @@ import { guardedApi } from "@/test/guardedApi";
 const mocks = vi.hoisted(() => ({
   guard: null as unknown as ReturnType<typeof import("@/test/guardedApi").guardedApi>,
   workspaceConnection: vi.fn(),
-  catalog: { owner: "me", revision: "r", loaded: true, orgs: {} as Record<string, unknown>, createMemory: {}, notices: [] },
+  catalog: { owner: "a@b.c", revision: "r", loaded: true, orgs: {} as Record<string, unknown>, createMemory: {}, notices: [] },
   prefs: { panelOpen: true, panelWidth: 360, sidebarOpen: true, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", useWorktree: true },
   /** This account's role in the session's organization. */
   role: "member",
+  readiness: {} as Record<string, string[]>,
+  accountContext: undefined as { scope: string; revision: string } | undefined,
+  privacyReady: false,
+  memberWorkspaces: false,
   /** Lists of the organization asked for by the session (never an attach or a resume). */
   refreshCatalog: vi.fn(async (_orgId?: string | null) => undefined),
 }));
@@ -31,9 +36,13 @@ vi.mock("@/lib/cloudCatalog", async (importOriginal) => ({
   refreshCloudCatalog: mocks.refreshCatalog,
 }));
 vi.mock("@/lib/account", () => {
-  const account = { status: { state: "signed-in", identity: { name: null, email: "a@b.c", organization: "Acme", organizationId: "org-1" }, expiresAt: null, lastError: null, organizations: [{ id: "org-1", name: "Acme", get role() { return mocks.role; } }] } };
+  const account = { status: { state: "signed-in", identity: { name: null, email: "a@b.c", organization: "Acme", organizationId: "org-1" }, expiresAt: null, lastError: null, get context() { return mocks.accountContext; }, get phase2Readiness() { return mocks.readiness; }, get memberWorkspaces() { return mocks.memberWorkspaces; }, organizations: [{ id: "org-1", name: "Acme", cloud: { enabled: true, flags: {} }, get role() { return mocks.role; } }] } };
   return { useAccount: () => account, getAccount: () => account, subscribeAccount: () => () => undefined, refreshAccount: vi.fn() };
 });
+vi.mock("@/lib/dataPrivacy", async (original) => ({
+  ...(await original<typeof import("@/lib/dataPrivacy")>()),
+  useDataPrivacy: () => ({ enabled: false, ready: mocks.privacyReady, managed: false }),
+}));
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "dark" }) }));
 vi.mock("@/lib/prefs", () => ({ usePrefs: () => mocks.prefs, getPrefs: () => mocks.prefs, setPrefs: vi.fn(), subscribePrefs: () => () => {} }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
@@ -46,6 +55,15 @@ vi.mock("@/lib/models", async (original) => ({
   PERMISSION_MODES: [{ id: "bypassPermissions", label: "Bypass permissions", hint: "" }],
   useModels: () => [],
   loadModels: vi.fn(),
+}));
+vi.mock("@/components/computer/VncView", () => ({
+  VncView: ({ openChannel }: { openChannel: () => { close(): void } }) => {
+    useEffect(() => {
+      const channel = openChannel();
+      return () => channel.close();
+    }, [openChannel]);
+    return <div data-testid="fixture-desktop-vnc" />;
+  },
 }));
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: ({ id }: { id: string }) => <div data-testid="xterm">{id}</div>, createTerminal: vi.fn() }));
 vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonRunner: () => null, RaccoonScene: () => null }));
@@ -113,6 +131,7 @@ vi.mock("@/components/chat/Composer", () => ({
 import { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { SessionView } from "./SessionView";
 import { CloudSessionHost } from "./CloudSessionHost";
+import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { IN_PROGRESS_LABELS, cloudConnectionChip, useCloudSession, workspaceStarting } from "@/lib/cloudSession";
 import { resetCloudAgents } from "@/lib/cloudAgents";
 import { TERMINAL_POLL_MS, cloudTerminalsOf, resetCloudTerminals, sessionTerminals } from "@/lib/cloudTerminals";
@@ -225,6 +244,7 @@ class FakeRuntime implements WorkspaceTransport {
   send(frame: RpcWireRequest): boolean {
     if (!this.up) return false;
     this.sent.push(frame);
+    if (frame.method === "desktop.open" && this.pendingDesktopOpen) return true;
     const answer = this.answer(frame);
     queueMicrotask(() => {
       for (const listener of this.messages) listener(answer);
@@ -250,12 +270,14 @@ class FakeRuntime implements WorkspaceTransport {
       runtimeGeneration: this.generation,
       runtimeEpoch: this.epoch,
       runtimeVersion: "0.3.0",
-      capabilities: ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "keys/1", "agents/1", ...this.composer(), ...(this.followUps ? (["follow-ups/1"] as const) : [])],
+      capabilities: ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "keys/1", "agents/1", ...this.composer(), ...(this.followUps ? (["follow-ups/1"] as const) : []), ...(this.transfer ? (["workspace-transfer/3"] as const) : []), ...(this.pendingDesktopOpen ? (["cloud-desktop/1"] as const) : [])],
       authority,
     });
   }
   /** #1328: whether the runtime takes changes to its held follow-ups (`follow-ups/1`). */
   followUps = false;
+  transfer = false;
+  pendingDesktopOpen = false;
   /** PRO-22: what `session.commands` answers; null is a runtime from before `composer/1`. */
   commands: { commands: { name: string; description: string; source: string }[]; restricted: boolean } | null = null;
   /** PRO-22: what `session.files` answers; null is a runtime from before `composer/2`. */
@@ -295,6 +317,10 @@ class FakeRuntime implements WorkspaceTransport {
     const params = (frame.params ?? {}) as Record<string, unknown>;
     const ok = (result: unknown) => ({ id: frame.id, ok: true, result });
     switch (frame.method) {
+      case "desktop.open":
+        return ok({ streamId: `desktop-${this.methods("desktop.open").length}`, window: 262144, maxWriteBytes: 32768 });
+      case "desktop.close":
+        return ok({});
       case "session.tabs":
         return ok({ tabs: this.tabs });
       case "session.list":
@@ -435,6 +461,10 @@ beforeEach(() => {
   mocks.prefs.panelOpen = true;
   mocks.refreshCatalog.mockClear();
   mocks.role = "member";
+  mocks.readiness = {};
+  mocks.accountContext = undefined;
+  mocks.privacyReady = false;
+  mocks.memberWorkspaces = false;
   setCatalog(workspaceItem("ready"));
   // Tab selection is per session key and outlives a render.
   selectSessionTab(KEY, { kind: "agent", id: "t-1" });
@@ -464,6 +494,108 @@ async function openConnected(authority: "manage" | "participate" = "manage") {
   await act(async () => runtime.connect(authority));
   await screen.findByText("Fix login redirect");
 }
+
+describe("cloud desktop center tab", () => {
+  it("is held when only another organisation is ready", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = { "other-org": ["cloud.desktop.v1"] };
+    await openConnected();
+    expect(screen.queryByRole("tab", { name: "Desktop" })).toBeNull();
+    expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
+  });
+
+  it("keeps the pending Desktop stream across center-tab switches", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
+    runtime.pendingDesktopOpen = true;
+    await openConnected();
+
+    const desktop = screen.getByRole("tab", { name: "Desktop" });
+    fireEvent.click(desktop);
+    await waitFor(() => expect(runtime.sent.filter(({ method }) => method === "desktop.open")).toHaveLength(1));
+    const rfb = screen.getByTestId("fixture-desktop-vnc");
+    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+    expect(rfb.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true);
+    fireEvent.click(desktop);
+    expect(screen.getByTestId("fixture-desktop-vnc")).toBe(rfb);
+    expect(runtime.sent.filter(({ method }) => method === "desktop.open")).toHaveLength(1);
+  });
+
+  it("starts Desktop on a late offer and replaces hidden control with watch after a downgrade", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
+    render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.connectShared({ userId: "u-me", role: "driver", canApprove: true }));
+    await screen.findByText("Fix login redirect");
+    fireEvent.click(screen.getByRole("tab", { name: "Desktop" }));
+    expect(screen.getByText("Cloud desktop is unavailable in this runtime.")).toBeTruthy();
+    await act(async () => runtime.notify("desktop.available", {
+      runtimeGeneration: runtime.generation - 1,
+      runtimeEpoch: runtime.epoch,
+    }));
+    expect(runtime.methods("desktop.open")).toHaveLength(0);
+    await act(async () => runtime.notify("desktop.available", {
+      runtimeGeneration: runtime.generation,
+      runtimeEpoch: runtime.epoch,
+    }));
+    await waitFor(() => expect(runtime.methods("desktop.open").map((frame) => frame.params)).toEqual([{ control: true }]));
+    const initial = screen.getByTestId("fixture-desktop-vnc");
+    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+
+    const you = { userId: "u-me", role: "viewer", canApprove: false, listed: true };
+    runtime.collab!.you = you;
+    await act(async () => runtime.notify("collab.you", { you }));
+    await waitFor(() => expect(runtime.methods("desktop.open").map((frame) => frame.params)).toEqual([
+      { control: true }, { control: false },
+    ]));
+    expect(runtime.methods("desktop.close").map((frame) => frame.params)).toContainEqual({ streamId: "desktop-1" });
+    const watch = screen.getByTestId("fixture-desktop-vnc");
+    expect(watch).not.toBe(initial);
+    expect(watch.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true);
+  });
+
+  it("is opt-in and shows an older runtime without starting a display", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
+    await openConnected();
+    const desktop = screen.getByRole("tab", { name: "Desktop" });
+    expect(desktop.getAttribute("aria-selected")).toBe("false");
+    expect(screen.queryByTestId("cloud-desktop")).toBeNull();
+    fireEvent.click(desktop);
+    expect(await screen.findByText("Cloud desktop is unavailable in this runtime.")).toBeTruthy();
+    expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
+    const pane = screen.getByTestId("cloud-desktop");
+    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+    expect(pane.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true);
+    fireEvent.click(desktop);
+    expect(screen.getByTestId("cloud-desktop")).toBe(pane);
+  });
+});
+
+describe("transfer to local", () => {
+  beforeEach(() => {
+    mocks.accountContext = { scope: "scope", revision: mocks.catalog.revision };
+  });
+
+  it("keeps the action held when a different organisation is ready", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = { "other-org": ["cloud.workspaces.transfer-to-local.v1"] };
+    runtime.transfer = true;
+    await openConnected();
+    expect(screen.queryByRole("button", { name: "Move to this Mac…" })).toBeNull();
+  });
+
+  it("offers the action to a manager with readiness and the negotiated attachment", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = { [ORG]: ["cloud.workspaces.transfer-to-local.v1"] };
+    runtime.transfer = true;
+    await openConnected();
+    fireEvent.click(await screen.findByRole("button", { name: "Move to this Mac…" }));
+    expect(await screen.findByRole("dialog", { name: /^Move .+ to this Mac$/ })).toBeTruthy();
+    expect(runtime.sent.some(({ method }) => method === "transfer.open")).toBe(false);
+  });
+});
 
 describe("the same SessionView for local and cloud sessions", () => {
   it("keeps details/restart/copy held in the cloud location without waking compute", async () => {
@@ -1133,6 +1265,170 @@ describe("the session header's location and connection chips", () => {
     await act(async () => runtime.connect("participate"));
     expect(chip()).toBe("Live");
     expect(activate).not.toHaveBeenCalled();
+  });
+
+  describe("Phase 2 in-session start progress", () => {
+    const feature = "cloud.workspaces.start-progress.v1";
+    const starting = (phase: string = "booting", authority: "manage" | "participate" = "manage") => {
+      const item = workspaceItem("provisioning", authority);
+      item.workspace.launch = {
+        launchId: "launch-1", phase, state: "pending", sessionId: "s-1", tabId: null, agent: "claude",
+        hasPrompt: true, workBranch: "tx/login-fix", model: null, effort: null, mode: null, category: null,
+        timings: { requestedAt: 1000, bootingAt: 4000, authenticatingAt: null, syncingAt: null, startingAgentAt: null, runningAt: null, failedAt: null },
+      };
+      item.latestOperation = {
+        id: "op-1", workspaceId: WS, action: null, type: "create", state: "running",
+        stage: "bootstrapping", cancelable: true, createdAt: 1000, updatedAt: 4000,
+        lastProviderContactAt: null, nextAttemptAt: null, retryReason: null, errorCode: null, progress: null, events: null,
+      };
+      return item;
+    };
+
+    it("keeps the old session and panel when held, including when another org is ready", async () => {
+      mocks.readiness = { "other-org": [feature] };
+      setCatalog(starting());
+      render(wrap(<CloudHarness />));
+      await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+      await act(async () => runtime.emit({ state: "waitingForRuntime" }));
+      expect(screen.getByTestId("cloud-session-loading").textContent).toBe("Loading the session…");
+      expect(screen.getByTestId("cloud-panel-offline").textContent).toContain("Changes, Files and Git appear once the workspace is connected.");
+      expect(screen.queryByTestId("cloud-start-progress")).toBeNull();
+      expect(screen.queryByTestId("cloud-start-log")).toBeNull();
+      expect(guard.calls.some(({ command }) => command.startsWith("cloud_workspace_operation") || command === "cloud_workspace_start_progress")).toBe(false);
+    });
+
+    it("tracks lifecycle phases when timing is unavailable and returns to live chat when the launch completes", async () => {
+      mocks.readiness = { [ORG]: [feature] };
+      const item = starting("allocating", "participate");
+      setCatalog(item);
+      const view = render(wrap(<CloudHarness />));
+      await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+      await act(async () => runtime.emit({ state: "waitingForRuntime" }));
+      const card = screen.getByTestId("cloud-start-progress");
+      expect(card.querySelector('[aria-current="step"]')?.textContent).toContain("Allocate the cloud machine");
+      expect(screen.getByText("Nothing to show yet")).toBeTruthy();
+      expect(screen.getByText("Waiting for the workspace runtime…")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(card.textContent).not.toContain("setup script");
+      expect(screen.queryByTestId("composer")).toBeNull();
+      const launch = item.workspace.launch!;
+      const transitions = [
+        ["booting", "Start the machine", "bootingAt", 4000, "3s"],
+        ["authenticating-runtime", "Connect the runtime", "authenticatingAt", 9000, "5s"],
+        ["syncing-repository", "Sync the repositories", "syncingAt", 11000, "2s"],
+        ["starting-agent", "Start the agent and send your first message", "startingAgentAt", 17000, "6s"],
+      ] as const;
+      const timings = { ...launch.timings };
+      for (const [index, [phase, label, timing, at, duration]] of transitions.entries()) {
+        timings[timing] = at;
+        setCatalog({ ...item, workspace: { ...item.workspace, launch: { ...launch, phase, timings: { ...timings } } } });
+        view.rerender(wrap(<CloudHarness />));
+        expect(card.querySelector('[aria-current="step"]')?.textContent).toContain(label);
+        const completed = card.querySelectorAll<HTMLElement>('[data-state="done"]');
+        expect(completed).toHaveLength(index + 1);
+        expect(within(completed[index]).queryByText(duration, { exact: true })).toBeNull();
+      }
+      await act(async () => runtime.connect("participate"));
+      expect(screen.getByTestId("cloud-start-panel")).toBeTruthy();
+      expect(screen.queryByTestId("composer")).toBeNull();
+      setCatalog({
+        ...item,
+        workspace: { ...item.workspace, state: "ready", launch: { ...item.workspace.launch!, phase: "running", state: "started", sessionId: "s-1" } },
+        latestOperation: { ...item.latestOperation!, state: "succeeded", cancelable: false },
+      });
+      view.rerender(wrap(<CloudHarness />));
+      await screen.findByTestId("composer");
+      expect(screen.queryByTestId("cloud-start-progress")).toBeNull();
+      expect(screen.queryByTestId("cloud-start-panel")).toBeNull();
+    });
+
+    it("shows recorded durations and member-safe milestones for the active create only", async () => {
+      mocks.readiness = { [ORG]: [feature] };
+      setCatalog(starting("booting", "participate"));
+      guard.handlers.cloud_workspace_start_progress = () => ({
+        organizationId: ORG, workspaceId: WS, operation: { id: "op-1" },
+        steps: [
+          { key: "preflight", startedAt: 1000, finishedAt: 4000, durationMs: 3000 },
+          { key: "runtime-installation", startedAt: 5000, finishedAt: null, durationMs: null },
+        ],
+        events: [
+          { id: "event-1", state: "running", stage: "bootstrapping", milestone: "credentials-ready", occurredAt: 5000 },
+          { id: "event-2", state: "running", stage: "bootstrapping", milestone: "unexpected diagnostic text", occurredAt: 5001 },
+        ],
+      });
+      render(wrap(<CloudHarness />));
+      const card = screen.getByTestId("cloud-start-progress");
+      expect(await within(card).findByText("3s", { exact: true })).toBeTruthy();
+      expect(card.querySelector('[aria-current="step"]')?.textContent).toContain("Install the workspace runtime");
+      const dock = screen.getByTestId("cloud-start-log");
+      expect(within(dock).getByText("Workspace credentials ready", { exact: false })).toBeTruthy();
+      expect(dock.textContent).not.toContain("unexpected diagnostic text");
+      expect(guard.calls.filter(({ command }) => command === "cloud_workspace_start_progress")).toEqual([
+        { command: "cloud_workspace_start_progress", args: { orgId: ORG, workspaceId: WS, operationId: "op-1" } },
+      ]);
+    });
+
+    it("shows an unpublished launch only for its explicit draft workspace", async () => {
+      mocks.readiness = { [ORG]: [feature] };
+      const item = starting("booting", "participate");
+      const launch = { ...item.workspace.launch!, sessionId: null };
+      setCatalog({ ...item, workspace: { ...item.workspace, launch } });
+
+      function Draft({ workspaceId }: { workspaceId: string }) {
+        const start = useCloudStart(undefined, { orgId: ORG, workspaceId });
+        return start ? <CloudStartSession start={start} /> : null;
+      }
+
+      const view = render(wrap(<><CloudHarness /><Draft workspaceId="another-workspace" /></>));
+      expect(screen.getByTestId("cloud-session-loading")).toBeTruthy();
+      expect(screen.queryByTestId("cloud-start-progress")).toBeNull();
+      view.rerender(wrap(<><CloudHarness /><Draft workspaceId={WS} /></>));
+      expect(screen.getByTestId("cloud-session-loading")).toBeTruthy();
+      expect(screen.getByTestId("cloud-start-progress").textContent).toContain("Start the machine");
+      setCatalog({ ...item, workspace: { ...item.workspace, launch: { ...launch, sessionId: "another-session" } } });
+      view.rerender(wrap(<><CloudHarness /><Draft workspaceId={WS} /></>));
+      expect(screen.queryByTestId("cloud-start-progress")).toBeNull();
+    });
+
+    it("waits for confirmed cancellation and keeps raw operation logs off the member's dock", async () => {
+      mocks.readiness = { [ORG]: [feature] };
+      mocks.memberWorkspaces = true;
+      const item = starting();
+      const snapshot = (state: "cancel-requested" | "canceled") => ({
+        workspace: { ...item.workspace, launch: { ...item.workspace.launch!, phase: "canceled" } },
+        operation: { ...item.latestOperation!, state, cancelable: false, logs: [{ content: "Manager output", source: "fixture", occurredAt: 5000 }] },
+      });
+      guard.handlers.cloud_workspace_operation_cancel = () => snapshot("cancel-requested");
+      let confirmCancel = (_: ReturnType<typeof snapshot>) => {};
+      guard.handlers.cloud_workspace_operation = () => new Promise((resolve) => { confirmCancel = resolve; });
+      setCatalog(item);
+      render(wrap(<CloudHarness />));
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(guard.calls).toContainEqual({ command: "cloud_workspace_operation", args: { operationId: "op-1", orgId: null } }));
+      expect(guard.calls).toContainEqual({ command: "cloud_workspace_operation_cancel", args: { operationId: "op-1", orgId: null } });
+      expect(screen.getByText("Waiting for the workspace to finish canceling.")).toBeTruthy();
+      expect(screen.queryByText(/The compute was released/)).toBeNull();
+      expect(screen.queryByText("Manager output")).toBeNull();
+      await act(async () => confirmCancel(snapshot("canceled")));
+      expect(screen.getByText("The compute was released. The first message was not sent.")).toBeTruthy();
+    });
+
+    it("updates the log from the supported operation endpoint and hides it when readiness is removed", async () => {
+      mocks.role = "owner";
+      mocks.readiness = { [ORG]: [feature] };
+      const item = starting();
+      guard.handlers.cloud_workspace_operation = () => ({
+        workspace: item.workspace,
+        operation: { ...item.latestOperation, logs: [{ source: "runtime", content: "Runtime installing", occurredAt: 4000 }] },
+      });
+      setCatalog(item);
+      const view = render(wrap(<CloudHarness />));
+      expect(await within(screen.getByTestId("cloud-start-log")).findByText(/Runtime installing/)).toBeTruthy();
+      mocks.readiness = {};
+      view.rerender(wrap(<CloudHarness />));
+      expect(screen.queryByText(/Runtime installing/)).toBeNull();
+      expect(screen.getByTestId("cloud-session-loading")).toBeTruthy();
+    });
   });
 
   it("says Starting only while the workspace is being provisioned or resumed", async () => {

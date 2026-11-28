@@ -1,3 +1,5 @@
+import { CloudWorkspaceTransfer } from "@/components/cloud/CloudWorkspaceTransfer";
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 import { RunStrip } from "@/components/orchestration/RunStrip";
 import { RunPill, RunViewHint } from "@/components/orchestration/RunPill";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -6,7 +8,7 @@ import { openWorkspaceRestore } from "@/lib/dialogs";
 import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { LocalShareButton } from "./ShareSessionDialog";
 import { PanelPresence } from "@/components/layout/PanelPresence";
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, Server, SessionContinue, SquareTerminal } from "@/icons";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -22,7 +24,7 @@ import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { useShortcut } from "@/lib/hotkeys";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { checkoutLabel, rootCheckout, worktreeCheckout } from "@/lib/checkout";
-import { openAutomations, renameWorkspace, selectSession, useSessionStore } from "@/lib/sessions";
+import { openAutomations, openHome, renameWorkspace, selectSession, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
 import type { SessionEntry } from "@/types/session";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
@@ -49,6 +51,7 @@ import { cloudAgentLabel } from "@/lib/cloudRowState";
 import { AccessChip, NotSharedNotice, PresenceAvatars } from "@/components/cloud/CloudCollab";
 import { CloudResourceNotice } from "@/components/cloud/CloudResourceNotice";
 import { CloudHeaderActions } from "./CloudHeaderActions";
+import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { presenceTab } from "@/lib/cloudCollab";
 import { resolveSessionTab, setVisibleSessionTab } from "@/lib/visibleTab";
 import { CloudWorkspaceDetails } from "@/components/cloud/CloudWorkspaceDetails";
@@ -56,9 +59,14 @@ import { WorkspaceActionItems, WorkspaceLifecycleDialog, useLifecycleRun, type L
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { lastSavedText } from "@/lib/cloudLifecycle";
+import { reconnectCloudWorkspace } from "@/lib/cloudConnections";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostics } from "@/components/cloud/CloudDiagnosticsDialog";
 import { CloudMirrorChip, CloudMirrorDialog, CloudMirrorMenuItem } from "@/components/cloud/CloudMirrorDialog";
+import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
+import { OPEN_CLOUD_DESKTOP_EVENT, useCloudDesktopAgent } from "@/lib/cloudBrowser";
+import { phase2Ready } from "@/lib/phase2Readiness";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PortForwardChip } from "@/components/cloud/PortForwardChip";
 import { PortToasts } from "@/components/cloud/PortToast";
 import { openForwardCount, usePortForwards } from "@/lib/portForwards";
@@ -387,7 +395,8 @@ function CloudSessionEmpty({ cloud }: { cloud: CloudSessionModel }) {
     <div className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground">
       {cloud.locked ? (
         // No access (never shared, or removed): the lock pane replaces the whole session body.
-        <NotSharedNotice kind={cloud.locked} onBack={() => selectSession(null)} onRecheck={cloud.recheckAccess} />
+        <NotSharedNotice kind={cloud.locked} onBack={() => selectSession(null)} onOverview={openHome} onRecheck={cloud.recheckAccess}
+          requestTarget={machine ? undefined : { orgId: cloud.orgId, workspaceId: cloud.workspaceId }} />
       ) : (
         // One state at a time: stopped, loading, or empty (with what this person can do about it).
         machine ? (
@@ -427,14 +436,17 @@ function CloudLocation({
   cloud,
   yields = false,
   onShowPorts,
+  startLabel,
 }: {
   cloud: CloudSessionModel;
+  startLabel?: string;
   /** Left out of a tight header (see the order above). */
   yields?: boolean;
   /** Opens the side panel's Ports tab; absent for anyone who may not use previews, and in a window with no panel. */
   onShowPorts?: () => void;
 }) {
-  const { location, connection } = cloud;
+  const { location } = cloud;
+  const connection = startLabel ? { label: startLabel, tone: "pending" } : cloud.connection;
   const catalog = useCloudCatalog();
   const item = findCloudWorkspace(catalog, cloud.orgId, cloud.workspaceId);
   const menu = useRowMenu();
@@ -442,6 +454,11 @@ function CloudLocation({
   const [diagnostics, setDiagnostics] = useState(false);
   const [mirror, setMirror] = useState(false);
   const { status } = useAccount();
+  const privacy = useDataPrivacy();
+  const sessionId = parseCloudWorkspaceKey(cloud.session.id)?.sessionId;
+  const nudgeSession = sessionId && !cloud.locked && privacy.ready && !privacy.enabled && phase2Ready(status, cloud.orgId, "nudges")
+    ? { orgId: cloud.orgId, workspaceId: cloud.workspaceId, sessionId, title: cloud.session.title }
+    : undefined;
   const [error, run] = useLifecycleRun();
   const title = `Runs in the cloud workspace ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
   const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
@@ -454,6 +471,7 @@ function CloudLocation({
   const diagnosticsOffered = offersCloudDiagnostics(status, cloud.orgId);
   const detailsRequest = request && ["restart", "details", "copy-machine", "copy-info"].includes(request.action);
   const detailsVisible = !cloud.locked && !!item && request?.item.workspace.id === cloud.workspaceId && request.item.workspace.orgId === cloud.orgId;
+  const mirrorOffered = !cloud.locked && (!startLabel || cloud.connected);
   useEffect(() => {
     if (detailsRequest && !detailsVisible) setRequest(null);
   }, [detailsRequest, detailsVisible]);
@@ -477,7 +495,7 @@ function CloudLocation({
             <DropdownMenuLabel className="truncate">Workspace · {cloud.workspaceName}</DropdownMenuLabel>
             {item && <WorkspaceActionItems item={item} detailsAllowed={!cloud.locked} onLifecycle={setRequest} run={run} archived={item.workspace.state === "archived"} />}
             {/* For anyone who can read the workspace's files; a locked session has none to copy. */}
-            {item && !cloud.locked && (
+            {item && mirrorOffered && (
               <>
                 <DropdownMenuSeparator />
                 <CloudMirrorMenuItem onSelect={() => setMirror(true)} />
@@ -512,8 +530,8 @@ function CloudLocation({
       )}
       {request && (!detailsRequest || detailsVisible) && <WorkspaceLifecycleDialog request={request} onClose={() => setRequest(null)} />}
       {diagnostics && <CloudDiagnosticsDialog request={{ orgId: cloud.orgId, workspaceId: cloud.workspaceId }} onClose={() => setDiagnostics(false)} />}
-      {mirror && <CloudMirrorDialog request={{ orgId: cloud.orgId, workspaceId: cloud.workspaceId, workspaceName: cloud.workspaceName }} onClose={() => setMirror(false)} />}
-      {!cloud.locked && <CloudMirrorChip orgId={cloud.orgId} workspaceId={cloud.workspaceId} onOpen={() => setMirror(true)} />}
+      {mirror && mirrorOffered && <CloudMirrorDialog request={{ orgId: cloud.orgId, workspaceId: cloud.workspaceId, workspaceName: cloud.workspaceName }} onClose={() => setMirror(false)} />}
+      {mirrorOffered && <CloudMirrorChip orgId={cloud.orgId} workspaceId={cloud.workspaceId} onOpen={() => setMirror(true)} />}
       {/* One connection chip (is it live) and one role chip (what this person may do); a locked session has no connection to report. */}
       {!cloud.locked && (
         <span
@@ -531,7 +549,7 @@ function CloudLocation({
       )}
       {/* While the list and the runtime disagree about a new share, the pane says so; no chip claims either. */}
       {cloud.locked !== "checking" && cloud.locked !== "pending" && cloud.locked !== "deleted" && <AccessChip you={cloud.collab.you} viewOnly={cloud.connected && !cloud.manage} className="ml-1" />}
-      {cloud.collab.live && <PresenceAvatars collabKey={cloud.collab.key} you={cloud.collab.you} tabLabel={(tabId) => tabLabelOf(cloud, tabId)} />}
+      {cloud.collab.live && <PresenceAvatars collabKey={cloud.collab.key} you={cloud.collab.you} tabLabel={(tabId) => tabLabelOf(cloud, tabId)} nudgeSession={nudgeSession} />}
     </>
   );
 }
@@ -562,6 +580,33 @@ export const SessionView = memo(function SessionView({
   const backend = cloud?.backend ?? localSessionBackend(session.id);
   // A session on a paired machine (PRO-347): the cloud views, with the machine's chip, strips and terminal dock.
   const machine = cloud?.machine;
+  const start = useCloudStart(cloud);
+  const { status: desktopAccount } = useAccount();
+  const privacy = useDataPrivacy();
+  const desktopTabsId = useId();
+  const desktopScope = cloud && !machine && !compact && !start && !cloud.locked
+    && privacy.ready && !privacy.enabled && phase2Ready(desktopAccount, cloud.orgId, "cloudDesktop")
+    ? `${desktopAccount.context?.account ?? desktopAccount.identity?.email}:${cloud.orgId}:${cloud.workspaceId}:${session.id}` : null;
+  const [desktopView, setDesktopView] = useState<{ scope: string; shown: boolean } | null>(null);
+  const desktopMounted = !!desktopScope && desktopView?.scope === desktopScope;
+  const desktopShown = desktopMounted && desktopView.shown;
+  const selectDesktop = (shown: boolean) => {
+    if (!desktopScope) return;
+    setDesktopView((previous) => shown || previous?.scope === desktopScope
+      ? { scope: desktopScope, shown } : previous);
+  };
+  useEffect(() => {
+    setDesktopView((previous) => previous?.scope === desktopScope ? previous : null);
+  }, [desktopScope]);
+  // PRO-209: an agent driving the cloud desktop's browser, and the card's "Open Desktop tab".
+  const desktopAgent = useCloudDesktopAgent(desktopScope && cloud ? cloud.client : null,
+    desktopScope && cloud ? cloudWorkspaceKey(cloud.orgId, cloud.workspaceId) : null);
+  useEffect(() => {
+    if (!desktopScope) return;
+    const open = () => setDesktopView({ scope: desktopScope, shown: true });
+    window.addEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
+    return () => window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
+  }, [desktopScope]);
   const local = backend.caps.local;
   const isGit = useSessionIsGit(session, local);
   const quick = isQuickChat(session);
@@ -645,6 +690,11 @@ export const SessionView = memo(function SessionView({
     return () => setVisibleSessionTab(session.id, null);
   }, [session.id, selectedKind, selectedId]);
   const activeTab = selected?.kind === "agent" ? session.tabs.find((tab) => tab.id === selected.id) : undefined;
+  const transferSessionId = cloud ? parseCloudWorkspaceKey(session.id)?.sessionId : undefined;
+  const transferRevision = desktopAccount.context?.revision;
+  const canTransfer = cloud && !machine && !compact && !start && !cloud.locked && cloud.connected && cloud.manage
+    && privacy.ready && !privacy.enabled && phase2Ready(desktopAccount, cloud.orgId, "workspaceTransferToLocal")
+    && cloud.client?.hasCapability("workspace-transfer/3");
   // PRO-404: a machine session's branch, diff size and next Git step, read and run on the machine (21.08). Nothing is read for any other session.
   const machineBranch = useMachineBranch({
     session,
@@ -682,7 +732,7 @@ export const SessionView = memo(function SessionView({
   const activeShell = selected?.kind === "terminal" ? shellPanes.find((pane) => pane.id === selected.id) : undefined;
   const tabViews = useTabViews();
   // The chat or terminal switch: every local tab has it; a cloud tab while its runtime serves the agent's terminal (PRO-86).
-  const terminalOffer = activeTab && !cloud?.locked ? terminalViewOf(backend, activeTab) : null;
+  const terminalOffer = activeTab && !cloud?.locked && !start ? terminalViewOf(backend, activeTab) : null;
   const activeInTerminal = !!activeTab && !!terminalOffer?.available && tabViewIn(tabViews.views, activeTab) === "terminal";
   // A tab that is a terminal (#437) has no live chat to go back to: its other face is the conversation it last held, when it held one.
   const activeIsTerminal = !!activeTab && local && isTerminalTab(activeTab);
@@ -774,7 +824,7 @@ export const SessionView = memo(function SessionView({
       // The latest shell, not a script's run (PRO-403): those are under Setup and Run.
       selectCloudTerminal(cloud.workspaceKey, cloudTerminals.filter((terminal) => !terminal.run).at(-1)!.id);
       setPrefs({ panelOpen: true, panelTerminalOpen: true });
-    } else if (cloudTerminals.length) selectSessionTab(session.id, { kind: "terminal", id: cloudTerminals[cloudTerminals.length - 1].id });
+    } else if (!start && cloudTerminals.length) selectSessionTab(session.id, { kind: "terminal", id: cloudTerminals[cloudTerminals.length - 1].id });
   });
   // What the session's agents have used, at API list prices (PRO-273), beside
   // where it is; Settings → Experimental → Session cost.
@@ -983,7 +1033,7 @@ export const SessionView = memo(function SessionView({
                   : `Base ${session.worktreeBase.commit.slice(0, 7)}${session.worktreeBase.fetched ? " · fetched at creation" : ""}`}
               </span>
             )}
-            {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} onShowPorts={showPorts} />}
+            {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} onShowPorts={showPorts} startLabel={start?.label} />}
             {renameError && (
               <span role="alert" className="ml-1 max-w-64 truncate text-2xs text-destructive" title={renameError}>
                 {renameError}
@@ -1021,7 +1071,7 @@ export const SessionView = memo(function SessionView({
             {/* The compact (floating) window has no share dialog to open. */}
             {local && !compact && <LocalShareButton sessionId={session.id} />}
             {/* A cloud workspace session's Run, Git and Share, where a local session has them (#1289). */}
-            {cloud && !machine && !compact && <CloudHeaderActions cloud={cloud} runMenuReason={backend.unavailable?.runMenu ?? null} />}
+            {cloud && !start && !machine && !compact && <CloudHeaderActions cloud={cloud} runMenuReason={backend.unavailable?.runMenu ?? null} />}
             {continueTab && (
               <WithTooltip label={continueLabel}>
                 <Button variant="ghost" size="icon-sm" aria-label={continueLabel} onClick={continueTab}>
@@ -1030,7 +1080,7 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {/* The "+" that opens a tab, where no row of tabs ends with it (the floating window's row comes and goes). Keyed by session: a menu left open never carries over to another session. */}
-            {(!stripRow || compact) && !cloud?.locked && !(machine && !compact) && <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} />}
+            {!start && (!stripRow || compact) && !cloud?.locked && !(machine && !compact) && <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} />}
             {/* With the row of tabs, the switch is at the right end of each pane's strip (PRO-381, 03.14). */}
             {activeTab && switchInHeader && (
               <WithTooltip label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal} shortcut="session.toggleTerminalView">
@@ -1129,13 +1179,46 @@ export const SessionView = memo(function SessionView({
         </div>}
         {/* Hidden, not unmounted, behind the Run view: the chat and its terminals stay as they are. */}
         <section className={cn("flex min-h-0 flex-1 flex-col", runShown && "hidden")}>
-          <div className="@container/editor-host relative flex min-h-0 flex-1">
+          {desktopScope && <div role="tablist" aria-label="Cloud workspace view" className="flex shrink-0 gap-1 border-b border-hairline px-2">
+            {(["Session", "Desktop"] as const).map((label) => {
+              const isDesktop = label === "Desktop";
+              const active = isDesktop === desktopShown;
+              const identity = `${desktopTabsId}-${label}`;
+              return <button key={label} type="button" role="tab" id={identity}
+                aria-controls={`${identity}-panel`} aria-selected={active} tabIndex={active ? 0 : -1}
+                className={cn("border-b-2 px-3 py-1.5 text-xs", active ? "border-ring text-foreground" : "border-transparent text-muted-foreground")}
+                onClick={() => selectDesktop(isDesktop)}
+                onKeyDown={(event) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  const next = event.key === "Home" ? false : event.key === "End" ? true : !isDesktop;
+                  selectDesktop(next);
+                  document.getElementById(`${desktopTabsId}-${next ? "Desktop" : "Session"}`)?.focus();
+                }}>{label}</button>;
+            })}
+          </div>}
+          {canTransfer && cloud && activeTab && transferSessionId && transferRevision && (
+            <div className="flex justify-end border-b border-hairline px-2">
+              <CloudWorkspaceTransfer key={`${transferRevision}:${transferSessionId}:${activeTab.id}`}
+                cloud={cloud} sessionId={transferSessionId} tabId={activeTab.id} accountRevision={transferRevision} />
+            </div>
+          )}
+          {desktopScope && cloud && <div role="tabpanel" id={`${desktopTabsId}-Desktop-panel`}
+            aria-labelledby={`${desktopTabsId}-Desktop`} hidden={!desktopShown}
+            className={cn("min-h-0 flex-1", desktopShown && "flex")}>
+            {desktopMounted && <CloudDesktopPane key={`${desktopScope}:${cloud.mayControlTerminals}`}
+              client={cloud.client} asleep={cloud.asleep} control={cloud.mayControlTerminals} visible={desktopShown} agent={desktopAgent?.driving ?? null}
+              onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })} />}
+          </div>}
+          <div role={desktopScope ? "tabpanel" : undefined} id={desktopScope ? `${desktopTabsId}-Session-panel` : undefined}
+            aria-labelledby={desktopScope ? `${desktopTabsId}-Session` : undefined}
+            className={cn("@container/editor-host relative min-h-0 flex-1", desktopShown ? "hidden" : "flex")}>
             <div
               className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"
               onPointerDownCapture={() => setLastFocused("chat")}
               onFocusCapture={() => setLastFocused("chat")}
             >
-              {tabsInPanes ? (
+              {start ? <CloudStartSession start={start} /> : tabsInPanes ? (
                 <WorkspacePanes
                   session={session}
                   selected={selected}
@@ -1238,7 +1321,7 @@ export const SessionView = memo(function SessionView({
               {!session.tabs.length && !cloudTerminals.length && cloud && <CloudSessionEmpty cloud={cloud} />}
               </>}
             </div>
-            {hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active selectedTab={selected} /></Suspense>}
+            {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active selectedTab={selected} /></Suspense>}
           </div>
         </section>
       </div>
@@ -1246,7 +1329,15 @@ export const SessionView = memo(function SessionView({
       {runShown && <div ref={setPieceColumn} data-testid="run-piece-column" className="flex h-full min-h-0 shrink-0 empty:hidden" />}
 
       <PanelPresence side="right" open={!compact && !zenMode && prefs.panelOpen}>
-      {!compact && !zenMode && prefs.panelOpen && cloud && <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} />}
+      {!compact && !zenMode && prefs.panelOpen && cloud && (start ? (
+        <aside className="flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline" data-testid="cloud-start-panel">
+          <div data-tauri-drag-region="deep" className="h-(--titlebar-h) shrink-0" />
+          <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
+            <p className="text-sm">Nothing to show yet</p>
+            <p className="text-xs text-muted-foreground">Changes, checks and files appear once the workspace is connected.</p>
+          </div>
+        </aside>
+      ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} />)}
       {!compact && !zenMode && prefs.panelOpen && !cloud &&
         (panelTab ? (
           <PanelHost session={session} tab={panelTab} checkFix={checkFix} />

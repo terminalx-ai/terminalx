@@ -58,6 +58,7 @@ import {
   Wrench,
   BarChart3,
   Bot,
+  Building,
   FlaskConical,
   CalendarClock,
   Check,
@@ -103,6 +104,7 @@ import {
   Monitor,
   type LucideIcon,
   Trash2,
+  Server,
 } from "@/icons";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HighlightedText } from "@/components/ui/HighlightedText";
@@ -118,6 +120,8 @@ import {
   indexPaletteItem,
   movePaletteSelection,
   orderPaletteItems,
+  organizationSwitchQuery,
+  ORGANIZATIONS_TAB,
   PALETTE_TABS,
   paletteScopeShows,
   palettePlaceholder,
@@ -145,9 +149,13 @@ import { openFile } from "@/lib/editors";
 import { runShortcut, useHotkey } from "@/lib/hotkeys";
 import { issuePromptWithComments, issueWorktreeName, pullRequestPrompt } from "@/lib/issueSession";
 import { pipelineSettings, startPipeline } from "@/lib/issuePipeline";
-import { getPrefs } from "@/lib/prefs";
+import { getPrefs, usePrefs } from "@/lib/prefs";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
-import { useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { ONLY_THIS_MAC, organizationName, organizationSwitchTargets, switchOrganization, useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
+import { readOrganizationRoster } from "@/lib/organizationRoster";
+import { openOrganizationSettings } from "@/lib/settingsLinks";
+import { parseCloudWorkspaceKey } from "@/types/target";
 import { visiblePaletteSessions } from "@/lib/organizationSessions";
 import {
   getPaletteIndex,
@@ -161,7 +169,7 @@ import {
   upsertSession,
   useSessionStore,
 } from "@/lib/sessions";
-import { SHORTCUT_ACTIONS, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
+import { ORGANIZATION_SHORTCUTS, SHORTCUT_ACTIONS, actionAvailable, defaultBindings, isMac, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
 import { openCloudSession, useCloudDashboard } from "@/lib/cloudDashboard";
 import { updateCloudSession, useCloudSessionForStatus } from "@/lib/cloudSessions";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
@@ -203,8 +211,10 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
   appearance: Palette,
   agents: Bot,
   defaultModels: Sparkles,
+  prompts: MessageSquare,
   orchestrator: Workflow,
   environment: KeyRound,
+  mcp: Server,
   localVms: Monitor,
   transcription: Mic,
   integrations: Plug,
@@ -313,6 +323,8 @@ interface PaletteRow {
   primaryRanges: MatchRange[];
   secondaryRanges: MatchRange[];
   chord?: string;
+  organizationInitial?: string;
+  current?: boolean;
   icon?: LucideIcon;
   agentId?: string;
   project?: Project;
@@ -346,6 +358,7 @@ interface PaletteGroup {
   divider?: boolean;
   /** Said above the group in place of rows that are not there: no section matches. */
   note?: { title: string; detail: string };
+  emptyText?: string;
   rows: PaletteRow[];
 }
 
@@ -486,6 +499,8 @@ export function CommandPalette({
   const deferredQuery = useDeferredValue(query);
   // Settings behind an Experimental switch are listed and found only while it is on; the list follows the switch.
   const switches = useExperimentalSettings();
+  // Help › Show intro is listed only while the intro's switch is on (PRO-241).
+  const introSlides = usePrefs().introSlides;
   const orchestratorRuns = switches?.orchestratorRuns === true;
   const localVmTasks = switches?.localVmTasks === true;
   const [fileHits, setFileHits] = useState<FileHit[]>([]);
@@ -717,6 +732,29 @@ export function CommandPalette({
 
   // What of the cloud this account is offered from here: its live organizations' sessions, and a new workspace in the default one.
   const { status: account } = useAccount();
+  const switchingEnabled = useOrganizationSwitchingEnabled();
+  const switchTargets = useMemo(() => switchingEnabled ? organizationSwitchTargets(account) : [], [account, switchingEnabled, privacy.enabled]);
+  const tabs = switchTargets.length ? [...PALETTE_TABS, ORGANIZATIONS_TAB] : PALETTE_TABS;
+  useEffect(() => {
+    if (!switchTargets.length && scope === "organizations") setScope("all");
+  }, [scope, switchTargets.length]);
+  const switchQuery = organizationSwitchQuery(deferredQuery);
+  const organizationMode = switchTargets.length > 0 && (scope === "organizations" || (scope === "all" && switchQuery !== null));
+  const [rosterCounts, setRosterCounts] = useState<{ account: typeof account; counts: Record<string, number> } | null>(null);
+  useEffect(() => {
+    if (!open || !organizationMode) return;
+    let current = true;
+    for (const { org } of switchTargets) {
+      if (!org) continue;
+      void readOrganizationRoster(org.id).then((roster) => {
+        if (current) setRosterCounts((previous) => ({
+          account,
+          counts: { ...(previous?.account === account ? previous.counts : {}), [org.id]: roster.members.length },
+        }));
+      }).catch(() => {});
+    }
+    return () => { current = false; };
+  }, [account, open, organizationMode, switchTargets]);
   const cloud = useMemo(() => {
     const live = liveCloudOrgIds(account);
     const defaultOrg = defaultOrgId(account);
@@ -763,7 +801,7 @@ export function CommandPalette({
     // An action behind an Experimental switch that is off (Bots) is not offered.
     // When a local session is open, state-gated session actions replace the raw shortcut rows so inapplicable actions stay hidden (PRO-201).
     const shortcutEntries = SHORTCUT_ACTIONS
-      .filter((shortcut) => (!shortcut.requires || switches?.[shortcut.requires] === true) && (!hasLocalSession || !SESSION_GATED_SHORTCUT_IDS.has(shortcut.id)))
+      .filter((shortcut) => actionAvailable(shortcut, switches) && (!hasLocalSession || !SESSION_GATED_SHORTCUT_IDS.has(shortcut.id)))
       .map((shortcut, index) =>
         indexPaletteItem({
           id: `command:shortcut:${shortcut.id}`,
@@ -943,7 +981,6 @@ export function CommandPalette({
         }, [...keymap["session.archive"], "Session shortcut", "archive"]));
       }
     }
-
     const inSection = selectedSession ? sections.find((section) => section.sessions.includes(selectedSession.id)) : undefined;
     const extras: CommandEntry[] = [
       ...(statusTarget ? [indexPaletteItem({
@@ -1058,7 +1095,7 @@ export function CommandPalette({
         ]
       : [];
     return [...runEntries, ...gatedSessionEntries, ...shortcutEntries, ...extras];
-  }, [sections, store.projects, store.showArchived, selectedSession, statusTarget, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches]);
+  }, [sections, store.projects, store.showArchived, selectedSession, statusTarget, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
 
   const fileEntries = useMemo<FileEntry[]>(
     () => fileHits.map((hit, index) => indexPaletteItem({
@@ -1142,14 +1179,15 @@ export function CommandPalette({
 
   // Cloud sessions of every live organization sit among the sessions (PRO-23 CS-19).
   const cloudSessions = useCloudDashboard();
-  const { visibleIds } = useOrganizationVisibility();
+  const { visibleIds, selectedOrganization } = useOrganizationVisibility();
+  const { organizationDisplay } = usePrefs();
+  const currentOrganization = (organizationDisplay === "one" ? selectedOrganization : null) ?? switchTargets[0]?.id;
   // Saved filter chips on the Sessions tab, remembered per account (PRO-197).
   const filterOwner = paletteFilterOwner(account);
   const [filterState, setFilterState] = useState<AccountPaletteFilterState>(() => loadPaletteFilters(filterOwner));
   useEffect(() => {
     if (open) setFilterState(loadPaletteFilters(filterOwner));
   }, [filterOwner, open]);
-
   // And their projects among the projects, each named with its organization (a hidden organization's only when searched for, like its sessions).
   const cloudProjects = useCloudProjectChoices();
   const basePaletteIndex = useMemo(
@@ -1589,6 +1627,56 @@ export function CommandPalette({
       restoreFocus: !!match.item.shortcut,
     });
 
+    if (organizationMode) {
+      const organizationRows = switchTargets.flatMap(({ id, org }, position) => {
+        const members = org && rosterCounts?.account === account ? rosterCounts.counts[id] : undefined;
+        const entry = indexPaletteItem({
+          id: `palette:organization:${id}`, group: "organizations",
+          primary: org ? `Switch to ${organizationName(org)}` : "Only this Mac",
+          secondary: org ? (members === undefined ? "" : `${members} member${members === 1 ? "" : "s"}`) : "Local sessions, nothing shared",
+          recentAt: 0,
+        });
+        const [match] = rankPaletteItems([entry], switchQuery ?? deferredQuery);
+        if (!match) return [];
+        const shortcut = ORGANIZATION_SHORTCUTS[position];
+        return [entityRow(match, "command", () => { switchOrganization(id); }, {
+          layout: "line",
+          icon: Laptop,
+          organizationInitial: org ? Array.from(organizationName(org).trim())[0]?.toLocaleUpperCase() : undefined,
+          chord: shortcut && keymap[shortcut.id][0],
+          current: id === currentOrganization,
+          closeBefore: false,
+        })];
+      });
+      const local = currentOrganization === ONLY_THIS_MAC;
+      const scopedSessions = entityMatches.sessions.flatMap(({ item }, index) => {
+        const workspace = item.cloudKey && parseCloudWorkspaceKey(item.cloudKey);
+        return (local ? !item.cloudKey : workspace && workspace.orgId === currentOrganization) ? [sessionRows[index]] : [];
+      });
+      const currentOrg = switchTargets.find((target) => target.id === currentOrganization)?.org;
+      const sessionLocation = currentOrg ? organizationName(currentOrg) : "this Mac";
+      return [
+        { id: "organizations", label: "Organizations", rows: organizationRows, emptyText: "No organizations match" },
+        { id: "organization-actions", label: "Actions", rows: [
+          {
+            id: "palette:organizations:create", kind: "command", layout: "line", icon: Building,
+            primary: "Create organization…", secondary: "", primaryRanges: [], secondaryRanges: [],
+            run: () => onOpenSettings("organizations.create"),
+          },
+          {
+            id: "palette:organizations:settings", kind: "command", layout: "line", icon: Settings,
+            primary: "Organization settings", secondary: "", primaryRanges: [], secondaryRanges: [],
+            run: () => { if (currentOrg) openOrganizationSettings(currentOrg.id); else onOpenSettings("organizations"); },
+          },
+        ] },
+        {
+          id: "sessions",
+          label: deferredQuery.trim() ? `Results for “${deferredQuery.trim()}” in ${sessionLocation}` : `Sessions in ${sessionLocation}`,
+          rows: scopedSessions,
+          emptyText: local ? "No sessions on this Mac match" : "No sessions on the server match",
+        },
+      ];
+    }
     if (scope === "cloud") {
       const cloudRows = entityMatches.sessions.flatMap((match, index) => (match.item.cloudKey ? [sessionRows[index]] : []));
       return [{ id: "sessions", label: "Cloud sessions", rows: cloudRows }];
@@ -1675,14 +1763,14 @@ export function CommandPalette({
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
       ...(settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup]),
     ].filter((group) => paletteScopeShows(scope, group.id));
-  }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, statusSessionId, statusTarget, settingStatus, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved]);
+  }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, statusSessionId, statusTarget, settingStatus, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
 
   const renderedGroups = useMemo(() => {
     let offset = 0;
     return groups.flatMap((group) => {
-      if (!group.rows.length && !group.note) return [];
-      // The Actions and Sessions tabs show the full scrolled list; elsewhere a group shows its first few.
-      const cap = expanded[group.id] || scope === "actions" || scope === "sessions" ? group.rows.length : (GROUP_CAPS[group.id] ?? 8);
+      if (!group.rows.length && !group.note && !group.emptyText) return [];
+      // The Actions, Sessions, and Organizations tabs show the full scrolled list; elsewhere a group shows its first few.
+      const cap = expanded[group.id] || scope === "actions" || scope === "sessions" || group.id === "organizations" ? group.rows.length : (GROUP_CAPS[group.id] ?? 8);
       const sliced = group.rows.slice(0, cap);
       const more = group.rows.length - sliced.length;
       const rows: PaletteRow[] = more > 0
@@ -1828,14 +1916,17 @@ export function CommandPalette({
     } else if (event.key === "Tab" && !subview && !event.altKey && !event.ctrlKey && !event.metaKey) {
       // Tab switches tabs (design 07.04); the query is kept.
       event.preventDefault();
-      setScope(stepPaletteTab(paletteTabOf(scope), event.shiftKey ? -1 : 1));
+      setScope(stepPaletteTab(paletteTabOf(scope), event.shiftKey ? -1 : 1, tabs));
     } else if (event.key === "Backspace" && scope !== "all" && !query) {
       // Backspace on an empty search returns to every group.
       setScope("all");
     }
   };
 
-  const searching = (scope === "all" || scope === "cloud") && (fileLoading || workItemLoading || reposLoading);
+  const orgFooter = organizationMode && !subview;
+  const defaultOrgChords = ORGANIZATION_SHORTCUTS.every(({ id }) => keymap[id][0] === defaultBindings(id)[0]);
+  const orgChordHint = isMac ? "⌃1–⌃9" : "Ctrl+Alt+Shift+1–9";
+  const searching = !organizationMode && (scope === "all" || scope === "cloud") && (fileLoading || workItemLoading || reposLoading);
   const tab = paletteTabOf(scope);
   const empty = !selectableRows.length && !searching;
 
@@ -1846,7 +1937,7 @@ export function CommandPalette({
         layout="pinned"
         width="max-w-[42.5rem]"
         // Near the top of the window (design 07.04), clamped on short windows so the footer never clips.
-        className="bottom-auto top-24 max-h-[min(42rem,calc(100dvh-7rem))] gap-0 overflow-hidden p-0"
+        className={cn("bottom-auto top-24 max-h-[min(42rem,calc(100dvh-7rem))] gap-0 overflow-hidden p-0", orgFooter && "flex flex-col")}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1907,8 +1998,8 @@ export function CommandPalette({
           </div>
         ) : (
           <>
-            <div role="tablist" aria-label="Search in" className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline px-2.5">
-              {PALETTE_TABS.map((item) => (
+            <div role="tablist" aria-label="Search in" className={cn("flex h-10 shrink-0 items-center gap-1 border-b border-hairline px-2.5", switchTargets.length > 0 && "overflow-x-auto")}>
+              {tabs.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -1952,7 +2043,11 @@ export function CommandPalette({
 
         {error && <div role="alert" className="mx-3 mt-2 max-h-24 shrink-0 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
 
-        <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn("min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5 scrollbar-thin", subview && "pt-1.5")}>
+        <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn(
+          "min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5 scrollbar-thin",
+          orgFooter && "h-[23.75rem]",
+          subview && "pt-1.5",
+        )}>
           {renderedGroups.map((group, at) => (
             <section key={group.id} role="group" {...(group.label ? { "aria-labelledby": `palette-group-${group.id}` } : { "aria-label": group.id === "sections" ? "Sections" : "More" })}>
               {group.note && (
@@ -1967,6 +2062,12 @@ export function CommandPalette({
                   {group.label}
                   {group.labelDetail && <> · <span className="normal-case tracking-normal">{group.labelDetail}</span></>}
                 </h2>
+              )}
+              {group.emptyText && !group.rows.length && (
+                <p role="status" className="flex h-9 items-center gap-2 px-2.5 text-xs text-faint">
+                  <Search className="size-3.5 shrink-0" aria-hidden />
+                  {group.emptyText}
+                </p>
               )}
               {group.rows.map((row, index) => {
                 const paletteIndex = group.offset + index;
@@ -2033,13 +2134,20 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="flex h-9 shrink-0 items-center gap-4 whitespace-nowrap border-t border-hairline px-4 text-xs text-faint">
+        <div className={cn("flex shrink-0 items-center border-t border-hairline px-4 text-xs text-faint",
+          orgFooter ? "min-h-9 flex-wrap gap-x-4 gap-y-1 py-1.5" : "h-9 gap-4 whitespace-nowrap")}>
           {subview === "move" ? (
             // Design 07.13 and 07.14: what Enter does to the row under the cursor, and the way back.
             <>
               <span>{selectableRows[selected]?.id === "palette:section-create-named" ? "↵ create and move" : "↵ move"}</span>
               <span>{query ? "⌫ edits the query" : "⌫ on an empty query goes back"}</span>
               <span className="ml-auto">esc goes back</span>
+            </>
+          ) : orgFooter ? (
+            <>
+              <span>↵ {selectableRows[selected]?.current !== undefined ? "switch" : "open"}</span>
+              <span>{defaultOrgChords ? `${orgChordHint} switch from anywhere` : "Organization shortcuts switch from anywhere"}</span>
+              <span className="sm:ml-auto">Your open sessions keep running</span>
             </>
           ) : subview === "status" ? (
             <>
@@ -2210,6 +2318,7 @@ function PaletteResultRow({
       type="button"
       role="option"
       aria-selected={selected}
+      aria-current={row.current ? "true" : undefined}
       data-palette-index={index}
       onMouseMove={() => onHover(index)}
       onFocus={() => onHover(index)}
@@ -2221,7 +2330,14 @@ function PaletteResultRow({
       )}
     >
       {row.layout ? <>
-        {busy ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
+        {row.current !== undefined ? (
+          <span aria-hidden className={cn(
+            "grid size-6 shrink-0 place-items-center rounded-md text-2xs font-bold",
+            row.current && row.organizationInitial ? "bg-accent text-accent-foreground" : "bg-veil-raised text-muted-foreground",
+          )}>
+            {row.organizationInitial ?? <Icon className="size-3.5" />}
+          </span>
+        ) : busy ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
           : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-xs leading-none">{row.emoji}</span>
             : row.manualStatus ? <ManualStatusIcon status={row.manualStatus} />
               : row.project ? <ProjectGlyph project={row.project} size={14} />
@@ -2239,8 +2355,10 @@ function PaletteResultRow({
               <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
             </span>
           )}
+          {row.current && <span className="shrink-0 text-xs text-faint">{row.secondary && "· "}current</span>}
           <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-faint">
             {row.trailing && <span className="font-mono">{row.trailing}</span>}
+            {row.current && <Check aria-hidden className="size-3.5 text-foreground" />}
             {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
             {row.enterHint && selected && <Keycap>↵</Keycap>}
             {row.checked !== undefined && (

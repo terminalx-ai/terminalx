@@ -1,4 +1,6 @@
 import type { AgentProcessState, AgentTabInfo, HeldFollowUpInfo, WorkspaceConnectionState, WorkspaceRpcClient, WorkspaceYou } from "@terminalx/portable/workspace";
+import { primeSharedPrompts, withNewChatPrompts } from "@/lib/sharedSetups";
+import { cloudComposerPeople, type ComposerPeople } from "@/lib/mentionSends";
 import { agent, attachments, errorMessage, experimental, type FileInput, type ImageInput, type SendOutcome } from "@/lib/api";
 import type { ContinuationContext } from "@terminalx/portable/continuation";
 import type { FileRef } from "@/types/events";
@@ -353,6 +355,8 @@ export interface SessionBackend {
    * it is signed in. Null when it can sign in.
    */
   signIn?(tabId: string): { signIn: NonNullable<AgentTabInfo["signIn"]>; organizationId: string; machine?: string } | null;
+  /** Cloud only (PRO-200): which login the tab's agent started with, as the runtime last said. Null when it does not say. */
+  agentLogin?(tabId: string): NonNullable<AgentTabInfo["login"]> | null;
   /** Options a local session has that this one cannot take, each with why (#1289). Absent on a local session. */
   unavailable?: Readonly<SessionUnavailable>;
   /** Reset, Fork and turn checkpoints (#1326). Absent where the session cannot take them; `unavailable` says why. */
@@ -406,6 +410,12 @@ export interface SessionBackend {
    * runtime from before `composer/2`.
    */
   files?(): ComposerFiles | null;
+  /**
+   * Cloud only (PRO-141): teammates for the composer's `@` list, ahead of
+   * the files. Null for a view-only reader and a machine. Who is listed is
+   * the organization roster, while the server says mentions are ready.
+   */
+  people?(): ComposerPeople | null;
   /**
    * Cloud and machine tabs (#1329): the composer's `#` list, from the
    * runtime's own `gh`, a picked pull request attached as a context file.
@@ -532,7 +542,10 @@ export async function sendFirstMessage(sessionId: string, tabId: string, text: s
     showError(`Couldn't attach ${files.length === 1 ? files[0].name : `${files.length} files`} to the first message`, error);
     throw error;
   }) : undefined;
-  return agent.send(sessionId, tabId, text, images, false, undefined, stored, promptRequestId);
+  // PRO-154: general instructions and branch names, the organization's then the person's.
+  if (text.trim()) await primeSharedPrompts(sessionId);
+  const sent = withNewChatPrompts(text, sessionId);
+  return agent.send(sessionId, tabId, sent, images, false, undefined, stored, promptRequestId);
 }
 
 /** Show the local Create prompt immediately, using the same send and attachment storage as before. */
@@ -679,6 +692,8 @@ export interface CloudSessionContext {
   agentProcess?: (tabId: string) => AgentProcessState | null;
   /** Why a tab's agent cannot sign in, as the runtime last said (see `SessionBackend.signIn`). */
   signIn?: (tabId: string) => AgentTabInfo["signIn"];
+  /** Which login a tab's agent started with, as the runtime last said (see `SessionBackend.agentLogin`). */
+  agentLogin?: (tabId: string) => AgentTabInfo["login"] | null;
 }
 
 /** Why reviewing a turn is refused to a reader who may only read it. */
@@ -952,6 +967,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       const signIn = ctx.signIn?.(tabId);
       return signIn ? { signIn, organizationId: scope.organizationId } : null;
     },
+    agentLogin: (tabId) => ctx.agentLogin?.(tabId) ?? null,
     markRead: (tabId) => markCloudAgentRead(scope, tabId, client),
     patchTab: () => undefined,
     setTabStatus: () => undefined,
@@ -965,6 +981,9 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     commands: (tab) =>
       write ? cloudComposerCommands({ workspaceKey: ctx.workspaceKey, sessionId: ctx.sessionId, tabId: tab.id, harness: tab.harness, client, you }) : null,
     files: () => (write ? cloudComposerFiles({ workspaceKey: ctx.workspaceKey, sessionId: ctx.sessionId, client }) : null),
+    people: () => (write && !isDevScope(scope)
+      ? cloudComposerPeople({ orgId: scope.organizationId, workspaceId: scope.workspaceId, sessionId: ctx.sessionId, collabKey: ctx.workspaceKey, selfUserId: you?.userId ?? null })
+      : null),
     prs: () => (write ? cloudComposerPrs({ workspaceKey: ctx.workspaceKey, sessionId: ctx.sessionId, client }) : null),
     agentTerminal: terminalBase && {
       workspaceKey: ctx.workspaceKey,

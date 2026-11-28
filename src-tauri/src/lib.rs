@@ -21,6 +21,9 @@ mod agent_accounts;
 mod agent_configs;
 mod agent_data;
 mod agent_keys;
+// Compile the dormant host-command policy and its Darwin executor in CI tests.
+#[cfg(all(test, target_os = "macos"))]
+mod host_command_policy;
 #[cfg(feature = "desktop")]
 mod agent_login_commands;
 pub mod data_privacy;
@@ -44,6 +47,7 @@ mod cloud_wake;
 mod cloud_mirror;
 mod mirror_rules;
 mod cloud_bootstrap;
+pub(crate) mod cloud_browser;
 mod cloud_quiesce;
 mod cloud_resources;
 mod cloud_environment;
@@ -70,17 +74,35 @@ mod cloud_ports;
 #[cfg(feature = "desktop")]
 mod cloud_remote;
 #[cfg(feature = "desktop")]
+mod editor_link;
+#[cfg(feature = "desktop")]
 mod agent_local_login;
 #[cfg(feature = "desktop")]
 mod codex_device_login;
 #[cfg(feature = "desktop")]
 mod cloud_workspaces;
+#[allow(dead_code)]
+mod workspace_ssh;
+#[cfg(all(feature = "desktop", unix))]
+mod ssh_proxy;
+#[cfg(unix)]
+#[allow(dead_code)]
+mod workspace_ssh_payload;
+#[cfg(unix)]
+#[allow(dead_code)]
+mod workspace_ssh_listener;
+#[allow(dead_code)]
+mod workspace_ssh_updater;
+#[cfg(feature = "desktop")]
+mod mcp_servers;
 #[cfg(feature = "desktop")]
 mod desktop_inbox;
 #[cfg(feature = "desktop")]
 mod organization_github_app;
 #[cfg(feature = "desktop")]
 mod organization_members;
+#[cfg(feature = "desktop")]
+mod organization_invites;
 #[cfg(feature = "desktop")]
 mod organization_compute;
 #[cfg(feature = "desktop")]
@@ -114,6 +136,8 @@ mod files;
 mod workspace_file;
 mod foreground;
 #[cfg(feature = "desktop")]
+mod nudge_overlay;
+#[cfg(feature = "desktop")]
 mod floating;
 #[cfg(feature = "desktop")]
 mod media;
@@ -129,6 +153,7 @@ mod repo_mirror;
 mod checkpoints;
 mod worktree_dir;
 mod worktree_files;
+mod workspace_transfer_bundle;
 mod sparse_checkout;
 mod git_media;
 mod github;
@@ -155,6 +180,8 @@ mod issue_control;
 mod issue_confirmation;
 #[cfg(feature = "desktop")]
 mod self_ui;
+#[cfg(feature = "desktop")]
+mod team_artifact_control;
 mod issue_pipeline;
 mod issue_ops;
 mod issues;
@@ -278,6 +305,7 @@ pub struct AppState {
     pub account: Arc<account::AccountManager>,
     pub cloud_workspaces: Arc<cloud_workspaces::CloudWorkspaceService>,
     pub organization_members: Arc<organization_members::OrganizationMembersService>,
+    pub organization_invites: Arc<organization_invites::OrganizationInvitesService>,
     pub organization_compute: Arc<organization_compute::OrganizationComputeService>,
     pub organization_github_app: Arc<organization_github_app::OrganizationGithubAppService>,
     pub workspace_config: Arc<organization_workspace_config::WorkspaceConfigService>,
@@ -413,6 +441,7 @@ pub fn run() {
     let paired = pairing.clone();
     let work_claims = Arc::new(work_claims::WorkClaims::new(account.clone(), move || paired.host_id()));
     let organization_members = Arc::new(organization_members::OrganizationMembersService::new(account.clone()));
+    let organization_invites = Arc::new(organization_invites::OrganizationInvitesService::new(account.clone()));
     let agent_keys = Arc::new(cloud_agent_client::KeychainKeys::default());
     let cloud_agents = Arc::new(
         cloud_agent_client::CloudAgentClient::new(account.clone(), Arc::new(cloud_agent_client::CachedKeys::new(agent_keys.clone())))
@@ -423,6 +452,7 @@ pub fn run() {
     let workspace_config = Arc::new(organization_workspace_config::WorkspaceConfigService::new(account.clone()));
     let organization_environment = Arc::new(organization_environment::OrganizationEnvironmentService::new(account.clone()));
     let cloud_remote = cloud_remote::CloudRemote::new(account.clone(), cloud_workspaces.clone(), cloud_agents.clone());
+    mcp_servers::commands::start_upkeep(account.clone(), cloud_workspaces.clone());
     machines.set_account(account.clone());
     machines.set_phones(pairing.clone());
     let machine_connections = machines::connect::MachineConnections::new(machines.clone(), account.clone());
@@ -435,6 +465,7 @@ pub fn run() {
         account: account.clone(),
         cloud_workspaces,
         organization_members,
+        organization_invites,
         organization_compute,
         organization_github_app,
         workspace_config,
@@ -703,6 +734,7 @@ pub fn run() {
             commands::repository_files_preview,
             commands::repository_folders,
             commands::account_status,
+            commands::account_update_display_name,
             commands::account_refresh_roles,
             commands::account_sign_in,
             commands::account_paste_callback,
@@ -718,6 +750,10 @@ pub fn run() {
             commands::organization_invite_revoke,
             commands::organization_member_role_update,
             commands::organization_member_remove,
+            commands::my_invites,
+            commands::my_invite_welcome,
+            commands::my_invite_accept,
+            commands::my_invite_decline,
             commands::organization_compute_policy,
             commands::organization_compute_usage,
             commands::organization_compute_policy_update,
@@ -761,11 +797,16 @@ pub fn run() {
             commands::cloud_provider_set_creation_enabled,
             commands::cloud_provider_revalidate,
             commands::cloud_agent_logins,
+            commands::cloud_agent_login_affected_workspaces,
             commands::cloud_agent_login_connect,
+            commands::cloud_agent_bedrock_connect,
             commands::cloud_agent_login_remove,
             commands::cloud_agent_routes,
             commands::cloud_agent_route_save,
             commands::cloud_agent_route_remove,
+            commands::cloud_organization_routes,
+            commands::cloud_organization_route_add,
+            commands::cloud_organization_route_remove,
             commands::cloud_agent_claude_login_start,
             commands::cloud_agent_claude_login_open,
             commands::cloud_agent_claude_login_complete,
@@ -785,24 +826,58 @@ pub fn run() {
             commands::cloud_workspace_resume,
             commands::cloud_workspace_release,
             commands::cloud_workspace_archive,
+            commands::cloud_transfer_import,
             commands::cloud_workspace_delete,
             commands::cloud_workspace_unarchive,
             commands::cloud_workspace_disposition,
             commands::cloud_workspace_shares,
+            commands::cloud_workspace_general_access_put,
+            commands::cloud_workspace_groups,
+            commands::cloud_workspace_shares_apply,
             commands::cloud_workspace_share_put,
             commands::cloud_workspace_share_revoke,
             commands::cloud_schedules,
             commands::cloud_schedule,
             commands::cloud_schedule_estimate,
             commands::cloud_schedule_create,
+            commands::cloud_schedule_webhook_rotate,
             commands::cloud_schedule_set_active,
             commands::cloud_schedule_delete,
+            commands::cloud_schedule_run_now,
+            commands::cloud_schedule_edit,
+            commands::cloud_schedule_patch,
             commands::cloud_schedules_pause_all,
             commands::cloud_workspace_set_access,
             commands::phase2_desktop_contracts_available,
             commands::cloud_workspace_follow_put,
             commands::cloud_workspace_follow_delete,
             commands::cloud_workspace_reassign,
+            commands::cloud_workspace_mentions,
+            commands::team_artifacts_list,
+            commands::team_artifact_get,
+            commands::team_artifact_content,
+            commands::team_artifact_publish,
+            commands::team_artifact_delete,
+            commands::team_artifact_version_delete,
+            commands::team_artifact_pick_file,
+            commands::team_artifacts_publish_setting,
+            commands::team_artifacts_publish_set_setting,
+            commands::announcements_current,
+            commands::nudge_preference,
+            commands::shared_setups,
+            commands::nudge_preference_set,
+            mcp_servers::commands::mcp_servers,
+            mcp_servers::commands::mcp_server_save,
+            mcp_servers::commands::mcp_server_remove,
+            mcp_servers::commands::mcp_server_set_off,
+            mcp_servers::commands::mcp_server_add_shared,
+            mcp_servers::commands::mcp_server_check,
+            mcp_servers::commands::mcp_server_sign_in,
+            mcp_servers::commands::mcp_server_sign_out,
+            mcp_servers::commands::mcp_import_scan,
+            mcp_servers::commands::mcp_import,
+            commands::nudge_send,
+            nudge_overlay::nudge_overlay_show,
             commands::desktop_presence_put,
             commands::desktop_presence_read,
             commands::desktop_inbox,
@@ -811,6 +886,11 @@ pub fn run() {
             commands::cloud_workspace_read_marker,
             commands::cloud_workspace_restart,
             commands::cloud_workspace_details,
+            commands::cloud_workspace_agent_browser,
+            commands::cloud_workspace_precreate_usage,
+            commands::organization_billing,
+            commands::organization_billing_portal,
+            commands::cloud_workspace_start_progress,
             commands::cloud_workspace_idle_suspend,
             commands::cloud_workspace_set_idle_suspend,
             commands::cloud_workspace_operation,
@@ -821,9 +901,18 @@ pub fn run() {
             machines::connect::machines_reconnect,
             machines::connect::machines_remove,
             machines::connect::machines_rename,
+            editor_link::cloud_open_in_editor,
             cloud_remote::cloud_remote_send,
             cloud_remote::cloud_remote_activate,
             cloud_remote::cloud_remote_detach,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_prepare,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_finish,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_remove,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_stream,
             cloud_remote::cloud_port_forward,
             cloud_remote::cloud_port_unforward,
             cloud_remote::cloud_port_forwards,

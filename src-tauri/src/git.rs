@@ -360,6 +360,36 @@ pub(crate) fn output_within(command: Command, timeout: std::time::Duration) -> s
     answer_of(capture_within(command, timeout))
 }
 
+/// Capture a complete result with a time and byte limit. If a pipe reaches
+/// the limit, close it and refuse the result rather than parsing a prefix.
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn output_with_limit(mut command: Command, args: &[&str], timeout: std::time::Duration, limit: usize) -> std::result::Result<String, RunError> {
+    command.args(args);
+    let captured = capture_limited(command, None, None, timeout, Some(limit));
+    let captured = captured.and_then(|output| {
+        if output.stdout.len() > limit || output.stderr.len() > limit {
+            Err(std::io::Error::other("Git output exceeds the transfer limit"))
+        } else {
+            Ok(output)
+        }
+    });
+    answer_utf8_of(captured)
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn output_utf8_feeding(command: Command, input: Vec<u8>, timeout: std::time::Duration) -> std::result::Result<String, RunError> {
+    answer_utf8_of(capture(command, Some(input), None, timeout))
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn answer_utf8_of(captured: std::io::Result<std::process::Output>) -> std::result::Result<String, RunError> {
+    match captured {
+        Ok(output) if output.status.success() => String::from_utf8(output.stdout)
+            .map_err(|_| RunError::Failed("Git output is not valid UTF-8".into())),
+        other => answer_of(other),
+    }
+}
+
 /// [`output_within`] for a one-shot program given `input` on stdin, so long or
 /// private text is never on a command line. On Windows it runs without a
 /// console, and everything it started ends with it.
@@ -395,7 +425,11 @@ pub(crate) fn capture_within(command: Command, timeout: std::time::Duration) -> 
     capture(command, None, None, timeout)
 }
 
-fn capture(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration) -> std::io::Result<std::process::Output> {
+fn capture(command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration) -> std::io::Result<std::process::Output> {
+    capture_limited(command, input, cancel, timeout, None)
+}
+
+fn capture_limited(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration, limit: Option<usize>) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     let cancelled = || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -403,7 +437,7 @@ fn capture(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sy
     {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let child = command.spawn()?;
-        capture_unix(child, input, cancel, timeout, &cancelled)
+        capture_unix(child, input, cancel, timeout, &cancelled, limit)
     }
     #[cfg(windows)]
     {
@@ -415,7 +449,7 @@ fn capture(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sy
         } else {
             command.spawn()?
         };
-        capture_windows(child, tied, input, cancel, timeout, &cancelled)
+        capture_windows(child, tied, input, cancel, timeout, &cancelled, limit)
     }
 }
 
@@ -428,6 +462,7 @@ fn capture_unix(
     cancel: Option<&std::sync::atomic::AtomicBool>,
     timeout: std::time::Duration,
     cancelled: &dyn Fn() -> bool,
+    limit: Option<usize>,
 ) -> std::io::Result<std::process::Output> {
     use std::io::{Read, Write};
     use std::os::unix::io::AsRawFd;
@@ -563,7 +598,18 @@ fn capture_unix(
                 loop {
                     match p.read(buf) {
                         Ok(0) => { closed = true; break; }
-                        Ok(n) => out.extend_from_slice(&buf[..n]),
+                        Ok(n) => {
+                            if let Some(max) = limit {
+                                let take = (max + 1).saturating_sub(out.len()).min(n);
+                                out.extend_from_slice(&buf[..take]);
+                                if out.len() > max {
+                                    closed = true;
+                                    break;
+                                }
+                            } else {
+                                out.extend_from_slice(&buf[..n]);
+                            }
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => { closed = true; break; }
@@ -586,7 +632,18 @@ fn capture_unix(
                     loop {
                         match p.read(&mut buf) {
                             Ok(0) => { closed = true; break; }
-                            Ok(n) => stderr.extend_from_slice(&buf[..n]),
+                            Ok(n) => {
+                                if let Some(max) = limit {
+                                    let take = (max + 1).saturating_sub(stderr.len()).min(n);
+                                    stderr.extend_from_slice(&buf[..take]);
+                                    if stderr.len() > max {
+                                        closed = true;
+                                        break;
+                                    }
+                                } else {
+                                    stderr.extend_from_slice(&buf[..n]);
+                                }
+                            }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                             Err(_) => { closed = true; break; }
@@ -631,6 +688,7 @@ fn capture_windows(
     cancel: Option<&std::sync::atomic::AtomicBool>,
     timeout: std::time::Duration,
     cancelled: &dyn Fn() -> bool,
+    limit: Option<usize>,
 ) -> std::io::Result<std::process::Output> {
     use std::io::{Read, Write};
     use std::os::windows::io::AsRawHandle;
@@ -645,11 +703,15 @@ fn capture_windows(
         });
     }
     let done = Arc::new((Mutex::new(0u8), Condvar::new()));
-    let drain = |pipe: Option<Box<dyn Read + Send>>, done: Arc<(Mutex<u8>, Condvar)>| {
+    let drain = move |pipe: Option<Box<dyn Read + Send>>, done: Arc<(Mutex<u8>, Condvar)>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+                if let Some(limit) = limit {
+                    let _ = pipe.take(limit as u64 + 1).read_to_end(&mut bytes);
+                } else {
+                    let _ = pipe.read_to_end(&mut bytes);
+                }
             }
             let mut count = done.0.lock().unwrap_or_else(|e| e.into_inner());
             *count += 1;

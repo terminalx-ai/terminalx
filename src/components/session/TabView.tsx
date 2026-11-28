@@ -1,4 +1,5 @@
 import { localCommands } from "@/lib/localCommands";
+import { useSharedPromptsFor, withActionPrompt } from "@/lib/sharedSetups";
 import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
@@ -60,6 +61,9 @@ import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSA
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import type { RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
+import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
+import { useAccount } from "@/lib/account";
+import { phase2Ready } from "@/lib/phase2Readiness";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { ResetChatDialog } from "./ResetChatDialog";
 import { RemoteHandoffDialog, type RemoteHandoffPurpose } from "./RemoteHandoffDialog";
@@ -79,6 +83,9 @@ import { useWorkspaceSetup } from "@/lib/workspaceSetup";
 import { useProjectForge } from "@/lib/projectForge";
 import { checkAgentReadiness, useSignInReadiness } from "@/lib/agentReadiness";
 import { AccountGoneNotice, AccountSwitchNote, useAccountSwitch } from "@/components/session/AccountSwitch";
+import { MentionPeopleContext, useMentionPeople } from "@/components/chat/useMentionPeople";
+import { cloudSessionKey, parseCloudWorkspaceKey } from "@/types/target";
+import { markMentionsRead, useMentionMarked } from "@/lib/mentionMarks";
 
 const newLoginIncident = () => ({ loginPane: null as string | null, launched: false, opening: false, consumed: false, cancelled: false, paused: false });
 
@@ -114,14 +121,15 @@ export const HANDOFF_AFTER_PROMPTS = 5;
  * has merged. It is the app's own action, not a prompt: an agent is never
  * asked to remove the worktree it runs in. It does not wait for a turn.
  */
-export function handoffsFor(t: Transcript, changed: boolean, deleteWorkspace?: () => void, github = true): Handoff[] | undefined {
+/** `target`: the session the steps go to, whose organization's Create PR prompt they carry (PRO-154). */
+export function handoffsFor(t: Transcript, changed: boolean, deleteWorkspace?: () => void, github = true, target: string | null = null): Handoff[] | undefined {
   const last = t.turns[t.turns.length - 1];
   // Early in a conversation the work is still being shaped: the steps wait until it has had some prompts.
   const prompts: Handoff[] =
     last?.completed?.status === "ok" && changed && t.turns.length >= HANDOFF_AFTER_PROMPTS
       ? [
           { label: "Commit", prompt: "Commit the current changes with a clear, conventional message. Do not push." },
-          ...(github ? [{ label: "Create PR", prompt: "Push this branch and open a pull request with a title and a short description of the changes." }] : []),
+          ...(github ? [{ label: "Create PR", prompt: withActionPrompt("Push this branch and open a pull request with a title and a short description of the changes.", "createPr", target) }] : []),
           { label: "Run it", prompt: "Run the project's dev server or test suite in the background and report the first errors, if any." },
         ]
       : [];
@@ -176,7 +184,10 @@ export function TabView({
   workspace?: RemovableWorkspace;
 }) {
   const backend = given ?? localSessionBackend(session.id);
+  // PRO-154: the session's organization's prompts, read before its steps and second opinions are offered.
+  useSharedPromptsFor(session.id);
   const local = backend.caps.local;
+  const transcriptPeople = useMentionPeople(local ? null : parseCloudWorkspaceKey(backend.key)?.orgId, null);
   // Local VM task cards are behind Settings → Experimental → Local VM tasks (PRO-114).
   const localVmTasks = useExperimentalSettings(local)?.localVmTasks === true;
   const setup = useWorkspaceSetup(local ? session.id : null);
@@ -282,7 +293,16 @@ export function TabView({
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
-  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (error || (viewError && !viewRefusal) ? classifyRecovery(error ?? viewError!) : null);
+  const { status: accountStatus } = useAccount();
+  // A cloud tab whose agent runs on its organization's login, at the provider's usage limit: an admin has to act
+  // (PRO-200, design 17.13). Only when the runtime says the tab started on that login, not a route. A cloud backend
+  // offers no other recovery card: this one is drawn from the runtime's own recovery event.
+  const cloudOrg = local ? null : parseCloudWorkspaceKey(backend.key)?.orgId ?? null;
+  const orgUsageLimit = !readOnly && eventRecovery === "usage_limit" && !!cloudOrg && phase2Ready(accountStatus, cloudOrg, "usageLimitCard")
+    && backend.agentLogin?.(tab.id) === "organization";
+  const recovery = readOnly ? null
+    : backend.caps.recovery ? eventRecovery ?? (error || (viewError && !viewRefusal) ? classifyRecovery(error ?? viewError!) : null)
+    : orgUsageLimit ? "usage_limit" : null;
   const loginTurn = useMemo(() => {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i];
@@ -363,6 +383,14 @@ export function TabView({
   );
 
   useTabRead(active, backend.key, tab, backend.markRead);
+  // A mention's @ on the session row goes while the session is on screen here (PRO-141),
+  // including a mention that arrives while it is.
+  const mentionedWorkspace = local ? null : parseCloudWorkspaceKey(backend.key);
+  const mentionKey = mentionedWorkspace ? cloudSessionKey(mentionedWorkspace.orgId, mentionedWorkspace.workspaceId, backend.logSessionId) : "";
+  const mentionedHere = useMentionMarked(mentionKey);
+  useEffect(() => {
+    if (active && mentionedHere && mentionedWorkspace) markMentionsRead(mentionedWorkspace.orgId, mentionedWorkspace.workspaceId, backend.logSessionId);
+  }, [active, mentionedHere, mentionedWorkspace?.orgId, mentionedWorkspace?.workspaceId, backend.logSessionId]);
 
   // Nothing is running in a conversation that is only being read. A remote session offers it
   // through its runtime (#1326) when that keeps the turns' checkpoints; `unavailable` says why not.
@@ -1082,6 +1110,50 @@ export function TabView({
   // A question the agent's CLI drew in its own terminal and is stopped on (PRO-460). A request or a recovery says
   // more; over the terminal the reader is looking at the question itself.
   const terminalPrompt = !recovery && tab.status === "waiting" && transcript.pendingAsks.length === 0 ? transcript.terminalPrompt : undefined;
+  /** Stop the tab and open the continuation dialog. */
+  const continueInNewSession = () => {
+    if (recoveryLock.current) {
+      actions.rejected("continue_new", "in_progress");
+      return;
+    }
+    // A dialog is tentative: suspend automatic retry until dismissal,
+    // and revoke it only when the handoff is actually delivered.
+    if (recovery === "signed_out") {
+      loginIncident.paused = true;
+      continuationLogin.current = loginIncident;
+    }
+    recoveryLock.current = true;
+    setRecovering(true);
+    // Told once the dialog ends: delivered (with where to), cancelled, or the stop before it failed.
+    const done = actions.start("continue_new");
+    const shownFor = recovery;
+    void backend.stop(tab.id).then(() => {
+      continueDone.current = done;
+      setContinueFor(shownFor);
+      setContinueOpen(true);
+    }).catch(e => {
+      setError(safeError(e));
+      restoreContinuationLogin();
+      done("failed", failure(e));
+    }).finally(() => {
+      recoveryLock.current = false;
+      setRecovering(false);
+    });
+  };
+
+  const orgLimitOwner = useOrgLoginOwner(orgUsageLimit ? cloudOrg : null, tab.harness);
+  // On a runtime the other agent's tab is opened there (#1327), when the runtime has that agent.
+  const handOffTab = (agent: string) => handoff && runtimeAgents?.some((candidate) => candidate.id === agent)
+    ? () => setRemoteHandoff({ agent, purpose: { kind: "continue" }, actions: handoff }) : undefined;
+  const switchTo = handOffTab(switchTarget(tab.harness));
+  const orgLimit: OrgLimit | null = orgUsageLimit && cloudOrg ? {
+    harness: tab.harness,
+    organization: accountStatus.organizations?.find((org) => org.id === cloudOrg)?.name ?? "the organization",
+    who: orgLimitOwner,
+    onSwitch: backend.caps.write && switchTo ? () => switchTo() : undefined,
+  } : null;
+  // Continue in new session: this computer's dialog for a local tab, the runtime's handoff for a cloud one.
+  const continueElsewhere = local ? continueInNewSession : handOffTab(tab.harness);
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-3xl shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
@@ -1098,35 +1170,7 @@ export function TabView({
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
-        onContinue={() => {
-          if (recoveryLock.current) {
-            actions.rejected("continue_new", "in_progress");
-            return;
-          }
-          // A dialog is tentative: suspend automatic retry until dismissal,
-          // and revoke it only when the handoff is actually delivered.
-          if (recovery === "signed_out") {
-            loginIncident.paused = true;
-            continuationLogin.current = loginIncident;
-          }
-          recoveryLock.current = true;
-          setRecovering(true);
-          // Told once the dialog ends: delivered (with where to), cancelled, or the stop before it failed.
-          const done = actions.start("continue_new");
-          const shownFor = recovery;
-          void backend.stop(tab.id).then(() => {
-            continueDone.current = done;
-            setContinueFor(shownFor);
-            setContinueOpen(true);
-          }).catch(e => {
-            setError(safeError(e));
-            restoreContinuationLogin();
-            done("failed", failure(e));
-          }).finally(() => {
-            recoveryLock.current = false;
-            setRecovering(false);
-          });
-        }} />
+        onContinue={continueElsewhere} orgLimit={orgLimit} />
   );
 
   // Memoize derived transcript and TurnBlock/Chat callbacks so memo(TurnBlock) hits on streaming frames.
@@ -1147,11 +1191,11 @@ export function TabView({
   }, [tab.harness, handoff]);
   const onRetryInNewChat = local && mayHandOff ? handleLocalRetryInNewChat : handoff ? handleRemoteRetryInNewChat : undefined;
   const handleLocalSecondOpinion = useCallback((turn: Transcript["turns"][number]) => {
-    if (counterpart) openAgentHandoff(session, tab, counterpart.id, secondOpinionPrompt(turn));
+    if (counterpart) openAgentHandoff(session, tab, counterpart.id, withActionPrompt(secondOpinionPrompt(turn), "review", session.id));
   }, [session, tab, counterpart]);
   const handleRemoteSecondOpinion = useCallback((turn: Transcript["turns"][number]) => {
-    if (remoteCounterpart && handoff) setRemoteHandoff({ agent: remoteCounterpart.id, purpose: { kind: "review", prompt: secondOpinionPrompt(turn) }, actions: handoff });
-  }, [remoteCounterpart, handoff]);
+    if (remoteCounterpart && handoff) setRemoteHandoff({ agent: remoteCounterpart.id, purpose: { kind: "review", prompt: withActionPrompt(secondOpinionPrompt(turn), "review", session.id) }, actions: handoff });
+  }, [remoteCounterpart, handoff, session.id]);
   const onSecondOpinion = counterpart ? handleLocalSecondOpinion : remoteCounterpart && handoff ? handleRemoteSecondOpinion : undefined;
   const handleHandOffPlan = useCallback((plan: string) => {
     openAgentHandoff(session, tab, tab.harness, plan, true);
@@ -1184,8 +1228,8 @@ export function TabView({
     if (local && v) noteComposerTyping(session.id, tab.id);
   }, [viewError, tab.id, collabLive, shared, local, session.id]);
   const handoffs = useMemo(
-    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || forge !== "localOnly"),
-    [transcript, isGit, changes.files.length, deleteWorkspace, local, forge],
+    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || forge !== "localOnly", session.id),
+    [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id],
   );
   const canSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live && (!backend.changeHeldQueue || followUps === "hold"));
 
@@ -1315,6 +1359,7 @@ export function TabView({
             // in order, its command list held up the terminal view of the tab that is (#449).
             commands: local || active ? backend.commands?.(tab) : null,
             files: backend.files?.(),
+            people: local ? null : backend.people?.(),
             prs: local ? null : backend.prs?.(),
             remote: !local,
             attachFiles: backend.caps.files,
@@ -1479,7 +1524,8 @@ export function TabView({
   // The body sits in a flex column: the chat (`flex-1`) takes the height left
   // under the bars above and scrolls inside it. In a plain block it grew as
   // tall as its transcript and pushed the composer out of the window.
-  const wrap = (body: React.ReactNode) => <div className="flex h-full min-h-0 flex-col bg-chat">
+  // `@Name` chips in the transcript (PRO-141), for every reader: oneself included.
+  const wrap = (body: React.ReactNode) => <MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
     {collabLive && shared?.client && (
       <LeaseBar
         collabKey={shared.key}
@@ -1618,7 +1664,7 @@ export function TabView({
     ) : (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
     )}
-  </div>;
+  </div></MentionPeopleContext.Provider>;
 
   // A PTY-first tab keeps its terminal mounted under the chat: the pane holds
   // the live CLI, so unmounting it to show the transcript would throw away the

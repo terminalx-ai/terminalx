@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { suspendHotkeys, useHotkey } from "@/lib/hotkeys";
+import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { dictationAvailable } from "@/lib/dictation";
 import { useSettingsFile } from "@/lib/settingsFile";
@@ -26,6 +27,7 @@ import {
 } from "@/lib/unsavedShortcuts";
 import {
   HOLD_CODES,
+  ORGANIZATION_SHORTCUTS,
   SHORTCUT_ACTIONS,
   bindingProblem,
   bindingText,
@@ -35,6 +37,7 @@ import {
   holdCode,
   isCustomized,
   isMac,
+  actionAvailable,
   isModifierKey,
   physicalChordOf,
   physicalCode,
@@ -44,6 +47,7 @@ import {
   type AsyncSaveResult,
   type Keymap,
   type ShortcutAction,
+  type StandardShortcutId,
 } from "@/lib/shortcuts";
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
@@ -59,6 +63,7 @@ export function ShortcutsTab() {
   const keymap = useKeymap();
   const switches = useExperimentalSettings();
   const unsaved = useUnsavedShortcuts();
+  const switchingEnabled = useOrganizationSwitchingEnabled();
   // The binding being changed: which action, and which of its bindings (its count for a new one).
   const [editing, setEditing] = useState<{ id: string; slot: number } | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
@@ -70,10 +75,12 @@ export function ShortcutsTab() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const keyCaptureRef = useRef<HTMLButtonElement>(null);
 
-  const visibleActions = useMemo(
-    () => SHORTCUT_ACTIONS.filter((action) => !action.requires || switches?.[action.requires] === true),
-    [switches],
-  );
+  const visibleActions = useMemo(() => {
+    const actions: readonly ShortcutAction[] = switchingEnabled
+      ? [...SHORTCUT_ACTIONS, ...ORGANIZATION_SHORTCUTS]
+      : SHORTCUT_ACTIONS;
+    return actions.filter((action) => actionAvailable(action, switches));
+  }, [switchingEnabled, switches]);
   const customized = visibleActions.some((action) => !action.fixed && isCustomized(action.id, keymap));
 
   useEffect(() => {
@@ -189,7 +196,6 @@ export function ShortcutsTab() {
           </Button>
         )}
       </div></RegisteredSetting>
-
       {/* PRO-138: filter by action/key name or press keys to find */}
       <div className="flex flex-col gap-2" data-testid="shortcuts-search-bar">
         <div className="flex flex-wrap items-center gap-2">
@@ -337,7 +343,6 @@ export function ShortcutsTab() {
           </Button>
         </div>
       )}
-
       <p className="text-xs leading-relaxed text-muted-foreground">
         A terminal keeps the keys a shell needs, such as {isMac ? "⌃C and ⌃D" : "Ctrl+C and Ctrl+D"}: they cannot be used as shortcuts.
       </p>
@@ -411,8 +416,8 @@ function ShortcutRow({
     : "";
   const displayPath = file ? shownPath(file) : "settings.json";
 
-  return (
-    <RegisteredSetting setting={`shortcuts.${action.id}`}><li
+  const item = (
+    <li
       ref={row}
       className={cn("flex flex-col px-3 text-xs", highlighted && "bg-selected")}
       data-shortcut={action.id}
@@ -581,8 +586,9 @@ function ShortcutRow({
       {slot != null && !action.fixed && !unsaved && (
         <ShortcutEditor action={action} bindings={bindings} slot={slot} keymap={keymap} onClose={close} onSaid={onSaid} />
       )}
-    </li></RegisteredSetting>
+    </li>
   );
+  return action.group === "Organizations" ? item : <RegisteredSetting setting={`shortcuts.${action.id as StandardShortcutId}`}>{item}</RegisteredSetting>;
 }
 
 /**

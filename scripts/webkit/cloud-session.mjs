@@ -24,6 +24,10 @@
 //   shield: red for an unguarded mode, blue for plan;
 // - a tab whose agent cannot sign in (PRO-110): its notice and the Agent
 //   logins button sit above the transcript, inside the window.
+// - the Phase 2 cloud header pauses and resumes forwards with ⌘Y, and
+//   announces a native automatic forward while the popover is closed;
+// - the Phase 2 details card fits in a short viewport, samples CPU, and the
+//   workspace menu and header reflect readiness and queued restart feedback.
 //
 // A cloud session is reached through the command palette ("Go to cloud
 // session…", then its title): the chat-first sidebar lists no cloud sessions.
@@ -87,6 +91,181 @@ function inPlace(layout, also = {}) {
 const server = await serve();
 const browser = await launch();
 let failed = 0;
+
+for (const ready of [false, true]) {
+  const viewport = { width: 960, height: 450 };
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "viewer", lines: 4, title: "share-demo" } }, viewport, {
+    extra: `(() => {
+      const { answers, emit } = window.__PW_STUB__;
+      const row = answers.cloud_catalog_load.orgs["org-a"].workspaces[0];
+      row.workspace.state = "provisioning";
+      row.workspace.launch = {
+        launchId: "launch-1", phase: "booting", state: "pending", sessionId: "s1", tabId: null,
+        agent: "claude", workBranch: "tx/share-demo", hasPrompt: true,
+        timings: { requestedAt: 1000, bootingAt: 4000 },
+      };
+      row.latestOperation = { id: "op-1", workspaceId: row.workspace.id, type: "create", action: null, state: "running", stage: "bootstrapping" };
+      answers.cloud_workspace_start_progress = {
+        organizationId: "org-a", workspaceId: row.workspace.id, operation: { id: "op-1" },
+        steps: [
+          { key: "preflight", startedAt: 1000, finishedAt: 4000, durationMs: 3000 },
+          { key: "runtime-installation", startedAt: 5000, finishedAt: null, durationMs: null },
+        ],
+        events: [{ id: "event-1", state: "running", stage: "bootstrapping", milestone: "credentials-ready", occurredAt: 5000 }],
+      };
+      if (${ready}) answers.account_status.phase2Readiness = { "org-a": ["cloud.workspaces.start-progress.v1"] };
+      answers.cloud_remote_attach = () => {
+        setTimeout(() => emit("cloud_remote_event", { kind: "state", connectionId: "conn-1", state: { state: "waitingForRuntime" } }), 0);
+        return "conn-1";
+      };
+    })()`,
+  });
+  await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  const card = page.getByTestId("cloud-start-progress");
+  if (!ready) {
+    await page.getByTestId("cloud-session-loading").waitFor();
+    await page.getByTestId("cloud-panel-offline").waitFor();
+    failed += report("In-session cloud start held", {
+      "the old loading view and panel still render": await page.getByTestId("cloud-panel-offline").isVisible() && (await card.count()) === 0,
+      "the dock is absent": (await page.getByTestId("cloud-start-log").count()) === 0,
+    });
+  } else {
+    await card.waitFor();
+    await page.getByTestId("cloud-start-panel").waitFor();
+    await card.getByText("3s", { exact: true }).waitFor();
+    const conversation = await page.locator("[data-conversation-column]").boundingBox();
+    const cardBox = await card.boundingBox();
+    const log = page.getByTestId("cloud-start-log");
+    const dockBox = await log.boundingBox();
+    failed += report("In-session cloud start at narrow chat width", {
+      "the checklist fits the conversation column": !!cardBox && !!conversation && cardBox.x >= conversation.x &&
+        cardBox.x + cardBox.width <= conversation.x + conversation.width + SLACK,
+      "the start log stays at the bottom of the conversation": !!dockBox && dockBox.y + dockBox.height <= viewport.height + SLACK,
+      "the dock shows member-safe events": await log.getByText("Workspace credentials ready", { exact: false }).isVisible(),
+      "the current phase and finished duration are visible": await card.locator('[aria-current="step"]').getByText("Install the workspace runtime").isVisible() &&
+        await card.getByText("3s", { exact: true }).isVisible(),
+      "the right panel has its empty state": await page.getByTestId("cloud-start-panel").getByText("Nothing to show yet").isVisible(),
+      "a viewer has no cancel or follow-up composer": (await card.getByRole("button", { name: "Cancel" }).count()) === 0 &&
+        (await page.locator("main textarea[placeholder]").count()) === 0,
+    });
+  }
+  await page.close();
+}
+
+for (const ready of [false, true]) {
+  const viewport = { width: 960, height: 450 };
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4 } }, viewport, {
+    extra: `(() => {
+      const { answers, emit } = window.__PW_STUB__;
+      const org = answers.cloud_catalog_load.orgs["org-a"];
+      const row = org.workspaces[0];
+      org.sessions.w1.capabilities.push("lifecycle/1");
+      const check = window.__PW_DETAILS__ = { requests: [], copied: [], opened: [], polls: [], restarts: [], done: false };
+      if (${ready}) answers.account_status.phase2Readiness = { "org-a": ["cloud.workspaces.restart-details.v1"] };
+      const url = "https://console.example/organizations/org-a";
+      answers.cloud_workspace_details = (args) => {
+        check.requests.push(args);
+        return { workspace: row.workspace, details: {
+          organizationId: "org-a", workspaceId: "w1", createdBy: "u-owner", provider: row.workspace.provider,
+          repositories: [{ fullName: "demo/repo", ref: "main" }], machineId: "machine-w1",
+          environmentVersionId: "env-2", environmentVersion: { id: "env-2", versionNumber: 2, toolchainVersion: 4 },
+          runtime: { sha256: "fixture-sha", protocol: 1, installedAt: Date.now() },
+          provisioningLog: { url, operationId: null },
+        } };
+      };
+      answers.copy_text = ({ text }) => { check.copied.push(text); };
+      answers["plugin:opener|open_url"] = ({ url }) => { check.opened.push(url); };
+      const snapshot = (state) => {
+        row.latestOperation = {
+          id: "restart-op", workspaceId: "w1", action: "restart", type: "create", state, cancelable: false,
+          createdAt: Date.now(), updatedAt: Date.now(),
+        };
+        return { workspace: row.workspace, operation: row.latestOperation };
+      };
+      answers.cloud_workspace_restart = (args) => { check.restarts.push(args); return snapshot("queued"); };
+      answers.cloud_workspace_operation = (args) => {
+        check.polls.push(args);
+        return snapshot(check.done ? "succeeded" : "running");
+      };
+      const send = answers.cloud_remote_send;
+      answers.cloud_remote_send = (args) => {
+        if (args.frame.method !== "lifecycle.resources") return send(args);
+        const result = {
+          v: 1, observedAt: Date.now(), cpu: { cores: 4, usage: 0.25 },
+          memory: { totalBytes: 4294967296, availableBytes: 2147483648 },
+          storage: { totalBytes: 21474836480, availableBytes: 10737418240, totalInodes: 100, availableInodes: 90 },
+        };
+        const message = { id: args.frame.id, ok: true, result };
+        setTimeout(() => emit("cloud_remote_event", { kind: "message", connectionId: "conn-1", message }), 0);
+        return true;
+      };
+    })()`,
+  });
+  await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
+  await page.getByTestId("cloud-agent-lease").waitFor();
+  const details = page.getByRole("button", { name: "Workspace details", exact: true });
+  const menu = page.getByTestId("session-location");
+  await menu.click();
+  const copyMachine = page.getByRole("menuitem", { name: "Copy machine ID" });
+  const copyInfo = page.getByRole("menuitem", { name: "Copy workspace info" });
+  const log = page.getByRole("menuitem", { name: "Open provisioning log" });
+  const restartMenu = page.getByRole("menuitem", { name: "Restart workspace…" });
+  if (!ready) {
+    await page.getByRole("menuitem", { name: "Share…" }).waitFor();
+    failed += report("Phase 2 workspace details held", {
+      "the header and menu stay held by default": (await details.count()) === 0 && (await copyMachine.count()) === 0 &&
+        (await copyInfo.count()) === 0 && (await log.count()) === 0 && (await restartMenu.count()) === 0,
+      "no details or restart calls": await page.evaluate(() => !window.__PW_DETAILS__.requests.length && !window.__PW_DETAILS__.restarts.length),
+    });
+    await page.close();
+    continue;
+  }
+  await restartMenu.waitFor();
+  await copyMachine.click();
+  await page.getByText("Copied machine ID", { exact: true }).waitFor();
+  await menu.click();
+  await copyInfo.click();
+  await page.getByText("Copied workspace info", { exact: true }).waitFor();
+  await details.click();
+  const popover = page.getByRole("dialog", { name: "Workspace details" });
+  await popover.getByText("4 cores · 25% used").waitFor();
+  await popover.getByRole("button", { name: "Open provisioning log" }).click();
+  await page.waitForFunction(() => window.__PW_DETAILS__.opened.length === 1);
+  const health = popover.getByRole("region", { name: "Workspace health" });
+  const resourceReadings = (await health.getByText("2.0 GB used of 4.0 GB").count()) === 1
+    && (await health.getByText("10 GB used of 20 GB").count()) === 1;
+  const cardBounds = await popover.boundingBox();
+  const fits = cardBounds && cardBounds.x >= 0 && cardBounds.y >= 0 &&
+    cardBounds.x + cardBounds.width <= viewport.width + SLACK && cardBounds.y + cardBounds.height <= viewport.height + SLACK;
+  await health.getByRole("button", { name: "Restart", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Restart share-demo?" });
+  const submit = confirmation.getByRole("button", { name: "Restart workspace", exact: true });
+  const requiresConfirmation = await submit.isDisabled();
+  await confirmation.getByRole("checkbox").check();
+  await submit.click();
+  await confirmation.getByText(/Restart pending/).waitFor();
+  await confirmation.getByRole("button", { name: "Close", exact: true }).click();
+  await confirmation.waitFor({ state: "hidden" });
+  await page.getByTestId("cloud-workspace-restarting").waitFor();
+  await page.waitForFunction(() => window.__PW_DETAILS__.polls.length > 0);
+  const noEarlySuccess = (await page.getByText("Restarted workspace", { exact: true }).count()) === 0;
+  await page.evaluate(() => { window.__PW_DETAILS__.done = true; });
+  await page.getByText("Restarted workspace", { exact: true }).waitFor();
+  await page.getByTestId("cloud-workspace-restarting").waitFor({ state: "hidden" });
+  const check = await page.evaluate(() => window.__PW_DETAILS__);
+  failed += report("Phase 2 workspace details and restart", {
+    "short viewport contains the details popover with live CPU, memory and disk": fits && resourceReadings,
+    "copy actions and provision log use the returned workspace details": check.copied[0] === "machine-w1" &&
+      /Organisation ID: org-a[\s\S]+Workspace ID: w1[\s\S]+Runtime SHA256: fixture-sha/.test(check.copied[1]) &&
+      check.opened[0] === "https://console.example/organizations/org-a" && check.requests.length === 3 &&
+      check.requests.every((request) => request.orgId === "org-a" && request.workspaceId === "w1"),
+    "restart waits for confirmation and a matching terminal operation": requiresConfirmation && noEarlySuccess &&
+      JSON.stringify(check.restarts) === JSON.stringify([{ workspaceId: "w1", orgId: "org-a" }]) &&
+      check.polls.every((poll) => poll.orgId === "org-a" && poll.operationId === "restart-op"),
+  }, { cardBounds, check });
+  await page.close();
+}
 
 for (const role of ["manager", "viewer"]) {
   const name = `cloud session (${role})`;
@@ -652,6 +831,72 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
     },
     { failures, wide: measured },
   );
+  await page.close();
+}
+
+{
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4 } }, VIEWPORT, {
+    extra: `(() => {
+      const { answers, emit } = window.__PW_STUB__;
+      answers.cloud_catalog_load.orgs["org-a"].sessions.w1.capabilities.push("ports/1");
+      answers.phase2_desktop_contracts_available = true;
+      const send = answers.cloud_remote_send;
+      const ports = [{ port: 5173, process: { name: "vite", pid: 9 } }];
+      answers.cloud_remote_send = (args) => {
+        if (args.frame.method !== "ports.list") return send(args);
+        const message = { id: args.frame.id, ok: true, result: { detected: true, ports, streams: [] } };
+        setTimeout(() => emit("cloud_remote_event", { kind: "message", connectionId: "conn-1", message }), 0);
+        return true;
+      };
+      const forwarder = window.__PW_CLOUD_PORTS__ = { forwards: [], settings: { enabled: true, auto: false }, calls: [] };
+      const announce = (opened = []) => emit("cloud_port_forwards_changed", { connectionId: "conn-1", forwards: forwarder.forwards, settings: forwarder.settings, opened });
+      answers.cloud_port_settings = () => forwarder.settings;
+      answers.cloud_port_forwards = () => forwarder.forwards;
+      answers.cloud_port_set_settings = ({ enabled, auto }) => {
+        forwarder.calls.push({ enabled, auto });
+        forwarder.settings = { enabled: enabled ?? forwarder.settings.enabled, auto: auto ?? forwarder.settings.auto };
+        forwarder.forwards = forwarder.forwards.map((forward) => ({ ...forward, state: forwarder.settings.enabled ? "open" : "waiting" }));
+        announce();
+        return forwarder.settings;
+      };
+      forwarder.start = () => {
+        const vite = { port: 5173, localPort: 5173, reassigned: false, state: "open", auto: true };
+        forwarder.forwards = [vite];
+        announce([vite]);
+      };
+    })()`,
+  });
+  await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
+  const chip = page.getByTestId("port-forward-chip");
+  await chip.click();
+  const popover = page.getByTestId("ports-popover");
+  const shortcut = popover.locator('[aria-keyshortcuts="Meta+Y"]');
+  await shortcut.waitFor();
+  const auto = popover.getByRole("switch", { name: "Forward new ports automatically" });
+  const defaultOff = (await auto.getAttribute("aria-checked")) === "false";
+  await auto.click();
+  await page.waitForFunction(() => window.__PW_CLOUD_PORTS__.settings.auto);
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.__PW_CLOUD_PORTS__.start());
+  const toast = page.getByTestId("port-toast");
+  await toast.waitFor({ timeout: 5_000 });
+  const announcedVite = /Port 5173 forwarded to 127\.0\.0\.1:5173/.test(await toast.textContent()) &&
+    (await toast.getByRole("button", { name: "Open" }).count()) === 1 && (await toast.getByRole("button", { name: "Copy" }).count()) === 1;
+  await page.keyboard.press("Meta+y");
+  await page.waitForFunction(() => window.__PW_CLOUD_PORTS__.forwards[0]?.state === "waiting");
+  await chip.click();
+  await popover.getByText(/Port forwarding is off for this workspace/).waitFor();
+  await page.keyboard.press("Meta+y");
+  await popover.locator('[data-port="5173"][data-state="open"]').waitFor();
+  const calls = await page.evaluate(() => window.__PW_CLOUD_PORTS__.calls);
+  failed += report("Phase 2 cloud workspace ports", {
+    "automatic forwarding starts off": defaultOff,
+    "the native watcher announces 5173 with Open and Copy": announcedVite,
+    "⌘Y pauses and resumes the active connection": JSON.stringify(calls) === JSON.stringify([
+      { enabled: null, auto: true }, { enabled: false, auto: null }, { enabled: true, auto: null },
+    ]),
+  }, calls);
   await page.close();
 }
 

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, Loader2, MoreHorizontal, RefreshCw } from "@/icons";
+import type { OrganizationPlan } from "@/lib/api";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { Button } from "@/components/ui/button";
+import { InlineError, SkeletonRows } from "@/components/ui/SurfaceState";
 import {
   isInvitableEmail,
   isTransientMembersError,
@@ -27,15 +30,18 @@ const selectClass = "h-7 rounded-md border border-hairline bg-background px-1.5 
 interface OrganizationMembersProps {
   accountEmail: string;
   organizationId?: string;
+  plan?: OrganizationPlan;
   /** The account's context revision; a change reloads the roster. */
   contextRevision: string;
 }
 export function OrganizationMembers(props: OrganizationMembersProps) {
   const profiles = useFeatureFlag(featureFlags.teamRoster, props.organizationId);
+  const privacy = useDataPrivacy();
+  const plan = privacy.ready && !privacy.enabled ? props.plan : undefined;
   // A rollout kill unmounts open profiles, action menus and pending UI callbacks.
-  return <OrganizationMembersContent key={profiles ? "profiles" : "legacy"} {...props} profiles={profiles} />;
+  return <OrganizationMembersContent key={profiles ? "profiles" : "legacy"} {...props} plan={plan} profiles={profiles} />;
 }
-function OrganizationMembersContent({ accountEmail, contextRevision, organizationId, profiles }: OrganizationMembersProps & { profiles: boolean }) {
+function OrganizationMembersContent({ accountEmail, contextRevision, organizationId, profiles, plan }: OrganizationMembersProps & { profiles: boolean }) {
   const cached = useOrganizationRoster(organizationId, profiles);
   const [localRoster, setLocalRoster] = useState<OrganizationRoster | null>(null);
   const { error: rosterError, loading: rosterLoading } = cached;
@@ -141,16 +147,12 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
       <div className="rounded-lg border border-hairline p-3">
         <div className="text-sm font-medium">Members</div>
         {loading || rosterLoading ? (
-          <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading members…
+          <div role="status" className="mt-2">
+            <span className="sr-only">Loading members…</span>
+            <SkeletonRows rows={3} avatar />
           </div>
         ) : (
-          <div className="mt-2 flex items-center gap-2">
-            <p className="text-xs text-destructive">{shownError}</p>
-            <Button variant="ghost" size="xs" onClick={() => void load()}>
-              Retry
-            </Button>
-          </div>
+          <InlineError className="mt-2" retry={{ label: "Retry", onAction: () => void load() }}>{shownError}</InlineError>
         )}
       </div>
     );
@@ -163,6 +165,10 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
   const emailInvalid = trimmed.length > 0 && !isInvitableEmail(trimmed);
   const alreadyMember = roster.members.some((member) => member.email.toLowerCase() === trimmed.toLowerCase());
 
+  const now = Date.now();
+  const pendingSeats = roster.pendingInvites.filter((invite) =>
+    invite.status === "pending" && (invite.expiresAt === undefined || invite.expiresAt > now),
+  ).length;
   return (
     <div className="rounded-lg border border-hairline p-3">
       <div className="flex items-center justify-between">
@@ -171,6 +177,16 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
           <RefreshCw className={loading ? "animate-spin" : undefined} />
         </Button>
       </div>
+      {plan?.plan === "teams" && (
+        <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+          <p>{plan.memberLimit === null
+            ? `${plan.seatsUsed} seats used on Teams`
+            : `${plan.seatsUsed} of ${plan.memberLimit} seats used on Teams`}</p>
+          {pendingSeats > 0 && <p>{pendingSeats === 1
+            ? "1 pending invite takes a seat when accepted"
+            : `${pendingSeats} pending invites take seats when accepted`}</p>}
+        </div>
+      )}
       {!manage && (
         <p className="mt-1 text-2xs text-muted-foreground">Only owners and admins can invite or manage members.</p>
       )}

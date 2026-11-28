@@ -242,6 +242,15 @@ pub fn decide(agents: &CloudAgents, command: &Command, mark: impl FnOnce() -> an
     decided
 }
 
+fn collaboration_refusal(error: &anyhow::Error) -> &'static str {
+    use crate::remote::collab::v2::{EveryoneTabReadOnly, EVERYONE_TAB_READ_ONLY};
+    if error.is::<EveryoneTabReadOnly>() {
+        EVERYONE_TAB_READ_ONLY
+    } else {
+        "collaboration-policy-changed"
+    }
+}
+
 fn judge(agents: &CloudAgents, command: &Command, mark: impl FnOnce() -> anyhow::Result<()>) -> Decided {
     let refused = |category: &'static str, extra: Value| Decided::Refused(("rejected", Some(category), extra));
     let Some(tab) = agents.tab(command.tab_id) else {
@@ -254,8 +263,8 @@ fn judge(agents: &CloudAgents, command: &Command, mark: impl FnOnce() -> anyhow:
     if let Some(collab) = agents.collab() {
         let action = if command.kind == "permission-decision" { crate::remote::collab::v2::Action::Approve } else { crate::remote::collab::v2::Action::Drive };
         let witness = agents.ops.collaboration_v2_witness(&tab.session_id, command.tab_id);
-        if collab.runtime_policy.admit(command.actor_id, command.policy_stamp.as_ref(), action, witness.as_ref()).is_err() {
-            return refused("collaboration-policy-changed", json!({}));
+        if let Err(error) = collab.runtime_policy.admit(command.actor_id, command.policy_stamp.as_ref(), action, witness.as_ref()) {
+            return refused(collaboration_refusal(&error), json!({}));
         }
         if collab.runtime_policy.everyone(command.actor_id) && typed_text(command).is_some_and(slash::is_command) {
             // Everyone-provenance input cannot use commands to change stance,
@@ -329,8 +338,8 @@ fn judge(agents: &CloudAgents, command: &Command, mark: impl FnOnce() -> anyhow:
     }
     if let Some(permit) = crate::remote::collab::v2::current() {
         let witness = agents.ops.collaboration_v2_witness(&tab.session_id, command.tab_id);
-        if permit.check(witness.as_ref()).is_err() {
-            return refused("collaboration-policy-changed", json!({}));
+        if let Err(error) = permit.check(witness.as_ref()) {
+            return refused(collaboration_refusal(&error), json!({}));
         }
     }
     if let Err(error) = mark() {
@@ -459,7 +468,7 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 agents.nudge_follow_ups(tab_id);
                 ("applied", None, mark(json!({ "queued": true })))
             } else {
-                let sent = ops.send_attached(session_id, tab_id, &text, images, files);
+                let sent = ops.send_attached_by(session_id, tab_id, &text, images, files, command.actor_id);
                 // Typed or not, this message is settled: its uploads are done with.
                 agents.attachments.remove(&image_ids);
                 match sent {
@@ -610,14 +619,18 @@ fn action_for(kind: &str) -> crate::remote::collab::v2::Action {
 
 fn lease_provenance(collab: &crate::remote::collab::Collaboration, lease: &Lease) -> anyhow::Result<crate::remote::collab::v2::Stamp> {
     use anyhow::Context;
-    use crate::remote::collab::v2::Member;
+    use crate::remote::collab::v2::{ApprovalSource, Member};
     let actor = &lease.actor;
     let revision = actor.collaboration_revision.as_deref().context("missing lease revision")?;
     let role = actor.role.as_ref().context("missing lease role")?;
     let role = serde_json::from_value(serde_json::Value::String(role.clone()))?;
+    let can_approve = actor.can_approve.context("missing independent lease approval")?;
     let member = Member {
         user_id: actor.user_id.clone(), role,
-        can_approve: actor.can_approve.context("missing independent lease approval")?,
+        can_approve,
+        // The lease stamp matches this claim against a validated member of
+        // the installed snapshot. The Actor cannot attest approval by itself.
+        approval_source: can_approve.then_some(ApprovalSource::Explicit),
         write_source: actor.write_source.context("missing lease drive source")?,
     };
     collab.runtime_policy.lease_stamp(revision, lease.runtime_generation, member)

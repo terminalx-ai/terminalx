@@ -297,6 +297,33 @@ async function canNotify(): Promise<boolean> {
   return permission;
 }
 
+/** Organization inbox events use generic copy because banners can appear on the lock screen. */
+export async function notifyOrganizationEvent(kind: "share-added" | "reassigned", authorized: () => boolean): Promise<void> {
+  if (!isMac || !sendsBanner() || !authorized()) return;
+  if (!await canNotify() || !sendsBanner() || !authorized()) return;
+  try {
+    sendNotification({
+      title: kind === "share-added" ? "Workspace shared with you" : "Workspace reassigned to you",
+      body: "Open TerminalX to view the workspace.",
+    });
+  } catch { /* A best-effort banner never affects inbox delivery. */ }
+}
+
+/**
+ * A teammate mentioned you (PRO-141, design 17.06): who, and in which
+ * workspace. Never the message: a banner can show on the lock screen, so its
+ * text stays in the app (the in-app notification quotes it). Off with the
+ * Mention notifications setting.
+ */
+export async function notifyMention(actorName: string, workspaceName: string, authorized: () => boolean): Promise<void> {
+  if (!isMac || !getPrefs().mentionNotifications || !sendsBanner() || !authorized()) return;
+  if (!await canNotify() || !sendsBanner() || !authorized()) return;
+  const first = actorName.trim().split(/\s+/)[0] || "A teammate";
+  try {
+    sendNotification({ title: `${first} mentioned you`, body: workspaceName });
+  } catch { /* A best-effort banner never affects inbox delivery. */ }
+}
+
 // ---- notifications turned off in macOS (PRO-327)
 
 /**

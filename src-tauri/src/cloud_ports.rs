@@ -37,7 +37,9 @@ use base64::{engine::general_purpose, Engine as _};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpSocket};
+#[cfg(test)]
+use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio_util::sync::CancellationToken;
 
@@ -62,13 +64,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Streams whose data arrived before their `ports.open` answer.
 const MAX_EARLY_STREAMS: usize = 64;
 /// How often auto-forward reads `ports.list`.
-#[cfg(not(test))]
 pub const AUTO_POLL: Duration = Duration::from_secs(2);
-/// Under test the poller keeps its order (one list at a time, each answered
-/// before the next wait); the tests read every list and wait one period to
-/// show that none follows, so a shorter one proves the same, sooner.
-#[cfg(test)]
-pub const AUTO_POLL: Duration = Duration::from_millis(250);
 /// Ports auto-forward leaves alone: the ephemeral range, where clients bind,
 /// not servers (`AUTO_FORWARD_SKIPPED` in src/lib/api.ts).
 pub const AUTO_SKIPPED: std::ops::RangeInclusive<u16> = 32768..=60999;
@@ -274,6 +270,8 @@ impl PortForwarder {
         let changed = {
             let mut state = self.inner.state.lock().unwrap();
             let now = (listed(&state), state.settings);
+            // A Stop or pause can overtake publication of an automatic forward.
+            let opened = opened.into_iter().filter(|forward| now.0.contains(forward)).collect::<Vec<_>>();
             if opened.is_empty() && state.told.as_ref() == Some(&now) {
                 return;
             }
@@ -449,6 +447,11 @@ impl PortForwarder {
             if let Some(enabled) = enabled {
                 state.settings.enabled = enabled;
             }
+            if !state.settings.enabled || !state.settings.auto {
+                if let Some(poll) = state.poll.take() {
+                    poll.cancel();
+                }
+            }
             (was && !state.settings.enabled, !was && state.settings.enabled)
         };
         if hold {
@@ -502,7 +505,7 @@ impl PortForwarder {
                 return;
             }
             if let Some(Ok(result)) = listed {
-                self.auto_forward(&result);
+                self.auto_forward(&result, &stop);
             }
             tokio::select! {
                 _ = stop.cancelled() => return,
@@ -514,7 +517,7 @@ impl PortForwarder {
     /// Forward each port in a `ports.list` answer that started listening
     /// since auto-forward was turned on, outside [`AUTO_SKIPPED`], on the
     /// same local port when it is free.
-    fn auto_forward(&self, listed: &Value) {
+    fn auto_forward(&self, listed: &Value, poll: &CancellationToken) {
         // A runtime that cannot tell what listens says nothing about what stopped.
         if listed.get("detected").and_then(Value::as_bool) != Some(true) {
             return;
@@ -531,7 +534,7 @@ impl PortForwarder {
         let (fresh, scope) = {
             let mut guard = self.inner.state.lock().unwrap();
             let state = &mut *guard;
-            if !state.settings.auto || !state.settings.enabled {
+            if poll.is_cancelled() || !state.settings.auto || !state.settings.enabled {
                 return;
             }
             let Some(seen) = state.seen.as_mut() else {
@@ -552,9 +555,12 @@ impl PortForwarder {
             fresh.truncate(room);
             (fresh, state.auto_scope.clone())
         };
-        // The same local number when it is free, except a privileged one
-        // (below 1024), which this Mac's own services may want: a random one.
-        let opened: Vec<Forward> = fresh.into_iter().filter_map(|port| self.open(port, Some(port).filter(|port| *port >= 1024), false, scope.clone(), true).ok()).collect();
+        // Until PRO-189 supplies a Connections strategy and range, prefer
+        // the same unprivileged local number and fall back to a free one.
+        let opened: Vec<Forward> = fresh
+            .into_iter()
+            .filter_map(|port| self.open(port, Some(port).filter(|port| *port >= 1024), false, scope.clone(), Some(poll)).ok())
+            .collect();
         if !opened.is_empty() {
             self.tell(opened);
         }
@@ -570,18 +576,24 @@ impl PortForwarder {
     /// workspace: a connection that is not live is refused, and so is any
     /// new forward while Forwarding is off (`cloud_port_forwarding_off`).
     pub async fn forward(&self, port: u16, local: Option<u16>, exact: bool, scope: Option<String>) -> Result<Forward, String> {
-        let forward = self.open(port, local, exact, scope, false)?;
+        let forward = self.open(port, local, exact, scope, None)?;
         self.tell(Vec::new());
         Ok(forward)
     }
 
-    fn open(&self, port: u16, local: Option<u16>, exact: bool, scope: Option<String>, auto: bool) -> Result<Forward, String> {
+    fn open(&self, port: u16, local: Option<u16>, exact: bool, scope: Option<String>, poll: Option<&CancellationToken>) -> Result<Forward, String> {
         if port == 0 {
             return Err("cloud_port_invalid".into());
         }
+        let auto_cancelled = |state: &State| {
+            poll.is_some_and(|poll| poll.is_cancelled() || !state.settings.auto || state.stopped.contains(&port) || state.forwards.contains_key(&port))
+        };
         let mut wanted = local.filter(|local| *local != 0);
         {
             let mut state = self.inner.state.lock().unwrap();
+            if auto_cancelled(&state) {
+                return Err("cloud_port_auto_cancelled".into());
+            }
             if let Some(listening) = state.forwards.get(&port) {
                 // Open, or waiting and not to be opened yet: as it is.
                 if listening.stop.is_some() || !self.ready() || !state.settings.enabled {
@@ -600,10 +612,13 @@ impl PortForwarder {
         }
         let (listener, reassigned) = bind(wanted, exact)?;
         let local_port = listener.local_addr().map_err(|error| error.to_string())?.port();
-        let forward = Forward { port, local_port, reassigned, state: ForwardState::Open, auto };
+        let forward = Forward { port, local_port, reassigned, state: ForwardState::Open, auto: poll.is_some() };
         let stop = CancellationToken::new();
         {
             let mut state = self.inner.state.lock().unwrap();
+            if auto_cancelled(&state) {
+                return Err("cloud_port_auto_cancelled".into());
+            }
             // Two requests for the same port raced: the first one stands.
             if let Some(listening) = state.forwards.get(&port) {
                 return Ok(listening.forward.clone());
@@ -644,7 +659,7 @@ impl PortForwarder {
                 }
                 let forwarder = forwarder.clone();
                 tokio::spawn(async move {
-                    forwarder.serve(socket, port, local_port).await;
+                    forwarder.serve(socket, port, Some(local_port)).await;
                     forwarder.inner.carried.fetch_sub(1, Ordering::SeqCst);
                 });
             }
@@ -687,22 +702,30 @@ impl PortForwarder {
     /// nothing at first gets its stream anyway after [`SILENT_OPEN`], so a
     /// protocol whose server speaks first works; what the client then sends
     /// is still judged before it goes anywhere.
-    async fn serve(&self, mut socket: TcpStream, port: u16, local_port: u16) {
+    async fn serve(&self, mut socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin, port: u16, local_port: Option<u16>) {
         if !self.ready() {
-            answer_and_close(&mut socket, &page("503 Service Unavailable", STOPPED)).await;
+            if local_port.is_some() {
+                answer_and_close(&mut socket, &page("503 Service Unavailable", STOPPED)).await;
+            }
             return;
         }
-        let foreign = page("403 Forbidden", &format!("This preview is only served at http://127.0.0.1:{local_port}. The request named another host and was refused."));
+        let foreign = local_port.map(|local_port| page("403 Forbidden", &format!("This preview is only served at http://127.0.0.1:{local_port}. The request named another host and was refused.")));
         let mut head = Vec::new();
-        let verdict = match tokio::time::timeout(SILENT_OPEN, judge(&mut socket, &mut head, local_port)).await {
-            Ok(verdict) => Some(verdict),
-            // Bytes have begun to arrive: they are judged before anything else happens.
-            Err(_) if !head.is_empty() => Some(judge(&mut socket, &mut head, local_port).await),
-            Err(_) => None,
+        let verdict = if let Some(local_port) = local_port {
+            match tokio::time::timeout(SILENT_OPEN, judge(&mut socket, &mut head, local_port)).await {
+                Ok(verdict) => Some(verdict),
+                // Bytes have begun to arrive: they are judged before anything else happens.
+                Err(_) if !head.is_empty() => Some(judge(&mut socket, &mut head, local_port).await),
+                Err(_) => None,
+            }
+        } else {
+            Some(Verdict::Carry)
         };
         match verdict {
             Some(Verdict::Refuse) => {
-                answer_and_close(&mut socket, &foreign).await;
+                if let Some(foreign) = foreign.as_ref() {
+                    answer_and_close(&mut socket, foreign).await;
+                }
                 return;
             }
             Some(Verdict::Closed) => return,
@@ -716,11 +739,17 @@ impl PortForwarder {
             state.opens.insert(request.clone(), answer);
             state.epoch
         };
-        let sent = (self.inner.send)(json!({ "id": request, "method": "ports.open", "params": { "port": port } }));
+        let frame = if local_port.is_some() {
+            json!({ "id": request, "method": "ports.open", "params": { "port": port } })
+        } else {
+            json!({ "id": request, "method": "ssh.open", "params": {} })
+        };
+        let sent = (self.inner.send)(frame);
         let opened = if sent { tokio::time::timeout(OPEN_TIMEOUT, answered).await.ok().and_then(Result::ok) } else { None };
         self.inner.state.lock().unwrap().opens.remove(&request);
         let opened = match opened {
             Some(Ok(opened)) => opened,
+            _ if local_port.is_none() => return,
             Some(Err(code)) if code != "disconnected" => {
                 let (status, message) = refusal(&code, port);
                 answer_and_close(&mut socket, &page(status, &message)).await;
@@ -745,7 +774,7 @@ impl PortForwarder {
                 // The connection was lost between the answer and here: the
                 // stream died with it, and the local side just ends.
                 None
-            } else if !state.forwards.contains_key(&port) {
+            } else if local_port.is_some() && !state.forwards.contains_key(&port) {
                 // The forward was stopped meanwhile: the stream is given back.
                 state.early.remove(&stream_id);
                 Some(false)
@@ -780,7 +809,7 @@ impl PortForwarder {
             }
             Some(true) => {}
         }
-        let (mut reader, mut writer) = socket.into_split();
+        let (mut reader, mut writer) = tokio::io::split(socket);
         let down = {
             let (forwarder, stream_id, end) = (self.clone(), stream_id.clone(), end.clone());
             async move {
@@ -812,7 +841,7 @@ impl PortForwarder {
                 let refused = async {
                     // Judged bytes not yet sent on; read from the socket only once it is empty.
                     let mut backlog = head;
-                    if !judged {
+                    if let Some(local_port) = local_port.filter(|_| !judged) {
                         let verdict = tokio::select! {
                             _ = end.cancelled() => return false,
                             verdict = judge(&mut reader, &mut backlog, local_port) => verdict,
@@ -873,13 +902,49 @@ impl PortForwarder {
         };
         let (writer, (reader, refused)) = tokio::join!(down, up);
         self.inner.state.lock().unwrap().streams.remove(&stream_id);
-        if let Ok(mut socket) = reader.reunite(writer) {
-            if refused {
-                answer_and_close(&mut socket, &foreign).await;
-            } else {
-                let _ = socket.shutdown().await;
-            }
+        let mut socket = reader.unsplit(writer);
+        if let Some(foreign) = foreign.as_ref().filter(|_| refused) {
+            answer_and_close(&mut socket, foreign).await;
+        } else {
+            let _ = socket.shutdown().await;
         }
+    }
+
+    /// Fetch the host pin on the same E2EE transport that will carry SSH.
+    #[cfg(unix)]
+    pub(crate) async fn ssh_host_key(&self) -> Result<String, String> {
+        if !self.ready() {
+            return Err("cloud_port_not_connected".into());
+        }
+        let request = self.id("ssh-info");
+        let (answer, receive) = oneshot::channel();
+        let epoch = {
+            let mut state = self.inner.state.lock().unwrap();
+            state.opens.insert(request.clone(), answer);
+            state.epoch
+        };
+        let sent = (self.inner.send)(json!({ "id": request, "method": "ssh.info", "params": {} }));
+        let result = if sent { tokio::time::timeout(OPEN_TIMEOUT, receive).await.ok().and_then(Result::ok) } else { None };
+        let mut state = self.inner.state.lock().unwrap();
+        state.opens.remove(&request);
+        if epoch != state.epoch {
+            return Err("cloud_remote_identity_changed".into());
+        }
+        let result = result.ok_or("cloud_workspace_ssh_unavailable")??;
+        result["hostKey"].as_str().and_then(crate::workspace_ssh::parse_public_key)
+            .ok_or_else(|| "cloud_workspace_ssh_unavailable".into())
+    }
+
+    /// Use the authenticated SSH-specific open, keeping raw bytes out of
+    /// the preview path and its HTTP request and response handling.
+    #[cfg(unix)]
+    pub(crate) async fn serve_ssh(&self, socket: tokio::net::UnixStream) {
+        if self.inner.carried.fetch_add(1, Ordering::SeqCst) >= MAX_LOCAL_CONNECTIONS {
+            self.inner.carried.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        self.serve(socket, 0, None).await;
+        self.inner.carried.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// A message from the runtime. True when it was the forwarder's: an
@@ -973,7 +1038,7 @@ fn listed(state: &State) -> Vec<Forward> {
 /// Send `answer`, then close without a reset: what the client already sent
 /// is read and dropped first, because closing a socket with unread data
 /// resets it and the client would never see the answer.
-async fn answer_and_close(socket: &mut TcpStream, answer: &[u8]) {
+async fn answer_and_close(socket: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin), answer: &[u8]) {
     if socket.write_all(answer).await.is_err() {
         return;
     }
@@ -1153,6 +1218,30 @@ fn names_this_listener(head: &[u8], local_port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workspace_ssh_uses_the_private_open_and_carries_raw_bytes() {
+        let (forwarder, mut requests) = forwarder();
+        let (mut client, socket) = tokio::net::UnixStream::pair().unwrap();
+        let owner = forwarder.clone();
+        let relay = tokio::spawn(async move { owner.serve_ssh(socket).await });
+        let first = tokio::time::timeout(Duration::from_secs(2), requests.recv()).await.unwrap().unwrap();
+        assert_eq!(first["method"], "ssh.open");
+        assert_eq!(first["params"], json!({}));
+        assert!(forwarder.on_message(&json!({
+            "id": first["id"], "ok": true, "result": { "streamId": "port-ssh", "window": DEFAULT_WINDOW }
+        })));
+        let bytes = b"SSH-2.0-test\r\n\0\xff";
+        assert!(forwarder.on_message(&json!({
+            "event": "ports.data", "params": { "streamId": "port-ssh", "data": general_purpose::STANDARD.encode(bytes) }
+        })));
+        let mut read = vec![0u8; bytes.len()];
+        tokio::time::timeout(Duration::from_secs(2), client.read_exact(&mut read)).await.unwrap().unwrap();
+        assert_eq!(read.as_slice(), bytes);
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap();
+    }
 
     /// A forwarder whose requests land in a channel, as the runtime would see them.
     fn forwarder() -> (PortForwarder, mpsc::UnboundedReceiver<Value>) {
@@ -1643,6 +1732,48 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         while requests.try_recv().is_ok() {}
         assert!(tokio::time::timeout(AUTO_POLL + Duration::from_millis(500), requests.recv()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_cloud_dev_server_is_announced_promptly_and_skips_existing_and_ephemeral_ports() {
+        let (forwarder, mut requests, mut changes) = watched(false);
+        forwarder.forward(3000, None, false, None).await.unwrap();
+        forwarder.set_settings(None, Some(true), Some("org-1".into()));
+        let baseline = next(&mut requests, "ports.list").await;
+        forwarder.on_message(&json!({ "id": baseline["id"], "ok": true, "result": { "detected": true, "ports": [] } }));
+
+        let announced = tokio::time::timeout(Duration::from_secs(5), async {
+            let list = next(&mut requests, "ports.list").await;
+            forwarder.on_message(&json!({ "id": list["id"], "ok": true, "result": {
+                "detected": true, "ports": [{ "port": 5173 }, { "port": 3000 }, { "port": 32768 }, { "port": 60999 }]
+            } }));
+            loop {
+                let change = changes.recv().await.expect("forwarding change");
+                if !change.opened.is_empty() {
+                    break change;
+                }
+            }
+        }).await.expect("5173 forwarded within five seconds");
+
+        assert_eq!(announced.opened.len(), 1);
+        let vite = &announced.opened[0];
+        assert_eq!((vite.port, vite.auto, vite.state), (5173, true, ForwardState::Open));
+        assert_eq!(announced.forwards.iter().map(|forward| forward.port).collect::<Vec<_>>(), vec![3000, 5173]);
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, vite.local_port)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_poll_cannot_seed_or_open_for_a_new_poll() {
+        let (forwarder, mut requests, _changes) = watched(false);
+        forwarder.set_settings(None, Some(true), None);
+        let old_poll = forwarder.inner.state.lock().unwrap().poll.clone().unwrap();
+        forwarder.set_settings(None, Some(false), None);
+        forwarder.set_settings(None, Some(true), None);
+        forwarder.auto_forward(&json!({ "detected": true, "ports": [{ "port": 3000 }] }), &old_poll);
+        assert!(forwarder.inner.state.lock().unwrap().seen.is_none());
+        let _active = next(&mut requests, "ports.list").await;
+        assert!(forwarder.open(5173, None, false, None, Some(&old_poll)).is_err());
+        assert!(forwarder.forwards().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

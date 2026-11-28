@@ -106,6 +106,7 @@ export interface SlashSnippetLike {
   keyword?: string;
   body?: string;
   text?: string;
+  hint?: string;
 }
 
 export function buildSlashPickerItems({
@@ -158,7 +159,7 @@ export function buildSlashPickerItems({
         id: `${SNIPPET_PREFIX}${snippet.id}`,
         label: `/${key}`,
         detail: content.split("\n")[0],
-        hint: "Snippet",
+        hint: ("hint" in snippet && snippet.hint) || "Snippet",
         group: "Snippets",
         icon: createElement(Bookmark, { className: "size-3.5" }),
       };

@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useState } from "react";
+import { CloudAccessRequest, type AccessRequestTarget } from "./CloudAccessRequest";
 import { Keyboard, Loader2, Lock, StickyNote, Trash2, Users, X } from "@/icons";
 import type { WorkspaceRpcClient, WorkspaceYou } from "@terminalx/portable/workspace";
 import { leaseHeldBy, leaseLive, type TabLease } from "@terminalx/portable/workspaceCollab";
@@ -10,6 +11,7 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 import { LinkedText } from "@/components/chat/LinkedText";
 
 import { useFeatureFlag, featureFlags } from "@/lib/featureFlags";
+import { SessionNudge, type NudgeSession } from "@/components/people/SessionNudge";
 import { MemberProfile, memberName } from "@/components/people/MemberProfile";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
 import { cloudKeyOrgId } from "@/lib/multiOrg";
@@ -86,7 +88,7 @@ const HEADER_FACES = 3;
  * Who else is in a shared workspace, compact enough for a session header:
  * initials (ringed while typing), with the details in the tooltip.
  */
-export function PresenceAvatars({ collabKey, you, tabLabel }: { collabKey: string; you: WorkspaceYou | null; tabLabel?: (tabId: string) => string | null }) {
+export function PresenceAvatars({ collabKey, you, tabLabel, nudgeSession }: { collabKey: string; you: WorkspaceYou | null; tabLabel?: (tabId: string) => string | null; nudgeSession?: NudgeSession }) {
   const collab = useCollab(collabKey);
   // A cloud workspace's organization; a machine's view (`machine:…`) has none.
   const orgId = cloudKeyOrgId(collabKey) ?? undefined;
@@ -104,23 +106,24 @@ export function PresenceAvatars({ collabKey, you, tabLabel }: { collabKey: strin
     return `${nameOf(person.userId)} · ${ROLE_BADGE[person.role] ?? person.role}${person.activity === "typing" ? " · typing" : ""}${where ? ` · on ${where}` : ""}`;
   };
   return (
-    <span className="ml-1 flex shrink-0 items-center -space-x-1" data-testid="session-presence" aria-label={`Also here: ${others.map((person) => nameOf(person.userId)).join(", ")}`}>
+    <span className="ml-1 flex shrink-0 items-center -space-x-0.5" data-testid="session-presence" aria-label={`Also here: ${others.map((person) => nameOf(person.userId)).join(", ")}`}>
       {shown.map((person) => (
-        profiles ? <MemberProfile
+        profiles || nudgeSession ? <MemberProfile
           key={person.userId}
           member={memberOf(person.userId)}
           online
-          className={cn("size-5 border border-background text-3xs", person.activity === "typing" && "ring-1 ring-accent")}
+          extra={nudgeSession && <SessionNudge session={nudgeSession} userId={person.userId} />}
+          className={cn("size-5 text-3xs ring-2 ring-background", person.activity === "typing" && "ring-accent")}
           title={describe(person)}
           data-testid="session-presence-person"
         /> : (
-          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-full border border-background bg-well text-3xs font-medium text-foreground", person.activity === "typing" && "ring-1 ring-accent")} title={describe(person)} data-testid="session-presence-person">
+          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-full bg-veil-strong text-3xs font-medium text-foreground ring-2 ring-background", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
             {initials(nameOf(person.userId))}
           </span>
         )
       ))}
       {others.length > shown.length && (
-        <span className="flex h-5 items-center rounded-full border border-background bg-well px-1 text-3xs text-muted-foreground" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
+        <span className="flex h-5 items-center rounded-full bg-veil-strong px-1 text-3xs text-muted-foreground ring-2 ring-background" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
           +{others.length - shown.length}
         </span>
       )}
@@ -223,9 +226,15 @@ const TEST_IDS: Record<SessionLock, string> = {
  * deleted (`deleted`). With `onBack` it replaces a whole session, so it
  * offers the way out.
  */
-export function NotSharedNotice({ kind = "not-shared", onBack, onRecheck }: { kind?: SessionLock; onBack?: () => void; onRecheck?: () => void } = {}) {
+export function NotSharedNotice({ kind = "not-shared", onBack, onOverview, onRecheck, requestTarget }: {
+  kind?: SessionLock;
+  onBack?: () => void;
+  onOverview?: () => void;
+  onRecheck?: () => void;
+  requestTarget?: AccessRequestTarget;
+} = {}) {
   const copy = LOCK_COPY[kind];
-  return (
+  const fallback = (
     <div
       className="flex flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-xs text-muted-foreground"
       data-testid={TEST_IDS[kind]}
@@ -251,6 +260,9 @@ export function NotSharedNotice({ kind = "not-shared", onBack, onRecheck }: { ki
       )}
     </div>
   );
+  return kind === "not-shared" && requestTarget
+    ? <CloudAccessRequest target={requestTarget} fallback={fallback} onBack={onOverview ?? onBack} onRecheck={onRecheck} />
+    : fallback;
 }
 
 /** Who drives an agent tab, and the controls to take, release or take over the wheel. */

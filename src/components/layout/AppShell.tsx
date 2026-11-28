@@ -1,5 +1,6 @@
 import { openSupportReport } from "@/components/SupportReportDialog";
 import { WorkspaceReassignedNotices } from "./WorkspaceReassignedNotices";
+import { MentionNotices } from "./MentionNotices";
 import { SettingsLeaveBoundaryContext, useSettingsLeaveBoundary } from "@/components/settings/settingsLeaveGuard";
 import { bootDataPrivacy } from "@/lib/dataPrivacy";
 import { bootSelfUi } from "@/lib/selfUi";
@@ -8,9 +9,12 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { WorktreeCopyNotices } from "@/components/ui/WorktreeCopyNotices";
 import { onOpenOrganizationSettings, onOpenSettingRow, onStatsSettingsRequest } from "@/lib/settingsLinks";
 import { onOpenCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
-import { useAccount } from "@/lib/account";
+import { getAccount, useAccount } from "@/lib/account";
+import { phase2Ready } from "@/lib/phase2Readiness";
 import { useUnknownSettingLink } from "@/lib/settingsDeepLink";
 import { bootDesktopLinks } from "@/lib/desktopLinks";
+import { SlotsLinkHost } from "@/components/people/EquipSlotsDialog";
+import { useSharedSetupsSync } from "@/lib/sharedSetups";
 import { bootLastView } from "@/lib/lastView";
 import type { SettingId } from "@/components/settings/settingsRegistry";
 import { onProjectSettingsRequest } from "@/lib/projectAdded";
@@ -26,10 +30,15 @@ import { NewSessionView } from "@/components/session/NewSessionView";
 import { WelcomeTabActions } from "@/components/start/WelcomeTabActions";
 import { WelcomeScreen } from "@/components/start/WelcomeScreen";
 import { StartScreen } from "@/components/start/StartScreen";
+import { IntroScreen } from "@/components/start/IntroScreen";
+import { introDue, showIntro, useIntroOpen } from "@/lib/intro";
 import { cn } from "@/lib/cn";
 import { isCloudKey, isLocalKey, isMachineKey, machineKeyKind } from "@/types/target";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { useShortcut } from "@/lib/hotkeys";
+import { registerShortcut, useShortcut } from "@/lib/hotkeys";
+import { ORGANIZATION_SHORTCUTS } from "@/lib/shortcuts";
+import { organizationSwitchTargets, switchOrganization } from "@/lib/organizationVisibility";
+import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { toggleMode } from "@/lib/theme";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { UpdateNotice } from "./UpdateNotice";
@@ -47,10 +56,14 @@ import { MergedCleanupNotices } from "@/components/ui/MergedCleanupNotices";
 import { CloseUndoNotices } from "@/components/ui/CloseUndoNotices";
 import { Toasts } from "@/components/ui/Toasts";
 import { NoticeColumn } from "@/components/ui/NoticeColumn";
+import { InviteWelcome } from "@/components/invites/InviteWelcome";
+import { InviteNotices } from "@/components/invites/InviteNotices";
+import { openInvite, registerInviteLeaveGuard, useInvites, watchInvites } from "@/lib/myInvites";
 import { ArchiveNotices } from "@/components/ui/ArchiveNotices";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { reportError } from "@/lib/errorToasts";
 import { NotificationsOffCard } from "@/components/ui/NotificationsOffCard";
+import { CloudEditorOpenHost } from "@/components/cloud/CloudEditorOpen";
 import { startMachineConnections } from "@/lib/machineConnections";
 import { updateMachineSession } from "@/lib/machineCatalog";
 import { startAppUpdateResponder } from "@/lib/machineUpdate";
@@ -62,6 +75,7 @@ import { CleanupIndicator } from "@/components/cleanup/CleanupIndicator";
 import { bootStatus, useStatusSelector } from "@/lib/status";
 import { scheduleIdle } from "@/lib/idle";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
+import { PlansView } from "@/components/account/PlansView";
 import { bootAutomations } from "@/lib/automations";
 import { bootBots, pauseAllBots, shutBots, useBotStore } from "@/lib/bots";
 import { bootBotPause, noteBotsForPause, noteSessionsForPause, shutBotPause } from "@/lib/botPause";
@@ -158,12 +172,19 @@ export const TITLEBAR_INSET = isMac ? 78 : 8;
 export function AppShell() {
   const prefs = usePrefs();
   const statusBarVisible = useStatusSelector((s) => s.settings.visible);
+  // PRO-154: the organization's shared prompts and snippets, kept current.
+  useSharedSetupsSync();
   // A runtime the app is moving to shows in the status bar, even a hidden one (#766).
   const runtimeSwitch = useRuntimeSwitch();
   const store = useSessionStore();
   const account = useAccount();
+  const activeOrgId = account.status.identity?.organizationId;
+  const automationOrgId = activeOrgId && phase2Ready(account.status, activeOrgId, "organizationAutomations") ? activeOrgId : undefined;
   const settingsBoundary = useSettingsLeaveBoundary();
   const { canLeave } = settingsBoundary;
+  // PRO-241: the first-run intro beside sign-in takes the whole window, behind its switch.
+  const introOpen = useIntroOpen();
+  const intro = prefs.introSlides && (introOpen || introDue(prefs, account));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(GENERAL_SETTINGS_TAB);
   // The repository Settings opens on, for a request that names one; every other way in names none.
@@ -177,6 +198,12 @@ export function AppShell() {
   // The full-window cloud setup (PRO-370), opened from Settings → Organizations in Settings' place.
   // Any other request for Settings, or any navigation, ends it: its progress is already saved.
   const [cloudSetup, setCloudSetup] = useState<CloudSetupTarget | null>(null);
+  // PRO-175: invitations are read in the background and only ever told about in a notice; the card opens on a
+  // click, as a layer over the app, and only when what is open (unsaved Settings edits) can be left.
+  useEffect(() => watchInvites(), []);
+  useEffect(() => registerInviteLeaveGuard(canLeave), [canLeave]);
+  const invites = useInvites();
+  const welcomeInvite = invites.enabled && invites.open ? (invites.invites.find((invite) => invite.id === invites.open) ?? null) : null;
   useEffect(() => setCloudSetup(null), [settingsRequest, store.navigationVersion]);
   useEffect(() => onOpenCloudSetup((target) => {
     if (!canLeave()) return;
@@ -344,6 +371,7 @@ export function AppShell() {
   useShortcut("app.checkUpdates", () => { openSettings("about"); void checkForUpdate(); });
   useShortcut("app.shortcuts", () => openSettings("shortcuts"));
   useShortcut("app.shortcutCheatSheet", () => setCheatSheetOpen((open) => !open), { global: true });
+  useShortcut("app.showIntro", showIntro, { enabled: prefs.introSlides });
   useShortcut("app.addProject", () => { if (!canLeave()) return; setSettingsOpen(false); void openLocalProject().catch((error) => console.error("add project", error)); });
   useShortcut("app.openRecent", () => setPaletteOpen(true));
   useShortcut("app.nextSession", () => { if (!canLeave()) return; setSettingsOpen(false); stepVisibleSession(1); });
@@ -371,6 +399,16 @@ export function AppShell() {
   useShortcut("app.skills", showSkills);
   useShortcut("app.automations", showAutomations);
   useShortcut("app.quickChat", showQuickChat);
+  const organizationSwitching = useOrganizationSwitchingEnabled();
+  useEffect(() => {
+    if (!organizationSwitching) return;
+    const unbind = ORGANIZATION_SHORTCUTS.map(({ id }, index) => registerShortcut(id, (event) => {
+      const target = organizationSwitchTargets(getAccount().status)[index];
+      if (!target) return false;
+      return event.repeat || switchOrganization(target.id);
+    }, { global: true }));
+    return () => unbind.forEach((dispose) => dispose());
+  }, [organizationSwitching]);
   useShortcut("app.commandPalette", () => setPaletteOpen(true), { global: true });
 
   const zenMode = prefs.zenMode;
@@ -461,10 +499,13 @@ export function AppShell() {
         <CloseUndoNotices />
         <ArchiveNotices />
         <Toasts />
+        <SlotsLinkHost />
         <UnknownSettingLinkToast />
         <ProjectAddedNotice />
+        <InviteNotices />
         <WorktreeCopyNotices />
         <WorkspaceReassignedNotices />
+        <MentionNotices />
         <CleanupIndicator onOpenStorage={openStorageSettings} />
       </NoticeColumn>
       <BypassDialog />
@@ -473,6 +514,7 @@ export function AppShell() {
         <LinkSessionDialog />
         <ImageViewerHost />
         <CloudShareDialogHost />
+        <CloudEditorOpenHost />
         <CloudSchedulesDialogHost />
         <ShareSessionDialogHost />
         <SignInLinkDialog />
@@ -485,8 +527,12 @@ export function AppShell() {
         <PairPhoneDialogHost />
         <MachineApprovalHost />
       </Suspense>
+      {/* PRO-175: opened only by a click (the invitation notice, Settings → Review), as a layer: what is under it stays mounted. */}
+      {welcomeInvite && !intro && <InviteWelcome key={welcomeInvite.id} invite={welcomeInvite} onClose={() => openInvite(null)} />}
       <div className="flex min-h-0 flex-1">
-        {settingsOpen && cloudSetup ? (
+        {intro ? (
+          <IntroScreen />
+        ) : settingsOpen && cloudSetup ? (
           <Suspense fallback={viewFallback}>
             <CloudSetupFlow
               key={`${account.status.identity?.email ?? ""}:${cloudSetup.kind === "resume" ? cloudSetup.organizationId : "create"}`}
@@ -590,6 +636,7 @@ export function AppShell() {
               </ErrorBoundary>
             ) : (
               <UnselectedWorkspace
+                automationOrgId={automationOrgId}
                 key={opening ? `${opening.view}:new` : store.view}
                 underDialog={opening && !behind ? opening.view : undefined}
                 sidebarOpen={sidebarOpen}
@@ -638,6 +685,7 @@ export function AppShell() {
 /** A pre-session checkout has the same full-height panel frame as a session. */
 function UnselectedWorkspace({
   underDialog,
+  automationOrgId,
   sidebarOpen,
   onToggleSidebar,
   onTogglePanel,
@@ -646,6 +694,7 @@ function UnselectedWorkspace({
 }: {
   /** The view the new-session dialog was opened over: drawn behind it in place of the form's own page. */
   underDialog?: ReturnType<typeof useSessionStore>["view"];
+  automationOrgId?: string;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onTogglePanel: () => void;
@@ -704,7 +753,7 @@ function UnselectedWorkspace({
           <span className="min-w-0 flex-1 truncate px-1 text-sm text-muted-foreground">
             {view === "issues"
               ? "Issues"
-              : view === "agents" || view === "skills" || view === "project" || view === "bots"
+              : view === "agents" || view === "skills" || view === "project" || view === "bots" || view === "plans"
                 ? ""
                 : view === "automations"
                   ? "Automations"
@@ -745,9 +794,11 @@ function UnselectedWorkspace({
             ) : view === "bots" ? (
               // Nothing until the switch is read on: off, AppShell sends the view back to the welcome screen.
               botsOn ? <Suspense fallback={viewFallback}><BotsView /></Suspense> : null
+            ) : view === "plans" ? (
+              <PlansView />
             ) : view === "automations" ? (
               <Suspense fallback={viewFallback}>
-                <AutomationsView initialAutomationId={store.selectedAutomationId} />
+                <AutomationsView initialAutomationId={store.selectedAutomationId} organizationId={automationOrgId} />
               </Suspense>
             ) : view === "skills" ? (
               <Suspense fallback={viewFallback}>

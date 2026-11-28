@@ -6,7 +6,7 @@ import { ChordCap, SHORTCUT_CARD, SHORTCUT_GROUP_TITLE } from "@/components/sett
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useHotkey } from "@/lib/hotkeys";
 import { filterShortcutsByQuery, groupShortcuts } from "@/lib/shortcutSearch";
-import { SHORTCUT_ACTIONS, isCustomized, useKeymap } from "@/lib/shortcuts";
+import { SHORTCUT_ACTIONS, actionAvailable, isCustomized, useKeymap } from "@/lib/shortcuts";
 
 /**
  * Read-only Keyboard shortcuts cheat sheet dialog (PRO-138, screens 09.18 / 09.36).
@@ -50,7 +50,7 @@ export function ShortcutCheatSheet({
   );
 
   const visibleActions = useMemo(
-    () => SHORTCUT_ACTIONS.filter((action) => !action.requires || switches?.[action.requires] === true),
+    () => SHORTCUT_ACTIONS.filter((action) => actionAvailable(action, switches)),
     [switches],
   );
   const filtered = useMemo(

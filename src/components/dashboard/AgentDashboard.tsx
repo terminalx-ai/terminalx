@@ -1,8 +1,9 @@
 import { PresenceFaces, OwnerProfile, useTeamOverview } from "./TeamOverview";
 import { ThisComputer } from "@/lib/platform";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
+import { loadRosterIn, usePeople, userIdForEmail } from "@/lib/cloudPeople";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Cloud, Laptop, Monitor, X } from "@/icons";
+import { Check, ChevronDown, Cloud, Laptop, Monitor, PanelRight, X } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -29,12 +30,14 @@ import {
 } from "@/lib/dashboard";
 import { sessionStatus, statusText } from "@terminalx/portable/sessionStatus";
 import { useAccount } from "@/lib/account";
+import { phase2Ready } from "@/lib/phase2Readiness";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
+import { cloudPresence, useCloudPresenceVersion } from "@/lib/cloudPresence";
 import { usePref } from "@/lib/prefs";
 import { DEFAULT_DASHBOARD_PREFERENCES } from "@terminalx/portable/dashboard";
-import { loadRosterIn, usePeople, userIdForEmail } from "@/lib/cloudPeople";
 import { useDashboardPrs } from "@/lib/dashboardPrs";
 import { SessionTable, type SessionPlace, type SessionTableRow, type SessionTableHandle } from "./SessionTable";
-import { ActiveNow, DisplayMenu, FilterChip, InclusionChip, NewSessionButton, PeopleChip, SearchField, SortChip, type OverviewPerson } from "./OverviewToolbar";
+import { ActiveNow, PeopleChip, type OverviewPerson, DisplayMenu, FilterChip, InclusionChip, NewSessionButton, SearchField, SortChip } from "./OverviewToolbar";
 import { cn } from "@/lib/cn";
 import { isCloudDashboardSession, openCloudSession, attentionTab, useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
 import { isMachineDashboardSession, machineAttentionTab, openMachineSession, useMachineDashboard, type MachineDashboardSession } from "@/lib/machineDashboard";
@@ -45,6 +48,9 @@ import { isQuickChat, QUICK_CHATS_LABEL } from "@/lib/quickChats";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { visibleDashboardSessions } from "@/lib/organizationSessions";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
+import { teamArtifactOrg, useOpenTeamArtifact } from "@/lib/teamArtifacts";
+import { TeamPanel } from "@/components/teamArtifacts/TeamPanel";
+import { ArtifactHistory, ArtifactViewer } from "@/components/teamArtifacts/ArtifactViewer";
 
 /** A card: a local session, a cloud one (PRO-23 CS-19) or one on a paired machine (PRO-346), in the same columns. */
 type CardSession = (SessionEntry | CloudDashboardSession | MachineDashboardSession) & { ownerId?: string | null };
@@ -89,30 +95,36 @@ export function AgentDashboard() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [boardFocusSignal, setBoardFocusSignal] = useState(0);
   const [preferences, setPreferences] = usePref("dashboard");
-  const personName = usePeople(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  // Local sessions count as yours: under your cloud user id once a roster names it.
-  const identity = useAccount().status.identity;
-  const me = userIdForEmail(identity?.email);
+  const { status } = useAccount();
+  const privacy = useDataPrivacy();
   const catalog = useCloudCatalog();
-  const localOwner = catalog.viewerUserId ?? me ?? "local";
+  const presenceVersion = useCloudPresenceVersion();
+  const personName = usePeople(false);
 
   const cloud = useCloudDashboard(true);
   const { visibleIds, selectedOrganization } = useOrganizationVisibility();
+  const readyOrgs = useMemo(() => new Set([...visibleIds].filter((org) => !privacy.enabled && phase2Ready(status, org, "presence"))), [visibleIds, status, privacy.enabled]);
+  const hasReadyOrg = readyOrgs.size > 0;
+  const showLegacyPeople = !hasReadyOrg || readyOrgs.size < visibleIds.size;
+  const mixedReadiness = hasReadyOrg && showLegacyPeople;
+  const teamOrg = selectedOrganization ?? null;
+  const teamPresenceReady = teamOrg !== null && readyOrgs.has(teamOrg);
+  const localOwner = catalog.viewerUserId ?? (showLegacyPeople ? userIdForEmail(status.identity?.email) : null) ?? "local";
   const visibleCloud = useMemo(() => visibleDashboardSessions(cloud, visibleIds, query), [cloud, visibleIds, query]);
   // Sessions on paired machines (PRO-346): none while no machine is paired.
   const machineSessions = useMachineDashboard(true);
   const { machines: pairedMachines, states: machineStates } = useMachineConnections();
-  // The Where column and the All machines menu, only with a machine paired: otherwise the overview is as it was.
-  const showWhere = pairedMachines.length > 0;
+  const hasPairedMachines = pairedMachines.length > 0;
+  const showWhere = hasPairedMachines || hasReadyOrg;
   const [placeChoice, setPlace] = useState<Place>("all");
-  const place: Place = showWhere && (placeChoice === "all" || placeChoice === "local" || placeChoice === "cloud" || pairedMachines.some((m) => machineSectionKey(m.machineId) === placeChoice)) ? placeChoice : "all";
+  const place: Place = hasPairedMachines && (placeChoice === "all" || placeChoice === "local" || placeChoice === "cloud" || pairedMachines.some((m) => machineSectionKey(m.machineId) === placeChoice)) ? placeChoice : "all";
   const localFacts = useSessionRowFacts(store.sessions);
   const everywhere = useMemo<CardSession[]>(() => [
     ...store.sessions.map((session) => ({ ...session, ownerId: localOwner, rowStatus: localFacts[session.id] ?? session.rowStatus })),
     ...visibleCloud,
-    ...(showWhere ? machineSessions : []),
-  ], [store.sessions, visibleCloud, showWhere, machineSessions, localOwner, localFacts]);
+    ...(hasPairedMachines ? machineSessions : []),
+  ], [store.sessions, visibleCloud, hasPairedMachines, machineSessions, localOwner, localFacts]);
   const sessions = useMemo(() => (place === "all" ? everywhere : everywhere.filter((session) => placeOf(session) === place)), [everywhere, place]);
   // The menu's counts: sessions with an agent that are not archived, wherever the other filters stand.
   const placeCounts = useMemo(() => {
@@ -137,9 +149,9 @@ export function AgentDashboard() {
     const names = new Map<string, string>();
     for (const s of visibleCloud) names.set(s.projectKey, `${s.projectName} · ${s.orgName}`);
     // A machine's projects the same way: `machine:<machineId>:<projectId>` → "terminalx · Mac mini".
-    if (showWhere) for (const s of machineSessions) names.set(s.projectKey, `${s.projectName} · ${s.machineName}`);
+    if (hasPairedMachines) for (const s of machineSessions) names.set(s.projectKey, `${s.projectName} · ${s.machineName}`);
     return names;
-  }, [visibleCloud, showWhere, machineSessions]);
+  }, [visibleCloud, hasPairedMachines, machineSessions]);
 
   // Quick chats have no project. They are named, searched and filtered as one group, under a key no path can be.
   const quickPaths = useMemo(() => new Set(store.sessions.filter(isQuickChat).map((s) => s.projectPath)), [store.sessions]);
@@ -151,25 +163,60 @@ export function AgentDashboard() {
   // The filter holds project paths; choosing "Quick chats" stands for every quick chat's own path.
   const pathFilters = useMemo(
     // The key itself stays in the list: with no quick chat left it still matches nothing, rather than turning the filter off.
-    // The people filter is kept with the preferences, on this Mac.
-    () => ({ ...filters, owners: preferences.owners, projects: filters.projects.includes(QUICK_CHATS_FILTER) ? [...filters.projects, ...quickPaths] : filters.projects }),
-    [filters, quickPaths, preferences.owners],
+    () => ({ ...filters, projects: filters.projects.includes(QUICK_CHATS_FILTER) ? [...filters.projects, ...quickPaths] : filters.projects }),
+    [filters, quickPaths],
   );
-  const ownerIds = useMemo(() => [...new Set(sessions.flatMap((session) => session.ownerId ? [session.ownerId] : []))], [sessions]);
-  // usePeople notifies on roster changes while keeping its resolver identity.
-  const ownerNames = JSON.stringify(ownerIds.map((id) => [id, id === "local" || id === catalog.viewerUserId ? "You" : Object.values(catalog.orgs).flatMap((org) => org.workspaces).find((item) => item.workspace.createdBy === id)?.workspace.creator?.displayName ?? personName(id)]));
+  const cloudOwners = useMemo(() => {
+    const owners = new Map<string, { userId: string; name: string | null; photoUrl: string | null }>();
+    if (privacy.enabled) return owners;
+    for (const session of visibleCloud) {
+      const org = catalog.orgs[session.orgId];
+      const workspace = org?.workspaces.find((item) => item.workspace.id === session.workspaceId)?.workspace;
+      const userId = workspace?.createdBy ?? session.ownerId;
+      if (!userId) continue;
+      const presence = cloudPresence.snapshot(session.orgId);
+      const projectedOwner = org?.source === "live" && !org.error
+        && readyOrgs.has(session.orgId) && presence.state === "live"
+        ? presence.workspaces.find((row) => row.workspaceId === session.workspaceId)?.owner : undefined;
+      const person = [workspace?.creator, projectedOwner].find((person) => person?.userId === userId);
+      owners.set(session.id, { userId, name: person?.displayName?.trim() || null, photoUrl: person?.photoUrl ?? null });
+    }
+    return owners;
+  }, [catalog, visibleCloud, presenceVersion, privacy.enabled, readyOrgs]);
+  const usesLegacyPeople = useCallback((session: CardSession) =>
+    isCloudDashboardSession(session) ? !readyOrgs.has(session.orgId) : showLegacyPeople, [readyOrgs, showLegacyPeople]);
+  const legacySessions = useMemo(() => sessions.filter(usesLegacyPeople), [sessions, usesLegacyPeople]);
+  const ownerLabels = new Map<string, string>();
+  if (store.sessions.length) ownerLabels.set(localOwner, "You");
+  for (const session of sessions) {
+    const owner = cloudOwners.get(session.id);
+    const userId = owner?.userId ?? session.ownerId;
+    if (userId) ownerLabels.set(userId, userId === "local" || userId === catalog.viewerUserId ? "You"
+      : owner?.name ?? ownerLabels.get(userId) ?? personName(userId));
+  }
+  const ownerNames = JSON.stringify([...ownerLabels]);
   const owners = useMemo(() => new Map<string, string>(JSON.parse(ownerNames)), [ownerNames]);
   const baseFiltered = useMemo(
-    () => filterSessions(sessions, { query, filters: pathFilters, projectName }),
-    [sessions, query, pathFilters, projectName],
+    () => filterSessions(sessions, { query, filters: pathFilters, projectName }).flatMap((session) => {
+      const ownerId = cloudOwners.get(session.id)?.userId ?? session.ownerId;
+      if (usesLegacyPeople(session) && preferences.owners.length && !preferences.owners.includes(ownerId ?? "")) return [];
+      return [ownerId === session.ownerId ? session : { ...session, ownerId }];
+    }),
+    [sessions, query, pathFilters, projectName, cloudOwners, usesLegacyPeople, preferences.owners],
   );
-  const team = useTeamOverview(baseFiltered, selectedOrganization ?? null, owners, { ownerFilter: "external" });
+  // Keep the scoped picker independent of search and the legacy people filter.
+  const teamOwners = mixedReadiness ? new Map(sessions.flatMap((row) => {
+    if (!isCloudDashboardSession(row) || row.orgId !== teamOrg) return [];
+    const id = cloudOwners.get(row.id)?.userId ?? row.ownerId;
+    return id && owners.has(id) ? [[id, owners.get(id)!] as const] : [];
+  })) : owners;
+  const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness);
   const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation);
-  const scoped = !!query.trim() || hasFilters(filters) || preferences.owners.length > 0 || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
+  const scoped = !!query.trim() || hasFilters(filters) || (showLegacyPeople && preferences.owners.length > 0) || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
   const clearScope = () => {
     setQuery("");
     setFilters({ ...NO_FILTERS, automations: "show", archived: "show" });
-    setPreferences({ ...preferences, owners: [] });
+    if (showLegacyPeople) setPreferences({ ...preferences, owners: [] });
     setPlace("all");
     team.clearScope();
   };
@@ -182,16 +229,19 @@ export function AgentDashboard() {
   const boardColumns = filters.archived === "only" ? archivedState : filters.archived === "show" ? [...COLUMNS, ...archivedState] : COLUMNS;
   const shown = useMemo(() => ({ ...buckets, done: buckets.done.slice(0, doneLimit) }), [buckets, doneLimit]);
   // Everyone with a session here, and how recently they worked: the people picker and Active now.
-  const allOwners = team.owners ?? owners;
-  const people = useMemo<OverviewPerson[]>(() => [...allOwners].map(([id, name]) => {
-    const theirs = sessions.filter((session) => session.ownerId === id && !session.archived);
-    const activeAt = theirs.map((session) => session.lastMessageAt ?? session.modified).sort().at(-1) ?? null;
-    return { id, name, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) };
-  }).sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name)), [allOwners, sessions, localOwner]);
-  const orgs = JSON.stringify([...new Set(visibleCloud.map((session) => session.orgId))].sort());
+  const people = useMemo<OverviewPerson[]>(() => {
+    const ids = new Set(legacySessions.map((session) => cloudOwners.get(session.id)?.userId ?? session.ownerId));
+    return [...ids].flatMap((id) => {
+      if (!id) return [];
+      const theirs = legacySessions.filter((session) => (cloudOwners.get(session.id)?.userId ?? session.ownerId) === id && !session.archived);
+      const activeAt = theirs.map((session) => session.lastMessageAt ?? session.modified).sort().at(-1) ?? null;
+      return [{ id, name: owners.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) }];
+    }).sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name));
+  }, [owners, legacySessions, cloudOwners, localOwner]);
+  const legacyOrgs = JSON.stringify([...new Set(visibleCloud.filter(usesLegacyPeople).map((session) => session.orgId))].sort());
   useEffect(() => {
-    for (const orgId of JSON.parse(orgs) as string[]) void loadRosterIn(orgId).catch(() => undefined);
-  }, [orgs]);
+    for (const orgId of JSON.parse(legacyOrgs) as string[]) void loadRosterIn(orgId).catch(() => undefined);
+  }, [legacyOrgs]);
   // Pull requests are this Mac's index: a machine's sessions are not in it.
   const prSessions = useMemo(() => filtered.filter((s) => !isMachineDashboardSession(s)), [filtered]);
   const prs = useDashboardPrs(prSessions, preferences.view === "table");
@@ -220,6 +270,9 @@ export function AgentDashboard() {
     const local = !isCloudDashboardSession(session) && !isMachineDashboardSession(session);
     const at: SessionPlace = isCloudDashboardSession(session) ? { kind: "cloud" }
       : isMachineDashboardSession(session) ? { kind: "machine", machine: machineById.get(session.machineId) ?? null } : { kind: "local" };
+    const owner = cloudOwners.get(session.id);
+    const ownerName = owner ? owner.name ?? owners.get(owner.userId) ?? null : null;
+    const showPresence = isCloudDashboardSession(session) && readyOrgs.has(session.orgId);
     const workspace = local && !session.worktreeRemoved ? workspaceByPath.get(session.cwd) : undefined;
     const recorded = [...(prs.get(session.id) ?? [])].sort((a, b) => a.number - b.number || a.url.localeCompare(b.url));
     const additions = workspace ? workspace.branchAdditions ?? workspace.additions : null;
@@ -239,15 +292,17 @@ export function AgentDashboard() {
       prs: recorded,
       additions, deletions,
       changes: additions === null || deletions === null ? null : additions + deletions,
-      owner: session.ownerId ? owners.get(session.ownerId) ?? null : null,
-      ownerCell: isCloudDashboardSession(session) ? (session.ownerId ? <OwnerProfile orgId={session.orgId} userId={session.ownerId} name={owners.get(session.ownerId) ?? "Owner unavailable"} /> : "Owner unavailable") : undefined,
-      locationCell: isCloudDashboardSession(session) ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
+      owner: showPresence ? (owner?.userId === catalog.viewerUserId ? "You" : ownerName) : session.ownerId ? owners.get(session.ownerId) ?? null : null,
+      ownerCell: isCloudDashboardSession(session) ? (session.ownerId
+        ? <OwnerProfile orgId={session.orgId} userId={session.ownerId} name={showPresence ? ownerName : owners.get(session.ownerId) ?? "Owner unavailable"} photoUrl={showPresence ? owner?.photoUrl : undefined} avatarOnly={showPresence} />
+        : "Owner unavailable") : undefined,
+      locationCell: showPresence ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
       // A cloud row's last activity is its workspace's own lastActivityAt and nothing else:
       // absent or invalid stays unknown rather than borrowing another time (docs/PHASE2-PRESENCE-UI.md).
       updated: isCloudDashboardSession(session) ? cloudLastActive(catalog.orgs[session.orgId]?.workspaces.find((item) => item.workspace.id === session.workspaceId)?.workspace.lastActivityAt) : session.lastMessageAt ?? session.modified,
       created: session.created ?? null,
     };
-  }), sort) : [], [filtered, workspaceByPath, harnessNames, prs, owners, projectName, sort, preferences.view, showWhere, machineById, catalog]);
+  }), sort) : [], [filtered, workspaceByPath, harnessNames, prs, cloudOwners, owners, projectName, sort, preferences.view, showWhere, machineById, catalog, readyOrgs]);
 
   // Keep selection by identity when rows reorder, filters change, or the view switches.
   const move = (dColumn: number, dRow: number) => {
@@ -311,16 +366,18 @@ export function AgentDashboard() {
   const loading = !store.loaded || (preferences.view === "board" && summaries.loading && total > 0);
 
   return (
+    <TeamArtifactsFrame>
     <div className="@container flex min-h-0 flex-1 flex-col">
       <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-1.5 @min-[1100px]:flex-nowrap border-b border-hairline px-4 py-2.5">
         <SearchField inputRef={searchRef} query={query} onQuery={setQuery} />
-        <PeopleChip people={people} selected={preferences.owners} onChange={(owners) => setPreferences({ ...preferences, owners })} />
+        {showLegacyPeople && <PeopleChip people={people} selected={preferences.owners} onChange={(owners) => setPreferences({ ...preferences, owners })} />}
+        {teamPresenceReady && team.controls}
         <InclusionChip kind="automations" value={filters.automations ?? "hide"} onChange={(automations) => setFilters((f) => ({ ...f, automations }))} />
         <InclusionChip kind="archived" value={filters.archived ?? "hide"} onChange={(archived) => setFilters((f) => ({ ...f, archived }))} />
         <SortChip sort={sort} columns={columns} onChange={(sort) => setPreferences({ ...preferences, sort })} />
         <DisplayMenu preferences={preferences} columns={columns} onChange={setPreferences} />
         {/* Where sessions run (PRO-346): only once a machine is paired. */}
-        {showWhere && <DropdownMenu>
+        {hasPairedMachines && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant={place === "all" ? "ghost" : "secondary"} size="sm" className="gap-1.5">
               <Monitor />
@@ -408,9 +465,9 @@ export function AgentDashboard() {
           )}
         </FilterChip>
         <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 @min-[1100px]:shrink-0 @min-[1100px]:flex-nowrap">
-          {visibleIds.size > 0
-            ? [...visibleIds].map((orgId) => <PresenceFaces key={orgId} orgId={orgId} />)
-            : <ActiveNow people={people} />}
+          {[...visibleIds].map((orgId) => <PresenceFaces key={orgId} orgId={orgId} />)}
+          {!teamPresenceReady && team.controls}
+          {showLegacyPeople && <ActiveNow people={people} />}
           <NewSessionButton onClick={() => openNewSession()} />
         </div>
       </header>
@@ -482,6 +539,42 @@ export function AgentDashboard() {
         </div>
       </div>}
       </div>
+    </div>
+    </TeamArtifactsFrame>
+  );
+}
+
+const TEAM_PANEL_KEY = "terminalx.overview.teamPanel.v1";
+
+/**
+ * The overview with its Team panel (PRO-158, 13.17): the organization's
+ * artifacts beside the sessions, and an opened artifact in place of them
+ * (13.32) with its history in the panel (13.33). Only for an organization
+ * the server has team artifacts ready for.
+ */
+function TeamArtifactsFrame({ children }: { children: ReactNode }) {
+  const { status } = useAccount();
+  const privacy = useDataPrivacy();
+  const orgId = privacy.enabled ? null : teamArtifactOrg(status);
+  const opened = useOpenTeamArtifact();
+  const open = opened && opened.orgId === orgId ? opened : null;
+  const [shown, setShown] = useState(() => { try { return localStorage.getItem(TEAM_PANEL_KEY) !== "hidden"; } catch { return true; } });
+  const [history, setHistory] = useState(false);
+  const show = (next: boolean) => {
+    setShown(next);
+    try { localStorage.setItem(TEAM_PANEL_KEY, next ? "shown" : "hidden"); } catch { /* kept for this window */ }
+  };
+  if (!orgId) return <>{children}</>;
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1">
+      {open ? <ArtifactViewer key={open.id} open={open} history={history} onHistory={setHistory} /> : children}
+      {open && history ? <ArtifactHistory key={open.id} open={open} onClose={() => setHistory(false)} />
+        : shown ? <div className="hidden min-[1100px]:flex"><TeamPanel orgId={orgId} selectedId={open?.id ?? null} onCollapse={() => show(false)} /></div>
+        : (
+          <div className="hidden w-10 shrink-0 justify-center border-l border-hairline pt-3.5 min-[1100px]:flex">
+            <Button variant="ghost" size="icon-xs" aria-label="Show team panel" onClick={() => show(true)}><PanelRight /></Button>
+          </div>
+        )}
     </div>
   );
 }

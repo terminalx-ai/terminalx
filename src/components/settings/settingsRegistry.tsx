@@ -38,9 +38,13 @@ export const SETTINGS_SECTIONS = {
   // PRO-463, design 09.44: reference information, looked at now and then, so a page of Settings rather than a view of the main window.
   stats: { title: "Stats & usage", group: "Personal", entry: "stats.activity", subtitle: "TerminalX activity plus local Claude and Codex token analytics. Cloud histories are not scanned here." },
   agents: { title: "Agents", group: "Agents & environment", entry: "agents.setup", subtitle: `The agent CLIs TerminalX runs on ${thisComputer}, their sign-ins, and how they work while you wait. Each keeps its own login; local work needs no TerminalX account.` },
-  defaultModels: { title: "Default models", group: "Agents & environment", entry: "defaultModels.slots", subtitle: "Favourite model slots, Claude output style and Codex personality for new chats." },
+  defaultModels: { title: "Default models", group: "Agents & environment", entry: "defaultModels.slots", subtitle: "Favourite model slots, sharing, Claude output style and Codex personality for new chats." },
+  // PRO-154, designs 10.04 and 10.05: per-action prompts, yours and the organization's.
+  prompts: { title: "Prompts", group: "Agents & environment", entry: "prompts.actions", subtitle: "Instructions TerminalX adds to the agent for each action." },
   orchestrator: { title: "Orchestrator", group: "Agents & environment", entry: "orchestrator.requireApproval", subtitle: "How a lead session splits a goal across workers." },
   environment: { title: "Environment", group: "Agents & environment", entry: "environment.variables", subtitle: `Variables for new agent and shell tabs, kept in ${secretStoreShort}.` },
+  // PRO-239, designs 10.09–10.18: offered while an organization reports organization.mcp-servers.v1.
+  mcp: { title: "MCP", group: "Agents & environment", entry: "mcp.servers", subtitle: "Servers your agents can call. TerminalX writes them into each agent’s own config and checks they answer." },
   localVms: { title: "Local VMs", group: "Agents & environment", entry: "localVms.tasks", subtitle: "Virtual machines an agent can use as its computer." },
   transcription: { title: "Transcription", group: "Agents & environment", entry: "transcription.model", subtitle: "Dictation: the model, your microphone and your words." },
   integrations: { title: "Integrations", group: "Agents & environment", entry: "integrations.github", subtitle: "GitHub and Linear, for issues and pull requests." },
@@ -89,7 +93,7 @@ interface SettingDefinition {
    * (lib/settingsSections.ts `settingOffered`). A whole section behind a
    * switch is `settingsSectionOffered`'s.
    */
-  requires?: "orchestratorRuns" | "localVmTasks" | "opencode" | "bots";
+  requires?: "orchestratorRuns" | "localVmTasks" | "opencode" | "bots" | "intro";
   /** Only a Mac has it, so elsewhere neither its page nor Settings search offers it. */
   macOnly?: boolean;
 }
@@ -548,6 +552,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names and revisions)` }, layout: "content",
   }),
   defineSetting({
+    id: "mcp.servers", section: "mcp", title: "MCP servers",
+    description: "MCP servers for Claude Code and Codex on this Mac: added by URL or command, imported from the agents’ own settings, or shared by your organization.",
+    searchTerms: ["mcp", "model context protocol", "servers", "tools", "oauth", "bearer", "token", "headers", "import", "claude", "codex", "shared"], scope: "user",
+    storage: { kind: "file", location: `$TERMINALX_HOME/mcp-servers.json (servers); ${secretStore} (tokens); ~/.claude.json and ~/.codex/config.toml (written)` }, layout: "content", hideDescription: true,
+  }),
+  defineSetting({
     id: "experimental.nativeCodex", section: "experimental", title: "Native Codex",
     description: NATIVE_CODEX_DESCRIPTION,
     searchTerms: ["experimental", "native", "codex"], scope: "user",
@@ -588,6 +598,12 @@ export const SETTINGS_ROWS = [
     description: "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
     searchTerms: ["experimental", "matrix", "working", "indicator", "grid", "animation", "sidebar", "overview"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.matrixWorkingIndicator" },
+  }),
+  defineSetting({
+    id: "experimental.intro", section: "experimental", title: "Intro",
+    description: "A short tour beside sign-in on a first run, and Help › Show intro.",
+    searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#introSlides" },
   }),
   defineSetting({
     id: "orchestrator.requireApproval", section: "orchestrator", title: "Ask before a run starts",
@@ -723,6 +739,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/cloud-control.json" },
   }),
   defineSetting({
+    id: "general.teamArtifactsPublish", section: "general", title: "Let agents publish team artifacts",
+    description: "Allow agents in local sessions to publish files from their session's folder to everyone in your organization.",
+    searchTerms: ["general", "agents", "publish", "team", "artifacts", "templates", "organization"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/team-artifacts-publish.json" },
+  }),
+  defineSetting({
     id: "general.commandLine", section: "general", title: "Command line tool",
     description: "Install terminalx and its tnx alias in ~/.local/bin so shells and agents can control this app.",
     searchTerms: ["general", "command", "line", "tool"], scope: "user",
@@ -747,6 +769,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#notifications" },
     // Linkable (design 09.04/09.33): local desktop notification switch; reversible with the same switch.
     linkable: { enable: async () => { await setDesktopNotifications(true); } },
+  }),
+  defineSetting({
+    id: "general.mentionNotifications", section: "general", title: "Mention notifications",
+    description: "When a teammate @mentions you in a shared session.",
+    searchTerms: ["general", "mention", "notifications", "@"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.mentionNotifications" },
   }),
   defineSetting({
     id: "general.sounds", section: "general", title: "Sounds",
@@ -917,6 +945,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#linearApiKey" }, layout: "content",
   }),
   defineSetting({
+    id: "prompts.actions", section: "prompts", title: "Action prompts",
+    description: "Your own and your organization’s instructions for new chats, reviews, pull requests, failing checks, conflicts and branch names.",
+    searchTerms: ["prompts", "instructions", "review", "pull request", "checks", "conflicts", "branch", "organization", "shared"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#actionPrompts, fixErrorsInstructions" }, layout: "content",
+  }),
+  defineSetting({
     id: "localVms.tasks", section: "localVms", title: "Local VM tasks",
     description: "Set up a local Cua VM and run selected tasks in it.",
     searchTerms: ["local", "vms", "vm", "virtual", "machine", "cua", "lume", "macos", "linux", "guest", "tasks"], scope: "user",
@@ -959,6 +993,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
   }),
   defineSetting({
+    id: "organizations.organizationRoutes", section: "organizations", title: "Organization routes",
+    description: "Custom providers owners and admins set for everyone, per repository.",
+    searchTerms: ["organizations", "organization", "routes", "custom", "provider", "gateway", "endpoint", "repository"], scope: "organization",
+    storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
+  }),
+  defineSetting({
     id: "organizations.agentRoutes", section: "organizations", title: "Model access",
     description: "Choose model routes and provider access.",
     searchTerms: ["organizations", "model", "access"], scope: "organization",
@@ -992,6 +1032,12 @@ export const SETTINGS_ROWS = [
     id: "organizations.environment", section: "organizations", title: "Environment",
     description: "Configure and build the cloud workspace environment.",
     searchTerms: ["organizations", "cloud", "compute", "environment", "build", "versions"], scope: "organization",
+    storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
+  }),
+  defineSetting({
+    id: "organizations.billing", section: "organizations", title: "Billing",
+    description: "Plan, seats and next charge.",
+    searchTerms: ["organizations", "billing", "plan", "seats", "payment", "invoice"], scope: "organization",
     storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
   }),
   defineSetting({

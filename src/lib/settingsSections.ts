@@ -1,5 +1,9 @@
 import { getExperimentalSettings } from "@/lib/experimentalSettings";
+import { getAccount } from "@/lib/account";
+import { sharedSetupsOrg } from "@/lib/sharedSetups";
+import { mcpSettingsOffered } from "@/lib/mcpServers";
 import { isMac, thisComputer } from "@/lib/platform";
+import { getPrefs } from "@/lib/prefs";
 import type { SettingRegistration } from "@/components/settings/settingsRegistry";
 
 // The pages ⌘K lists; searching goes by row (settingsSearch.ts), whose metadata lives in settingsRegistry.
@@ -16,9 +20,11 @@ export const SETTINGS_SECTIONS = [
   { id: "machines", title: "Machines", description: `Let other computers operate ${thisComputer}, and add machines to operate`, terms: ["operate remote computer pairing code fingerprint revoke mac mini server"] },
   { id: "stats", title: "Stats & usage", description: "Activity totals, usage limits by account and local token analytics", terms: ["statistics usage tokens cost limits rate windows analytics token mix providers daily intensity agents spawned prs created"] },
   { id: "agents", title: "Agents", description: "Install and sign in to agents, permissions and skills", terms: ["claude codex gemini approval idle archive computer use browser runtime"] },
-  { id: "defaultModels", title: "Default models", description: "Favourite model slots, Claude output style and Codex personality", terms: ["favourite favorite model slots effort fast output style personality claude codex proactive concise explanatory learning pragmatic friendly"] },
+  { id: "defaultModels", title: "Default models", description: "Favourite model slots, sharing, Claude output style and Codex personality", terms: ["favourite favorite model slots effort fast output style personality claude codex proactive concise explanatory learning pragmatic friendly share equip link teammate"] },
+  { id: "prompts", title: "Prompts", description: "Instructions added to the agent for each action, yours and your organization's", terms: ["prompts instructions review pull request checks conflicts branch names shared organization"] },
   { id: "orchestrator", title: "Orchestrator", description: "Runs a lead session splits across workers: approval, limits, budget and worker permissions", terms: ["orchestration run plan pieces lead workers approve bypass deny rules", "queue concurrent budget points dollars window stall"] },
   { id: "environment", title: "Environment", description: "User and repository variables for local agents and shells", terms: ["env dotenv secrets keychain overrides import"] },
+  { id: "mcp", title: "MCP", description: "MCP servers for Claude Code and Codex: add, sign in, import and share", terms: ["model context protocol servers tools oauth bearer token headers import claude codex shared"] },
   { id: "localVms", title: "Local VMs", description: "Set up a local Cua VM and run selected tasks in it", terms: ["vm virtual machine cua lume sandbox guest macos linux environments"] },
   { id: "transcription", title: "Transcription", description: "Dictation, microphone and speech models", terms: ["voice recording audio mute noise personalization language download"] },
   { id: "projects", title: "Project templates", description: "Starting points for new projects: built in or added from a folder", terms: ["template templates quick start create a project new project starter folder vite react agent"] },
@@ -37,6 +43,10 @@ export type SettingsTab = (typeof SETTINGS_SECTIONS)[number]["id"];
 export function settingsSectionOffered(tab: SettingsTab): boolean {
   if (tab === "orchestrator") return getExperimentalSettings()?.orchestratorRuns === true;
   if (tab === "localVms") return getExperimentalSettings()?.localVmTasks === true;
+  // PRO-154: Prompts is offered where team.shared-setups.v1 is on for the active organization;
+  // Default models is always offered (PRO-219) and shows org sharing when shared setups are active.
+  if (tab === "prompts") return sharedSetupsOrg(getAccount().status) !== null;
+  if (tab === "mcp") return mcpSettingsOffered(getAccount().status);
   return true;
 }
 
@@ -46,5 +56,5 @@ export function settingsSectionOffered(tab: SettingsTab): boolean {
  * the switches are read, as everywhere else. A Mac-only row is on a Mac only.
  */
 export function settingOffered(row: Pick<SettingRegistration, "section" | "requires" | "macOnly">, mac = isMac): boolean {
-  return settingsSectionOffered(row.section) && (!row.requires || getExperimentalSettings()?.[row.requires] === true) && (!row.macOnly || mac);
+  return settingsSectionOffered(row.section) && (!row.requires || (row.requires === "intro" ? getPrefs().introSlides : getExperimentalSettings()?.[row.requires] === true)) && (!row.macOnly || mac);
 }

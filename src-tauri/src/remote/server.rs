@@ -12,6 +12,9 @@
 //!   there is no prefix matching.
 //! - Mutations are answered from the idempotency cache when resent.
 
+#[path = "workspace_transfer.rs"]
+mod workspace_transfer;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -116,6 +119,19 @@ const MAX_WRITERS: usize = 64;
 /// Longest session title `session.update` accepts, in characters.
 const MAX_TITLE_CHARS: usize = 200;
 /// Launch modes a tab may be given (`src/lib/models.ts` `PERMISSION_MODES`).
+fn collaboration_drive_refusal(error: anyhow::Error) -> RpcError {
+    if error.is::<collab::v2::EveryoneTabReadOnly>() {
+        return RpcError::forbidden(error.to_string())
+            .with_data(json!({ "reason": collab::v2::EVERYONE_TAB_READ_ONLY }));
+    }
+    RpcError::forbidden("Collaboration policy or tab safety changed")
+}
+
+fn everyone_configuration_refusal() -> RpcError {
+    RpcError::forbidden("Starting sessions and using terminal input require an explicit share")
+        .with_data(json!({ "reason": collab::v2::EVERYONE_EXPLICIT_ACCESS_REQUIRED }))
+}
+
 const PERMISSION_MODES: [&str; 5] = ["plan", "manual", "auto", "acceptEdits", "bypassPermissions"];
 /// Sink events after which the session list is sent again (`session/2`).
 const SESSION_EVENTS: [&str; 3] = ["session_created", "session_updated", crate::session_ops::SESSION_DELETED_EVENT];
@@ -144,6 +160,8 @@ pub struct Peer {
     /// ended with `pty.lagged` instead of growing without bound.
     queued: Arc<AtomicUsize>,
     granted: Mutex<Option<HashSet<String>>>,
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    wants_desktop: std::sync::atomic::AtomicBool,
     /// What this connection is looking at (`presence.update`).
     presence: Mutex<Presence>,
     /// Raised when the runtime closes the connection (access revoked).
@@ -217,6 +235,8 @@ impl Peer {
             outbound,
             queued: queued.clone(),
             granted: Mutex::new(None),
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            wants_desktop: std::sync::atomic::AtomicBool::new(false),
             presence: Mutex::new(Presence { tab_id: None, activity: "viewing", since: crate::cloud_agents::now_ms() }),
             closed: tokio::sync::Notify::new(),
             gone: std::sync::atomic::AtomicBool::new(false),
@@ -558,6 +578,14 @@ const MACHINE_CHANGE_POLL: Duration = Duration::from_secs(5);
 /// the changes it makes itself (`machine/3`).
 const UPDATE_STATUS_POLL: Duration = Duration::from_secs(2);
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct WorkspaceSshState {
+    grants: HashMap<String, (collab::v2::VerifiedWorkspaceSshKey, std::time::Instant)>,
+    clock_floor: Option<(u64, std::time::Instant)>,
+    runtime: Option<Arc<crate::workspace_ssh_listener::Runtime>>,
+}
+
 pub struct WorkspaceRpc {
     scope: Scope,
     /// The generation the relay host registered with; offsets and cursors
@@ -583,6 +611,8 @@ pub struct WorkspaceRpc {
     removed_agent_tabs: Mutex<VecDeque<String>>,
     session_subs: Mutex<HashMap<String, SessionSubscription>>,
     subscriptions: Mutex<HashMap<String, Subscription>>,
+    transfers: Mutex<HashMap<u64, workspace_transfer::Export>>,
+    transfer_preparing: Mutex<()>,
     idempotency: Mutex<IdempotencyCache>,
     /// One lock per `(attachment, clientRequestId)` in flight, so a resend
     /// racing its original waits for the cached result instead of running
@@ -600,6 +630,16 @@ pub struct WorkspaceRpc {
     peers: Mutex<HashMap<u64, Weak<Peer>>>,
     /// Streams to the workspace's own ports (PRO-28).
     pub(super) ports: Arc<super::ports::Ports>,
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    desktop_ports: Arc<super::ports::Ports>,
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    desktop: OnceLock<Arc<super::cloud_desktop::DesktopPool>>,
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    desktop_ready: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "linux")]
+    workspace_ssh: Mutex<WorkspaceSshState>,
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    desktop_epoch: AtomicU64,
     tabs_changed: Arc<tokio::sync::Notify>,
     /// Raised when a session is created, updated or deleted; the list goes
     /// out as `session.sessions` to `session/2` connections.
@@ -712,6 +752,8 @@ impl WorkspaceRpc {
             removed_agent_tabs: Mutex::new(VecDeque::new()),
             session_subs: Mutex::new(HashMap::new()),
             subscriptions: Mutex::new(HashMap::new()),
+            transfers: Mutex::new(HashMap::new()),
+            transfer_preparing: Mutex::new(()),
             idempotency: Mutex::new(IdempotencyCache::default()),
             in_flight: Mutex::new(HashMap::new()),
             collab: Arc::new(Collaboration::new()),
@@ -719,6 +761,16 @@ impl WorkspaceRpc {
             agent_commands: OnceLock::new(),
             peers: Mutex::new(HashMap::new()),
             ports: Arc::new(super::ports::Ports::default()),
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            desktop_ports: Arc::new(super::ports::Ports::desktop()),
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            desktop: OnceLock::new(),
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            desktop_ready: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            workspace_ssh: Mutex::new(WorkspaceSshState::default()),
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            desktop_epoch: AtomicU64::new(0),
             tabs_changed: Arc::new(tokio::sync::Notify::new()),
             sessions_changed: Arc::new(tokio::sync::Notify::new()),
             machine_changed: Arc::new(tokio::sync::Notify::new()),
@@ -1133,6 +1185,8 @@ impl WorkspaceRpc {
         if self.agents.set(agents).is_err() {
             return;
         }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        self.watch_desktop_agent();
         let weak = Arc::downgrade(self);
         let notify = self.tabs_changed.clone();
         tokio::spawn(async move {
@@ -1315,8 +1369,81 @@ impl WorkspaceRpc {
         self.reconcile_collaboration(diff, first);
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn install_workspace_ssh_refresh(
+        &self, generation: u64, refresh: Option<&super::host::WorkspaceSshRefresh>,
+    ) {
+        let _admission = self.collab.enter_admission();
+        if generation != self.generation() {
+            return;
+        }
+        let mut ssh = self.workspace_ssh.lock().unwrap();
+        let now = u64::try_from(super::host::now_ms()).unwrap_or(0);
+        let instant = std::time::Instant::now();
+        let now = ssh.clock_floor.map_or(now, |(floor, previous)| {
+            now.max(floor.saturating_add(instant.duration_since(previous).as_millis().min(u128::from(u64::MAX)) as u64))
+        });
+        ssh.clock_floor = Some((now, instant));
+        let grants = refresh.and_then(|refresh| {
+            if refresh.v2 {
+                self.collab.runtime_policy.verified_workspace_ssh_keys(
+                    Some(refresh.grants.clone()), &refresh.workspace_id, generation, true, now,
+                ).ok()
+            } else {
+                collab::v2::verified_legacy_workspace_ssh_keys(refresh.grants.clone(), now).ok()
+            }
+        }).unwrap_or_default();
+        ssh.runtime = refresh.map(|refresh| refresh.runtime.clone());
+        ssh.grants = grants.into_iter().map(|(user, grant)| {
+            let deadline = instant + std::time::Duration::from_millis(grant.expires_at - now);
+            let deadline = ssh.grants.get(&user).filter(|(old, _)| old == &grant)
+                .map_or(deadline, |(_, old)| deadline.min(*old));
+            (user, (grant, deadline))
+        }).collect();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn workspace_ssh_key(&self, peer: &Peer) -> Option<String> {
+        let user = peer.user_id.as_deref()?;
+        if self.is_machine() || peer.hung_up() || !self.may_use_ports(peer) {
+            return None;
+        }
+        let state = self.workspace_ssh.lock().unwrap();
+        let (grant, deadline) = state.grants.get(user)?;
+        let now = u64::try_from(super::host::now_ms()).ok()?;
+        (now < grant.expires_at && std::time::Instant::now() < *deadline)
+            .then(|| grant.public_key.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_workspace_ssh(
+        self: &Arc<Self>, peer: &Arc<Peer>, method: &str, ticket: crate::data_privacy::Ticket,
+    ) -> Result<Value, RpcError> {
+        let unavailable = || RpcError::forbidden("Workspace SSH access is unavailable");
+        let _privacy = ticket.scope().map_err(|_| unavailable())?;
+        let admission = self.collab.enter_admission();
+        let key = self.workspace_ssh_key(peer).ok_or_else(unavailable)?;
+        let runtime = self.workspace_ssh.lock().unwrap().runtime.clone().ok_or_else(unavailable)?;
+        if method == "ssh.info" {
+            return Ok(json!({ "hostKey": runtime.host_key(), "user": "terminalx-runtime" }));
+        }
+        let generation = self.generation();
+        let weak_rpc = Arc::downgrade(self);
+        let weak_peer = Arc::downgrade(peer);
+        let current_key = key.clone();
+        let allowed = move || weak_rpc.upgrade().zip(weak_peer.upgrade()).is_some_and(|(rpc, peer)| {
+            rpc.generation() == generation && peer.granted(protocol::WORKSPACE_SSH)
+                && rpc.workspace_ssh_key(&peer).as_ref() == Some(&current_key)
+        });
+        let (socket, session) = runtime.open(|| allowed().then_some(key)).map_err(|_| unavailable())?;
+        drop(admission);
+        self.ports.open_ssh(peer, ticket.clone(), socket, super::ports::SshStream {
+            collaboration: self.collab.clone(), allowed: Box::new(allowed), _session: session,
+        })
+    }
+
     /// Install the existing refresh response before processing its attachments.
-    /// Capability advertisement remains v1-only pending coordinated rollout.
+    /// A v2 response requires the current runtime to have requested v2.
     pub(crate) fn set_refresh_collaboration(&self, value: Option<Value>, generation: u64, negotiated_v2: bool) -> anyhow::Result<()> {
         let _admission = self.collab.enter_admission();
         anyhow::ensure!(generation == self.generation.load(Ordering::SeqCst), "retired collaboration refresh generation");
@@ -1414,6 +1541,8 @@ impl WorkspaceRpc {
                 // after a start, or a demotion) stops streaming now.
                 self.drop_peer_subscriptions(peer);
             }
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            self.offer_desktop(peer);
             if peer.granted("collab/1") && (first || diff.changed.iter().any(|changed| changed == user)) {
                 peer.notify("collab.you", json!({ "you": self.you(peer) }));
             }
@@ -1421,6 +1550,8 @@ impl WorkspaceRpc {
         self.revalidate_terminal_control();
         // A participant who may no longer open a port loses their streams.
         for peer in &self.live_peers() {
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            self.desktop_ports.revalidate_desktop(peer);
             let access = self.access(peer);
             if self.authority(peer) == Authority::Participate && !(access.can_drive() && access.can_configure()) {
                 self.ports.revoke(peer);
@@ -1538,7 +1669,11 @@ impl WorkspaceRpc {
     pub fn set_generation(&self, generation: u64) {
         let _admission = self.collab.enter_admission();
         if generation < self.generation.load(Ordering::SeqCst) { return; }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if generation != self.generation.load(Ordering::SeqCst) { self.apply_desktop_readiness(false); }
         self.collab.runtime_policy.set_generation(generation);
+        #[cfg(target_os = "linux")]
+        self.workspace_ssh.lock().unwrap().grants.clear();
         self.generation.store(generation, Ordering::SeqCst);
     }
 
@@ -1570,7 +1705,15 @@ impl WorkspaceRpc {
         if !ticket.valid() { return Err(RpcError::forbidden(crate::data_privacy::MESSAGE)); }
         if method == "rpc.hello" {
             let _privacy = ticket.scope().map_err(|error| RpcError::forbidden(error.to_string()))?;
-            let granted = protocol::negotiate(&params, &self.offered())?;
+            // Install the negotiated grant and register the peer in the same
+            // admission window as collaboration and readiness reconciliation.
+            let admission = self.collab.enter_admission();
+            let granted = protocol::negotiate(&params, &self.offered(peer))?;
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            peer.wants_desktop.store(
+                params["want"].as_array().is_some_and(|wanted| wanted.iter().any(|value| value == protocol::CLOUD_DESKTOP)),
+                Ordering::SeqCst,
+            );
             *peer.granted.lock().unwrap() = Some(granted.iter().cloned().collect());
             peer.phone.store(params["client"]["app"].as_str() == Some(MOBILE_APP), Ordering::SeqCst);
             if self.peers.lock().unwrap().insert(peer.id, Arc::downgrade(peer)).is_none() {
@@ -1581,6 +1724,7 @@ impl WorkspaceRpc {
             // Register first so a concurrent role refresh either sees this
             // peer, or finishes before we read its current access here.
             self.count_attachment(peer);
+            drop(admission);
             let collab = granted.iter().any(|capability| capability == "collab/1");
             if collab {
                 self.broadcast_presence();
@@ -1691,6 +1835,12 @@ impl WorkspaceRpc {
             _ => Role::Viewer,
         };
         let access = self.access(peer);
+        if (matches!(method, "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal")
+            || protocol::MANAGER_START.contains(&method))
+            && self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or(""))
+        {
+            return Err(everyone_configuration_refusal());
+        }
         // A shell is arbitrary code as the workspace's user: it can edit the
         // agent's settings, read its tokens or start an agent with other
         // flags. So typing into one needs what changing those settings
@@ -1737,8 +1887,155 @@ impl WorkspaceRpc {
             let response = response.await;
             let stream_id = response.pointer("/result/streamId").and_then(Value::as_str).map(str::to_string);
             peer.deliver(response);
-            if let Some(stream_id) = stream_id { self.ports.start(peer, &stream_id); }
+            if let Some(stream_id) = stream_id {
+                #[cfg(any(target_os = "linux", all(test, unix)))]
+                if request["method"] == "desktop.open" {
+                    self.desktop_ports.start(peer, &stream_id);
+                    return;
+                }
+                self.ports.start(peer, &stream_id);
+            }
         }
+    }
+
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    pub(super) fn set_desktop_readiness(&self, generation: u64, ready: bool) {
+        let _admission = self.collab.enter_admission();
+        if generation == self.generation() { self.apply_desktop_readiness(ready); }
+    }
+
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn apply_desktop_readiness(&self, ready: bool) {
+        if self.desktop_ready.load(Ordering::SeqCst) == ready { return; }
+        self.desktop_epoch.fetch_add(1, Ordering::SeqCst);
+        self.desktop_ready.store(ready, Ordering::SeqCst);
+        crate::cloud_browser::set_desktop(ready);
+        for peer in self.live_peers() {
+            if ready {
+                self.offer_desktop(&peer);
+            } else {
+                self.desktop_ports.revoke(&peer);
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn desktop_offer_allowed(&self, peer: &Peer) -> bool {
+        !self.is_machine() && !peer.hung_up() && self.desktop_ready.load(Ordering::SeqCst)
+            && peer.user_id.as_deref().is_some_and(|id| !id.is_empty()
+                && self.collab.access_of(Some(id)).can_view())
+    }
+
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn offer_desktop(&self, peer: &Peer) {
+        if !peer.wants_desktop.load(Ordering::SeqCst) || !self.desktop_offer_allowed(peer) {
+            return;
+        }
+        let mut granted = peer.granted.lock().unwrap();
+        if granted.as_mut().is_some_and(|capabilities| capabilities.insert(protocol::CLOUD_DESKTOP.to_owned())) {
+            peer.notify("desktop.available", json!({ "runtimeGeneration": self.generation(), "runtimeEpoch": self.epoch }));
+            peer.notify("desktop.agent", crate::cloud_browser::desktop_agent_state());
+        }
+    }
+
+    /// `desktop.agent` to every desktop viewer whenever the cloud browser
+    /// for agents changes: offered or not, who drives, its latest action.
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn watch_desktop_agent(self: &Arc<Self>) {
+        // The agents' desktop is the viewers': set it up here, in its folder.
+        #[cfg(not(test))]
+        if !self.is_machine() {
+            let _ = self.desktop.get_or_init(|| super::cloud_desktop::shared_pool_in(self.desktop_workdir()));
+        }
+        #[cfg(all(target_os = "linux", not(test)))]
+        crate::cloud_browser::install_runtime(tokio::runtime::Handle::current());
+        let weak = Arc::downgrade(self);
+        let mut changes = crate::cloud_browser::subscribe();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let Some(rpc) = weak.upgrade() else { return };
+                if rpc.desktop_ready.load(Ordering::SeqCst) {
+                    rpc.notify_granted(protocol::CLOUD_DESKTOP, "desktop.agent", crate::cloud_browser::desktop_agent_state());
+                }
+            }
+        });
+    }
+
+    /// The folder the desktop's terminal opens in: the workspace's project.
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn desktop_workdir(&self) -> Option<std::path::PathBuf> {
+        match &self.scope { Scope::Workspace { project, .. } => Some(project.root.clone()), _ => None }
+    }
+
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn desktop_access(&self, peer: &Peer, access: super::cloud_desktop::DesktopAccess) -> bool {
+        use super::cloud_desktop::DesktopAccess;
+        if self.is_machine() || !self.desktop_ready.load(Ordering::SeqCst) || peer.hung_up()
+            || peer.user_id.is_none() || !self.collab.known() || !peer.granted(protocol::CLOUD_DESKTOP) {
+            return false;
+        }
+        match access {
+            DesktopAccess::Watch => self.access(peer).can_view(),
+            // This display can contain a shell or a browser debugger, just
+            // like a forwarded port. Keep the same explicit authority rule.
+            DesktopAccess::Control => self.may_use_ports(peer),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    async fn run_desktop(self: &Arc<Self>, peer: &Arc<Peer>, method: &str, params: Value, ticket: crate::data_privacy::Ticket) -> Result<Value, RpcError> {
+        use super::cloud_desktop::{DesktopAccess, DesktopError};
+        if !self.desktop_access(peer, DesktopAccess::Watch) {
+            return Err(RpcError::forbidden("Cloud desktop access is unavailable"));
+        }
+        if let held @ ("desktop.takeControl" | "desktop.handBack") = method {
+            if !self.desktop_access(peer, DesktopAccess::Control) {
+                return Err(RpcError::forbidden("You need edit access to take control of the cloud desktop"));
+            }
+            // Control comes back if this person disconnects without handing it back.
+            let holder = Arc::downgrade(peer);
+            crate::cloud_browser::set_held(held == "desktop.takeControl", Some(Box::new(move || holder.upgrade().is_some_and(|peer| !peer.hung_up()))));
+            return Ok(crate::cloud_browser::desktop_agent_state());
+        }
+        if method != "desktop.open" {
+            let _privacy = ticket.enter().map_err(|error| RpcError::forbidden(error.to_string()))?;
+            return self.desktop_ports.desktop_message(peer, method, &params);
+        }
+        let access = match params.get("control") {
+            None | Some(Value::Bool(false)) => DesktopAccess::Watch,
+            Some(Value::Bool(true)) => DesktopAccess::Control,
+            _ => return Err(RpcError::invalid("control must be a boolean")),
+        };
+        if !self.desktop_access(peer, access) {
+            return Err(RpcError::forbidden("You need edit access to use the cloud desktop"));
+        }
+        let user = peer.user_id.as_deref().expect("desktop access requires an identified peer");
+        let stamp = self.collab.runtime_policy.stamp_for_peer(user, peer);
+        let generation = self.generation();
+        let epoch = self.desktop_epoch.load(Ordering::SeqCst);
+        let weak_rpc = Arc::downgrade(self);
+        let weak_peer = Arc::downgrade(peer);
+        let allowed = move || weak_rpc.upgrade().zip(weak_peer.upgrade()).is_some_and(|(rpc, peer)| {
+            rpc.generation() == generation && rpc.desktop_epoch.load(Ordering::SeqCst) == epoch
+                && rpc.desktop_access(&peer, access)
+                && rpc.collab.runtime_policy.attachment_current(stamp.as_ref())
+        });
+        self.desktop_ports.open_desktop(peer, ticket, async {
+            if !allowed() {
+                return Err(RpcError::forbidden("Cloud desktop access changed before open"));
+            }
+            // One desktop per workspace, shared with its agents (PRO-209).
+            let pool = self.desktop.get_or_init(|| super::cloud_desktop::shared_pool_in(self.desktop_workdir()));
+            let lease = pool.connect(access, &allowed).await.map_err(|error| {
+                if error == DesktopError::AccessChanged { return RpcError::forbidden(error.to_string()); }
+                RpcError::new(match error {
+                    DesktopError::MissingTools => "cloud_desktop_image_unavailable",
+                    DesktopError::ChromeStartupFailed => "cloud_desktop_chrome_start_failed",
+                    _ => "cloud_desktop_start_failed",
+                }, error.to_string())
+            })?;
+            Ok(super::ports::DesktopStream { collaboration: self.collab.clone(), allowed: Box::new(allowed), lease })
+        }).await
     }
 
     /// Run an admitted call. On a machine, a session made, a terminal opened
@@ -1770,6 +2067,14 @@ impl WorkspaceRpc {
                 ticket.valid() && !peer.hung_up() && peer.granted("environment/1") &&
                     self.authority(peer) == Authority::Manage
             }).await;
+        }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if method.starts_with("desktop.") {
+            return self.run_desktop(peer, method, params, ticket).await;
+        }
+        #[cfg(target_os = "linux")]
+        if method.starts_with("ssh.") {
+            return self.run_workspace_ssh(peer, method, ticket);
         }
         // Sockets, not blocking work: answered on the async runtime.
         if method.starts_with("ports.") {
@@ -1826,7 +2131,7 @@ impl WorkspaceRpc {
                 if let Some(hook) = hook { hook(); }
             }
             let action = if matches!(method.as_str(), "session.decide") { collab::v2::Action::Approve }
-                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | protocol::FOLLOW_UP_METHOD) { collab::v2::Action::Drive }
+                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | protocol::FOLLOW_UP_METHOD) { collab::v2::Action::Drive }
                 else { collab::v2::Action::Configure };
             let permit = collab::v2::Permit::new(rpc.collab.clone(), peer.user_id.as_deref().unwrap_or(""), policy_stamp.clone(), action).for_peer(&peer);
             permit.with(|| crate::github_process::with_ticket(ticket, || rpc.execute_blocking(&peer, &method, params, policy_stamp)))
@@ -1843,6 +2148,9 @@ impl WorkspaceRpc {
         // block acknowledgement of a queued request behind a partial write.
         let _configuration_admission = (configuration && method != "pty.write").then(|| self.collab.enter_admission());
         if configuration {
+            if self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or("")) {
+                return Err(everyone_configuration_refusal());
+            }
             if !self.access(peer).can_configure() {
                 return Err(RpcError::forbidden("Agent settings and terminal input need independent approval rights"));
             }
@@ -1961,7 +2269,7 @@ impl WorkspaceRpc {
                 let _admission = self.collab.enter_admission();
                 if let Some(permit) = collab::v2::current().filter(|_| self.collab.runtime_policy.is_v2()) {
                     let (session, tab) = self.known_tab(&params)?;
-                    permit.check(self.manager()?.collaboration_v2_witness(&session, &tab).as_ref()).map_err(|_| RpcError::forbidden("Collaboration policy or tab safety changed"))?;
+                    permit.check(self.manager()?.collaboration_v2_witness(&session, &tab).as_ref()).map_err(collaboration_drive_refusal)?;
                 }
                 self.session_interrupt(peer, params)
             },
@@ -1973,6 +2281,7 @@ impl WorkspaceRpc {
             "session.handoff" => self.session_handoff(peer, params),
             "session.handoffContext" => self.session_handoff_context(peer, params),
             "session.subscribe" => self.session_subscribe(peer, params),
+            "transfer.preview" | "transfer.open" | "transfer.read" | "transfer.close" => self.workspace_transfer(peer, method, &params),
             "session.tabs" => self.session_tabs(peer),
             "session.commands" => self.session_commands(peer, params),
             "session.files" => self.session_files(peer, params),
@@ -2060,6 +2369,8 @@ impl WorkspaceRpc {
             project.files.disconnect(peer.id);
         }
         self.ports.revoke(peer);
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        self.desktop_ports.revoke(peer);
         let doomed: Vec<(String, Subscription)> = {
             let mut subscriptions = self.subscriptions.lock().unwrap();
             let ids: Vec<String> =
@@ -2073,6 +2384,7 @@ impl WorkspaceRpc {
 
     /// Drop everything a closed connection subscribed to.
     pub fn disconnect(&self, peer: &Peer) {
+        self.transfers.lock().unwrap().remove(&peer.id());
         for project in self.served_projects() {
             project.files.disconnect(peer.id);
         }
@@ -2087,6 +2399,8 @@ impl WorkspaceRpc {
         // connection that ended must not keep the workspace awake.
         *peer.attached.lock().unwrap() = None;
         self.ports.disconnect(peer.id);
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        self.desktop_ports.disconnect(peer.id);
         if self.peers.lock().unwrap().remove(&peer.id).is_some() {
             if let Some(agents) = self.agents.get() {
                 agents.client_detached();
@@ -2241,9 +2555,15 @@ impl WorkspaceRpc {
     fn lease_acquire(&self, peer: &Peer, params: Value, take_over: bool) -> Result<Value, RpcError> {
         let (session_id, tab_id) = self.known_tab(&params)?;
         let user = peer.user_id.as_deref().ok_or_else(|| RpcError::forbidden("driving needs a signed-in person"))?;
+        let _admission = self.collab.enter_admission();
         let access = self.access(peer);
         if !access.can_drive() || take_over && access.role != Role::Manager {
             return Err(lease_refusal(LeaseRefusal::Forbidden));
+        }
+        if self.collab.runtime_policy.everyone(user) {
+            let permit = collab::v2::current().ok_or_else(|| RpcError::forbidden("Collaboration provenance missing"))?;
+            let witness = self.manager().ok().and_then(|manager| manager.collaboration_v2_witness(&session_id, &tab_id));
+            permit.check(witness.as_ref()).map_err(collaboration_drive_refusal)?;
         }
         let busy = agents_busy(&self.agents, &session_id, &tab_id);
         let now = crate::cloud_agents::now_ms();
@@ -4677,7 +4997,7 @@ impl WorkspaceRpc {
         let tab = session.tabs.iter().find(|tab| tab.id == tab_id).ok_or_else(|| RpcError::not_found("no such tab"))?;
         if self.collab.runtime_policy.is_v2() {
             let permit = collab::v2::current().ok_or_else(|| RpcError::forbidden("Collaboration provenance missing"))?;
-            permit.check(self.manager()?.collaboration_v2_witness(&session.id, &tab.id).as_ref()).map_err(|_| RpcError::forbidden("Collaboration policy or tab safety changed"))?;
+            permit.check(self.manager()?.collaboration_v2_witness(&session.id, &tab.id).as_ref()).map_err(collaboration_drive_refusal)?;
             if self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or("")) && slash::is_command(params.get("text").and_then(Value::as_str).unwrap_or("")) {
                 permit.check_configuration().map_err(|_| RpcError::forbidden("Explicit configuration authority required"))?;
             }
@@ -4765,8 +5085,22 @@ impl WorkspaceRpc {
     /// What this runtime offers in `rpc.hello`: what it serves as a
     /// workspace or a machine (`protocol::served`), less `agent-commands/1`
     /// beside a mailbox.
-    fn offered(&self) -> Vec<&'static str> {
-        protocol::served(self.is_machine()).into_iter().filter(|capability| *capability != protocol::AGENT_COMMANDS || self.agent_commands.get().is_some()).collect()
+    fn offered(&self, _peer: &Peer) -> Vec<&'static str> {
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        let desktop = self.desktop_offer_allowed(_peer);
+        #[cfg(not(any(target_os = "linux", all(test, unix))))]
+        let desktop = false;
+        protocol::served(self.is_machine()).into_iter().filter(|capability| match *capability {
+            protocol::AGENT_COMMANDS => self.agent_commands.get().is_some(),
+            protocol::CLOUD_DESKTOP => desktop,
+            #[cfg(target_os = "linux")]
+            protocol::WORKSPACE_SSH => self.workspace_ssh_key(_peer).is_some()
+                && self.workspace_ssh.lock().unwrap().runtime.is_some(),
+            #[cfg(not(target_os = "linux"))]
+            protocol::WORKSPACE_SSH => false,
+            "workspace-transfer/3" => self.is_cloud_transfer_runtime(),
+            _ => true,
+        }).collect()
     }
 
     /// Whether `spec` is answered from the durable receipts of

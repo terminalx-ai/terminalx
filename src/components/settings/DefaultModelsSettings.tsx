@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Gripper, More, Star, Trash2, Zap } from "@/icons";
+import { Check, ChevronDown, Copy, Gripper, More, Star, Trash2, Zap } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/controls";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,6 +16,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
+import { useAccount } from "@/lib/account";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { agentSettings, errorMessage, type ModelInfo } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
@@ -32,6 +35,9 @@ import {
   type FavouriteAgent,
   type FavouriteModelSlot,
 } from "@/lib/favouriteModels";
+import { shareableSlots, slotsLink } from "@/lib/favouriteSlots";
+import { type FavouriteSlot } from "@/lib/prefs";
+import { sharedSetupsApi, useSharedSetupsOrg } from "@/lib/sharedSetups";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
@@ -283,19 +289,73 @@ function SlotEditorRow({
   );
 }
 
+function toShareableSlots(slots: readonly (FavouriteModelSlot | null)[]): (FavouriteSlot | null)[] {
+  return shareableSlots(
+    slots.map((slot) =>
+      slot ? { agent: slot.agent, model: slot.model, effort: slot.effort ?? null, mode: null, fast: slot.fast === true } : null,
+    ),
+  );
+}
+
 /**
- * Settings › Default models (PRO-219, designs 04.04, 09.19, 09.20, 09.21):
- * manages the 5 favourite model slots, Claude's default output style, and Codex's default personality.
+ * Settings › Default models (PRO-219 + PRO-154, designs 04.04, 09.19, 09.20, 09.21):
+ * manages the 5 favourite model slots, organization sharing / link export,
+ * Claude's default output style, and Codex's default personality.
  */
 export function DefaultModelsSettings() {
   const slots = useFavouriteSlots();
   const keysOf = useShortcutKeycaps();
+  const { status } = useAccount();
+  const org = useSharedSetupsOrg();
+  const [shared, setShared] = useState<boolean | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
   const claudeModels = useModels("claude");
   const codexModels = useModels("codex");
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [claudeStyle, setClaudeStyle] = useState<ClaudeOutputStyle>("default");
   const [codexPersonality, setCodexPersonality] = useState<CodexPersonality>("pragmatic");
+
+  const shareable = toShareableSlots(slots);
+  const hasShareableSlots = shareable.some(Boolean);
+  const shareableKey = JSON.stringify(shareable);
+
+  useEffect(() => {
+    setShared(null);
+    if (!org) return;
+    let cancelled = false;
+    sharedSetupsApi.slots(org.id).then((answer) => { if (!cancelled) setShared(answer.shared); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [org]);
+
+  useEffect(() => {
+    if (!org || !shared) return;
+    const sync = hasShareableSlots
+      ? sharedSetupsApi.shareSlots(org.id, shareable)
+      : sharedSetupsApi.stopSharingSlots(org.id).then(() => setShared(false));
+    void sync.catch((error) => showError(`Couldn't update the slots you share with ${org.name}`, error));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shareableKey]);
+
+  const toggleShare = async (on: boolean) => {
+    if (!org || shareBusy) return;
+    setShareBusy(true);
+    try {
+      if (on) await sharedSetupsApi.shareSlots(org.id, shareable);
+      else await sharedSetupsApi.stopSharingSlots(org.id);
+      setShared(on);
+    } catch (error) {
+      showError(on ? `Couldn't share your slots with ${org.name}` : `Couldn't stop sharing your slots`, error);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const copyLink = async () => {
+    const from = status.identity?.name?.trim() || "A teammate";
+    await copyText(slotsLink(from, shareable));
+    showError("Anyone in your organization who opens it can equip these slots.", undefined, { title: "Link copied", key: "slots-link-copied", tone: "success", copy: false });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -385,6 +445,15 @@ export function DefaultModelsSettings() {
                 }}
               />
             ))}
+          </div>
+          <div className="flex items-center gap-3 border-t border-hairline pt-3">
+            {org && (
+              <label className="flex items-center gap-2 text-xs">
+                <Switch aria-label={`Share with ${org.name}`} checked={!!shared} disabled={shareBusy || shared === null || !hasShareableSlots} onCheckedChange={(on) => void toggleShare(on)} />
+                Share with {org.name}
+              </label>
+            )}
+            <Button className="ml-auto" size="xs" variant="outline" disabled={!hasShareableSlots} onClick={() => void copyLink()}><Copy />Copy link</Button>
           </div>
         </section>
       </RegisteredSetting>

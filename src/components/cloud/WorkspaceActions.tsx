@@ -1,12 +1,19 @@
+import { setupWorkspaceSsh, removeWorkspaceSsh, SSH_EDITORS } from "@/lib/cloudSsh";
+import { EditorButtonNote, openEditorDialog, useEditorOpen } from "@/components/cloud/CloudEditorOpen";
+import { phase2Ready } from "@/lib/phase2Readiness";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
+import { isWindows } from "@/lib/platform";
+import { copyText } from "@/lib/clipboard";
 import { mayReassign, useWorkspacePreferencesAvailable, WorkspaceReassignDialog } from "./WorkspaceFollowing";
 import { useAccount } from "@/lib/account";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useState } from "react";
 import { Archive, ArchiveRestore, CalendarClock, Clock, Loader2, Copy, Info, Lock, RotateCcw, Pause, Play, Trash2, Users } from "@/icons";
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { CloudWorkspaceDetailsCard } from "./CloudWorkspaceDetails";
-import { canRestartWorkspace, detailsScope, restartCloudWorkspace, useWorkspaceDetailsAvailable } from "@/lib/cloudWorkspaceDetails";
+import { WorkspaceRestartDialog } from "./WorkspaceActionsRestart";
+import { canRestartWorkspace, detailsScope, useWorkspaceDetailsAvailable } from "@/lib/cloudWorkspaceDetails";
+import { showError } from "@/lib/errorToasts";
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -57,13 +64,15 @@ export function WorkspaceActionItems({
   archived?: boolean;
   detailsAllowed?: boolean;
 }) {
-  const detailsAvailable = useWorkspaceDetailsAvailable();
-  const preferencesAvailable = useWorkspacePreferencesAvailable();
+  const detailsAvailable = useWorkspaceDetailsAvailable(item.workspace.orgId);
+  const preferencesAvailable = useWorkspacePreferencesAvailable(item.workspace.orgId);
   const { status } = useAccount();
   const catalog = useCloudCatalog();
   const org = catalog.orgs[item.workspace.orgId];
   const current = org?.source === "live" && !org.error ? org.workspaces.find((row) => row.workspace.id === item.workspace.id) : undefined;
-  const reassign = preferencesAvailable && current && mayReassign(current, catalog.viewerUserId, status.organizations?.find((org) => org.id === item.workspace.orgId)?.role);
+  const reassign = preferencesAvailable && current && !current.workspace.archivedAt && !current.workspace.deletedAt
+    && current.workspace.state !== "archived" && current.workspace.state !== "destroyed"
+    && mayReassign(current, catalog.viewerUserId, status.organizations?.find((org) => org.id === item.workspace.orgId)?.role);
   const state = deriveCloudActivity(item);
   const actions = actionsFor(item);
   const busy = state.tone === "changing";
@@ -73,6 +82,14 @@ export function WorkspaceActionItems({
   // admins and the creator change that. Nobody is offered an action that
   // would only be refused.
   const authority = workspaceAuthority(workspace);
+  const privateMode = useDataPrivacy().enabled;
+  const sshAvailable = !isWindows && !privateMode && phase2Ready(status, workspace.orgId, "workspaceSsh");
+  const sshRole = current?.workspace.you;
+  const canSetUpSsh = current?.workspace.state === "ready"
+    && (sshRole?.role === "manager" || (sshRole?.role === "driver" && sshRole.canApprove));
+  const sshTarget = { orgId: workspace.orgId, workspaceId: workspace.id };
+  const editorOpening = useEditorOpen(workspace.id)?.phase === "opening";
+  const primaryDirectory = (current ?? item).workspace.repositories?.find((repository) => repository.primary)?.targetDirectory ?? null;
   const present = !archived && workspace.state !== "destroyed" && !workspace.deletedAt;
   // A private workspace is shared from here too: the dialog makes it visible
   // to the organization with the first person added. Someone who cannot
@@ -98,8 +115,8 @@ export function WorkspaceActionItems({
     <>
       {detailsAvailable && detailsAllowed && present && <>
         <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "details" })}><Info /> Workspace details…</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "copy-machine" })}><Copy /> Copy machine ID</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "copy-info" })}><Copy /> Copy workspace info</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "copy-machine" })}><Copy /> Copy machine ID</DropdownMenuItem>
         {canRestartWorkspace(item) && <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "restart" })}><RotateCcw /> Restart workspace…</DropdownMenuItem>}
         <DropdownMenuSeparator />
       </>}
@@ -128,6 +145,25 @@ export function WorkspaceActionItems({
         >
           <Users /> {authority.manageShares ? "Share…" : "Who has access…"}
           {sharedWith > 0 && <span className="ml-auto text-2xs text-faint">{sharedWith}</span>}
+        </DropdownMenuItem>
+      )}
+      {sshAvailable && present && canSetUpSsh && (
+        <DropdownMenuItem onSelect={() => run(async () => copyText(await setupWorkspaceSsh(sshTarget)))}>
+          Set up SSH and copy command
+        </DropdownMenuItem>
+      )}
+      {/* Design 14.06: the workspace in an editor over SSH. The same setup runs first, so the same people may.
+          The status dialog shows the setup's progress and any error; one open runs at a time. */}
+      {sshAvailable && present && canSetUpSsh && SSH_EDITORS.map(({ id, label }) => (
+        <DropdownMenuItem key={id} data-testid={`cloud-open-in-${id}`} disabled={editorOpening}
+          onSelect={() => openEditorDialog({ ...sshTarget, name: item.workspace.name, preferredRepo: primaryDirectory }, id)}>
+          Open in {label}
+          <span className="ml-auto"><EditorButtonNote editor={id} /></span>
+        </DropdownMenuItem>
+      ))}
+      {sshAvailable && present && (
+        <DropdownMenuItem onSelect={() => run(() => removeWorkspaceSsh(sshTarget))}>
+          Remove SSH setup
         </DropdownMenuItem>
       )}
       {schedules && (
@@ -250,11 +286,10 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
 export function WorkspaceLifecycleDialog({ request, onClose }: { request: LifecycleRequest; onClose: () => void }) {
   if (request.action === "reassign") return <WorkspaceReassignDialog key={`${request.item.workspace.orgId}:${request.item.workspace.id}`} item={request.item} onClose={onClose} />;
   if (request.action === "restart") return <WorkspaceRestartDialog item={request.item} onClose={onClose} />;
-  if (request.action === "details" || request.action === "copy-machine" || request.action === "copy-info") return <Dialog open onOpenChange={(open) => !open && onClose()}>
-    <DialogContent><DialogHeader><DialogTitle>Workspace details</DialogTitle><DialogDescription>Original setup and current connected resources.</DialogDescription></DialogHeader>
-      <CloudWorkspaceDetailsCard item={request.item} initialCopy={request.action === "copy-machine" ? "machine" : request.action === "copy-info" ? "info" : undefined} />
-    </DialogContent>
-  </Dialog>;
+  if (request.action === "details" || request.action === "copy-machine" || request.action === "copy-info") {
+    return <WorkspaceDetailsDialog key={JSON.stringify([request.item.workspace.orgId, request.item.workspace.id, request.action])}
+      item={request.item} action={request.action} onClose={onClose} />;
+  }
   return (
     <CloudWorkspaceLifecycleDialog
       item={request.item}
@@ -294,26 +329,26 @@ export function useLifecycleRun(): [string | null, (work: () => Promise<void>) =
   return [error, run];
 }
 
-/** Separate from Stop/Archive/Delete: restart is queued and never accepts force. */
-function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspaceListItem; onClose: () => void }) {
-  const [confirmed, setConfirmed] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+function WorkspaceDetailsDialog({ item, action, onClose }: {
+  item: CloudWorkspaceListItem;
+  action: "details" | "copy-machine" | "copy-info";
+  onClose: () => void;
+}) {
+  const available = useWorkspaceDetailsAvailable(item.workspace.orgId);
   const [owner] = useState(detailsScope);
-  const submit = async () => {
-    if (!confirmed || pending || owner !== detailsScope()) return;
-    setPending(true); setError(null);
-    try { await restartCloudWorkspace(item); if (owner === detailsScope()) onClose(); }
-    catch (error) { if (owner === detailsScope()) setError(error instanceof Error ? error.message : lifecycleErrorMessage(errorCode(error))); }
-    finally { setPending(false); }
-  };
-  return <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
-    <DialogContent showClose={!pending} onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }} onPointerDownOutside={(event) => { if (pending) event.preventDefault(); }}>
-      <DialogHeader><DialogTitle>Restart {item.workspace.name}?</DialogTitle><DialogDescription>The workspace keeps its disk, pinned setup and saved conversations. Running processes will be interrupted. A checkpoint can time out; unsaved in-memory work may be lost.</DialogDescription></DialogHeader>
-      <label className="my-4 flex gap-2 text-sm"><input type="checkbox" checked={confirmed} disabled={pending} onChange={(event) => setConfirmed(event.target.checked)} />I understand running work may be interrupted</label>
-      {pending && <p role="status">Restart pending… Waiting for the workspace operation.</p>}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      <DialogFooter><Button variant="outline" disabled={pending} onClick={onClose}>Cancel</Button><Button disabled={!confirmed || pending || !canRestartWorkspace(item) || owner !== detailsScope()} onClick={() => void submit()}>Restart workspace</Button></DialogFooter>
+  const [restart, setRestart] = useState(false);
+  if (!available || owner !== detailsScope()) return null;
+  if (restart) return <WorkspaceRestartDialog item={item} onClose={onClose} />;
+  return <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <DialogContent>
+      <DialogHeader><DialogTitle>Workspace details</DialogTitle><DialogDescription>Original setup and current connected resources.</DialogDescription></DialogHeader>
+      <CloudWorkspaceDetailsCard item={item}
+        initialCopy={action === "copy-machine" ? "machine" : action === "copy-info" ? "info" : undefined}
+        onInitialCopy={(message) => {
+          showError("", undefined, { title: message, tone: "success", key: "workspace-details-copy" });
+          onClose();
+        }}
+        onRestart={() => setRestart(true)} />
     </DialogContent>
   </Dialog>;
 }

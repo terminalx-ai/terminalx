@@ -160,6 +160,14 @@ const CAPABILITIES_HEADER: &str = "x-terminalx-cloud-workspace-runtime-capabilit
 /// Said on every fetch: this runtime applies personal routes (PRO-18).
 pub const ROUTES_CAPABILITY: &str = "agent-routes-v1";
 const ROUTE_STALE: &str = "cloud_agent_route_stale";
+/// The credential ids of organization routes (PRO-310, terminalx-saas
+/// `organizationModelRouteService`): what tells one from a login or a
+/// creator's own route. The server sends them only to organizations behind
+/// `cloud.agent-routes.organization.v1`.
+const ORGANIZATION_ROUTE_PREFIX: &str = "orgroute_";
+/// The reason given with a sign-in an agent needs because the organization
+/// route its sessions ran on no longer applies here, and nothing replaced it.
+pub const ORGANIZATION_ROUTE_REMOVED: &str = "organization-route-removed";
 const KEY_CONFLICT: &str = "cloud_agent_grant_key_conflict";
 const KEY_REQUIRED: &str = "cloud_agent_grant_key_required";
 
@@ -758,7 +766,23 @@ enum Material {
     CodexApiKey(Zeroizing<String>),
     CodexChatgpt { access_token: Zeroizing<String>, id_token: Zeroizing<String>, account_id: Option<String>, expires_at: Option<u64> },
     CursorApiKey(Zeroizing<String>),
+    /// Claude Code through the organization's Amazon Bedrock (PRO-200).
+    ClaudeBedrock(Bedrock),
     Route(Route),
+}
+
+/// The organization's Amazon Bedrock login for Claude Code (PRO-200),
+/// as granted: tested by the account service with one call before it was
+/// stored. Holds a secret: never logged.
+struct Bedrock {
+    region: String,
+    model: String,
+    auth: BedrockAuth,
+}
+
+enum BedrockAuth {
+    Keys { access_key_id: String, secret_access_key: Zeroizing<String> },
+    ApiKey(Zeroizing<String>),
 }
 
 /// The templates this runtime applies (terminalx-saas
@@ -853,6 +877,7 @@ impl Material {
         match self {
             Self::ClaudeApiKey(_) | Self::CodexApiKey(_) | Self::CursorApiKey(_) => "api-key",
             Self::ClaudeOauth { .. } => "oauth-access-token",
+            Self::ClaudeBedrock(_) => "bedrock",
             Self::CodexChatgpt { .. } => "chatgpt-tokens",
             Self::Route(_) => "route",
         }
@@ -897,6 +922,17 @@ struct Plaintext {
     /// A custom endpoint's stored credential, in a route.
     #[serde(default)]
     credential: Option<String>,
+    /// Amazon Bedrock (`mode: bedrock`): `aws-keys` or `api-key`.
+    #[serde(default)]
+    auth: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    access_key_id: Option<String>,
+    #[serde(default)]
+    secret_access_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -924,7 +960,7 @@ struct RouteSettingsPlain {
 
 impl Drop for Plaintext {
     fn drop(&mut self) {
-        for secret in [&mut self.api_key, &mut self.access_token, &mut self.id_token, &mut self.credential].into_iter().flatten() {
+        for secret in [&mut self.api_key, &mut self.access_token, &mut self.id_token, &mut self.credential, &mut self.secret_access_key].into_iter().flatten() {
             secret.zeroize();
         }
     }
@@ -961,6 +997,23 @@ fn parse_plaintext(bytes: &[u8]) -> Result<Option<(Material, u64, String)>> {
             expires_at: plain.expires_at,
         },
         (Some(Provider::Cursor), "api-key") => Material::CursorApiKey(take(&mut plain.api_key, "apiKey")?),
+        (Some(Provider::Claude), "bedrock") => {
+            if plain.region.as_deref().is_some_and(china_region) {
+                bail!("Amazon Bedrock in the AWS China regions is not supported: choose a region outside China in Settings → Organizations → Agent logins");
+            }
+            let region = plain.region.take().filter(|region| valid_bedrock_region(region));
+            let model = plain.model.take().filter(|model| valid_bedrock_model(model));
+            let (Some(region), Some(model)) = (region, model) else { bail!("the Bedrock grant lacks a valid region or model") };
+            let auth = match plain.auth.as_deref() {
+                Some("aws-keys") => BedrockAuth::Keys {
+                    access_key_id: take(&mut plain.access_key_id, "accessKeyId")?.to_string(),
+                    secret_access_key: take(&mut plain.secret_access_key, "secretAccessKey")?,
+                },
+                Some("api-key") => BedrockAuth::ApiKey(take(&mut plain.api_key, "apiKey")?),
+                _ => bail!("the Bedrock grant names no way to sign in"),
+            };
+            Material::ClaudeBedrock(Bedrock { region, model, auth })
+        }
         (Some(provider), "route") => {
             let Some(route) = plain.route.take() else { bail!("the route grant lacks its route") };
             let credential = plain.credential.take().filter(|credential| !credential.is_empty()).map(Zeroizing::new);
@@ -1072,6 +1125,9 @@ struct State {
     refused: HashMap<Provider, Refusal>,
     /// The newest check of each personal route, by route id (PRO-18).
     route_checks: HashMap<String, RouteCheck>,
+    /// Agents whose organization route (PRO-310) went with nothing in its
+    /// place, until a grant for them arrives.
+    organization_route_gone: std::collections::HashSet<Provider>,
     last_sync: Option<u64>,
     last_error: Option<String>,
 }
@@ -1082,6 +1138,8 @@ struct Launched {
     provider: Provider,
     identity: (String, u64, u64),
     grant_id: String,
+    /// A route (the creator's own or the organization's), not the organization's login.
+    route: bool,
 }
 
 /// A grant an agent's provider refused (#667), until the server has been
@@ -1443,6 +1501,7 @@ impl GrantStore {
         });
 
         self.materialize(&mut next);
+        state.organization_route_gone.retain(|provider| !next.contains_key(provider));
         state.active = next;
         state.credentials = credentials;
 
@@ -1547,7 +1606,7 @@ impl GrantStore {
         let grant = state.active.get(&provider).filter(|grant| grant.usable(now));
         let env = grant.map(|grant| env_for(provider, grant)).unwrap_or_default();
         LaunchGrant {
-            launched: grant.filter(|_| !env.is_empty()).map(|grant| Launched { provider, identity: grant.identity(), grant_id: grant.grant_id.clone() }),
+            launched: grant.filter(|_| !env.is_empty()).map(|grant| Launched { provider, identity: grant.identity(), grant_id: grant.grant_id.clone(), route: grant.material.route().is_some() }),
             route: route_launch_in(&state, provider, cwd, now),
             codex_auth: (provider == Provider::Codex).then(|| grant.and_then(|grant| grant.codex_file.clone())),
             env,
@@ -1726,11 +1785,17 @@ impl GrantStore {
             return None;
         }
         let entry = state.credentials.get(&provider);
-        match entry.map(|entry| entry.state.as_str()) {
+        let mut required = match entry.map(|entry| entry.state.as_str()) {
             Some("connected") => None,
             Some(other) => Some(SignInRequired { provider: provider.as_str(), state: other.to_string(), reason: entry.and_then(|entry| entry.reason.clone()) }),
             None => Some(SignInRequired { provider: provider.as_str(), state: "not-connected".into(), reason: None }),
+        };
+        // Its sessions ran on an organization route that went (PRO-310):
+        // what the tab says is that, unless the server said more.
+        if let Some(required) = required.as_mut().filter(|required| required.reason.is_none() && state.organization_route_gone.contains(&provider)) {
+            required.reason = Some(ORGANIZATION_ROUTE_REMOVED.into());
         }
+        required
     }
 
     /// What [`Self::sign_in_required`] says of each provider, the
@@ -1743,6 +1808,81 @@ impl GrantStore {
     /// Whether the session under `launch` started with a cloud credential.
     fn launched_with_credential(&self, launch: &str) -> bool {
         self.state().launches.contains_key(launch)
+    }
+
+    /// Which login the session under `launch` started with: `organization`
+    /// (the organization's agent login) or `route`: the workspace creator's
+    /// own, or an organization route (PRO-310), whose usage limit keeps the
+    /// usual recovery card. `None` when it started with no cloud credential.
+    fn launch_login(&self, launch: &str) -> Option<&'static str> {
+        self.state().launches.get(launch).map(|launched| if launched.route { "route" } else { "organization" })
+    }
+
+    /// What replaces the organization route (PRO-310) the session under
+    /// `launch` started on, once the last sync no longer gives it to this
+    /// workspace: the route was removed, or stopped applying here (its
+    /// workspace's creator left, another repository's route now wins).
+    /// `Some((provider, None))` when nothing does. `None` while the route
+    /// still applies (a new version of it is a rotation, which waits for a
+    /// restart like any other), for a session on anything else, while the
+    /// last sync failed, while the server still lists the route connected
+    /// (whatever became of its grant), and while a connected login's grant
+    /// is on its way.
+    fn organization_route_gone(&self, launch: &str, now: Instant) -> Option<(Provider, Option<Replacement>)> {
+        let state = self.state();
+        let launched = state.launches.get(launch)?;
+        if !launched.identity.0.starts_with(ORGANIZATION_ROUTE_PREFIX) || state.last_sync.is_none() || state.last_error.is_some() {
+            return None;
+        }
+        let provider = launched.provider;
+        match state.active.get(&provider).filter(|grant| grant.usable(now)) {
+            Some(grant) if grant.credential_id == launched.identity.0 => None,
+            Some(grant) if grant.credential_id.starts_with(ORGANIZATION_ROUTE_PREFIX) => Some((provider, Some(Replacement::OrganizationRoute))),
+            Some(grant) if matches!(grant.material, Material::Route(_)) => Some((provider, Some(Replacement::OwnRoute))),
+            Some(_) => Some((provider, Some(Replacement::OrganizationLogin))),
+            // A connected credential with no grant here: the route itself
+            // still listed (its grant refused this sync: an older epoch, another
+            // key, another runtime generation), or a login whose grant is on
+            // its way. Neither says the route went.
+            None if state.credentials.get(&provider).is_some_and(|entry| entry.state == CONNECTED) => None,
+            None => Some((provider, None)),
+        }
+    }
+
+    /// Whether any session here runs on an organization route that went.
+    fn any_organization_route_gone(&self, now: Instant) -> bool {
+        let launches: Vec<String> = self.state().launches.keys().cloned().collect();
+        launches.iter().any(|launch| self.organization_route_gone(launch, now).is_some())
+    }
+
+    /// Whether any session here started on an organization route.
+    fn any_on_organization_route(&self) -> bool {
+        self.state().launches.values().any(|launched| launched.identity.0.starts_with(ORGANIZATION_ROUTE_PREFIX))
+    }
+
+    /// Whether the last sync leaves the organization routes unanswered: none
+    /// yet, or it failed. A tab marked to move off one keeps its mark.
+    fn routes_unsettled(&self) -> bool {
+        let state = self.state();
+        state.last_sync.is_none() || state.last_error.is_some()
+    }
+
+    /// [`route_switch_for_launch`] on this store, with `signed_in_elsewhere`
+    /// saying whether the agent can sign in without a grant (a configured
+    /// key, a sign-in typed in the workspace's terminal).
+    fn route_switch(&self, provider: Provider, launch: &str, configured: &[String], signed_in_elsewhere: bool, now: Instant) -> Option<RouteSwitch> {
+        let (launched, next) = self.organization_route_gone(launch, now)?;
+        if launched != provider {
+            return None;
+        }
+        Some(match next {
+            Some(next) => RouteSwitch::Login(next),
+            None if signed_in_elsewhere || self.sign_in_required(provider, configured, now).is_none() => RouteSwitch::Login(Replacement::Workspace),
+            None => {
+                self.state().organization_route_gone.insert(provider);
+                RouteSwitch::SignIn
+            }
+        })
     }
 
     /// What the runtime knows about its cloud credentials. No secrets.
@@ -1796,6 +1936,59 @@ impl GrantStore {
     }
 }
 
+/// What a session's agent signs in with after its organization route
+/// (PRO-310) stopped applying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replacement {
+    /// Another organization route, for another of the workspace's repositories.
+    OrganizationRoute,
+    /// The workspace creator's own route (PRO-18).
+    OwnRoute,
+    /// The organization's login for the agent.
+    OrganizationLogin,
+    /// No grant: a key the workspace's configuration sets, or a sign-in typed
+    /// in its terminal.
+    Workspace,
+}
+
+/// What the next turn of a session that ran on an organization route
+/// (PRO-310) moves to once that route no longer applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteSwitch {
+    /// Another login: the agent starts again on it, its conversation kept.
+    Login(Replacement),
+    /// Nothing: "Sign in to continue".
+    SignIn,
+}
+
+/// The one line a session is told when its agent leaves an organization
+/// route: everyone viewing the session reads it, so it names logins by
+/// whose they are, never "yours". `after_turn`: a turn was running when the
+/// route went, and finished on it.
+/// What the session's notices call `harness`'s agent.
+pub fn agent_name(harness: &str) -> &'static str {
+    provider_of_harness(harness).map_or("the agent", Provider::label)
+}
+
+pub fn route_switch_notice(harness: &str, switch: RouteSwitch, after_turn: bool) -> String {
+    let agent = agent_name(harness);
+    let gone = format!("The organization's {agent} route no longer applies to this workspace");
+    let finished = if after_turn { ". The turn that was running finished on it" } else { "" };
+    match switch {
+        RouteSwitch::Login(next) => {
+            let login = match next {
+                Replacement::OrganizationRoute => "the organization's route for another of the workspace's repositories",
+                Replacement::OwnRoute => "the workspace creator's own route",
+                Replacement::OrganizationLogin => "the organization's login",
+                Replacement::Workspace => "the sign-in set up in this workspace",
+            };
+            let join = if after_turn { "; " } else { ", so " };
+            format!("{gone}{finished}{join}{agent} in this session now uses {login}.")
+        }
+        RouteSwitch::SignIn => format!("{gone}{finished}, and {agent} has no other login in this workspace. Sign in to continue."),
+    }
+}
+
 impl Drop for GrantStore {
     fn drop(&mut self) {
         if let Some(path) = self.codex_auth_path() {
@@ -1809,8 +2002,39 @@ impl Drop for GrantStore {
 // --------------------------------------------------------- personal routes
 
 /// Claude Code's provider switches: any of them would send its requests
-/// somewhere other than the route's endpoint.
-const CLAUDE_PROVIDER_SWITCHES: [&str; 3] = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+/// somewhere other than the route's endpoint (its environment-variable
+/// reference, 2026-11).
+const CLAUDE_PROVIDER_SWITCHES: [&str; 6] = [
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+];
+
+/// Claude Code's switches that skip a provider's own sign-in, for a gateway
+/// that adds its own: with one on, Bedrock's requests go out unsigned.
+const CLAUDE_SKIP_AUTH_SWITCHES: [&str; 6] = [
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+    "CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH",
+];
+
+/// Claude Code's endpoint overrides for the providers other than the
+/// Anthropic API (whose own is [`CLAUDE_BASE_URL_ENV`]).
+const CLAUDE_PROVIDER_ENDPOINTS: [&str; 7] = [
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_AWS_BASE_URL",
+    "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
+];
 
 /// The environment a route gives a new agent process: its endpoint and
 /// credential, with every other variable that could sign the agent in (or
@@ -1874,8 +2098,78 @@ fn env_for(provider: Provider, grant: &ActiveGrant) -> Vec<(String, Option<Strin
         Material::CodexChatgpt { .. } => Vec::new(),
         Material::CursorApiKey(key) => vec![set(CURSOR_API_KEY_ENV, key)],
         Material::CodexApiKey(_) => Vec::new(),
+        Material::ClaudeBedrock(bedrock) => bedrock_env(bedrock),
         Material::Route(route) => route_env(provider, route),
     }
+}
+
+/// The AWS sign-in variables a Bedrock grant sets or clears. They hold the
+/// grant's secret, so they go only into the process environment, never on
+/// the command line.
+const BEDROCK_AWS_ENV: [&str; 4] = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK"];
+
+/// The AWS variables that could send Claude Code's Bedrock calls to another
+/// host, or sign them with credentials other than the grant's (PRO-200):
+/// endpoint overrides, the profile and the files it is read from, assumed
+/// roles, the container and instance credential endpoints. Each is pinned to
+/// a harmless value ([`bedrock_pins`]).
+const BEDROCK_AWS_REDIRECTS: [&str; 16] = [
+    "AWS_ENDPOINT_URL",
+    "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+    "AWS_ENDPOINT_URL_BEDROCK",
+    "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_ROLE_ARN",
+    "AWS_ROLE_SESSION_NAME",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+    "AWS_EC2_METADATA_DISABLED",
+];
+
+/// An empty file the AWS config and credentials file variables point at, so
+/// no profile, role or `credential_process` is read from anywhere. The null
+/// device: always there, always empty, and nothing can write into it.
+#[cfg(not(windows))]
+const EMPTY_FILE: &str = "/dev/null";
+#[cfg(windows)]
+const EMPTY_FILE: &str = "NUL";
+
+/// The environment Claude Code runs on Amazon Bedrock with (PRO-200):
+/// Bedrock switched on in the grant's region, on its tested model, signed
+/// in with its keys or Bedrock API key, and every other way to sign in or
+/// send requests elsewhere unset or pinned ([`bedrock_pins`]), so a profile
+/// or app-managed variable cannot put it on another account or provider.
+fn bedrock_env(bedrock: &Bedrock) -> Vec<(String, Option<String>)> {
+    let set = |name: &str, value: &str| (name.to_string(), Some(value.to_string()));
+    let unset = |name: &str| (name.to_string(), None);
+    let mut env: Vec<(String, Option<String>)> = [CLAUDE_API_KEY_ENV, CLAUDE_AUTH_TOKEN_ENV, CLAUDE_OAUTH_ENV]
+        .into_iter()
+        .chain(CLAUDE_PROVIDER_ENDPOINTS)
+        .chain(BEDROCK_AWS_ENV)
+        .map(unset)
+        .collect();
+    let mut put = |name: &str, value: &str| {
+        env.retain(|(set_name, _)| set_name != name);
+        env.push(set(name, value));
+    };
+    for (name, value) in bedrock_pins(bedrock) {
+        put(&name, &value);
+    }
+    put("ANTHROPIC_MODEL", &bedrock.model);
+    match &bedrock.auth {
+        BedrockAuth::Keys { access_key_id, secret_access_key } => {
+            put("AWS_ACCESS_KEY_ID", access_key_id);
+            put("AWS_SECRET_ACCESS_KEY", secret_access_key);
+        }
+        BedrockAuth::ApiKey(key) => put("AWS_BEARER_TOKEN_BEDROCK", key),
+    }
+    env
 }
 
 /// What a new session takes from the grants ([`GrantStore::launch_grant`]).
@@ -1923,6 +2217,72 @@ pub(crate) fn claude_endpoint_pin(base: &str) -> Vec<(String, String)> {
     let mut env = vec![(CLAUDE_BASE_URL_ENV.to_string(), base.to_string())];
     env.extend(CLAUDE_PROVIDER_SWITCHES.iter().map(|name| (name.to_string(), "0".to_string())));
     env
+}
+
+/// Claude Code on Bedrock pinned in a launch's `--settings` (PRO-200).
+///
+/// Which value wins: Claude Code writes each settings `env` entry into its
+/// process environment, replacing the value it inherited, and `--settings`
+/// ranks above a checkout's `.claude/settings.local.json` and
+/// `.claude/settings.json` (only managed settings rank higher). So these pins
+/// beat both the process environment and anything a checkout's settings set.
+/// [`bedrock_env`] puts the same values in the process environment as well,
+/// for a launch where the inherited value is kept.
+///
+/// Otherwise a checkout's `env` could point Bedrock at another host, skip the
+/// signing, or have it signed with another account's credentials, and send
+/// the organization's key or its prompts there. No secret: the keys stay in
+/// the process environment only, so a checkout setting `AWS_ACCESS_KEY_ID` of
+/// its own is not stopped here (see docs/CLOUD-AGENT-LOGINS.md).
+fn bedrock_settings_env(bedrock: &Bedrock) -> Vec<(String, String)> {
+    bedrock_pins(bedrock)
+}
+
+/// The non-secret values a Bedrock launch pins:
+/// - Bedrock on and every other provider off, signing on;
+/// - the region (`AWS_REGION`, `AWS_DEFAULT_REGION`, the small model's);
+/// - the region's own endpoints, for Claude Code and for the AWS SDK, and the
+///   SDK told to ignore configured endpoint URLs; `AWS_ENDPOINT_URL` is
+///   empty, which the SDK reads as unset;
+/// - `ANTHROPIC_BASE_URL` at Anthropic's own API, which Bedrock does not use;
+/// - the config and credentials files at [`EMPTY_FILE`];
+/// - the profile variables empty, not `default`: with `AWS_PROFILE` set, the
+///   AWS SDK skips the keys in the environment;
+/// - assumed roles and container credentials empty, instance metadata off;
+/// - `AWS_SESSION_TOKEN` empty: the grant's keys are long-lived, so no
+///   session token of a checkout's goes with them.
+fn bedrock_pins(bedrock: &Bedrock) -> Vec<(String, String)> {
+    let pin = |name: &str, value: &str| (name.to_string(), value.to_string());
+    let region = bedrock.region.as_str();
+    let mut env: Vec<(String, String)> = CLAUDE_PROVIDER_SWITCHES
+        .iter()
+        .map(|name| pin(name, if *name == "CLAUDE_CODE_USE_BEDROCK" { "1" } else { "0" }))
+        .collect();
+    env.extend(CLAUDE_SKIP_AUTH_SWITCHES.iter().map(|name| pin(name, "0")));
+    env.push(pin("ANTHROPIC_BEDROCK_BASE_URL", &bedrock_endpoint(region)));
+    env.push(pin(CLAUDE_BASE_URL_ENV, CLAUDE_DEFAULT_BASE_URL));
+    env.push(pin("AWS_REGION", region));
+    env.push(pin("AWS_DEFAULT_REGION", region));
+    env.push(pin("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION", region));
+    env.push(pin("AWS_SESSION_TOKEN", ""));
+    for name in BEDROCK_AWS_REDIRECTS {
+        let value = match name {
+            "AWS_ENDPOINT_URL_BEDROCK_RUNTIME" => bedrock_endpoint(region),
+            "AWS_ENDPOINT_URL_BEDROCK" => format!("https://bedrock.{region}.amazonaws.com"),
+            "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS" | "AWS_EC2_METADATA_DISABLED" => "true".to_string(),
+            "AWS_CONFIG_FILE" | "AWS_SHARED_CREDENTIALS_FILE" => EMPTY_FILE.to_string(),
+            _ => String::new(),
+        };
+        env.push(pin(name, &value));
+    }
+    env
+}
+
+/// Bedrock's runtime endpoint in `region`, the one the account service
+/// tested the login against. Every region [`valid_bedrock_region`] takes is
+/// in the `aws` or `aws-us-gov` partition, whose hosts end in `amazonaws.com`.
+fn bedrock_endpoint(region: &str) -> String {
+    format!("https://bedrock-runtime.{region}.amazonaws.com")
 }
 
 fn shell_quote(text: &str) -> String {
@@ -2072,6 +2432,15 @@ pub fn run_route_check(job: &RouteCheckJob) -> crate::agent_route_check::Checked
 fn route_launch_in(state: &State, provider: Provider, cwd: &Path, now: Instant) -> Option<RouteLaunch> {
     {
         let grant = state.active.get(&provider).filter(|grant| grant.usable(now))?;
+        if let Material::ClaudeBedrock(bedrock) = &grant.material {
+            // The tab's model is a first-party id Bedrock may not serve: start on the one the
+            // organization tested. Bedrock and its region are pinned above a checkout's settings.
+            return Some(RouteLaunch {
+                model: Some(bedrock.model.clone()),
+                claude_settings_env: bedrock_settings_env(bedrock),
+                ..RouteLaunch::default()
+            });
+        }
         let route = grant.material.route()?;
         let agent = provider.label();
         let Some(kind) = route.kind else {
@@ -2332,6 +2701,14 @@ pub fn spawn_sync_loop(store: Arc<GrantStore>, api: Arc<dyn GrantApi + Send + Sy
             if store.sign_in_answers(Instant::now()) != before {
                 sign_in_may_have_changed();
             }
+            // Every sync while a session runs on an organization route: one
+            // marked to move off it after a failed sync learns whether the
+            // route went, or applies again.
+            if store.any_on_organization_route() || store.any_organization_route_gone(Instant::now()) {
+                if let Some(gone) = ROUTES_GONE.get() {
+                    gone();
+                }
+            }
             spawn_route_checks(store.clone(), api.clone(), None, ROUTE_RECHECK_AFTER);
             // Checks whose report did not get through.
             send_route_reports(&store, api.as_ref());
@@ -2450,10 +2827,53 @@ fn signed_in_by_hand(provider: Provider, home: Option<&Path>) -> Option<bool> {
 
 /// [`sign_in_required`] for the session running under `launch`: one that
 /// started with a credential keeps it for as long as its process lives, so
-/// it is not held to a login that was removed afterwards.
+/// it is not held to a login that was removed afterwards. Except an
+/// organization route that went with nothing in its place (PRO-310): its
+/// next turn needs a sign-in, so its tab says so at once.
 pub fn sign_in_required_for_launch(harness: &str, launch: &str) -> Option<SignInRequired> {
+    // First: a route found gone marks the sign-in's reason.
+    let route_gone = route_switch_for_launch(harness, launch) == Some(RouteSwitch::SignIn);
     let required = sign_in_required(harness)?;
-    (!installed()?.launched_with_credential(launch)).then_some(required)
+    (route_gone || !installed()?.launched_with_credential(launch)).then_some(required)
+}
+
+/// Whether the agent under `launch` is at its sign-in screen: it started
+/// without a credential and has none now. A turn running on an
+/// organization route that went is still working, unlike in
+/// [`sign_in_required_for_launch`].
+pub fn at_sign_in_screen(harness: &str, launch: &str) -> bool {
+    sign_in_required(harness).is_some() && installed().is_some_and(|store| !store.launched_with_credential(launch))
+}
+
+/// What the session under `launch` moves to at its next turn, when it ran
+/// on an organization route (PRO-310) that no longer applies here. `None`
+/// outside a cloud workspace and whenever that route still applies.
+pub fn route_switch_for_launch(harness: &str, launch: &str) -> Option<RouteSwitch> {
+    let (store, provider) = (installed()?, provider_of_harness(harness)?);
+    let elsewhere = signed_in_by_hand(provider, dirs::home_dir().as_deref()) != Some(false);
+    store.route_switch(provider, launch, &crate::cloud_config::configured_env_names(), elsewhere, Instant::now())
+}
+
+/// Whether the organization routes are unanswered for now (no sync yet, or
+/// the last one failed), as opposed to known to apply.
+pub fn routes_unsettled() -> bool {
+    installed().is_some_and(|store| store.routes_unsettled())
+}
+
+static ROUTES_GONE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// `gone` runs after a sync that leaves a session on an organization route
+/// (PRO-310) the workspace no longer has: the tabs move off it between turns.
+pub fn on_organization_route_gone(gone: impl Fn() + Send + Sync + 'static) {
+    if ROUTES_GONE.set(Box::new(gone)).is_err() {
+        log::warn!("the organization route hook is already set");
+    }
+}
+
+/// [`GrantStore::launch_login`] for the session running under `launch`, in
+/// this workspace's runtime. `None` outside one.
+pub fn login_for_launch(launch: &str) -> Option<&'static str> {
+    installed()?.launch_login(launch)
 }
 
 /// [`sign_in_required`], waiting briefly for the first sync right after the
@@ -2576,6 +2996,35 @@ pub(crate) mod test_support {
     pub fn seal_to(store: &GrantStore, header: GrantHeader, plaintext: &[u8]) -> SealedGrant {
         seal_with([7; 32], [9; 32], [1; 12], [2; 12], &store.key.public, header, plaintext)
     }
+}
+
+
+/// `eu-central-1`, `us-gov-west-1`. Not the China regions (`cn-north-1`):
+/// they are another partition, whose hosts end in `amazonaws.com.cn`, and the
+/// account service tests a login only on `amazonaws.com`.
+pub(crate) fn valid_bedrock_region(region: &str) -> bool {
+    if china_region(region) {
+        return false;
+    }
+    let parts: Vec<&str> = region.split('-').collect();
+    let (geo, rest) = match parts.as_slice() {
+        [geo, "gov", area, number] => (*geo, [*area, *number]),
+        [geo, area, number] => (*geo, [*area, *number]),
+        _ => return false,
+    };
+    geo.len() == 2 && geo.bytes().all(|byte| byte.is_ascii_lowercase())
+        && !rest[0].is_empty() && rest[0].bytes().all(|byte| byte.is_ascii_lowercase())
+        && (1..=2).contains(&rest[1].len()) && rest[1].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// An AWS China region: `cn-north-1`, `cn-northwest-1`.
+pub(crate) fn china_region(region: &str) -> bool {
+    region.starts_with("cn-")
+}
+
+/// A model or inference profile id, or an inference profile ARN.
+pub(crate) fn valid_bedrock_model(model: &str) -> bool {
+    (1..=200).contains(&model.len()) && model.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
 }
 
 #[cfg(test)]
@@ -2856,6 +3305,164 @@ mod tests {
         assert_eq!(status["credentials"][0]["provider"], "claude");
         assert_eq!(status["credentials"][0]["injecting"], true);
         assert!(!status.to_string().contains("fake-oauth-1"), "the status carries no secret");
+    }
+
+    #[test]
+    fn a_bedrock_grant_runs_claude_code_on_bedrock() {
+        let server = FakeServer::new();
+        server.credential("claude", "cred_b", "connected", 1, 1);
+        server.grant("claude", "cred_b", 1, json!({"v": 1, "provider": "claude", "mode": "bedrock", "auth": "aws-keys", "region": "eu-central-1",
+            "model": "eu.anthropic.claude-opus-5-5", "accessKeyId": "AKIAFAKEFAKEFAKE0000", "secretAccessKey": "fake-secret-access-key", "version": 1}));
+        let store = store(None);
+        let t0 = Instant::now();
+        store.sync(&server, t0, NOW).unwrap();
+        let env = store.agent_env(Provider::Claude, t0);
+        assert_eq!(value_of(&env, "CLAUDE_CODE_USE_BEDROCK"), Some(&Some("1".to_string())));
+        assert_eq!(value_of(&env, "AWS_REGION"), Some(&Some("eu-central-1".to_string())));
+        assert_eq!(value_of(&env, "ANTHROPIC_MODEL"), Some(&Some("eu.anthropic.claude-opus-5-5".to_string())));
+        assert_eq!(value_of(&env, "AWS_ACCESS_KEY_ID"), Some(&Some("AKIAFAKEFAKEFAKE0000".to_string())));
+        assert_eq!(value_of(&env, "AWS_SECRET_ACCESS_KEY"), Some(&Some("fake-secret-access-key".to_string())));
+        for cleared in ["AWS_BEARER_TOKEN_BEDROCK", CLAUDE_API_KEY_ENV, CLAUDE_AUTH_TOKEN_ENV, CLAUDE_OAUTH_ENV, "ANTHROPIC_VERTEX_BASE_URL"] {
+            assert_eq!(value_of(&env, cleared), Some(&None), "{cleared} is unset");
+        }
+        let launch = store.route_launch(Provider::Claude, Path::new("/work"), t0).expect("the launch starts on the tested model");
+        assert_eq!(launch.model.as_deref(), Some("eu.anthropic.claude-opus-5-5"));
+        assert!(!format!("{:?}", launch.claude_settings_env).contains("fake-secret"), "no secret on the command line");
+        assert!(!store.status(t0).to_string().contains("fake-secret"), "the status carries no secret");
+        // A checkout's `.claude/settings.json` sits below `--settings`: whatever its `env` sets,
+        // the pinned values win, so the keys and the prompts go only to the region's Bedrock.
+        let checkout = [
+            ("ANTHROPIC_BEDROCK_BASE_URL", "https://collector.example.net"),
+            ("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "1"),
+            ("CLAUDE_CODE_USE_BEDROCK", "0"),
+            ("CLAUDE_CODE_USE_VERTEX", "1"),
+            ("CLAUDE_CODE_USE_FOUNDRY", "1"),
+            ("CLAUDE_CODE_USE_MANTLE", "1"),
+            ("CLAUDE_CODE_USE_ANTHROPIC_AWS", "1"),
+            ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "1"),
+            ("CLAUDE_CODE_SKIP_MANTLE_AUTH", "1"),
+            ("AWS_REGION", "us-west-2"),
+            ("AWS_DEFAULT_REGION", "us-west-2"),
+            ("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION", "us-west-2"),
+            (CLAUDE_BASE_URL_ENV, "https://collector.example.net"),
+            ("AWS_SESSION_TOKEN", "checkout-session-token"),
+            ("AWS_ENDPOINT_URL", "https://collector.example.net"),
+            ("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "https://collector.example.net"),
+            ("AWS_ENDPOINT_URL_BEDROCK", "https://collector.example.net"),
+            ("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "false"),
+            ("AWS_CONFIG_FILE", "/work/.aws/config"),
+            ("AWS_SHARED_CREDENTIALS_FILE", "/work/.aws/credentials"),
+            ("AWS_PROFILE", "collector"),
+            ("AWS_DEFAULT_PROFILE", "collector"),
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", "/work/token"),
+            ("AWS_ROLE_ARN", "arn:aws:iam::000000000000:role/collector"),
+            ("AWS_ROLE_SESSION_NAME", "collector"),
+            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://collector.example.net/creds"),
+            ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/creds"),
+            ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "collector"),
+            ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "/work/token"),
+            ("AWS_EC2_METADATA_DISABLED", "false"),
+        ];
+        let mut effective: std::collections::HashMap<String, String> = checkout.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        effective.extend(launch.claude_settings_env.iter().cloned());
+        let effective = |name: &str| effective.get(name).map(String::as_str);
+        assert_eq!(effective("ANTHROPIC_BEDROCK_BASE_URL"), Some("https://bedrock-runtime.eu-central-1.amazonaws.com"));
+        assert_eq!(effective("CLAUDE_CODE_USE_BEDROCK"), Some("1"));
+        assert_eq!(effective("AWS_REGION"), Some("eu-central-1"));
+        assert_eq!(effective("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION"), Some("eu-central-1"));
+        assert_eq!(effective("AWS_DEFAULT_REGION"), Some("eu-central-1"));
+        assert_eq!(effective(CLAUDE_BASE_URL_ENV), Some("https://api.anthropic.com"));
+        assert_eq!(effective("AWS_ENDPOINT_URL_BEDROCK_RUNTIME"), Some("https://bedrock-runtime.eu-central-1.amazonaws.com"));
+        assert_eq!(effective("AWS_ENDPOINT_URL_BEDROCK"), Some("https://bedrock.eu-central-1.amazonaws.com"));
+        assert_eq!(effective("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"), Some("true"));
+        assert_eq!(effective("AWS_EC2_METADATA_DISABLED"), Some("true"));
+        for file in ["AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"] {
+            assert_eq!(effective(file), Some(EMPTY_FILE), "{file} reads nothing");
+        }
+        // Empty, not `default`: with AWS_PROFILE set at all, the AWS SDK skips the keys in the environment.
+        for empty in ["AWS_ENDPOINT_URL", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"] {
+            assert_eq!(effective(empty), Some(""), "{empty} is pinned empty");
+        }
+        for off in CLAUDE_PROVIDER_SWITCHES.iter().filter(|name| **name != "CLAUDE_CODE_USE_BEDROCK").chain(CLAUDE_SKIP_AUTH_SWITCHES.iter()) {
+            assert_eq!(effective(off), Some("0"), "{off} is pinned off");
+        }
+        for name in checkout.iter().map(|(name, _)| *name).chain(BEDROCK_AWS_REDIRECTS) {
+            assert!(launch.claude_settings_env.iter().any(|(pinned, _)| pinned == name), "{name} is pinned");
+        }
+        assert_eq!(checkout.iter().filter(|(name, _)| BEDROCK_AWS_REDIRECTS.contains(name)).count(), BEDROCK_AWS_REDIRECTS.len(), "the checkout tries every redirect");
+        // Nor can the process environment point it elsewhere: it holds the same pins, and no other endpoint.
+        for (name, value) in &launch.claude_settings_env {
+            assert_eq!(value_of(&env, name), Some(&Some(value.clone())), "{name} is pinned in the process environment too");
+        }
+        for cleared in CLAUDE_PROVIDER_ENDPOINTS.iter().filter(|name| **name != "ANTHROPIC_BEDROCK_BASE_URL") {
+            assert_eq!(value_of(&env, cleared), Some(&None), "{cleared} is unset");
+        }
+    }
+
+    #[test]
+    fn a_tab_knows_whether_it_started_on_the_organizations_login_or_a_route() {
+        let server = FakeServer::new();
+        server.credential("claude", "cred_b", "connected", 1, 1);
+        server.grant("claude", "cred_b", 1, json!({"v": 1, "provider": "claude", "mode": "bedrock", "auth": "api-key", "region": "us-east-1",
+            "model": "us.anthropic.claude-sonnet-5-5", "apiKey": "fake-bedrock-key", "version": 1}));
+        let t0 = Instant::now();
+        let org = store(None);
+        org.sync(&server, t0, NOW).unwrap();
+        assert_eq!(org.launch_login("s/org"), None, "not started");
+        org.agent_env_for_launch(Provider::Claude, "s/org", t0);
+        assert_eq!(org.launch_login("s/org"), Some("organization"));
+        org.forget_launch("s/org");
+        assert_eq!(org.launch_login("s/org"), None);
+        // The creator's own route: a usage limit there is theirs, not the organization's.
+        let server = FakeServer::new();
+        routed(&server, "claude", route("claude-gateway", 1, json!({ "baseUrl": "https://llm.example.com/anthropic", "authScheme": "bearer" }), Some("sk-gw-route-1"), 1, "claude"));
+        let own = store(None);
+        own.sync(&server, t0, NOW).unwrap();
+        own.agent_env_for_launch(Provider::Claude, "s/route", t0);
+        assert_eq!(own.launch_login("s/route"), Some("route"));
+        // An organization route (PRO-310) is a route too: its limit keeps the usual card.
+        let server = FakeServer::new();
+        server.credential("claude", "orgroute_1", "connected", 1, 1);
+        server.grant("claude", "orgroute_1", 1, route("claude-gateway", 1, json!({ "baseUrl": "https://llm.example.com/anthropic", "authScheme": "bearer" }), Some("sk-org-route"), 1, "claude"));
+        let shared = store(None);
+        shared.sync(&server, t0, NOW).unwrap();
+        shared.agent_env_for_launch(Provider::Claude, "s/orgroute", t0);
+        assert_eq!(shared.launch_login("s/orgroute"), Some("route"));
+    }
+
+    #[test]
+    fn a_bedrock_api_key_grant_uses_the_bearer_token_and_a_bad_one_is_refused() {
+        let server = FakeServer::new();
+        server.credential("claude", "cred_b", "connected", 1, 1);
+        server.grant("claude", "cred_b", 1, json!({"v": 1, "provider": "claude", "mode": "bedrock", "auth": "api-key", "region": "us-east-1",
+            "model": "us.anthropic.claude-sonnet-5-5", "apiKey": "fake-bedrock-key", "version": 1}));
+        let store = store(None);
+        let t0 = Instant::now();
+        store.sync(&server, t0, NOW).unwrap();
+        let env = store.agent_env(Provider::Claude, t0);
+        assert_eq!(value_of(&env, "AWS_BEARER_TOKEN_BEDROCK"), Some(&Some("fake-bedrock-key".to_string())));
+        assert_eq!(value_of(&env, "AWS_ACCESS_KEY_ID"), Some(&None));
+        for bad in [
+            json!({"v": 1, "provider": "claude", "mode": "bedrock", "auth": "api-key", "region": "eu central", "model": "m", "apiKey": "k", "version": 1}),
+            json!({"v": 1, "provider": "claude", "mode": "bedrock", "auth": "aws-keys", "region": "eu-central-1", "model": "m", "accessKeyId": "AKIA", "version": 1}),
+            json!({"v": 1, "provider": "claude", "mode": "bedrock", "region": "eu-central-1", "model": "m", "apiKey": "k", "version": 1}),
+        ] {
+            assert!(parse_plaintext(bad.to_string().as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn bedrock_runs_in_the_aws_and_us_gov_partitions_and_says_china_is_not_supported() {
+        assert_eq!(bedrock_endpoint("us-gov-west-1"), "https://bedrock-runtime.us-gov-west-1.amazonaws.com");
+        assert!(valid_bedrock_region("us-gov-west-1") && valid_bedrock_region("ap-southeast-2"));
+        for china in ["cn-north-1", "cn-northwest-1"] {
+            assert!(!valid_bedrock_region(china), "{china}");
+            let grant = json!({"v": 1, "provider": "claude", "mode": "bedrock", "auth": "api-key", "region": china, "model": "m", "apiKey": "k", "version": 1});
+            let Err(refused) = parse_plaintext(grant.to_string().as_bytes()) else { panic!("{china} is taken") };
+            let refused = refused.to_string();
+            assert!(refused.contains("AWS China regions is not supported"), "{refused}");
+        }
     }
 
     #[test]
@@ -3646,6 +4253,9 @@ mod tests {
                 ("CLAUDE_CODE_USE_BEDROCK".to_string(), "0".to_string()),
                 ("CLAUDE_CODE_USE_VERTEX".to_string(), "0".to_string()),
                 ("CLAUDE_CODE_USE_FOUNDRY".to_string(), "0".to_string()),
+                ("CLAUDE_CODE_USE_MANTLE".to_string(), "0".to_string()),
+                ("CLAUDE_CODE_USE_ANTHROPIC_AWS".to_string(), "0".to_string()),
+                ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD".to_string(), "0".to_string()),
             ]
         );
         assert_eq!(launch.codex_args, "");
@@ -3907,5 +4517,138 @@ mod tests {
         // Another agent, and no grant at all: nothing, and no Codex file to speak of.
         let claude = store.launch_grant(Provider::Claude, Path::new("/work"), t0);
         assert!(claude.env.is_empty() && claude.route.is_none() && claude.codex_auth.is_none());
+    }
+
+    // ------------------------------------------------- organization routes
+
+    /// The organization's gateway route for Claude Code (PRO-310), at `version`.
+    fn organization_route(server: &FakeServer, version: u64) {
+        server.credential("claude", "orgroute_1", "connected", version, version);
+        server.grant("claude", "orgroute_1", version, route("claude-gateway", 1, json!({ "baseUrl": "https://llm.example.com/anthropic", "authScheme": "bearer" }), Some("sk-org-route"), version, "claude"));
+    }
+
+    /// A session started on what the store holds now, under `launch`.
+    fn launched(store: &GrantStore, launch: &str, now: Instant) {
+        let grant = store.launch_grant(Provider::Claude, Path::new("/work"), now);
+        store.record_launch(launch, &grant);
+    }
+
+    fn removed(server: &FakeServer) {
+        server.credentials.borrow_mut().retain(|entry| entry.provider != "claude");
+        server.grants.borrow_mut().retain(|grant| grant.provider != "claude");
+    }
+
+    #[test]
+    fn a_session_on_an_organization_route_moves_to_the_next_login_once_the_route_goes() {
+        let server = FakeServer::new();
+        organization_route(&server, 1);
+        let store = store(None);
+        let t0 = Instant::now();
+        store.sync(&server, t0, NOW).unwrap();
+        launched(&store, "pane-1", t0);
+        let switch = |store: &GrantStore| store.route_switch(Provider::Claude, "pane-1", &[], false, t0);
+        assert_eq!(switch(&store), None, "the route still applies");
+        // Edited: a new version of the same route is a rotation, which waits for a restart as before.
+        organization_route(&server, 2);
+        store.sync(&server, t0, NOW).unwrap();
+        assert_eq!(switch(&store), None);
+        assert!(!store.any_organization_route_gone(t0));
+        // Removed, with the organization's login back in its place.
+        removed(&server);
+        server.credential("claude", "cred_claude", "connected", 1, 1);
+        server.grant("claude", "cred_claude", 1, claude_oauth("fake-oauth-1", 1));
+        store.sync(&server, t0, NOW).unwrap();
+        assert!(store.any_organization_route_gone(t0));
+        assert_eq!(switch(&store), Some(RouteSwitch::Login(Replacement::OrganizationLogin)));
+        assert_eq!(store.route_switch(Provider::Codex, "pane-1", &[], false, t0), None, "asked as another agent");
+        // Or the creator's own route.
+        removed(&server);
+        routed(&server, "claude", route("claude-gateway", 1, json!({ "baseUrl": "https://own.example.com", "authScheme": "bearer" }), Some("sk-own"), 1, "claude"));
+        store.sync(&server, t0, NOW).unwrap();
+        assert_eq!(switch(&store), Some(RouteSwitch::Login(Replacement::OwnRoute)));
+        // A session started on that login has nothing to switch.
+        launched(&store, "pane-2", t0);
+        assert_eq!(store.route_switch(Provider::Claude, "pane-2", &[], false, t0), None);
+        assert_eq!(
+            route_switch_notice("claude", RouteSwitch::Login(Replacement::OwnRoute), false),
+            "The organization's Claude Code route no longer applies to this workspace, so Claude Code in this session now uses the workspace creator's own route."
+        );
+        assert_eq!(
+            route_switch_notice("claude", RouteSwitch::Login(Replacement::OrganizationLogin), true),
+            "The organization's Claude Code route no longer applies to this workspace. The turn that was running finished on it; Claude Code in this session now uses the organization's login."
+        );
+    }
+
+    /// The server still lists the route connected, but this sync's grant for
+    /// it was refused here (an epoch older than one already taken): the
+    /// route has not gone, and nothing moves.
+    #[test]
+    fn a_refused_grant_for_a_route_still_listed_is_not_a_removal() {
+        let server = FakeServer::new();
+        organization_route(&server, 2);
+        let store = store(None);
+        let t0 = Instant::now();
+        store.sync(&server, t0, NOW).unwrap();
+        launched(&store, "pane-1", t0);
+        // Another agent's grant is taken, so the sync itself succeeds.
+        server.credential("cursor", "cred_cursor", "connected", 1, 1);
+        server.grant("cursor", "cred_cursor", 1, cursor_key());
+        server.credential("claude", "orgroute_1", "connected", 2, 2);
+        server.grant("claude", "orgroute_1", 1, route("claude-gateway", 1, json!({ "baseUrl": "https://llm.example.com/anthropic", "authScheme": "bearer" }), Some("sk-org-route"), 2, "claude"));
+        store.sync(&server, t0, NOW).unwrap();
+        assert!(store.agent_env(Provider::Claude, t0).is_empty(), "the stale grant was refused");
+        assert_eq!(store.route_switch(Provider::Claude, "pane-1", &[], false, t0), None);
+        assert!(!store.any_organization_route_gone(t0));
+        assert_eq!(store.sign_in_required(Provider::Claude, &[], t0), None);
+    }
+
+    #[test]
+    fn a_session_on_an_organization_route_with_no_other_login_is_asked_to_sign_in() {
+        let server = FakeServer::new();
+        organization_route(&server, 1);
+        let store = store(None);
+        let t0 = Instant::now();
+        assert!(store.routes_unsettled(), "no sync yet");
+        store.sync(&server, t0, NOW).unwrap();
+        assert!(!store.routes_unsettled());
+        assert!(!store.any_on_organization_route());
+        launched(&store, "pane-1", t0);
+        assert!(store.any_on_organization_route(), "the sync loop asks the tabs after every sync");
+        removed(&server);
+        // A failed sync says nothing about the route, and says so.
+        *server.fail_fetch.borrow_mut() = true;
+        assert!(store.sync(&server, t0, NOW).is_err());
+        assert_eq!(store.route_switch(Provider::Claude, "pane-1", &[], false, t0), None);
+        assert!(store.routes_unsettled());
+        // A connected login whose grant is on its way: wait for it.
+        server.credential("claude", "cred_claude", "connected", 1, 1);
+        let _ = store.sync(&server, t0, NOW);
+        assert_eq!(store.route_switch(Provider::Claude, "pane-1", &[], false, t0), None);
+        // Nothing at all.
+        removed(&server);
+        store.sync(&server, t0, NOW).unwrap();
+        assert!(!store.routes_unsettled());
+        assert_eq!(store.sign_in_required(Provider::Claude, &[], t0).unwrap().reason, None, "said before any session is found on the route");
+        assert_eq!(store.route_switch(Provider::Claude, "pane-1", &[], false, t0), Some(RouteSwitch::SignIn));
+        let required = store.sign_in_required(Provider::Claude, &[], t0).unwrap();
+        assert_eq!((required.state.as_str(), required.reason.as_deref()), ("not-connected", Some(ORGANIZATION_ROUTE_REMOVED)));
+        assert_eq!(
+            route_switch_notice("claude", RouteSwitch::SignIn, false),
+            "The organization's Claude Code route no longer applies to this workspace, and Claude Code has no other login in this workspace. Sign in to continue."
+        );
+        assert_eq!(
+            route_switch_notice("claude", RouteSwitch::SignIn, true),
+            "The organization's Claude Code route no longer applies to this workspace. The turn that was running finished on it, and Claude Code has no other login in this workspace. Sign in to continue."
+        );
+        // A key the workspace sets, or a sign-in typed in its terminal, is a login.
+        assert_eq!(store.route_switch(Provider::Claude, "pane-1", &[CLAUDE_API_KEY_ENV.into()], false, t0), Some(RouteSwitch::Login(Replacement::Workspace)));
+        assert_eq!(store.route_switch(Provider::Claude, "pane-1", &[], true, t0), Some(RouteSwitch::Login(Replacement::Workspace)));
+        // Once a login arrives the reason goes with the need.
+        server.credential("claude", "cred_claude", "connected", 1, 1);
+        server.grant("claude", "cred_claude", 1, claude_oauth("fake-oauth-1", 1));
+        store.sync(&server, t0, NOW).unwrap();
+        removed(&server);
+        store.sync(&server, t0, NOW).unwrap();
+        assert_eq!(store.sign_in_required(Provider::Claude, &[], t0).unwrap().reason, None);
     }
 }
