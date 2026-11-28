@@ -322,11 +322,11 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
         <Globe /><span>Browser</span>
         {keys("session.newBrowserTab").length ? <MenuShortcut keys={keys("session.newBrowserTab")} /> : null}
       </DropdownMenuItem>
-      {prefs.newTabPresets.length > 0 && (
+      {(prefs.newTabPresets?.length ?? 0) > 0 && (
         <>
           <DropdownMenuSeparator />
           <DropdownMenuLabel>Presets</DropdownMenuLabel>
-          {prefs.newTabPresets.map((preset) => (
+          {(prefs.newTabPresets ?? []).map((preset) => (
             <DropdownMenuItem
               key={preset.id}
               onSelect={() => void openLocalPresetTab(session, preset)}

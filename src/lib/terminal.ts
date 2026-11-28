@@ -87,9 +87,11 @@ export function flushTerminalSelectionPersistence(): void {
     selectionPersistTimer = null;
   }
   const serialized = JSON.stringify(state.selected);
-  if (serialized === lastPersistedSelection) return;
-  lastPersistedSelection = serialized;
-  try { localStorage.setItem(SELECTION_KEY, serialized); } catch { /* Optional persistence. */ }
+  try {
+    if (serialized === lastPersistedSelection && localStorage.getItem(SELECTION_KEY) === serialized) return;
+    lastPersistedSelection = serialized;
+    localStorage.setItem(SELECTION_KEY, serialized);
+  } catch { /* Optional persistence. */ }
 }
 
 function scheduleSelectionPersist(): void {

@@ -68,10 +68,11 @@ export type ResolvedDefaultNewTab =
   | { kind: "preset"; preset: NewTabPreset };
 
 export function resolveDefaultNewTab(
-  choice: DefaultNewTab,
+  choice: DefaultNewTab | null | undefined,
   harnesses: readonly { id: string; available: boolean }[],
-  presets: readonly NewTabPreset[],
+  presets: readonly NewTabPreset[] | null | undefined,
 ): ResolvedDefaultNewTab {
+  if (!choice) return { kind: "menu" };
   if (choice === "terminal") return { kind: "terminal" };
   if (choice.startsWith("agent:")) {
     const harness = choice.slice("agent:".length);
@@ -82,7 +83,7 @@ export function resolveDefaultNewTab(
   }
   if (choice.startsWith("preset:")) {
     const id = choice.slice("preset:".length);
-    const preset = presets.find((candidate) => candidate.id === id);
+    const preset = (presets ?? []).find((candidate) => candidate.id === id);
     if (preset) return { kind: "preset", preset };
     return { kind: "menu" };
   }

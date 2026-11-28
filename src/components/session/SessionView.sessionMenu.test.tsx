@@ -108,7 +108,7 @@ describe("the title bar's session menu", () => {
   // Optional bindings appear in the menu and work with the menu closed.
   it("shows the keys the reader gave the rows, each a registered action, and the keys work with the menu closed", async () => {
     const rows = { "link-issue": "session.linkIssue", "copy-link": "session.copyLink", "terminal-view": "session.toggleTerminalView", archive: "session.archive" } as const;
-    const chords = { "session.linkIssue": "mod+alt+i", "session.copyLink": "mod+alt+shift+c", "session.archive": "mod+alt+shift+a" } as const;
+    const chords = { "session.linkIssue": "mod+alt+i", "session.copyLink": "mod+alt+shift+y", "session.archive": "mod+alt+shift+a" } as const;
     for (const [id, chord] of Object.entries(chords)) expect(saveShortcut(id as keyof typeof chords, [chord]), id).toEqual({ ok: true });
     const menu = await show();
     const registered = new Set(SHORTCUT_ACTIONS.map((action) => action.id));

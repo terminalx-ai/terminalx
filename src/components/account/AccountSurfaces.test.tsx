@@ -24,8 +24,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (_event: string, handler: (event: { payload: AccountStatus }) => void) => {
-    mocks.onStatus = handler;
+  listen: vi.fn(async (event: string, handler: (event: { payload: AccountStatus }) => void) => {
+    if (event === "account_status") mocks.onStatus = handler;
     return () => {};
   }),
 }));

@@ -16,7 +16,13 @@ vi.mock("@/lib/pairing", async () => {
   const { emptyStatus } = await import("@/components/pairing/pairingFixtures.test-utils");
   return { usePairing: () => ({ ready: true, busy: false, status: emptyStatus }) };
 });
-vi.mock("@/lib/api", () => ({ api: mocks.api, errorMessage: String }));
+vi.mock("@/lib/api", () => ({
+  api: mocks.api,
+  errorMessage: String,
+  LINEAR_STATUS_EVENT: "linear-status",
+  issues: { linearStatus: vi.fn(async () => ({ connected: false })) },
+  gh: { accountIdentity: vi.fn(async () => null) },
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("./MachineNameSettings", () => ({ MachineNameSettings: () => null }));
 vi.mock("./OrganizationMembers", () => ({ OrganizationMembers: () => null }));

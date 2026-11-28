@@ -27,6 +27,7 @@ import { useShortcut } from "@/lib/hotkeys";
 
 vi.mock("@/lib/api", () => ({
   errorMessage: String,
+  agent: { send: vi.fn(), listModels: vi.fn(async () => []) },
   fs: { openMedia: vi.fn(), closeMedia: vi.fn().mockResolvedValue(undefined), mtime: vi.fn().mockResolvedValue(1), readText: vi.fn(), writeText: vi.fn().mockResolvedValue(2) },
   api: { headTree: vi.fn().mockResolvedValue(null), fileContentsAt: vi.fn(), diffMediaContent: vi.fn(), changesBetween: vi.fn().mockResolvedValue([]), reviewRange: vi.fn() },
   git: { discard: vi.fn().mockResolvedValue(undefined) },

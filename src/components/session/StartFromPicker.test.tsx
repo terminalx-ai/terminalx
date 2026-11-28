@@ -4,7 +4,7 @@ import { useState } from "react";
 import { StartFromPicker, branchByline, updatedLine, type StartFromTab } from "./StartFromPicker";
 import { api, gh, issues, type Issue, type PullRequest } from "@/lib/api";
 
-vi.mock("@/lib/api", () => ({ api: { listBranches: vi.fn() }, gh: { search: vi.fn() }, issues: { list: vi.fn(), linearStatus: vi.fn() }, errorMessage: String }));
+vi.mock("@/lib/api", () => ({ api: { listBranches: vi.fn() }, gh: { search: vi.fn() }, issues: { list: vi.fn(), linearStatus: vi.fn() }, LINEAR_STATUS_EVENT: "linear-status", errorMessage: String }));
 vi.mock("@/lib/prefs", () => ({ usePrefs: () => ({ issueProvider: "github" }), setPrefs: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({
   refreshWorkspaces: vi.fn(async () => {}),

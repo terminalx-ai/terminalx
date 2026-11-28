@@ -314,7 +314,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     ? <EmptyState icon={<GitCommitHorizontal />} title="Choose a commit" actions={<Button size="sm" variant="outline" className="border" onClick={() => setScopeOpen(true)}><GitCommitHorizontal /> Pick a commit</Button>}>Choose a commit to review its changes.</EmptyState>
     : <EmptyState role="note" icon={choice.scope === "turn" || choice.scope === "checkpoint" ? <MessageSquare /> : <Layers />} title="Changes unavailable" actions={<><Button size="sm" variant="outline" className="border" onClick={() => setTick((t) => t + 1)}>Retry</Button>{choice.scope !== "all" ? backButton : null}</>}><p role="alert">{error ?? "Changes unavailable."}</p></EmptyState>;
   useEffect(() => {
-    if (!active) return;
+    if (!active || !source.workStatus) return;
     let cancelled = false;
     void source.workStatus().then(
       (next) => { if (!cancelled) setWorkStatus(next); },

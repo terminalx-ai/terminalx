@@ -72,13 +72,13 @@ export function loadExternalApps(refresh = false): Promise<ExternalApp[]> {
 /** Order installed apps MRU-first, keeping the persisted default app first when installed. */
 export function orderExternalApps(
   apps: readonly ExternalApp[],
-  defaultAppId: string | null,
-  recentIds: readonly string[],
+  defaultAppId: string | null | undefined,
+  recentIds: readonly string[] | null | undefined,
 ): ExternalApp[] {
   const rank = new Map<string, number>();
   let order = 0;
   if (defaultAppId) rank.set(defaultAppId, order++);
-  for (const id of recentIds) {
+  for (const id of recentIds ?? []) {
     if (!rank.has(id)) rank.set(id, order++);
   }
   return [...apps].sort((a, b) => {
@@ -100,15 +100,15 @@ export function rememberExternalApp(appId: string): void {
 
 export function resolveDefaultExternalApp(
   apps: readonly ExternalApp[],
-  defaultAppId: string | null,
-  recentIds: readonly string[],
+  defaultAppId: string | null | undefined,
+  recentIds: readonly string[] | null | undefined,
 ): ExternalApp | null {
   if (!apps.length) return null;
   if (defaultAppId) {
     const exact = apps.find((app) => app.id === defaultAppId);
     if (exact) return exact;
   }
-  for (const id of recentIds) {
+  for (const id of recentIds ?? []) {
     const hit = apps.find((app) => app.id === id);
     if (hit) return hit;
   }
