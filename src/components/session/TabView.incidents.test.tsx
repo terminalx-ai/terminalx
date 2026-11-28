@@ -16,7 +16,7 @@ vi.mock("@/lib/tabViews", () => ({
   useTabViews: () => mocks.views, isPtyFirst: () => false, startTabAgent: vi.fn(), terminalPaneId: (id: string) => id,
   clearTabViewError: vi.fn(), forgetTabView: vi.fn(), leaveTerminalView: vi.fn(),
 }));
-vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
+vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: ({ actions }: { actions?: React.ReactNode }) => <>{actions}</> }));
 vi.mock("@/components/chat/Dictation", () => ({ DictationStatus: () => null, MicButton: () => null, useDictationInto: () => ({ dictating: false, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }), useDictationShortcuts: vi.fn() }));
 vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: () => null }));
 // jsdom has no 2D canvas: the idle raccoon's animation frame would throw after a test ends.
@@ -25,7 +25,7 @@ vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonRunner: () => null, Racc
 import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getSessionStore, upsertSession, useSessionStore } from "@/lib/sessions";
-import { applyEvent, setTabStatus } from "@/lib/agentEvents";
+import { applyEvent, dropTabLog, mergeTabEvents, setTabStatus } from "@/lib/agentEvents";
 import { BUSY_NOTICE } from "@/lib/recovery";
 import type { UiReport } from "@/lib/recoveryReports";
 
@@ -230,6 +230,65 @@ describe("a send native Codex refuses while it works (#815)", () => {
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
     expect(banner()).toBeNull();
     expect(field().value).toBe("Check the remaining tasks");
+  });
+
+  it("keeps an unsent follow-up out of the successful turn's recovery", async () => {
+    render(<Tab />);
+    emit({ type: "assistant_text", text: "The work is done." });
+    refuse = "agent error";
+    send("A separate follow-up");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    emit({ type: "turn_completed", status: "ok", authFailed: false });
+    showStatus("completed");
+    expect(banner()).toBeNull();
+    expect(screen.queryByText(message)).toBeNull();
+    expect(field().value).toBe("A separate follow-up");
+  });
+
+  it("retires a send error while unmounted, even after the log is evicted", async () => {
+    const view = render(<Tab />);
+    refuse = "agent error";
+    send("Keep my draft");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    view.unmount();
+    const resumed = event({ type: "reasoning", text: "Continuing the work." });
+    act(() => applyEvent(resumed));
+    showStatus("completed");
+    act(() => dropTabLog(session.id, tab()));
+    act(() => mergeTabEvents(session.id, tab(), [resumed]));
+    render(<Tab />);
+    expect(screen.queryByText(message)).toBeNull();
+    expect(banner()).toBeNull();
+    expect(field().value).toBe("Keep my draft");
+  });
+
+  it("shows the failed turn's sentence once, with its recovery controls", async () => {
+    const view = render(<Tab />);
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    emit({ type: "user_message", text: "Run the tests", queued: false });
+    emit({ type: "error", message, fatal: true });
+    emit({ type: "recovery", kind: "failed" });
+    emit({ type: "turn_completed", status: "error", finalText: message, authFailed: false });
+    expect(await screen.findByTestId("turn-failure")).toBeTruthy();
+    expect(within(banner()!).getByRole("button", { name: "Retry safely" })).toBeTruthy();
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    mocks.views.views[tab()] = "terminal";
+    view.rerender(<Tab />);
+    expect(within(banner()!).getByText(message)).toBeTruthy();
+  });
+
+  it("tells the terminal user when Stop session fails while the agent is running", async () => {
+    const other = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "stop_tab" ? Promise.reject("connection timed out") : other(cmd, args));
+    mocks.views.views[tab()] = "terminal";
+    render(<Tab />);
+    fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/stop/i);
+    expect(status()).toBe("in_progress");
+    expect(banner()).toBeNull();
   });
 
   it("keeps Working when an earlier recovery arrives after its clear", () => {

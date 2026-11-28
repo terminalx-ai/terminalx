@@ -423,6 +423,7 @@ impl Rig {
             turn_usage: Default::default(),
             turn_by_command: false,
             signed_out_in_turn: false,
+            pending_api_error: None,
             last_activity: now,
             recovery: None,
             incidents: Default::default(),
@@ -2640,6 +2641,59 @@ fn an_open_turn_recovers_on_its_next_tool_or_reasoning_event() {
     }
 }
 
+#[test]
+fn claude_api_error_at_the_pty_turn_boundary() {
+    for (resumed, stop_hook) in [(false, false), (true, false), (false, true)] {
+        let rig = Rig::working(CliKind::Claude);
+        let message = "Provider could not finish this response";
+        let record = json!({ "type": "assistant", "uuid": "api-error", "isApiErrorMessage": true,
+            "message": { "role": "assistant", "content": [{"type": "text", "text": message}] } });
+        rig.append(&format!("{record}\n"));
+        assert_eq!(rig.banner(), None, "the turn may still recover");
+        if resumed {
+            rig.append(&agent_text(CliKind::Claude, "resumed"));
+        }
+        if stop_hook {
+            rig.hook("Stop", json!({ "last_assistant_message": message }));
+        } else {
+            rig.append(&first_turn().1);
+            rig.advance(PATIENCE.settle);
+            rig.tick();
+        }
+        let status = rig.events().into_iter().find_map(|ev| match ev.payload {
+            Payload::TurnCompleted { status, .. } => Some(status), _ => None,
+        }).expect("the PTY turn ended");
+        assert_eq!(status, if resumed { TurnStatus::Ok } else { TurnStatus::Error });
+        assert_eq!(rig.banner(), (!resumed).then_some(RecoveryKind::Failed));
+        assert_eq!(rig.observer.completed.lock().unwrap().len(), usize::from(resumed));
+        assert_eq!(rig.observer.failed.lock().unwrap().len(), usize::from(!resumed));
+        assert_eq!(rig.status(), if resumed { TabStatus::Completed } else { TabStatus::Waiting });
+    }
+}
+
+#[test]
+fn codex_quota_rejection_survives_a_command_completion_record() {
+    let rig = Rig::working(CliKind::Codex);
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::RateLimited {
+        status: Some("rejected".into()), resets_at: None, window: None, message: None,
+    }, None);
+    let command = include_str!("harness/codex/fixtures/rollout.jsonl").lines()
+        .find(|line| line.contains("exec-8ca17072-f1b8-478f-9b7e-0ad92dd95dd9")).unwrap();
+    rig.append(&format!("{command}\n"));
+    assert_eq!((rig.banner(), rig.status()), (Some(RecoveryKind::UsageLimit), TabStatus::Waiting));
+    rig.append(&agent_text(CliKind::Codex, "back"));
+    assert_eq!((rig.banner(), rig.status()), (None, TabStatus::InProgress));
+}
+
+#[test]
+fn a_claude_subagent_stop_hook_clears_a_running_turn_error() {
+    let rig = Rig::working(CliKind::Claude);
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::Error { message: "request failed".into(), fatal: true, detail: None }, None);
+    rig.hook("SubagentStop", json!({ "agent_id": "worker", "agent_type": "Explore" }));
+    assert!(rig.turn_open());
+    assert_eq!((rig.banner(), rig.status()), (None, TabStatus::InProgress));
+}
+
 /// A turn that ends in an error is the reader's to look at, failed tools
 /// before it or not.
 fn a_turn_that_ends_in_an_error_asks_for_attention() {
@@ -3963,6 +4017,26 @@ fn offer_rig() -> Option<(Rig, tempfile::TempDir, std::path::PathBuf)> {
 
 fn prompt_told(rig: &Rig) -> Option<Option<tui::ScreenPrompt>> {
     rig.events().iter().filter_map(|e| match &e.payload { Payload::TerminalPrompt { prompt } => Some(prompt.clone()), _ => None }).next_back()
+}
+
+#[test]
+fn progress_clears_recovery_but_keeps_a_claude_terminal_question_waiting() {
+    let Some((rig, _dir, _chosen)) = offer_rig() else { return };
+    rig.start_turn();
+    rig.pane_draws();
+    rig.tick();
+    rig.advance(Duration::from_secs(1));
+    rig.tick();
+    let prompt = prompt_told(&rig).flatten().expect("the terminal is waiting on a choice");
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::Error { message: "request failed".into(), fatal: true, detail: None }, None);
+    let result = json!({ "type": "user", "uuid": "tool-result", "message": { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "in-flight", "content": "ok" }
+    ] } });
+    rig.append(&format!("{result}\n"));
+    assert_eq!((rig.banner(), rig.status()), (None, TabStatus::Waiting));
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())));
+    rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    assert_eq!(rig.status(), TabStatus::InProgress);
 }
 
 fn a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat() {

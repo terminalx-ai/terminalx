@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { agent, api } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
+import { noteLocalComposerProgress } from "./composerSends";
 import { onAppResume } from "@/lib/appResume";
 import type { AgentEvent, BlockRef } from "@/types/events";
 import type { SessionEntry, TabStatus } from "@/types/session";
@@ -221,6 +222,7 @@ function resumesWork(ev: AgentEvent): boolean {
   const p = ev.payload;
   switch (p.type) {
     case "recovery": return !ev.subagent && p.kind === null;
+    case "turn_completed": return !ev.subagent && p.status === "ok";
     case "context_compaction_lifecycle": return p.evidence.type === "item_started" || p.evidence.type === "item_completed";
     case "turn_started": case "model_request_started": case "assistant_text": case "reasoning": case "delta":
     case "tool_call_started": case "tool_call_completed": case "file_edits": case "subagent_started": case "subagent_completed":
@@ -233,7 +235,10 @@ export function applyEvent(ev: AgentEvent) {
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
   const p = ev.payload;
-  if (ev.seq > (log.lastProgressSeq ?? 0) && resumesWork(ev)) log.lastProgressSeq = ev.seq;
+  if (ev.seq > (log.lastProgressSeq ?? 0) && resumesWork(ev)) {
+    log.lastProgressSeq = ev.seq;
+    noteLocalComposerProgress(ev.sessionId, ev.tabId, ev.seq);
+  }
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const b = log.stream.find((s) => sameBlock(s.ref, p.block));

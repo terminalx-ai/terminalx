@@ -35,6 +35,7 @@ pub(crate) mod provider_authority;
 pub use view_transition::TerminalViewReport;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::events::*;
 use crate::recovery::{self, RecoveryKind};
@@ -1320,6 +1321,9 @@ pub struct TabRuntime {
     /// sign-in (#667). Claude Code says so in a record and still ends the
     /// turn with its `Stop` hook, so the end is told here.
     signed_out_in_turn: bool,
+    /// An unclassified Claude PTY error may be its last reply. Keep only its fingerprint
+    /// so a Stop hook repeating it cannot turn the error into successful assistant text.
+    pending_api_error: Option<[u8; 32]>,
     pub last_activity: Instant,
     pub recovery: Option<RecoveryKind>,
     /// The warnings this tab raised and what became of them (#815).
@@ -1399,6 +1403,10 @@ impl TabRuntime {
         }
     }
 
+    fn awaiting_answer(&self) -> bool {
+        !self.pending.is_empty() || matches!(&self.engine, Engine::Cli(p) if p.input.prompt.shown.is_some())
+    }
+
     /// A turn opens, starting a fresh activity clock. Whatever the transcript
     /// last said was about a turn before this one, not this one's end.
     fn open_turn(&mut self) {
@@ -1406,6 +1414,7 @@ impl TabRuntime {
             self.turn_generation = self.turn_generation.saturating_add(1);
             self.turn_by_command = false;
             self.signed_out_in_turn = false;
+            self.pending_api_error = None;
             self.turn_opener = Some(("session", "prompt"));
             self.compact_completed = false;
             self.compact_boundary_at = None;
@@ -2596,7 +2605,7 @@ impl SessionManager {
             None => None,
         };
         // Nor into a question the CLI drew itself (PRO-460), which it would answer.
-        if !rt.pending.is_empty() || matches!(&rt.engine, Engine::Cli(p) if p.input.prompt.shown.is_some()) {
+        if rt.awaiting_answer() {
             return Nudged::Asking;
         }
         let (elapsed, continuation) = match &rt.engine {
@@ -2943,6 +2952,7 @@ impl SessionManager {
             turn_usage: Default::default(),
             turn_by_command: false,
             signed_out_in_turn: false,
+            pending_api_error: None,
             last_activity: Instant::now(),
             recovery: None,
             incidents: Default::default(),
@@ -3306,7 +3316,7 @@ impl SessionManager {
 
     fn clear_recovery_on_progress(&self, rt: &mut TabRuntime, cause: &'static str) {
         rt.stalled_at = None;
-        if rt.turn_open && rt.pending.is_empty() {
+        if rt.turn_open && !rt.awaiting_answer() {
             self.set_status(rt, TabStatus::InProgress);
         } else if rt.recovery.take().is_some() {
             // Still waiting, on an ask or on nothing: only the warning goes.
@@ -3317,6 +3327,7 @@ impl SessionManager {
     fn agent_progress(&self, rt: &mut TabRuntime, payload: &Payload, main: bool) {
         let Some(progress) = crate::recovery_log::progress_of(payload) else { return };
         rt.incidents.progress(progress);
+        rt.pending_api_error = None;
         let main_reply = main && matches!(payload, Payload::AssistantText { .. } | Payload::Delta(Delta::TextDelta { .. }) | Payload::ToolCallStarted { .. });
         // Only the main agent's reply confirms it received the prompt.
         if main_reply || main && matches!(payload, Payload::ModelRequestStarted | Payload::Reasoning { .. }
@@ -3325,7 +3336,8 @@ impl SessionManager {
         }
         let resumed = match rt.recovery {
             // An in-flight tool can finish even while the provider refuses new work.
-            Some(RecoveryKind::UsageLimit | RecoveryKind::SignedOut) => main_reply,
+            Some(RecoveryKind::UsageLimit | RecoveryKind::SignedOut) => main_reply
+                && !(matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Codex) && matches!(payload, Payload::ToolCallStarted { .. })),
             Some(RecoveryKind::Failed | RecoveryKind::Timeout | RecoveryKind::Disconnected | RecoveryKind::Capacity | RecoveryKind::Tool) => true,
             _ => false,
         };
@@ -7915,6 +7927,12 @@ impl SessionManager {
                 continue;
             }
             let Some(payload) = payload else { continue };
+            if let Payload::Error { message, fatal: false, .. } = &payload {
+                if rt.turn_open && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude) {
+                    rt.pending_api_error = (RecoveryKind::classify(message) == RecoveryKind::Failed)
+                        .then(|| Sha256::digest(message.trim()).into());
+                }
+            }
             // Counted before anything can skip it: a reply the `Stop` hook
             // already drew is still work on the prompt before it.
             if let (Payload::AssistantText { .. } | Payload::Reasoning { .. } | Payload::ToolCallStarted { .. }, Engine::Cli(p)) = (&payload, &mut rt.engine) {
@@ -8234,7 +8252,8 @@ impl SessionManager {
     /// record to be dropped when it lands, so it is drawn exactly once.
     fn settle_reply(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tail: &Arc<tui::Tail>, want: Option<&str>) {
         let Some(want) = want.map(str::trim).filter(|w| !w.is_empty()) else { return };
-        let saw = |rt: &TabRuntime| matches!(&rt.engine, Engine::Cli(p) if p.turn_tail.saw(want));
+        let saw = |rt: &TabRuntime| matches!(&rt.engine, Engine::Cli(p) if p.turn_tail.saw(want))
+            || rt.pending_api_error.is_some_and(|hash| hash == <[u8; 32]>::from(Sha256::digest(want)));
         let deadline = Instant::now() + tui::STOP_SETTLE;
         loop {
             {
@@ -9346,6 +9365,15 @@ impl SessionManager {
                     }
                 }
             }
+            "SubagentStop" if kind == CliKind::Claude => {
+                let mut rt = rt_arc.lock().unwrap();
+                if !mine(&rt) || !rt.turn_open || rt.stopping { return HookReply::default(); }
+                if let Some(id) = frame.payload["agent_id"].as_str().filter(|id| !id.is_empty()) {
+                    rt.last_activity = Instant::now();
+                    self.apply(&mut rt, Payload::SubagentCompleted { agent_id: id.into(), call_id: None, summary: None },
+                        Some(SubagentRef { id: id.into(), label: None }));
+                }
+            }
             "PermissionRequest" => {
                 // A bot's gate (PRO-478): what it refuses is refused here too, saying why, and
                 // what it asks about is asked on a card that says why.
@@ -9401,7 +9429,12 @@ impl SessionManager {
                     // A tool running is work: the turn is not a bare command's.
                     rt.turn_by_command = false;
                 }
-                if rt.pending.is_empty() {
+                if matches!(frame.event.as_str(), "PreToolUse" | "PostToolUse") {
+                    rt.pending_api_error = None;
+                }
+                let finished_tool = frame.event == "PostToolUse";
+                let provider_refusal = matches!(rt.recovery, Some(RecoveryKind::UsageLimit | RecoveryKind::SignedOut));
+                if !rt.awaiting_answer() && !(finished_tool && provider_refusal) {
                     self.record_activity(&rt, TabStatus::InProgress, store::activity::Source::Live);
                     self.set_status(&mut rt, TabStatus::InProgress);
                 }
@@ -9545,12 +9578,17 @@ impl SessionManager {
         let (generation, started_at, finished) = completed;
         let tail = match &rt.engine { Engine::Cli(p) => Some(p.tail.clone()), _ => None };
         let started = started_at.and_then(|at| chrono::TimeDelta::from_std(at.elapsed()).ok()).map(|elapsed| chrono::Utc::now() - elapsed);
+        let failed = rt.pending_api_error.is_some() && rt.recovery == Some(RecoveryKind::Failed);
         let watch = rt.background.clone();
         rt.automation_completions_in_flight += 1;
         let completion = AutomationCompletionGuard(rt_arc.clone());
         drop(rt);
-        if let Some(watch) = watch { watch.lock().unwrap().automation_turn_completed(started, finished, final_message.as_deref()); }
-        self.observer.automation_completed(&session, &tab, final_message, generation);
+        if failed {
+            self.observer.automation_failed(&session, &tab, RecoveryKind::Failed.message());
+        } else {
+            if let Some(watch) = watch { watch.lock().unwrap().automation_turn_completed(started, finished, final_message.as_deref()); }
+            self.observer.automation_completed(&session, &tab, final_message, generation);
+        }
         drop(completion);
         self.restart_if_due(rt_arc, &session, &tab, tail.as_deref());
     }
@@ -10000,6 +10038,11 @@ impl SessionManager {
     fn apply_with_checkpoint(&self, rt: &mut TabRuntime, payload: Payload, subagent: Option<SubagentRef>, observed: Option<ObservedCheckpoint>) {
         // A word about the provider's own settings is for the tab, not the log.
         let payload = match payload {
+            Payload::TurnCompleted { status: TurnStatus::Ok, usage, duration_ms, head, auth_failed, detail, .. }
+                if subagent.is_none() && rt.turn_open && rt.pending_api_error.is_some()
+                    && (rt.stalled_at.is_some() || matches!(rt.recovery, None | Some(RecoveryKind::Failed))) => {
+                Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage, duration_ms, head, auth_failed, detail }
+            }
             Payload::ProviderSettings { signal } => {
                 if subagent.is_none() {
                     self.provider_settings(rt, signal);

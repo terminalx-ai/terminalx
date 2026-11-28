@@ -196,9 +196,10 @@ export function TabView({
   const sentAfter = useCallback(() => Math.max(lastSeq(backend.logSessionId, tab.id),
     local ? getTabLog(backend.logSessionId, tab.id).lastProgressSeq ?? 0 : 0), [backend.logSessionId, tab.id, local]);
   const [localError, setLocalError] = useState<{ message: string; afterSeq: number } | null>(null);
-  const setError = useCallback((message: string | null, afterSeq = sentAfter()) => setLocalError(message ? { message, afterSeq } : null), [sentAfter]);
-  const error = (localError && localError.afterSeq >= progressSeq ? localError.message : null)
-    ?? (sendState.error != null && !sendBusy && (sendState.failedAfterSeq ?? 0) >= progressSeq
+  const setError = useCallback((message: string | null) => setLocalError(message ? { message, afterSeq: sentAfter() } : null), [sentAfter]);
+  const currentLocalError = localError && localError.afterSeq >= progressSeq ? localError.message : null;
+  const error = currentLocalError
+    ?? (sendState.error != null && !sendBusy
       ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
   const views = useTabViews();
   // A cloud tab's terminal view (PRO-86) attaches to its CLI on the VM; it is
@@ -273,7 +274,7 @@ export function TabView({
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
-  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (error && tab.status !== "in_progress" ? classifyRecovery(error) : null);
+  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (currentLocalError && tab.status !== "in_progress" ? classifyRecovery(currentLocalError) : null);
   const loginTurn = useMemo(() => {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i];
@@ -451,7 +452,6 @@ export function TabView({
       // message on screen as sent. The runtime notes when it received the
       // send and when the agent took it, beside these.
       const pressedAt = Date.now();
-      const afterSeq = sentAfter();
       let drawnAt: number | undefined;
       afterPaint(() => { drawnAt = Date.now(); });
       // A held follow-up's files (PRO-290) are stored now and held by reference, like a sent message's.
@@ -477,16 +477,16 @@ export function TabView({
           afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
         }
       } catch (e) {
-        // The composer keeps the message and says why (`busyNotice`); the running turn is not touched.
-        if (local && requestRefusalNotice(e)) throw e;
-        // Live progress (including a recovery clear) may beat the rejected IPC reply.
-        setError(local ? safeError(e) : commandError(e), afterSeq);
+        // The composer owns the rejected send and restores its draft.
         // The local runtime publishes Waiting with a recovery when the turn itself needs attention.
-        if (!local && (!backend.changeHeldQueue || route === "now")) backend.setTabStatus(tab.id, "waiting");
+        if (!local) {
+          setError(commandError(e));
+          if (!backend.changeHeldQueue || route === "now") backend.setTabStatus(tab.id, "waiting");
+        }
         throw e;
       }
     },
-    [backend, local, tab.id, tab.status, followUps, sentAfter, setError],
+    [backend, local, tab.id, tab.status, followUps, setError],
   );
   // The message being sent, until its own event is in the conversation: the
   // runtime's broadcast of it can come before its answer to the send.
@@ -586,7 +586,7 @@ export function TabView({
       clearTabViewError(tab.id);
       done("ok");
     }).catch((e) => {
-      setError(local ? safeError(e) : commandError(e));
+      setError(local ? "Couldn’t confirm that the session stopped. Try Stop session again." : commandError(e));
       done("failed", failure(e));
     }).finally(() => {
       incident.paused = false;
@@ -930,6 +930,8 @@ export function TabView({
   // A question the agent's CLI drew in its own terminal and is stopped on (PRO-460). A request or a recovery says
   // more; over the terminal the reader is looking at the question itself.
   const terminalPrompt = !recovery && tab.status === "waiting" && transcript.pendingAsks.length === 0 ? transcript.terminalPrompt : undefined;
+  const lastTurn = transcript.turns.at(-1);
+  const failureInChat = lastTurn?.completed?.status === "error" ? lastTurn.finalText : undefined;
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-3xl shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
@@ -939,7 +941,7 @@ export function TabView({
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
   ) : (placement === "composer" && asksInChat ? null :
-    <RecoveryBanner placement={placement} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
+    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
@@ -1191,8 +1193,8 @@ export function TabView({
           relates to it) the tab already shows or nobody needs. Its few controls sit in the terminal's corner
           toolbar, shown on hover; only a problem below, such as an exit or an error, takes a row. */}
       <span className="sr-only" data-testid="terminal-view-title">{terminalTab ? "Terminal" : `Terminal view · ${TAB_STATUS_LABEL[tab.status]}`}</span>
-      {terminalTab && error && (
-        <div role="alert" className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground">{error}</div>
+      {terminalMode && notice && (
+        <div role="alert" className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground">{notice}</div>
       )}
       {pane?.exited && (
         <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
