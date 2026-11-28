@@ -1340,6 +1340,8 @@ pub struct TabRuntime {
     pub environment: crate::store::environment::Stamp,
     pub engine: Engine,
     pub pending: HashMap<String, PendingAsk>,
+    /// Parked MCP `ask_user_question` waiters (PRO-229), answered through `answer_questions`.
+    mcp_questions: HashMap<String, std::sync::mpsc::Sender<HashMap<String, String>>>,
     pub queued: Vec<PendingMessage>,
     pub held_queue: held::Queue,
     pub turn_open: bool,
@@ -3003,6 +3005,7 @@ impl SessionManager {
             environment: Default::default(),
             engine: Engine::None,
             pending: HashMap::new(),
+            mcp_questions: HashMap::new(),
             queued: Vec::new(),
             held_queue,
             turn_open: false,
@@ -6023,6 +6026,7 @@ impl SessionManager {
             for request_id in rt.pending.drain().map(|(id, _)| id).collect::<Vec<_>>() {
                 self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
             }
+            rt.mcp_questions.clear();
             rt.stopping_pid = pid;
             // Unsent ACP prompts have no provider turn to cancel and cannot
             // be handed to the next launch as local input.
@@ -6463,6 +6467,17 @@ impl SessionManager {
         let ask = rt.pending.get(request_id).ok_or_else(|| anyhow!("that question is no longer open"))?;
         let tool_use_id = ask.tool_use_id.clone();
         let mut input = ask.input.clone();
+        if let Some(tx) = rt.mcp_questions.remove(request_id) {
+            tx.send(answers).map_err(|_| anyhow!("the agent stopped waiting for that question"))?;
+            rt.pending.remove(request_id);
+            self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(tool_use_id), allowed: true, label: "Answered".into(), automatic: false }, None);
+            if rt.pending.is_empty() {
+                self.set_status(&mut rt, TabStatus::InProgress);
+            }
+            drop(rt);
+            self.observer.answered(session_id, tab_id);
+            return Ok(());
+        }
         input["answers"] = serde_json::to_value(&answers)?;
         match &mut rt.engine {
             Engine::Cli(p) if p.harness == CliKind::Claude => {
@@ -6482,6 +6497,71 @@ impl SessionManager {
         drop(rt);
         self.observer.answered(session_id, tab_id);
         Ok(())
+    }
+
+    /// Ask a structured question from the built-in TerminalX MCP server
+    /// (`ask_user_question`, PRO-229) and park until answered, cancelled, or timed out.
+    pub(crate) fn ask_mcp_question(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        input: serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> Result<HashMap<String, String>> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let request_id = format!("mcp-q:{}", uuid::Uuid::now_v7());
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            let questions = claude::mapper::questions_from_input(&input);
+            rt.pending.insert(
+                request_id.clone(),
+                PendingAsk {
+                    tool_use_id: String::new(),
+                    tool_name: "AskUserQuestion".into(),
+                    input,
+                    suggestions: Vec::new(),
+                },
+            );
+            rt.mcp_questions.insert(request_id.clone(), tx);
+            self.apply(
+                &mut rt,
+                Payload::QuestionsAsked {
+                    request_id: request_id.clone(),
+                    tool_use_id: String::new(),
+                    questions,
+                },
+                None,
+            );
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(answers) => Ok(answers),
+            Err(err) => {
+                let mut rt = rt_arc.lock().unwrap();
+                rt.mcp_questions.remove(&request_id);
+                if rt.pending.remove(&request_id).is_some() {
+                    let label = match err {
+                        std::sync::mpsc::RecvTimeoutError::Timeout => "Lapsed",
+                        std::sync::mpsc::RecvTimeoutError::Disconnected => "Cancelled",
+                    };
+                    self.publish(
+                        &mut rt,
+                        Payload::PermissionDecided {
+                            request_id,
+                            tool_use_id: None,
+                            allowed: false,
+                            label: label.into(),
+                            automatic: true,
+                        },
+                        None,
+                    );
+                    if rt.pending.is_empty() {
+                        self.set_status(&mut rt, TabStatus::InProgress);
+                    }
+                }
+                bail!("question was not answered ({err})")
+            }
+        }
     }
 
     /// The app asks for another model. What every view shows as current only
@@ -7847,10 +7927,22 @@ impl SessionManager {
         // A session acting for a bot runs no skill's inline command, which no hook would see (PRO-494).
         crate::bots::access::claude_settings(rt.acting_bot.as_deref(), &mut settings);
         // Default output style for new Claude chats via `--settings` `outputStyle` (PRO-219).
-        let agent_settings = store::settings::load().agents;
-        if let Some(style) = store::settings::claude_output_style_setting_value(&agent_settings.claude_output_style) {
+        let loaded_settings = store::settings::load();
+        if let Some(style) = store::settings::claude_output_style_setting_value(&loaded_settings.agents.claude_output_style) {
             settings["outputStyle"] = serde_json::Value::String(style.to_string());
         }
+        // Built-in TerminalX MCP server (`raccoon mcp`, PRO-229), gated by Experimental › Agent tools over MCP.
+        let mcp_config = if loaded_settings.experimental.agent_tools_mcp {
+            match crate::mcp_server::write_claude_mcp_config(exe) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    log::warn!("write TerminalX MCP config for Claude launch: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // A route that names its model runs on it: the endpoint may serve no
         // model of the tab's name.
         let route_model = route.and_then(|route| route.model.clone());
@@ -7865,6 +7957,7 @@ impl SessionManager {
             title: tab.title.as_deref(),
             settings: &settings,
             added_dirs: &added_dirs,
+            mcp_config: mcp_config.as_deref(),
         })
         .ok_or_else(|| anyhow!("Claude Code is not installed. Install it and log in, then try again."))?;
 

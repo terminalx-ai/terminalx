@@ -7652,6 +7652,7 @@ pub async fn set_experimental_settings(
     opencode: Option<bool>,
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
+    agent_tools_mcp: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -7681,6 +7682,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = matrix_working_indicator {
         settings.experimental.matrix_working_indicator = on;
+    }
+    if let Some(on) = agent_tools_mcp {
+        settings.experimental.agent_tools_mcp = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched

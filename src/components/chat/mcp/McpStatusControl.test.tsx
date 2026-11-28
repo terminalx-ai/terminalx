@@ -93,3 +93,35 @@ it("opens Details dialog with error text, Copy error, Sign in again in terminal 
   fireEvent.click(signInAgain);
   expect(onSignIn).toHaveBeenCalledTimes(1);
 });
+
+it("shows terminalx built-in server with 6 tools and icon/letter badges for common MCP servers (PRO-229)", async () => {
+  const snapshot: McpStatusSnapshot = {
+    harness: "claude",
+    cwd: "/repo/demo",
+    checkedAt: "2026-11-28T14:31:00Z",
+    source: "claude mcp list",
+    servers: [
+      { name: "terminalx", state: "connected", toolCount: 6, transport: "stdio", target: "raccoon mcp", builtIn: true },
+      { name: "github", state: "connected", toolCount: 12, transport: "HTTP" },
+      { name: "notion", state: "connected", toolCount: 4, transport: "HTTP" },
+      { name: "playwright", state: "connected", toolCount: 8, transport: "stdio" },
+      { name: "figma", state: "connected", toolCount: 5, transport: "HTTP" },
+      { name: "acme-internal", state: "connected", toolCount: 2, transport: "stdio" },
+    ],
+  };
+  renderControl({ fetchStatus: vi.fn().mockResolvedValue(snapshot) });
+  await waitFor(() => expect(screen.getByTestId("mcp-server-count").textContent).toBe("6"));
+
+  fireEvent.click(screen.getByTestId("mcp-status-button"));
+  const txRow = screen.getByTestId("mcp-server-row-terminalx");
+  expect(txRow.textContent).toContain("terminalx");
+  expect(txRow.textContent).toContain("built in");
+  expect(txRow.textContent).toContain("6 tools");
+  expect(screen.getByTestId("mcp-builtin-terminalx").textContent).toBe("built in");
+  expect(screen.getByTestId("mcp-server-badge-terminalx").textContent).toBe("TX");
+  expect(screen.getByTestId("mcp-server-badge-github").textContent).toBe("GH");
+  expect(screen.getByTestId("mcp-server-badge-notion").textContent).toBe("NT");
+  expect(screen.getByTestId("mcp-server-badge-playwright").textContent).toBe("PW");
+  expect(screen.getByTestId("mcp-server-badge-figma").textContent).toBe("FG");
+  expect(screen.getByTestId("mcp-server-badge-acme-internal").textContent).toBe("AI");
+});

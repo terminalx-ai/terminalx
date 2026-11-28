@@ -411,6 +411,7 @@ impl Rig {
                 by_hand: None,
             }),
             pending: HashMap::new(),
+            mcp_questions: HashMap::new(),
             queued: Vec::new(),
             held_queue: Default::default(),
             turn_open: false,

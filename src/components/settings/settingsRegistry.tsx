@@ -618,6 +618,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.matrixWorkingIndicator" },
   }),
   defineSetting({
+    id: "experimental.agentToolsMcp", section: "experimental", title: "Agent tools over MCP",
+    description: "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+    searchTerms: ["experimental", "mcp", "agent", "tools", "terminalx", "claude", "codex", "progress", "diff"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
+  }),
+  defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
     description: "A short tour beside sign-in on a first run, and Help › Show intro.",
     searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",

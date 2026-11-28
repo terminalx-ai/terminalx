@@ -20,6 +20,7 @@ import { Markdown } from "./Markdown";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
+import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
 import { AnsweredAskRow } from "./AskCards";
 import { ShellBlock } from "./ShellBlock";
 import { usePrefs } from "@/lib/prefs";
@@ -173,8 +174,19 @@ function TurnBody({
     }
     return { count: todoKeys.length, latestKey: todoKeys.at(-1) ?? null };
   }, [work]);
+  // Collapse repeated TerminalX `update_progress` calls in the same turn so one card updates in place (PRO-229).
+  const progressState = useMemo(() => {
+    const progressKeys: string[] = [];
+    for (const w of work) {
+      if (w.kind === "tool" && isProgressUpdateTool(w.call.name)) progressKeys.push(w.key);
+    }
+    return { count: progressKeys.length, latestKey: progressKeys.at(-1) ?? null };
+  }, [work]);
   const row = (w: WorkItem) => {
     if (w.kind === "tool" && w.call.name === "TodoWrite" && todoState.latestKey && w.key !== todoState.latestKey) {
+      return null;
+    }
+    if (w.kind === "tool" && isProgressUpdateTool(w.call.name) && progressState.latestKey && w.key !== progressState.latestKey) {
       return null;
     }
     const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
@@ -188,6 +200,7 @@ function TurnBody({
         sessionId={sessionId}
         tabId={tabId}
         todoUpdateCount={w.kind === "tool" && w.call.name === "TodoWrite" ? todoState.count : undefined}
+        progressUpdateCount={w.kind === "tool" && isProgressUpdateTool(w.call.name) ? progressState.count : undefined}
         linkContext={linkContext}
         onSendQueuedNow={onSendQueuedNow}
         onSendAgain={onSendAgain}
@@ -567,7 +580,7 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
@@ -575,7 +588,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "reasoning":
       return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} />;
     case "tool":
-      return <ToolCallRow call={item.call} cwd={cwd} sessionId={sessionId} tabId={tabId} todoUpdateCount={todoUpdateCount} linkContext={linkContext} />;
+      return <ToolCallRow call={item.call} cwd={cwd} sessionId={sessionId} tabId={tabId} todoUpdateCount={todoUpdateCount} progressUpdateCount={progressUpdateCount} linkContext={linkContext} />;
     case "tool_group":
       return <ToolGroupRow name={item.name} calls={item.calls} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />;
     case "message":

@@ -25,6 +25,7 @@ export function ExperimentalTab() {
   const [openCode, setOpenCode] = useState<boolean | null>(null);
   const [bots, setBots] = useState<boolean | null>(null);
   const [matrixWorkingIndicator, setMatrixWorkingIndicator] = useState<boolean | null>(null);
+  const [agentToolsMcp, setAgentToolsMcp] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState<{ localVmTasks?: string; bots?: string }>({});
 
@@ -55,6 +56,7 @@ export function ExperimentalTab() {
         setOpenCode(settings?.opencode ?? false);
         setBots(settings?.bots ?? false);
         setMatrixWorkingIndicator(settings?.matrixWorkingIndicator ?? false);
+        setAgentToolsMcp(settings?.agentToolsMcp ?? true);
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -64,6 +66,7 @@ export function ExperimentalTab() {
         setLocalVmTasks(false);
         setBots(false);
         setMatrixWorkingIndicator(false);
+        setAgentToolsMcp(true);
         setError(errorMessage(e));
       });
     return () => {
@@ -74,7 +77,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
@@ -82,6 +85,7 @@ export function ExperimentalTab() {
       if (live && typeof event.payload?.orchestratorRuns === "boolean") setOrchestratorRuns(event.payload.orchestratorRuns);
       if (live && typeof event.payload?.localVmTasks === "boolean") setLocalVmTasks(event.payload.localVmTasks);
       if (live && typeof event.payload?.matrixWorkingIndicator === "boolean") setMatrixWorkingIndicator(event.payload.matrixWorkingIndicator);
+      if (live && typeof event.payload?.agentToolsMcp === "boolean") setAgentToolsMcp(event.payload.agentToolsMcp);
     }).catch(() => null);
     return () => {
       live = false;
@@ -192,6 +196,20 @@ export function ExperimentalTab() {
     }
   };
 
+  const changeAgentToolsMcp = async (on: boolean) => {
+    const before = agentToolsMcp;
+    setAgentToolsMcp(on);
+    setError(null);
+    try {
+      const saved = await experimental.setAgentToolsMcp(on);
+      setAgentToolsMcp(saved.agentToolsMcp ?? true);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setAgentToolsMcp(before);
+      setError(errorMessage(e));
+    }
+  };
+
   const vmOff = unsupported.localVmTasks;
   const botsOff = unsupported.bots;
 
@@ -217,6 +235,9 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.matrixWorkingIndicator"
         control={<Switch aria-label="Matrix working indicator" checked={matrixWorkingIndicator ?? false} disabled={matrixWorkingIndicator === null} onCheckedChange={(on) => void changeMatrixWorkingIndicator(on)} />}
+      />
+      <RegisteredSetting setting="experimental.agentToolsMcp"
+        control={<Switch aria-label="Agent tools over MCP" checked={agentToolsMcp ?? true} disabled={agentToolsMcp === null} onCheckedChange={(on) => void changeAgentToolsMcp(on)} />}
       />
       <RegisteredSetting setting="experimental.intro"
         control={<Switch aria-label="Intro" checked={prefs.introSlides} onCheckedChange={(on) => setPrefs({ introSlides: on })} />}

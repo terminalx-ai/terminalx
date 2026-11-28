@@ -114,7 +114,8 @@ Usage:
   terminalx cloud status [--json]
   terminalx cloud stop CLOUD_WORKSPACE --yes [--json]
   terminalx cloud resume CLOUD_WORKSPACE [--json]
-  terminalx artifact publish FILE [--org ORG] [--title TEXT] [--slug SLUG|--template SLUG] [--new-version] [--note TEXT] [--json]
+  terminalx artifact publish FILE [--title TEXT] [--slug SLUG] [--local] [--org ORG] [--template SLUG] [--new-version] [--note TEXT] [--json]
+  terminalx artifact list [--session SESSION] [--json]
   terminalx artifact show SLUG [--org ORG] [--json]
   terminalx machines list [--json]
   terminalx machines status MACHINE [--json]
@@ -1313,7 +1314,7 @@ fn parse_cloud(tokens: &mut Tokens) -> Result<Action, ControlError> {
 /// organization, and the templates they start from. The file is read here,
 /// in the caller's folder; the window publishes it as a click there would.
 fn parse_artifact(tokens: &mut Tokens) -> Result<Action, ControlError> {
-    match tokens.required_front("artifact command (publish or show)")?.as_str() {
+    match tokens.required_front("artifact command (publish, list or show)")?.as_str() {
         "publish" => {
             let org = tokens.option("--org")?;
             let title = tokens.option("--title")?.filter(|title| !title.trim().is_empty());
@@ -1322,6 +1323,7 @@ fn parse_artifact(tokens: &mut Tokens) -> Result<Action, ControlError> {
             let slug = tokens.option("--slug")?;
             let new_version = tokens.flag("--new-version")?;
             let note = tokens.option("--note")?;
+            let local = tokens.flag("--local")?;
             if slug.is_some() && template.is_some() {
                 return Err(invalid("--template names the template's slug; give --slug or --template, not both."));
             }
@@ -1336,7 +1338,12 @@ fn parse_artifact(tokens: &mut Tokens) -> Result<Action, ControlError> {
             }
             let file = tokens.required_front("file")?;
             let extension = std::path::Path::new(&file).extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            if !matches!(extension.as_str(), "md" | "markdown" | "html" | "htm" | "txt" | "text") {
+            let allowed = if local {
+                matches!(extension.as_str(), "md" | "markdown" | "html" | "htm" | "txt" | "text" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "pdf")
+            } else {
+                matches!(extension.as_str(), "md" | "markdown" | "html" | "htm" | "txt" | "text")
+            };
+            if !allowed {
                 return Err(invalid("Publish a Markdown (.md), HTML (.html) or text (.txt) file."));
             }
             // The app reads the file itself, and only from the calling session's folder.
@@ -1352,12 +1359,16 @@ fn parse_artifact(tokens: &mut Tokens) -> Result<Action, ControlError> {
                 timeout: Duration::from_secs(120),
             })
         }
+        "list" => {
+            let session = tokens.option("--session")?;
+            rpc("artifacts.list", json!({ "session": session, "caller": calling_session() }), tokens)
+        }
         "show" => {
             let org = tokens.option("--org")?;
             let artifact = tokens.required_front("artifact slug")?;
             rpc("artifacts.show", json!({"org": org, "artifact": artifact.trim_start_matches('@')}), tokens)
         }
-        other => Err(invalid(format!("Unknown artifact command {other}. Use publish or show."))),
+        other => Err(invalid(format!("Unknown artifact command {other}. Use publish, list or show."))),
     }
 }
 

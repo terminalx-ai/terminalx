@@ -1558,6 +1558,10 @@ pub(crate) fn remove_session_entries(doomed: &[SessionEntry]) -> Result<()> {
         if let Some(dir) = &attachments_dir {
             let _ = std::fs::remove_dir_all(dir.join(&session.id));
         }
+        // Local artifacts published for this session go with it (PRO-245).
+        if let Err(error) = crate::artifacts::remove_for_session(&session.id) {
+            log::warn!("remove local artifacts of session {}: {error:#}", session.id);
+        }
         // A quick chat's scratch directory is found by the session's id, so
         // one that was pointed elsewhere or moved into a project is covered.
         if let Err(error) = store::quick::remove(&session.id) {

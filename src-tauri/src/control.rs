@@ -19,6 +19,8 @@ use crate::store::projects::{self, Project};
 
 #[path = "review_control.rs"]
 pub(crate) mod review;
+#[path = "mcp_control.rs"]
+pub(crate) mod mcp_control;
 
 const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
@@ -541,6 +543,15 @@ impl ControlService {
 
     /// [`Self::execute`] once who sent the command has been settled.
     fn execute_gated(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        // Local-first Artifacts (PRO-245): `terminalx artifact publish <file> [--title]`
+        // without team-specific flags (--org/--template/--new-version/--note) publishes
+        // directly into `$TERMINALX_HOME/artifacts/<session>/` on any owner.
+        if command == "artifacts.publish" && !crate::artifacts::is_team_publish(&params) {
+            return crate::artifacts::publish_control(&self.manager, self.sink.as_ref(), params);
+        }
+        if command == "artifacts.list" {
+            return crate::artifacts::list_control(params);
+        }
         if let Some(lifetime) = &self.local_lifetime {
             if command == crate::serve_cli::consent::WINDOW_REGISTER {
                 // S-37: Unconditionally block scoped agent tabs, unreadable peers,
@@ -1078,6 +1089,7 @@ impl ControlService {
             }
             "worktrees.delete" => self.worktree_delete(params),
             "review.comment" | "review.comments" => self.review_comments(command, params),
+            cmd if cmd.starts_with("mcp.") => self.mcp_tool(cmd, params, request_id),
             "issues.list" => self.issues_list(params),
             // Non-deletion operations use the owner's credentials without a
             // desktop attachment. Cloud workspace capabilities stay unchanged.
@@ -3772,6 +3784,13 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "permissions.list",
     "worktrees.list",
     "review.comments",
+    "mcp.workspace_diff",
+    "mcp.terminal_output",
+    "mcp.diff_comments",
+    "mcp.update_progress",
+    "mcp.open_browser_tab",
+    "mcp.ask_user_question",
+    "artifacts.list",
     "issues.list",
     "issues.view",
     "pipelines.list",
@@ -4328,7 +4347,13 @@ impl Caller {
             if self.bot.is_some() && BOT_SELF_SERVICE_COMMANDS.contains(&command) {
                 return Ok(());
             }
-            // Allow `review.comment` only when scoped to the caller's own session/tab.
+            // Allow `review.comment` and local `artifacts.publish` scoped to the caller's own session/tab.
+            if command == "artifacts.publish" && !crate::artifacts::is_team_publish(params) {
+                let target_session = params["caller"]["session"].as_str();
+                if target_session.is_none_or(|s| s == cap.session_id) {
+                    return Ok(());
+                }
+            }
             if command == "review.comment" && !is_verifier {
                 let target_session = params["sessionId"].as_str().or(params["session"].as_str());
                 let target_tab = params["tabId"].as_str().or(params["tab"].as_str());

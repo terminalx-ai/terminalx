@@ -7,6 +7,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
 import { mcp as mcpApi, type McpServerInfo, type McpServerState, type McpStatusSnapshot } from "@/lib/api";
+import { McpServerBadge } from "./mcpIcons";
 
 function formatClock(iso?: string | null): string | null {
   if (!iso) return null;
@@ -234,9 +235,20 @@ export function McpStatusControl({
                       onClick={() => openDetails(server.name)}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:underline"
                     >
+                      <McpServerBadge name={server.name} builtIn={server.builtIn} />
                       <StateIcon state={server.state} />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium text-foreground">{server.name}</span>
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-medium text-foreground">{server.name}</span>
+                          {server.builtIn && (
+                            <span
+                              className="shrink-0 rounded bg-accent/15 px-1 py-0.5 text-3xs font-medium text-accent"
+                              data-testid={`mcp-builtin-${server.name}`}
+                            >
+                              built in
+                            </span>
+                          )}
+                        </span>
                         {server.error && (
                           <span className="block truncate text-2xs text-destructive" title={server.error}>
                             {server.error}
@@ -353,8 +365,14 @@ export function McpStatusControl({
             {detailServers.map((server) => (
               <div key={server.name} className="rounded-lg border border-hairline bg-card p-3 text-xs" data-testid={`mcp-detail-card-${server.name}`}>
                 <div className="flex flex-wrap items-center gap-2">
+                  <McpServerBadge name={server.name} builtIn={server.builtIn} />
                   <StateIcon state={server.state} />
                   <span className="font-medium text-foreground">{server.name}</span>
+                  {server.builtIn && (
+                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent">
+                      built in
+                    </span>
+                  )}
                   <span className={cn("rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs font-medium", stateTone(server.state))}>
                     {stateLabel(server.state)}
                   </span>

@@ -11,6 +11,7 @@ import { editLineCounts } from "@/lib/turnChanges";
 import { ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
 import { extractCodexPlan, extractPlanText, ReadOnlyPlanCard } from "./PlanCard";
 import { resolveToolRenderer, ToolErrorBoundary, type ToolCardProps } from "./tools/registry";
+import { McpServerBadge, parseMcpToolName } from "./mcp/mcpIcons";
 
 export function iconFor(toolType: string) {
   switch (toolType) {
@@ -188,6 +189,7 @@ export function ToolCallRow({
   defaultOpen,
   linkContext,
   todoUpdateCount,
+  progressUpdateCount,
   loadSubagentTranscript,
 }: ToolCardProps) {
   const comment = reviewComment(call);
@@ -212,6 +214,7 @@ export function ToolCallRow({
           defaultOpen={defaultOpen}
           linkContext={linkContext}
           todoUpdateCount={todoUpdateCount}
+          progressUpdateCount={progressUpdateCount}
           loadSubagentTranscript={loadSubagentTranscript}
         />
       </ToolErrorBoundary>
@@ -232,6 +235,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const shell = isShell(call);
   const command = shell ? callTarget(call) ?? "" : "";
   const git = shell ? gitStep(command) : null;
+  const mcpCall = parseMcpToolName(call.name);
   const Icon = git?.kind === "commit" ? GitCommitHorizontal : git?.kind === "push" ? ArrowUpFromLine : iconFor(call.toolType);
   const rawInputJson =
     call.toolType === "other" && !shell && !call.edits?.length && call.input && typeof call.input === "object" && Object.keys(call.input as Record<string, unknown>).length > 0
@@ -270,6 +274,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" data-testid="tool-running" />
         ) : failed ? (
           <CircleAlert className="size-4 shrink-0 text-destructive" />
+        ) : mcpCall ? (
+          <McpServerBadge name={mcpCall.server} className="size-4" />
         ) : (
           <Icon className={cn("size-4 shrink-0", toneFor(call.toolType))} />
         )}

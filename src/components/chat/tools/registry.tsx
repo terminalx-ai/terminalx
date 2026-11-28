@@ -6,6 +6,16 @@ import { SubagentCard, TaskToolCard } from "./SubagentCard";
 import { WebFetchCard, WebSearchCard } from "./WebToolCards";
 import { GrepCard, ImageGenCard, ImageReadCard, isImagePath } from "./SearchAndMediaCards";
 import { BashOutputCard, ScheduleWakeupCard, SendMessageCard, SkillCard } from "./OneLineToolCards";
+import {
+  AskUserQuestionCard,
+  DiffCommentsCard,
+  OpenBrowserTabCard,
+  ProgressCard,
+  TerminalOutputCard,
+  terminalxMcpToolName,
+  WorkspaceDiffCard,
+} from "./TerminalxMcpCards";
+import { ArtifactPublishedCard } from "./ArtifactPublishedCard";
 
 const REGISTRY = new Map<string, ToolCardRenderer>();
 
@@ -33,6 +43,12 @@ export function resolveToolRenderer(call: ToolCall): ToolCardRenderer | null {
   if (exact) {
     if (exact === TodoCard && !extractTodos(call.input)?.length) return null;
     return exact;
+  }
+
+  const txTool = terminalxMcpToolName(call.name);
+  if (txTool) {
+    const mapped = getToolRenderer(`mcp__terminalx__${txTool}`);
+    if (mapped) return mapped;
   }
 
   if (call.name === "Read" || call.name === "read_file") {
@@ -89,5 +105,14 @@ registerToolRenderer("BashOutput", BashOutputCard);
 registerToolRenderer("Skill", SkillCard);
 registerToolRenderer("ScheduleWakeup", ScheduleWakeupCard);
 registerToolRenderer("SendMessage", SendMessageCard);
+// Built-in TerminalX MCP tool renderers (PRO-229).
+registerToolRenderer(["mcp__terminalx__update_progress", "update_progress"], ProgressCard);
+registerToolRenderer(["mcp__terminalx__workspace_diff", "workspace_diff"], WorkspaceDiffCard);
+registerToolRenderer(["mcp__terminalx__terminal_output", "terminal_output"], TerminalOutputCard);
+registerToolRenderer(["mcp__terminalx__diff_comments", "diff_comments"], DiffCommentsCard);
+registerToolRenderer(["mcp__terminalx__open_browser_tab", "open_browser_tab"], OpenBrowserTabCard);
+registerToolRenderer(["mcp__terminalx__ask_user_question", "ask_user_question"], AskUserQuestionCard);
+// Local artifact publish chat card (PRO-245).
+registerToolRenderer("terminalx.artifact.publish", ArtifactPublishedCard);
 
 export type { ToolCardProps, ToolCardRenderer };
