@@ -68,7 +68,7 @@ export function AgentSetup({ harness, value, checking, onRefresh, headless = fal
       {value?.checkedAt && <time dateTime={value.checkedAt} className="text-faint">Checked {new Date(value.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>}
       <Button type="button" size="xs" variant="ghost" disabled={checking || active} onClick={onRefresh}>Check again</Button>
     </div>}
-    {!newSession && !headless && harness.path && <p className="mt-1 break-all font-mono text-[11px] text-faint">{harness.path}</p>}
+    {!newSession && !headless && harness.path && <p className="mt-1 break-all font-mono text-2xs text-faint">{harness.path}</p>}
     {active ? <SetupRun harness={harness} flow={flow} /> : state === "ready" ? <p className="mt-1 text-muted-foreground">Local login found. Provider access and model availability are checked when you run a task.</p> : <>
       {harness.installable ? <>
         <p className="mt-1.5 text-muted-foreground">{install
@@ -135,7 +135,7 @@ export function AgentSetupCard({ harness, value, checking }: { harness: HarnessI
     <div className="min-w-0 flex-1">
       <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-40">
-          <div className="text-[13px] font-medium leading-5">{harness.name}{vendor && <span className="text-xs font-normal text-muted-foreground"> by {vendor}</span>}</div>
+          <div className="text-xs font-medium leading-5">{harness.name}{vendor && <span className="text-xs font-normal text-muted-foreground"> by {vendor}</span>}</div>
           <div className={cn("flex items-center gap-1.5 text-xs leading-4", running ? "text-accent" : "text-muted-foreground")}>
             {running && <Loader2 aria-hidden className="size-3 shrink-0 animate-spin" />}
             <span role="status">{status}</span>

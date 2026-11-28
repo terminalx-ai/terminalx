@@ -297,19 +297,19 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
     >
       {providers === null ? (
         providersError ? (
-          <div className="flex items-center gap-2 text-[12.5px]">
+          <div className="flex items-center gap-2 text-xs">
             <span className="text-destructive">{providersError}</span>
             <Button size="sm" variant="outline" onClick={() => void loadProviders()}>
               Try again
             </Button>
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground" role="status">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
             <Loader2 className="size-3.5 animate-spin" /> Loading compute providers…
           </div>
         )
       ) : providers.length === 0 ? (
-        <p className="rounded-xl border border-hairline bg-card p-4 text-[12.5px] text-muted-foreground">No compute provider is offered to {organization.name} right now. You can go on and connect one later from Settings.</p>
+        <p className="rounded-xl border border-hairline bg-card p-4 text-xs text-muted-foreground">No compute provider is offered to {organization.name} right now. You can go on and connect one later from Settings.</p>
       ) : (
         <div role="radiogroup" aria-label="Compute provider" className="grid grid-cols-3 gap-3 max-lg:grid-cols-1">
           {providers.map((item) => {
@@ -334,13 +334,13 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 <input type="radio" name="cloud-setup-provider" className="sr-only" checked={current} onChange={() => choose(item.id)} />
                 <span className="flex items-center gap-2">
                   <Icon className={cn("size-4 shrink-0", current ? "text-accent" : "text-muted-foreground")} />
-                  <span className="min-w-0 truncate text-[13px] font-medium">{cloudProviderLabel(item)}</span>
+                  <span className="min-w-0 truncate text-xs font-medium">{cloudProviderLabel(item)}</span>
                   <span aria-hidden className={cn("ml-auto grid size-4 shrink-0 place-items-center rounded-full border", current ? "border-accent" : "border-hairline")}>
                     {current && <span className="size-2 rounded-full bg-accent" />}
                   </span>
                 </span>
-                {itemCopy && <span className="text-[12px] leading-[17px] text-muted-foreground">{itemCopy.description}</span>}
-                <span className="flex flex-wrap items-center gap-x-2 text-[12px]">
+                {itemCopy && <span className="text-xs leading-[17px] text-muted-foreground">{itemCopy.description}</span>}
+                <span className="flex flex-wrap items-center gap-x-2 text-xs">
                   {itemCopy && <span className="text-faint">{itemCopy.billing}</span>}
                   {state && (
                     <span className={cn("flex items-center gap-1", state.tone)}>
@@ -360,10 +360,10 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
           <div className="mt-4 grid grid-cols-[1fr_200px] gap-3 max-sm:grid-cols-1">
             <div className="min-w-0">
               <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-[12.5px] font-medium">{platform ? "Connection" : copy?.credentialFields.map((field) => field.label).join(" · ") || `${cloudProviderLabel(provider)} API token`}</span>
+                <span className="text-xs font-medium">{platform ? "Connection" : copy?.credentialFields.map((field) => field.label).join(" · ") || `${cloudProviderLabel(provider)} API token`}</span>
                 {/* Replacing the key is a link on the field's own line, not a row of its own (12.03). A platform provider has no key to replace. */}
                 {!platform && manage && connection && !entering && !disconnecting && (
-                  <button type="button" className="text-[12px] text-muted-foreground hover:text-foreground hover:underline disabled:opacity-60" disabled={Boolean(busy)} onClick={() => setReplacing(true)}>
+                  <button type="button" className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-60" disabled={Boolean(busy)} onClick={() => setReplacing(true)}>
                     Replace key
                   </button>
                 )}
@@ -372,21 +372,21 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 copy?.credentialFields
                   .filter((field) => field.helpUrl?.startsWith("https://"))
                   .map((field) => (
-                    <button key={field.name} type="button" className="mb-1 text-[12px] text-accent hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
+                    <button key={field.name} type="button" className="mb-1 text-xs text-accent hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
                       Where to get the {field.label}
                     </button>
                   ))}
-              <div className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-3 text-[12.5px]" data-testid="cloud-setup-provider-connection">
+              <div className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-3 text-xs" data-testid="cloud-setup-provider-connection">
                 {platform ? (
                   // The connected row without a key: there is none to show, replace or remove.
                   <>
                     <span className="truncate text-muted-foreground">{PLATFORM_PROVIDER_NOTE} · no key to connect</span>
                     {connected ? (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-[12px] text-add">
+                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-add">
                         <CircleCheck className="size-3.5" /> Ready
                       </span>
                     ) : (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-[12px] text-warning">
+                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-warning">
                         <TriangleAlert className="size-3.5" /> Needs attention
                       </span>
                     )}
@@ -402,12 +402,12 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                       {connection.credentialFingerprint?.slice(-4) ?? ""}
                     </span>
                     {connected ? (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-[12px] text-add">
+                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-add">
                         <CircleCheck className="size-3.5" />
                         Valid{connection.providerAccount ? ` · ${connection.providerAccount}` : ""}
                       </span>
                     ) : (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-[12px] text-warning">
+                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-warning">
                         <TriangleAlert className="size-3.5" /> Needs attention
                       </span>
                     )}
@@ -421,7 +421,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
               <FieldLabel htmlFor="cloud-setup-region">Region</FieldLabel>
               <select
                 id="cloud-setup-region"
-                className="h-9 w-full rounded-md border border-hairline bg-card px-2.5 text-[12.5px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
+                className="h-9 w-full rounded-md border border-hairline bg-card px-2.5 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
                 disabled={!offered || provider.capabilities.locationSelection === "automatic" || busy === "save"}
                 value={locationId ?? ""}
                 onChange={(event) => onRecord({ ...record, machine: { ...(machine ?? { provider: provider.id }), provider: provider.id, locationId: event.target.value, ...(machineClassId ? { machineClassId } : {}) } })}
@@ -437,17 +437,17 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
           </div>
 
           {disconnecting && (
-            <p className="mt-2 text-[12.5px] text-warning" role="status">
+            <p className="mt-2 text-xs text-warning" role="status">
               A disconnect of {provider.displayName} is under way, so no new machine can start on it. Manage it in Settings.
             </p>
           )}
           {platform && !connected && (
-            <p className="mt-2 text-[12.5px] text-warning" role="status" data-testid="cloud-setup-provider-platform-attention">
+            <p className="mt-2 text-xs text-warning" role="status" data-testid="cloud-setup-provider-platform-attention">
               {provider.displayName} isn't available to {organization.name} right now. TerminalX provides it, so there is no key to replace here. Check again later, or contact TerminalX support.
             </p>
           )}
           {paused && (
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px]" role="status" data-testid="cloud-setup-provider-paused">
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" role="status" data-testid="cloud-setup-provider-paused">
               <span className="text-warning">New machines are paused on {provider.displayName}.</span>
               <span className="text-muted-foreground">
                 {manage ? "Existing workspaces keep running; nobody can create a new one here until you allow it." : "An organization owner or administrator can allow new machines again."}
@@ -461,18 +461,18 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </div>
           )}
           {connection && !manage && (
-            <p className="mt-2 text-[12.5px] text-muted-foreground">
+            <p className="mt-2 text-xs text-muted-foreground">
               {connected ? "Organization owners and administrators manage provider keys." : `Ask an owner or administrator of ${organization.name} to connect ${provider.displayName}.`}
             </p>
           )}
           {entering && connection && (
             <div className="mt-3 rounded-lg border border-hairline bg-raised p-3" data-testid="cloud-setup-provider-connect">
-              <p className="text-[12.5px] leading-[19px] text-muted-foreground">
+              <p className="text-xs leading-[19px] text-muted-foreground">
                 A secure system dialog asks for the key, so it never passes through this window. It is saved only after {provider.displayName} accepts it
                 {connection.state !== "not-connected" ? ", and only for the same provider account" : ""}.
               </p>
-              {!hasSecureDialog && <p role="note" className="mt-2 text-[12.5px] leading-[19px] text-warning">{SECURE_DIALOG_OFF}</p>}
-              <label className="mt-2.5 flex items-start gap-2 text-[12.5px] leading-[19px]">
+              {!hasSecureDialog && <p role="note" className="mt-2 text-xs leading-[19px] text-warning">{SECURE_DIALOG_OFF}</p>}
+              <label className="mt-2.5 flex items-start gap-2 text-xs leading-[19px]">
                 <input type="checkbox" className="mt-[3px]" checked={consented} disabled={busy === "connect"} onChange={(event) => setConsented(event.target.checked)} />
                 <span>
                   I understand {provider.displayName} bills {organization.name}'s provider account directly, and that everyone in {organization.name} can start workspaces with this connection.
@@ -501,12 +501,12 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
           )}
           <StepError>{error}</StepError>
           {notice && !error && (
-            <p role="status" className="mt-2 text-[12.5px] text-muted-foreground">
+            <p role="status" className="mt-2 text-xs text-muted-foreground">
               {notice}
             </p>
           )}
 
-          <div className="mt-4 mb-1.5 text-[12.5px] font-medium">
+          <div className="mt-4 mb-1.5 text-xs font-medium">
             Machine size
             {offered && <span className="font-normal text-faint"> · {offered.pricing === "provider-rate" ? `prices from ${provider.displayName}` : "estimated prices"}</span>}
           </div>
@@ -535,14 +535,14 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                       <span aria-hidden className={cn("grid size-4 shrink-0 place-items-center rounded-full border", current ? "border-accent" : "border-hairline")}>
                         {current && <span className="size-2 rounded-full bg-accent" />}
                       </span>
-                      <span className="w-[64px] shrink-0 truncate font-mono text-[12.5px]">{item.label}</span>
-                      <span className="min-w-0 truncate text-[12.5px] text-muted-foreground">
+                      <span className="w-[64px] shrink-0 truncate font-mono text-xs">{item.label}</span>
+                      <span className="min-w-0 truncate text-xs text-muted-foreground">
                         {item.vcpu} vCPU · {gigabytes(item.memoryMiB)} · {item.diskGiB} GB
                       </span>
                       {item.id === offered.defaults.machineClassId && (
-                        <span className="inline-flex h-5 shrink-0 items-center rounded bg-accent/15 px-1.5 text-[11.5px] whitespace-nowrap text-accent">Recommended</span>
+                        <span className="inline-flex h-5 shrink-0 items-center rounded bg-accent/15 px-1.5 text-xs whitespace-nowrap text-accent">Recommended</span>
                       )}
-                      <span className="ml-auto shrink-0 font-mono text-[12px] text-muted-foreground">
+                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
                         {item.activeHourlyMicros === null ? "price unavailable" : `${hourly(item.activeHourlyMicros, offered.currency)} / h`}
                       </span>
                     </label>
@@ -550,10 +550,10 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 })}
               </div>
             ) : (
-              <p className="rounded-lg border border-hairline bg-card px-3 py-2.5 text-[12.5px] text-muted-foreground">{provider.displayName} offers no machine sizes right now.</p>
+              <p className="rounded-lg border border-hairline bg-card px-3 py-2.5 text-xs text-muted-foreground">{provider.displayName} offers no machine sizes right now.</p>
             )
           ) : (
-            <div className="rounded-lg border border-dashed border-hairline px-3 py-3 text-[12.5px] text-muted-foreground">
+            <div className="rounded-lg border border-dashed border-hairline px-3 py-3 text-xs text-muted-foreground">
               {setupError ? (
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="text-destructive">{setupError}</span>
@@ -581,7 +581,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
           <div className="flex items-center gap-3">
             <input
               id="cloud-setup-computer-name"
-              className="h-9 w-[180px] rounded-md border border-hairline bg-card px-3 font-mono text-[12.5px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60 aria-invalid:border-destructive"
+              className="h-9 w-[180px] rounded-md border border-hairline bg-card px-3 font-mono text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60 aria-invalid:border-destructive"
               value={name}
               maxLength={40}
               spellCheck={false}
@@ -628,9 +628,9 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </div>
           </div>
         </div>
-        <div className="ml-auto flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised px-3 text-[12px]" data-testid="cloud-setup-computer-chip">
+        <div className="ml-auto flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised px-3 text-xs" data-testid="cloud-setup-computer-chip">
           <span className="text-faint">Shows as</span>
-          <span className="flex h-6 items-center gap-1.5 rounded-md px-2 font-mono text-[12px]" style={{ background: `color-mix(in oklab, ${shownCss} 15%, transparent)`, color: shownCss }}>
+          <span className="flex h-6 items-center gap-1.5 rounded-md px-2 font-mono text-xs" style={{ background: `color-mix(in oklab, ${shownCss} 15%, transparent)`, color: shownCss }}>
             <span aria-hidden className="size-2 rounded-full" style={{ background: shownCss }} />
             {name || initialName}
           </span>
@@ -638,12 +638,12 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
       </div>
       {/* The "Shows as" chip already says how everyone sees the name (12.03); a line shows only for a rule or a restriction. */}
       {(!canEdit || !nameValid) && (
-        <p id="cloud-setup-computer-name-help" className={cn("mt-1.5 text-[12px]", canEdit ? "text-destructive" : "text-faint")}>
+        <p id="cloud-setup-computer-name-help" className={cn("mt-1.5 text-xs", canEdit ? "text-destructive" : "text-faint")}>
           {!canEdit ? `Owners and admins of ${organization.name} choose the computer's name and colour.` : NAME_RULE}
         </p>
       )}
 
-      <p className="mt-3 text-[12px] leading-[18px] text-faint">
+      <p className="mt-3 text-xs leading-[18px] text-faint">
         {idleMinutes > 0 && provider?.capabilities.suspend ? `Idle workspaces sleep after ${idleMinutes} minutes. ` : ""}
         {billed ? "Stopped disks and snapshots keep charging until they're deleted, and provider bills can arrive late." : ""}
       </p>

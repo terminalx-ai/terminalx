@@ -58,7 +58,7 @@ export function MachineNameSettings() {
     <RegisteredSetting setting="account.machineName"><div className="py-1" data-testid="machine-name-settings">
       <div className="flex items-center justify-between gap-4 py-2">
         <div className="min-w-0">
-          <label id="machine-name-label" htmlFor="machine-name" className="text-[13px] font-medium">{ThisComputer}’s name</label>
+          <label id="machine-name-label" htmlFor="machine-name" className="text-xs font-medium">{ThisComputer}’s name</label>
           {machine && (
             <p className="text-xs leading-relaxed text-muted-foreground">
               Your other computers show work started here as “You · on {machine.name}”.{" "}
@@ -97,7 +97,7 @@ export function MachineNameSettings() {
                 setError(null);
               }
             }}
-            className="h-8 w-full rounded-md border border-hairline bg-well px-2.5 pr-7 text-[13px] outline-none focus:border-ring disabled:opacity-60"
+            className="h-8 w-full rounded-md border border-hairline bg-well px-2.5 pr-7 text-xs outline-none focus:border-ring disabled:opacity-60"
           />
           {saving && <Loader2 className="absolute top-2 right-2 size-4 animate-spin text-faint" aria-label={`Saving ${thisComputer}’s name`} />}
         </div>

@@ -63,15 +63,15 @@ export function MergeMenu({ url, base, methods, commits, disabled, working, size
           const allowed = methodAllowed(methods, method);
           return (
             <DropdownMenuItem key={method} disabled={!allowed} onSelect={() => onMerge(method, { archive: archiving, deleteBranch })}
-              className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-[12.5px] [&_svg]:size-3.5", method === current && "bg-veil")}
+              className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-xs [&_svg]:size-3.5", method === current && "bg-veil")}
               data-current={method === current || undefined}>
               <Icon className="mt-0.5" />
               <div className="min-w-0 flex-1">
                 <div className="truncate">{mergeMethodLabel(method)}</div>
-                <div className="mt-0.5 text-[11.5px] leading-4 text-faint">{description(method, methods, commits, base)}</div>
+                <div className="mt-0.5 text-xs leading-4 text-faint">{description(method, methods, commits, base)}</div>
               </div>
               <span className="mt-0.5 ml-2 flex shrink-0 items-center gap-2">
-                {keys && shortcutMethod === method && allowed && <kbd className="rounded border border-hairline px-1 font-sans text-[10.5px] leading-4 text-faint">{joinKeycaps(keycaps(keys))}</kbd>}
+                {keys && shortcutMethod === method && allowed && <kbd className="rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">{joinKeycaps(keycaps(keys))}</kbd>}
                 {method === current && <Check aria-label="Current choice" className="text-foreground!" />}
               </span>
             </DropdownMenuItem>
@@ -79,12 +79,12 @@ export function MergeMenu({ url, base, methods, commits, disabled, working, size
         })}
         {(archive !== null || canDeleteBranch) && <DropdownMenuSeparator />}
         {archive !== null && (
-          <DropdownMenuCheckboxItem indicator="box" checked={archiving} onSelect={(event) => event.preventDefault()} onCheckedChange={(value) => setArchive(value === true)} className="h-8 gap-2.5 px-2.5 text-[12.5px]">
+          <DropdownMenuCheckboxItem indicator="box" checked={archiving} onSelect={(event) => event.preventDefault()} onCheckedChange={(value) => setArchive(value === true)} className="h-8 gap-2.5 px-2.5 text-xs">
             Archive this session after merge
           </DropdownMenuCheckboxItem>
         )}
         {canDeleteBranch && (
-          <DropdownMenuCheckboxItem indicator="box" checked={deleteBranch} onSelect={(event) => event.preventDefault()} onCheckedChange={(value) => setDeleteBranch(value === true)} className="h-8 gap-2.5 px-2.5 text-[12.5px]">
+          <DropdownMenuCheckboxItem indicator="box" checked={deleteBranch} onSelect={(event) => event.preventDefault()} onCheckedChange={(value) => setDeleteBranch(value === true)} className="h-8 gap-2.5 px-2.5 text-xs">
             Delete the branch after merge
           </DropdownMenuCheckboxItem>
         )}

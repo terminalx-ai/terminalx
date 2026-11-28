@@ -78,7 +78,7 @@ function SmallDialog({ title, note, children, onClose, busy }: { title: string; 
   );
 }
 
-const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 text-[13px] outline-none focus:border-ring disabled:opacity-60";
+const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring disabled:opacity-60";
 
 function AgentDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const harnesses = useSessionStore().harnesses;

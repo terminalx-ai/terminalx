@@ -35,10 +35,10 @@ export function BotSettingsPage({ botId }: { botId: string }) {
         <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" paused={!!bot.paused} />
         <div className="min-w-0 flex-1">
           <h1 className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-[15px] font-semibold text-foreground" title={bot.name}>{bot.name}</span>
-            <span className="truncate text-[13px] text-muted-foreground">{bot.roleTitle}</span>
+            <span className="truncate text-sm font-semibold text-foreground" title={bot.name}>{bot.name}</span>
+            <span className="truncate text-xs text-muted-foreground">{bot.roleTitle}</span>
           </h1>
-          <p className="text-[12px] text-faint">Settings</p>
+          <p className="text-xs text-faint">Settings</p>
         </div>
         <BotMenu bot={bot} onDeleted={() => showBotsTeam(true)} />
       </header>

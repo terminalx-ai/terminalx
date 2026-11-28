@@ -741,7 +741,7 @@ export function Composer({
                   onDraftChange(h.prompt);
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
-                className="rounded-full bg-veil-raised px-2.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground"
+                className="rounded-full bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground"
               >
                 {h.label}
               </button>
@@ -773,7 +773,7 @@ export function Composer({
           aria-describedby={goalMissing ? `${tab.id}-goal-missing` : undefined}
           rows={1}
           placeholder={placeholder}
-          className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-[14px] leading-relaxed outline-none placeholder:text-faint"
+          className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
         />
         {/* Too narrow for one row (a 760 px window with a bot's chat list open), the right-hand controls wrap to a
             second row instead of leaving the composer. The model picker counts as its 3rem least for that and grows
@@ -794,7 +794,7 @@ export function Composer({
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-agent">
                   <span className="flex-1">Agent</span>
-                  <span className="ml-auto max-w-[10rem] truncate pl-3 text-[12px] text-faint">{agentName(tab.harness)}</span>
+                  <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{agentName(tab.harness)}</span>
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="min-w-[15rem]">
                   <DropdownMenuLabel>Agent</DropdownMenuLabel>
@@ -818,7 +818,7 @@ export function Composer({
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-model">
                   <span className="flex-1">Model</span>
-                  <span className={cn("ml-auto max-w-[10rem] truncate pl-3 text-[12px]", noModelsFound ? "text-destructive" : "text-faint")} data-testid="model-picker-model-value">{modelRowValue}</span>
+                  <span className={cn("ml-auto max-w-[10rem] truncate pl-3 text-xs", noModelsFound ? "text-destructive" : "text-faint")} data-testid="model-picker-model-value">{modelRowValue}</span>
                 </DropdownMenuSubTrigger>
                 {noModels ? (
                   // The card stands beside the Model row, where the models would be.
@@ -859,7 +859,7 @@ export function Composer({
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger data-testid="model-picker-effort">
                     <span className="flex-1">Effort</span>
-                    <span className="ml-auto max-w-[10rem] truncate pl-3 text-[12px] text-faint">{effortName ?? (model.defaultEffort ? (EFFORT_LABEL[model.defaultEffort] ?? model.defaultEffort) : "Default")}</span>
+                    <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{effortName ?? (model.defaultEffort ? (EFFORT_LABEL[model.defaultEffort] ?? model.defaultEffort) : "Default")}</span>
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-[12rem]">
                     <DropdownMenuRadioGroup value={tab.effort ?? model.defaultEffort ?? ""} onValueChange={(v) => onSetEffort(v)}>
@@ -894,7 +894,7 @@ export function Composer({
             <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
-            {percent != null && <span aria-hidden className="-ml-1 pr-1 text-[11.5px] tabular-nums text-muted-foreground" data-testid="context-percent">{percent}%</span>}
+            {percent != null && <span aria-hidden className="-ml-1 pr-1 text-xs tabular-nums text-muted-foreground" data-testid="context-percent">{percent}%</span>}
             {fileSource && (
               <WithTooltip label="Mention a file" keys={["@"]}>
                 <Button
@@ -980,7 +980,7 @@ export function Composer({
         </div>
       </div>
       {goalMissing ? (
-        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-[11.5px] text-destructive" data-testid="goal-missing">
+        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="goal-missing">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           Type a goal after /goal, like “/goal ship saved views with tests”
         </div>
@@ -988,7 +988,7 @@ export function Composer({
         // What Return and the other chord do with a follow-up while the agent works (PRO-380, 03.12).
         // One line, cut short rather than pushing the composer up (the whole of it is the tooltip), and none in a
         // narrow composer, where it would be a stub and its line is the room an approval's buttons need.
-        <div className="truncate px-1 pt-1.5 text-[11.5px] text-faint @max-[34rem]:hidden" data-testid="follow-up-hint"
+        <div className="truncate px-1 pt-1.5 text-xs text-faint @max-[34rem]:hidden" data-testid="follow-up-hint"
           title={`${joinKeycaps(keysOf("composer.send"))} ${followUps === "hold" ? "holds it for after the turn" : "sends it to the agent now"} · ${alternateKeys} ${followUps === "hold" ? "sends now and interrupts" : "holds it for after the turn"} · change the default in Settings › Agents › Follow-ups`}>
           {joinKeycaps(keysOf("composer.send"))} {followUps === "hold" ? "holds it for after the turn" : "sends it to the agent now"}
           {" · "}{alternateKeys} {followUps === "hold" ? "sends now and interrupts" : "holds it for after the turn"}
@@ -1020,7 +1020,7 @@ export function Composer({
         />
       )}
       {aiApplied && aiApplied.after === draft && (
-        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-[11.5px] text-muted-foreground" data-testid="ai-editor-applied">
+        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="ai-editor-applied">
           {aiApplied.label}
           <button
             type="button"
@@ -1036,14 +1036,14 @@ export function Composer({
         </div>
       )}
       {switched && tab.requestedModel === switched.to && <ModelSwitchNotice model={labelOf(switched.to)} onUndo={undoSwitch} />}
-      {setupRunning && <div className="mt-1.5 px-2 text-[11px] text-muted-foreground" role="status">Setup running</div>}
+      {setupRunning && <div className="mt-1.5 px-2 text-2xs text-muted-foreground" role="status">Setup running</div>}
       {pendingNote && (
-        <div className="mt-1.5 px-2 text-[11px] text-muted-foreground" role="status" data-testid="composer-settings-pending">
+        <div className="mt-1.5 px-2 text-2xs text-muted-foreground" role="status" data-testid="composer-settings-pending">
           {pendingNote}
         </div>
       )}
       {settingsNote && (
-        <div className={cn("mt-1.5 px-2 text-[11px]", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
+        <div className={cn("mt-1.5 px-2 text-2xs", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
           {settingsNote}
         </div>
       )}
@@ -1103,7 +1103,7 @@ function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: P
           {!p.picked && (
             <DropdownMenuRadioItem value={p.reported} className="flex-col items-start gap-0" data-testid="permission-mode-reported">
               <span>{p.label}</span>
-              <span className="text-[11px] text-faint">Set in the terminal.</span>
+              <span className="text-2xs text-faint">Set in the terminal.</span>
             </DropdownMenuRadioItem>
           )}
           {PERMISSION_MODES.map((m) => (
@@ -1112,7 +1112,7 @@ function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: P
                 {m.label}
                 {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
               </span>
-              <span className="text-[11px] text-faint">{m.hint}</span>
+              <span className="text-2xs text-faint">{m.hint}</span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

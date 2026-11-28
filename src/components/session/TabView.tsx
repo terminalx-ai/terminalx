@@ -1303,7 +1303,7 @@ export function TabView({
             <DropdownMenuItem onSelect={() => setViewing(null)} data-testid="conversation-current">
               <AgentMark id={tab.harness} decorative />
               <span className="min-w-0 truncate">{tab.title?.trim() || agentLabel}</span>
-              <span className="ml-auto pl-3 text-[11px] text-faint">{terminalTab ? "last" : "current"}</span>
+              <span className="ml-auto pl-3 text-2xs text-faint">{terminalTab ? "last" : "current"}</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {earlier.map((past) => (
@@ -1317,7 +1317,7 @@ export function TabView({
               >
                 <AgentMark id={past.harness} decorative />
                 <span className="min-w-0 truncate">{past.title?.trim() || agentName(past.harness)}</span>
-                {past.ended ? <span className="ml-auto pl-3 text-[11px] text-faint">{endedAt(past.ended)}</span> : null}
+                {past.ended ? <span className="ml-auto pl-3 text-2xs text-faint">{endedAt(past.ended)}</span> : null}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>

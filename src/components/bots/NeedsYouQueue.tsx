@@ -27,7 +27,7 @@ function NeedsYouError({ error }: { error: string }) {
   const [restartFailure, setRestartFailure] = useState<{ for: string; message: string } | null>(null);
   if (restartFailure?.for === error) {
     return (
-      <p role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] break-words text-destructive">
+      <p role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
         {restartFailure.message}
       </p>
     );
@@ -37,7 +37,7 @@ function NeedsYouError({ error }: { error: string }) {
     return <MachineHostError error={offer} className="mb-2 rounded-md bg-destructive/10 px-3 py-2" onRestarted={refreshNeedsYou} onFailed={(message) => setRestartFailure({ for: error, message })} />;
   }
   return (
-    <p role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] break-words text-destructive" data-testid="bots-needs-you-error">
+    <p role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs break-words text-destructive" data-testid="bots-needs-you-error">
       Couldn't read what needs you: {error}
     </p>
   );
@@ -54,20 +54,20 @@ export function NeedsYouQueue({ bots, needs, error = null }: { bots: Bot[]; need
   return (
     <section aria-labelledby="bots-needs-you" data-testid="bots-needs-you">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="bots-needs-you" className="text-[11px] font-medium uppercase tracking-[.08em] text-accent">
+        <h2 id="bots-needs-you" className="text-2xs font-medium uppercase tracking-[.08em] text-accent">
           Needs you <span className="ml-1">{entries.length}</span>
         </h2>
-        {entries.length > 0 && <p className="text-[12px] text-faint">Answer here, or open the item to read it first.</p>}
+        {entries.length > 0 && <p className="text-xs text-faint">Answer here, or open the item to read it first.</p>}
       </div>
       {error && <NeedsYouError error={error} />}
       {unread.map(({ bot, error }) => (
-        <p key={bot!.id} role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] break-words text-destructive" data-testid="bots-needs-you-unread">
+        <p key={bot!.id} role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs break-words text-destructive" data-testid="bots-needs-you-unread">
           Couldn't read {bot!.name}'s work list, so its questions are not shown: {error}
         </p>
       ))}
       <div className="mb-2 empty:hidden"><UndeliveredNotes bots={bots} botId={null} /></div>
       {error ? null : entries.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-[12.5px] text-faint">
+        <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint">
           Nothing needs you. A bot's questions and approvals wait here.
         </p>
       ) : (

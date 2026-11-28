@@ -194,7 +194,7 @@ export function PromptMap({
           style={{ top: hovered.top }}
         >
           {sent && (
-            <time dateTime={sent.iso} className="mb-0.5 block text-[11px] text-faint">
+            <time dateTime={sent.iso} className="mb-0.5 block text-2xs text-faint">
               {sent.label}
             </time>
           )}

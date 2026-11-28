@@ -60,7 +60,7 @@ export function AccountSidebarEntry({ onOpenAccount }: { onOpenAccount: () => vo
         >
           You will be signed out of {identity.email}. Cloud workspaces and synced settings will pause until you sign back in.
         </ConfirmDialog>
-        {privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-[10px] text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
+        {privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-2xs text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
       </div>
     );
   }

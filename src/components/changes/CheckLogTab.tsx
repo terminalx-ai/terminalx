@@ -133,7 +133,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
   return <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown} data-testid="check-log-tab" aria-label={`Log for ${check.name}`}>
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3">
       {failed ? <CircleX className="size-3.5 shrink-0 text-destructive" aria-hidden /> : <CircleCheck className="size-3.5 shrink-0 text-add" aria-hidden />}
-      <span className="min-w-0 truncate text-[13px] font-medium">{check.name}</span>
+      <span className="min-w-0 truncate text-xs font-medium">{check.name}</span>
       <span className="min-w-0 truncate text-xs text-faint" data-testid="check-log-details">{said}</span>
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         <Button size="sm" variant="outline" disabled={!log?.text} onClick={() => void copy()}><Copy />Copy log</Button>
@@ -158,7 +158,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
           }}
           className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint" />
         {needle ? <span className="shrink-0 tabular-nums" aria-live="polite">{matches.length ? `${Math.min(match, matches.length - 1) + 1}/${matches.length}` : "0"}</span>
-          : <kbd className="shrink-0 rounded border border-border px-1 font-mono text-[10.5px] leading-4">{bindingText("mod+f")}</kbd>}
+          : <kbd className="shrink-0 rounded border border-border px-1 font-mono text-2xs leading-4">{bindingText("mod+f")}</kbd>}
       </label>
     </div>
     {notice && <p role="status" className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}
@@ -179,7 +179,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     {failed && <div className="flex min-h-14 shrink-0 items-center gap-3 border-t border-hairline bg-well px-4 py-2" data-testid="check-log-handoff">
       <p className="min-w-0 flex-1 text-xs text-muted-foreground">{handOffText(Math.max(1, entry.failures))}</p>
       <Button size="sm" onClick={() => requestFixErrors(entry.sessionId, check.prUrl)}>
-        <Wrench />Fix errors<kbd className="ml-1 font-mono text-[10.5px] opacity-70">{joinKeycaps(keycaps("session.fixErrors"))}</kbd>
+        <Wrench />Fix errors<kbd className="ml-1 font-mono text-2xs opacity-70">{joinKeycaps(keycaps("session.fixErrors"))}</kbd>
       </Button>
     </div>}
   </div>;

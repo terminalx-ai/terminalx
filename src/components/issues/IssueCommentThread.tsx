@@ -27,7 +27,7 @@ export function UserAvatar({ user, className }: { user?: IssueUser | null; class
     return <PrivacyImage src={user.avatarUrl} alt="" onError={() => setBroken(true)} className={cn("size-6 shrink-0 rounded-full bg-veil-raised object-cover", className)} />;
   }
   return (
-    <span aria-hidden className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-[11px] font-medium uppercase text-muted-foreground", className)}>
+    <span aria-hidden className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-2xs font-medium uppercase text-muted-foreground", className)}>
       {name.slice(0, 1)}
     </span>
   );
@@ -88,7 +88,7 @@ export function IssueCommentItem({
     <li className="flex min-w-0 gap-2.5 py-2.5" aria-label={`Comment by ${author}`} data-comment-id={comment.id}>
       <UserAvatar user={comment.author} className="mt-0.5" />
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
           <span className="truncate font-medium text-foreground">{author}</span>
           <time dateTime={comment.createdAt} title={exactTime(comment.createdAt)} className="shrink-0">
             {relativeTime(comment.createdAt)}
@@ -145,11 +145,11 @@ export function IssueCommentItem({
             </Button>
           </MarkdownEditor>
         ) : comment.body.trim() ? (
-          <Markdown text={comment.body} className="mt-0.5 text-[13px]" webLinksOnly remoteImages={false} />
+          <Markdown text={comment.body} className="mt-0.5 text-xs" webLinksOnly remoteImages={false} />
         ) : (
-          <div className="mt-0.5 text-[13px] text-faint">No text.</div>
+          <div className="mt-0.5 text-xs text-faint">No text.</div>
         )}
-        {error && <div role="alert" className="mt-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-[11px] text-destructive">{error}</div>}
+        {error && <div role="alert" className="mt-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive">{error}</div>}
       </div>
     </li>
   );
@@ -236,7 +236,7 @@ export function IssueCommentThread({
 
   return (
     <section aria-label="Comments" className="min-w-0">
-      <h3 className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">
+      <h3 className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
         Comments
         {comments && total > 0 && <span className="font-normal normal-case tracking-normal">{total + omitted}</span>}
         {loading && comments && <Loader2 className="size-3 animate-spin" aria-label="Refreshing comments" />}
@@ -256,7 +256,7 @@ export function IssueCommentThread({
       ) : (
         <>
           {omitted > 0 && (
-            <div className="mt-1.5 text-[11px] text-faint">
+            <div className="mt-1.5 text-2xs text-faint">
               Showing the newest {total} comments. {omitted} older {omitted === 1 ? "one is" : "ones are"} only on the website; open the issue in your browser to read {omitted === 1 ? "it" : "them"}.
             </div>
           )}

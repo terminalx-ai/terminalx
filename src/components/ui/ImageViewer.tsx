@@ -212,7 +212,7 @@ function Viewer({ images, index }: { images: { src: string; name: string; path?:
     <>
       <DialogPrimitive.Title className="sr-only">{image.name}</DialogPrimitive.Title>
       <header className="pointer-events-none relative z-10 flex items-center justify-between gap-3 px-4 py-3 text-white">
-        <span className="min-w-0 truncate text-[13px] text-white/85" title={image.path ?? image.name}>
+        <span className="min-w-0 truncate text-xs text-white/85" title={image.path ?? image.name}>
           {image.name}
           {images.length > 1 && <span className="ml-2 tabular-nums text-white/50">{index + 1} of {images.length}</span>}
         </span>

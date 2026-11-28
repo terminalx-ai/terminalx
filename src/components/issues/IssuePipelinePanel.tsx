@@ -56,7 +56,7 @@ export function PipelineStatus({
 }) {
   const headline = given ?? pipelineHeadline(pipeline);
   return (
-    <span className={cn("flex items-center gap-1.5 text-[11px] font-medium", TONE_TEXT[headline.tone], className)}>
+    <span className={cn("flex items-center gap-1.5 text-2xs font-medium", TONE_TEXT[headline.tone], className)}>
       <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[headline.tone], dotClassName)} />
       <span className={labelClassName}>
         {lead}
@@ -95,13 +95,13 @@ function Finding({ finding }: { finding: PipelineFinding }) {
   const place = finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ""}` : null;
   return (
     <li className="flex items-start gap-2 text-xs">
-      <span className={cn("mt-px shrink-0 rounded px-1 py-px text-[10px] font-medium uppercase tracking-wide", SEVERITY_TONE[finding.severity])}>
+      <span className={cn("mt-px shrink-0 rounded px-1 py-px text-2xs font-medium uppercase tracking-wide", SEVERITY_TONE[finding.severity])}>
         {finding.severity}
         {finding.security ? " · security" : ""}
       </span>
       <span className="min-w-0">
         <span className="text-foreground">{finding.title}</span>
-        {place && <span className="ml-1.5 break-all font-mono text-[11px] text-faint">{place}</span>}
+        {place && <span className="ml-1.5 break-all font-mono text-2xs text-faint">{place}</span>}
         {finding.detail && <span className="mt-0.5 block whitespace-pre-wrap text-muted-foreground">{finding.detail}</span>}
       </span>
     </li>
@@ -209,26 +209,26 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           {checks && checks.counts.total > 0 && <span data-testid="pipeline-checks-count" className="text-xs text-muted-foreground">· {requiredChecksLine(checks)}</span>}
         </span>
         {pipeline.pr && (
-          <button type="button" onClick={() => void openExternalWebUrl(pipeline.pr!.url)} className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
+          <button type="button" onClick={() => void openExternalWebUrl(pipeline.pr!.url)} className="flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground">
             {done ? <GitMerge className="size-3 text-merged" /> : <GitPullRequest className="size-3" />}
             Pull request #{pipeline.pr.number}
             <ExternalLink className="size-3" />
           </button>
         )}
         {authorHere && (
-          <button type="button" onClick={() => openSession(pipeline.author.sessionId, pipeline.author.tabId)} className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
+          <button type="button" onClick={() => openSession(pipeline.author.sessionId, pipeline.author.tabId)} className="flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground">
             <MessageSquare className="size-3" /> Author session
           </button>
         )}
         {reviewerHere && (
-          <button type="button" onClick={() => openSession(pipeline.reviewer!.sessionId, pipeline.reviewer!.tabId)} className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
+          <button type="button" onClick={() => openSession(pipeline.reviewer!.sessionId, pipeline.reviewer!.tabId)} className="flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground">
             <MessageSquare className="size-3" /> Reviewer session
           </button>
         )}
       </div>
 
       {place && asleep && !done && (
-        <p className="flex items-start gap-1.5 text-[11px] text-faint" data-testid="pipeline-asleep">
+        <p className="flex items-start gap-1.5 text-2xs text-faint" data-testid="pipeline-asleep">
           <Cloud className="mt-px size-3 shrink-0" />
           <span>
             Its cloud workspace is asleep. This is where it stood when it was last read, {readWhen(place.readAt)}; it goes on when the workspace wakes, and Stop, Resume or a review wakes it now.
@@ -379,17 +379,17 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
       )}
 
       {error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
-      {notice && <p role="status" className="text-[11px] text-muted-foreground">{notice}</p>}
+      {notice && <p role="status" className="text-2xs text-muted-foreground">{notice}</p>}
 
       {checksLine && (
-        <p data-testid="pipeline-review-checks" className={cn("text-[11px] leading-relaxed", pipeline.verdict?.checks === "failed" ? "text-foreground" : "text-muted-foreground")}>
+        <p data-testid="pipeline-review-checks" className={cn("text-2xs leading-relaxed", pipeline.verdict?.checks === "failed" ? "text-foreground" : "text-muted-foreground")}>
           {checksLine}
         </p>
       )}
 
       {pipeline.verdict && findings.length > 0 && (
         <div>
-          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-faint">
+          <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-faint">
             {countOf(findings.length, "open finding")} · review {pipeline.verdict.round} of <span className="font-mono normal-case">{pipeline.verdict.commit.slice(0, 7)}</span>
           </div>
           <ul className="flex flex-col gap-1.5">
@@ -401,7 +401,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
       )}
 
       <div>
-        <button type="button" aria-expanded={recordOpen} onClick={() => setRecordOpen((open) => !open)} className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
+        <button type="button" aria-expanded={recordOpen} onClick={() => setRecordOpen((open) => !open)} className="flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground">
           <ChevronRight className={cn("size-3 transition-transform", recordOpen && "rotate-90")} />
           Record · {pipeline.events.length} {pipeline.events.length === 1 ? "entry" : "entries"}
         </button>
@@ -409,7 +409,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           <ol className="mt-1.5 flex flex-col gap-1 text-xs" aria-label="Record">
             {pipeline.events.map((event, index) => (
               <li key={`${event.at}:${index}`} className="flex items-baseline gap-2">
-                <span className="w-9 shrink-0 text-right font-mono text-[10px] text-faint" title={event.at}>
+                <span className="w-9 shrink-0 text-right font-mono text-2xs text-faint" title={event.at}>
                   {relativeTime(event.at)}
                 </span>
                 <span className="min-w-0 text-muted-foreground">

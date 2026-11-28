@@ -304,7 +304,7 @@ function QuickChatSwitcher({ current, onNew }: { current: SessionEntry | null; o
               );
             })}
             {chats.length > recent.length && (
-              <div role="note" className="px-2 py-1 text-[11px] text-muted-foreground">
+              <div role="note" className="px-2 py-1 text-2xs text-muted-foreground">
                 {chats.length - recent.length} older {chats.length - recent.length === 1 ? "chat is" : "chats are"} listed under Quick chats in the main window.
               </div>
             )}

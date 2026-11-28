@@ -335,7 +335,7 @@ export function WorkspaceTabStrip({
                           openRowTab(row, tab);
                         }}
                         className={cn(
-                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           tab.pinned ? "justify-center px-0" : "pl-3 pr-1",
                         )}
                       >
@@ -345,7 +345,7 @@ export function WorkspaceTabStrip({
                         {tab.pinned ? null : <span className={cn("min-w-0 flex-1 truncate text-left", exited && "text-faint line-through")}>{label}</span>}
                         {accounts && !tab.pinned && tab.kind === "agent" && !isShellPeer(tab) ? <TabAccountMark tab={tab.tab} /> : null}
                         {!tab.pinned && tab.kind === "agent" && mobileDriven.has(tab.id) ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
-                        {!tab.pinned && tab.kind === "agent" && !isShellPeer(tab) && tabViewIn(tabViews.views, tab.tab) === "terminal" ? <span className="shrink-0 rounded bg-info/15 px-1.5 text-[12px] leading-4 text-info" aria-label="In terminal view">terminal view</span> : null}
+                        {!tab.pinned && tab.kind === "agent" && !isShellPeer(tab) && tabViewIn(tabViews.views, tab.tab) === "terminal" ? <span className="shrink-0 rounded bg-info/15 px-1.5 text-xs leading-4 text-info" aria-label="In terminal view">terminal view</span> : null}
                         {!tab.pinned && tab.kind === "browser" && tab.page.active ? <span className="size-1.5 shrink-0 rounded-full bg-info" aria-label="Active page for agents" /> : null}
                       </button>
                     </TooltipTrigger>
@@ -421,7 +421,7 @@ function AllTabsMenu({ row, active, describe }: { row: TabRow; active: string | 
               <TabIcon tab={tab} className="mt-0.5 size-4 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block break-words">{label}</span>
-                <span className="block text-[11px] text-faint">{state ? `${kind} · ${state}` : kind}</span>
+                <span className="block text-2xs text-faint">{state ? `${kind} · ${state}` : kind}</span>
               </span>
               {status && STATUS_DOT[status] ? <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", STATUS_DOT[status])} aria-label={TAB_STATUS_LABEL[status]} /> : null}
             </DropdownMenuItem>

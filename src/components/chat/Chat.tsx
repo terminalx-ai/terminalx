@@ -559,10 +559,10 @@ export const Chat = memo(function Chat({
           {sending && <SendingMessage message={sending} cwd={cwd} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-[13px] text-shimmer">{COMPACTING_LINE}</div>
+            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-shimmer">{COMPACTING_LINE}</div>
           )}
           {transcript.retry && progressing && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-[13px] text-warning">
+            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-warning">
               Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
               {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
             </div>

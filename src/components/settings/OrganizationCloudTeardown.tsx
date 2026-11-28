@@ -278,7 +278,7 @@ export function OrganizationCloudTeardown({
           </div>
           <ul className="mt-1 flex flex-col gap-0.5" aria-label="Remaining resources">
             {remaining.map((resource) => (
-              <li key={`${resource.provider}:${resource.kind}:${resource.id}`} className="break-words font-mono text-[11px]" data-testid="cloud-teardown-remaining">
+              <li key={`${resource.provider}:${resource.kind}:${resource.id}`} className="break-words font-mono text-2xs" data-testid="cloud-teardown-remaining">
                 {teardownResourceText(resource)}
               </li>
             ))}

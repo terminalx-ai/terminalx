@@ -96,7 +96,7 @@ export function GeneralTab() {
       )}
       {/* Why the switch did not turn on (refused, not answered, or asked again too soon): never a silent no. */}
       {CLOUD_CONTROL_HAS_SETTING && cloudControlReason && (
-        <p role="status" data-testid="cloud-control-reason" className="pb-2 text-[11px] text-warning">
+        <p role="status" data-testid="cloud-control-reason" className="pb-2 text-2xs text-warning">
           {cloudControlReason}
         </p>
       )}
@@ -317,7 +317,7 @@ export function AppearanceTab() {
                 )}
               >
                 <ThemePreview theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
-                <span className="px-0.5 text-[12.5px] font-medium leading-4">{t.name}</span>
+                <span className="px-0.5 text-xs font-medium leading-4">{t.name}</span>
                 <span className="-mt-1 px-0.5 text-xs leading-4 text-faint">{t.caption}</span>
               </button>
             ))}
@@ -631,7 +631,7 @@ function Changelog() {
   const earlier = RELEASES.length - FIRST_SHOWN;
   return (
     <div className="flex flex-col gap-2">
-      <div className="prose-chat rounded-lg bg-well px-3 py-2 text-[13px]">
+      <div className="prose-chat rounded-lg bg-well px-3 py-2 text-xs">
         <Markdown text={(all ? RELEASES : RELEASES.slice(0, FIRST_SHOWN)).join("\n")} webLinksOnly remoteImages={false} />
       </div>
       {!all && earlier > 0 && (

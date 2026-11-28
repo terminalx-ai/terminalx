@@ -183,11 +183,11 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
               setTab(id);
               if (id === "home") setItem(null);
             }}
-            className={cn("-mb-px flex h-9 items-center gap-1.5 border-b-2 px-2 text-[13px]", tab === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
+            className={cn("-mb-px flex h-9 items-center gap-1.5 border-b-2 px-2 text-xs", tab === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
           >
             <Icon className="size-3.5" /> {label}
-            {id === "home" && trouble && <span className="text-[11px] font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-home-count-error">!</span>}
-            {id === "home" && !trouble && asking > 0 && <span className="text-[11px] font-medium text-accent" aria-label={`${asking} need you`} data-testid="bot-home-count">{asking}</span>}
+            {id === "home" && trouble && <span className="text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-home-count-error">!</span>}
+            {id === "home" && !trouble && asking > 0 && <span className="text-2xs font-medium text-accent" aria-label={`${asking} need you`} data-testid="bot-home-count">{asking}</span>}
           </button>
         ))}
       </div>
@@ -278,9 +278,9 @@ function BotHeader({ bot, working, asking, spent, busy, harnessName, onPause, on
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
           <h1 className="truncate text-lg font-semibold text-foreground">{bot.name}</h1>
-          <span className="truncate text-[13px] text-muted-foreground">{bot.roleTitle}</span>
+          <span className="truncate text-xs text-muted-foreground">{bot.roleTitle}</span>
         </div>
-        <p className={cn("flex min-w-0 items-center gap-1.5 text-[12.5px]", bot.paused || asking > 0 ? "text-warning" : "text-muted-foreground")}>
+        <p className={cn("flex min-w-0 items-center gap-1.5 text-xs", bot.paused || asking > 0 ? "text-warning" : "text-muted-foreground")}>
           {bot.paused ? <Pause className="size-3.5 shrink-0" /> : working > 0 ? <Loader2 className="size-3.5 shrink-0" /> : <CircleDot className="size-3.5 shrink-0" />}
           <span className="truncate" data-testid="bot-work-line">{bot.paused ? pausedWorkLine(bot, held) : workLine(working, asking)}</span>
         </p>
@@ -316,7 +316,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
   return (
     <div role="status" className="mx-4 mt-3 flex shrink-0 items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2">
       <Pause className="size-4 shrink-0 text-warning" />
-      <p className="min-w-0 flex-1 text-[12.5px] text-foreground">
+      <p className="min-w-0 flex-1 text-xs text-foreground">
         {asked ? (
           <>
             <span className="font-medium">Resume {bot.name}?</span> The terminalx command line asked to resume it. Only you can, here.
@@ -434,7 +434,7 @@ function ChatGroup({ label, action, children }: { label: string; action?: ReactN
   return (
     <section aria-label={label}>
       <div className="flex h-6 items-center justify-between px-2">
-        <h2 className="truncate text-[11px] font-medium tracking-wide text-faint uppercase">{label}</h2>
+        <h2 className="truncate text-2xs font-medium tracking-wide text-faint uppercase">{label}</h2>
         {action}
       </div>
       <ul className="mt-1 flex flex-col gap-0.5">{children}</ul>

@@ -793,7 +793,7 @@ function UnselectedWorkspace({
 function UnknownSettingLinkToast() {
   const notice = useUnknownSettingLink();
   if (!notice) return null;
-  return <div role="status" aria-label={notice.message} className="pointer-events-auto flex min-h-10 items-center gap-2 rounded-lg bg-popover px-3 py-2 text-[12.5px] text-card-foreground shadow-surface hairline animate-fade-in">
+  return <div role="status" aria-label={notice.message} className="pointer-events-auto flex min-h-10 items-center gap-2 rounded-lg bg-popover px-3 py-2 text-xs text-card-foreground shadow-surface hairline animate-fade-in">
     <AlertCircle className="size-3.5 shrink-0 text-warning" />
     <span className="min-w-0">{notice.message}</span>
   </div>;

@@ -29,7 +29,7 @@ export function MergedNote({ status, className }: { status: HostedStatus | undef
   const explains = status.phase === "kept" && Boolean(status.detail);
   const link = "shrink-0 rounded-sm text-muted-foreground underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
   return (
-    <div data-testid="merged-note" className={cn("min-w-0 text-[11px] leading-tight", className)}>
+    <div data-testid="merged-note" className={cn("min-w-0 text-2xs leading-tight", className)}>
       {/* One line in a narrow sidebar: the words give way, the button does not. */}
       <div className="flex min-w-0 items-baseline gap-x-1.5">
         <span className={cn("min-w-0 truncate", TONE[status.phase])} title={about}>

@@ -166,13 +166,13 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const pauseOff = unavailable?.pause ?? null;
   const move = (id: string, beforeId: string | null) => { if (!moveOff) void change({ type: "move", id, beforeId }); };
   const count = queue.items.length;
-  const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] font-normal normal-case tracking-normal text-muted-foreground hover:bg-veil-strong hover:text-foreground disabled:opacity-50";
+  const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs font-normal normal-case tracking-normal text-muted-foreground hover:bg-veil-strong hover:text-foreground disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
     {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="mb-2 grid gap-1.5 rounded-xl bg-card/80 p-2 text-xs hairline" data-held-tray="">
-    <div className="flex min-h-6 items-center gap-2 px-1 text-[11px] font-medium uppercase tracking-[.08em] text-faint">
+    <div className="flex min-h-6 items-center gap-2 px-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">
       <span className="min-w-0 truncate">Held until the turn ends · {count}</span>
-      {queue.paused && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded bg-veil-strong px-1.5 text-[11px] font-normal normal-case tracking-normal text-muted-foreground" data-testid="held-paused">
+      {queue.paused && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded bg-veil-strong px-1.5 text-2xs font-normal normal-case tracking-normal text-muted-foreground" data-testid="held-paused">
         <Pause aria-hidden className="size-2.5" />Paused
       </span>}
       <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -205,7 +205,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         if (editing?.id === item.id) {
           const empty = !editing.text.trim() && !attachments.length;
           return <li key={item.id} {...drop} className="grid gap-2 rounded-md border border-accent/50 bg-card p-2" data-testid="held-editor" data-owns-escape="">
-            <div className="flex items-center gap-2 text-[11px] text-accent"><Pencil aria-hidden className="size-[11px]" />Editing held message {index + 1}</div>
+            <div className="flex items-center gap-2 text-2xs text-accent"><Pencil aria-hidden className="size-[11px]" />Editing held message {index + 1}</div>
             <textarea {...textProps} ref={editor} aria-label="Edit held follow-up" value={editing.text} rows={Math.min(6, editing.text.split("\n").length)}
               onChange={e => setEditing({ ...editing, text: e.target.value })}
               onKeyDown={e => {
@@ -217,7 +217,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
                   else void finishEdit(true, chord === "mod+enter");
                 }
               }}
-              disabled={locked} className="w-full resize-none bg-transparent px-1 text-[12.5px] leading-5 outline-none" />
+              disabled={locked} className="w-full resize-none bg-transparent px-1 text-xs leading-5 outline-none" />
             <div className="flex flex-wrap items-center justify-end gap-2">
               <EditButton label="Cancel" keycap="esc" shortcut="Escape" disabled={locked} onClick={() => void finishEdit(false)} />
               <EditButton label="Save" keycap="↵" shortcut="Enter" outline disabled={locked || empty} onClick={() => void finishEdit(true)} />
@@ -234,18 +234,18 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             if (e.key === "ArrowUp" && index > 0) move(item.id, queue.items[index - 1].id);
             if (e.key === "ArrowDown" && index < count - 1) move(item.id, queue.items[index + 2]?.id ?? null);
           }}
-          className={cn("group/held flex h-9 min-w-0 items-center gap-2 rounded-md bg-raised px-2 text-[12.5px]", wentBack && "ring-1 ring-warning/40")}>
+          className={cn("group/held flex h-9 min-w-0 items-center gap-2 rounded-md bg-raised px-2 text-xs", wentBack && "ring-1 ring-warning/40")}>
           <button type="button" aria-label={`Drag follow-up ${index + 1}`} title={moveOff ?? "Drag to reorder (Alt+Up and Alt+Down from the keyboard)"} disabled={locked || !!moveOff}
             tabIndex={-1} draggable={!locked && !moveOff && !editing} onDragStart={e => { setDragging(item.id); e.dataTransfer.setData("text/plain", item.id); e.dataTransfer.effectAllowed = "move"; }}
             onDragEnd={() => setDragging(null)} className="shrink-0 cursor-grab text-faint"><GripVertical className="size-[13px]" /></button>
-          <span className="w-4 shrink-0 font-mono text-[11px] text-faint">{index + 1}</span>
+          <span className="w-4 shrink-0 font-mono text-2xs text-faint">{index + 1}</span>
           {about?.author && <span className="max-w-32 shrink-0 truncate text-muted-foreground" data-held-author="">{about.author}:</span>}
           <span className="min-w-0 truncate" title={item.text}>{item.text || (item.images.length ? "Image attachment" : "Attached files")}</span>
-          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-40 shrink-0 items-center gap-1 rounded bg-veil-strong px-1.5 text-[11px] text-muted-foreground" title={attachment.name}>
+          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-40 shrink-0 items-center gap-1 rounded bg-veil-strong px-1.5 text-2xs text-muted-foreground" title={attachment.name}>
             {attachment.image ? <Image aria-hidden className="size-[11px] shrink-0" /> : <FileText aria-hidden className="size-[11px] shrink-0" />}
             <span className="truncate">{attachment.name}</span>
           </span>)}
-          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded bg-warning/15 px-1.5 text-[10.5px] text-warning" data-testid="held-moved-back">
+          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded bg-warning/15 px-1.5 text-2xs text-warning" data-testid="held-moved-back">
             <Undo2 aria-hidden className="size-2.5" />moved back
           </span>}
           <span className="ml-auto flex shrink-0 items-center gap-0.5 text-faint">
@@ -260,7 +260,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
       })}
       <li aria-hidden className="-mt-1.5 h-1.5" onDragOver={e => { if (dragging && !locked) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (dragging) move(dragging, null); setDragging(null); }} />
     </ol>}
-    {queue.error && <p role="alert" className="px-1 text-[11.5px] text-destructive">{queue.error}</p>}
+    {queue.error && <p role="alert" className="px-1 text-xs text-destructive">{queue.error}</p>}
     </section>}
   </>;
 }
@@ -274,8 +274,8 @@ function RowButton({ label, title, editId, disabled, onClick, children }: { labe
 
 function EditButton({ label, keycap, shortcut, outline, primary, disabled, onClick }: { label: string; keycap: string; shortcut: string; outline?: boolean; primary?: boolean; disabled?: boolean; onClick: () => void }) {
   return <Button size="xs" variant="ghost" aria-label={label} aria-keyshortcuts={shortcut} disabled={disabled} onClick={onClick}
-    className={cn("h-7 gap-1.5 px-2.5 text-[12px]", primary ? "bg-foreground font-medium text-background hover:bg-foreground/90 hover:text-background" : "text-muted-foreground", outline && "hairline")}>
+    className={cn("h-7 gap-1.5 px-2.5 text-xs", primary ? "bg-foreground font-medium text-background hover:bg-foreground/90 hover:text-background" : "text-muted-foreground", outline && "hairline")}>
     {label}
-    <kbd className={cn("rounded px-1 font-sans text-[10.5px]", primary ? "text-background/70 ring-1 ring-background/20" : "text-faint ring-1 ring-hairline-strong")}>{keycap}</kbd>
+    <kbd className={cn("rounded px-1 font-sans text-2xs", primary ? "text-background/70 ring-1 ring-background/20" : "text-faint ring-1 ring-hairline-strong")}>{keycap}</kbd>
   </Button>;
 }

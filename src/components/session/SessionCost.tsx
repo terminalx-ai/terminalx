@@ -152,19 +152,19 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
   const tabs = session.tabs.filter((tab) => tab.usage?.models.length);
   const command = `terminalx sessions usage ${machine ? machine.sessionId : session.id} --json`;
   return <>
-    <div className="flex items-center gap-2 px-3.5 pt-3 pb-2.5 text-[13px]">
+    <div className="flex items-center gap-2 px-3.5 pt-3 pb-2.5 text-xs">
       <span className="shrink-0 whitespace-nowrap font-medium">Session usage</span>
-      <span className="truncate text-[11px] text-faint" data-testid="session-usage-billing">{SUBTITLE[billing]}</span>
+      <span className="truncate text-2xs text-faint" data-testid="session-usage-billing">{SUBTITLE[billing]}</span>
       <span className="ml-auto shrink-0 text-right leading-4">
-        <span className="font-mono text-[15px] font-semibold" data-testid="session-usage-total">{formatCost(total.costUsd)}</span>
-        <span className="block text-[10.5px] text-faint">{billing === "subscription" ? "API-equivalent" : "estimate"}</span>
+        <span className="font-mono text-sm font-semibold" data-testid="session-usage-total">{formatCost(total.costUsd)}</span>
+        <span className="block text-2xs text-faint">{billing === "subscription" ? "API-equivalent" : "estimate"}</span>
       </span>
     </div>
     <div className="mx-3 rounded-lg border border-hairline bg-(--surface-raised)" role="table" aria-label="Tokens by model">
-      <div role="row" className="grid h-7 items-center gap-x-3 border-b border-hairline px-3 text-[10.5px] font-medium uppercase tracking-[.08em] text-faint" style={COLUMNS}>
+      <div role="row" className="grid h-7 items-center gap-x-3 border-b border-hairline px-3 text-2xs font-medium uppercase tracking-[.08em] text-faint" style={COLUMNS}>
         <span role="columnheader">Model</span><span role="columnheader" className="text-right">In</span><span role="columnheader" className="text-right">Out</span><span role="columnheader" className="text-right">Cache</span><span role="columnheader" className="text-right">Cost</span>
       </div>
-      {models.map((row) => <div key={row.model} role="row" className="grid h-8 items-center gap-x-3 border-b border-hairline px-3 font-mono text-[12px] last:border-b-0" style={COLUMNS} data-testid="session-usage-model">
+      {models.map((row) => <div key={row.model} role="row" className="grid h-8 items-center gap-x-3 border-b border-hairline px-3 font-mono text-xs last:border-b-0" style={COLUMNS} data-testid="session-usage-model">
         <span role="cell" className="flex min-w-0 items-center gap-1.5 font-sans" title={row.model}>
           <span className={cn("size-1.5 shrink-0 rounded-full", modelAgent(row.model) === "claude" ? "bg-(--accent-add)" : "bg-accent")} />
           <span className="truncate">{modelLabel(modelAgent(row.model), row.model)}</span>
@@ -175,24 +175,24 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
         <span role="cell" className={cn("text-right", row.costUsd == null ? "text-faint" : "text-foreground")} title={row.costUsd == null ? "No price for this model: its tokens are counted, its cost is not" : undefined}>{formatCost(row.costUsd)}</span>
       </div>)}
     </div>
-    {(tabs.length > 1 || total.unpricedModels.length > 0) && <div className="grid gap-1.5 px-3.5 py-2.5 text-[12px]">
+    {(tabs.length > 1 || total.unpricedModels.length > 0) && <div className="grid gap-1.5 px-3.5 py-2.5 text-xs">
       {tabs.length > 1 && tabs.map((tab) => <div key={tab.id} className="flex items-center gap-2" data-testid="session-usage-tab">
         <span className="min-w-0 truncate text-muted-foreground">Tab “{tab.title || agentName(tab.harness)}”</span>
         <span className="ml-auto font-mono">{formatCost(totals(tab.usage!.models).costUsd)}</span>
       </div>)}
-      {total.unpricedModels.length > 0 && <p className="text-[11px] text-faint">No price for {total.unpricedModels.join(", ")}: its tokens are counted, its cost is not.</p>}
+      {total.unpricedModels.length > 0 && <p className="text-2xs text-faint">No price for {total.unpricedModels.join(", ")}: its tokens are counted, its cost is not.</p>}
     </div>}
-    {windows.length > 0 && <div className="grid gap-2 border-t border-hairline px-3.5 py-2.5 text-[12px]">
-      <div className="text-[10.5px] font-medium uppercase tracking-[.08em] text-faint">Usage windows</div>
+    {windows.length > 0 && <div className="grid gap-2 border-t border-hairline px-3.5 py-2.5 text-xs">
+      <div className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Usage windows</div>
       {windows.map((window) => <WindowRow key={`${window.agent}:${window.key}`} window={window} now={now} />)}
     </div>}
-    <div className="flex h-10 items-center gap-2 border-t border-hairline px-3.5 text-[12px] text-muted-foreground">
+    <div className="flex h-10 items-center gap-2 border-t border-hairline px-3.5 text-xs text-muted-foreground">
       <button type="button" className="flex min-w-0 items-center gap-2 hover:text-foreground"
         title={copied ? "Copied" : machine ? `Copy ${command}, to run on ${machine.name}` : `Copy ${command}`}
         aria-label={copied ? "Copied" : machine ? `Copy ${command}, to run on ${machine.name}` : `Copy ${command}`} onClick={() => void copyText(command).then(() => setCopied(true))}>
         <Terminal className="size-[13px] shrink-0" />
-        <span className="truncate font-mono text-[11.5px]">terminalx sessions usage</span>
-        {machine && <span className="shrink-0 truncate text-[11px] text-faint" data-testid="session-usage-where">on {machine.name}</span>}
+        <span className="truncate font-mono text-xs">terminalx sessions usage</span>
+        {machine && <span className="shrink-0 truncate text-2xs text-faint" data-testid="session-usage-where">on {machine.name}</span>}
       </button>
       {/* Stats counts this computer's sessions; a machine's are counted on the machine. */}
       {!machine && <button type="button" className="ml-auto flex shrink-0 items-center gap-1.5 hover:text-foreground" onClick={() => { onClose(); openStatsSettings(); }}>
@@ -308,7 +308,7 @@ export function SessionCost({ session, className, machine }: { session: SessionE
         type="button"
         aria-label={total.costUsd == null ? "Session usage: no price for its models" : `Session usage: estimated ${formatCost(total.costUsd)}${partial ? ` and more: ${unpricedNote}` : ""}`}
         title={partial ? `Estimated session cost, without the models that have no price (${total.unpricedModels.join(", ")})` : "Estimated session cost"}
-        className={cn("flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-veil-raised px-2 font-mono text-[12px] text-foreground hover:bg-veil-strong focus-visible:outline focus-visible:outline-ring", className)}
+        className={cn("flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-veil-raised px-2 font-mono text-xs text-foreground hover:bg-veil-strong focus-visible:outline focus-visible:outline-ring", className)}
         data-testid="session-cost"
       >
         <Gauge className="size-3 text-muted-foreground" />

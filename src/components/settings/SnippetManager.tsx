@@ -14,7 +14,7 @@ export function SnippetManager() {
     <section className="flex min-w-0 flex-col gap-2 py-3 outline-none">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-[13px] font-medium">Prompt snippets</h3>
+          <h3 className="text-xs font-medium">Prompt snippets</h3>
           <p className="text-xs leading-relaxed text-muted-foreground">Type / and a name in the composer to insert one. Use {"{{name}}"} for a value to fill in each time.</p>
         </div>
         <Button variant="secondary" size="sm" className="shrink-0" onClick={() => setEditing("new")}>New snippet</Button>

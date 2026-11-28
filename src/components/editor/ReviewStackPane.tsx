@@ -223,7 +223,7 @@ function StackedFile({ source, file, range, mode, hideWhitespace, recycle, viewe
   return <section ref={section} data-review-file={file.path} aria-label={file.path} className="border-b border-hairline">
     <header className="sticky top-0 z-10 flex h-10 min-w-0 items-center gap-2 border-b border-hairline bg-raised px-4">
       <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 truncate font-mono text-[12.5px]" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span>
+      <span className="min-w-0 truncate font-mono text-xs" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span>
       <span className="shrink-0 font-mono text-xs tabular-nums">
         {file.additions > 0 && <span className="text-add">+{file.additions}</span>}{" "}
         {file.deletions > 0 && <span className="text-destructive">−{file.deletions}</span>}

@@ -104,7 +104,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
           type="button"
           onClick={onOpenOrganizations}
           aria-label={`${cloud.hidden.length} organization${cloud.hidden.length === 1 ? "" : "s"} hidden${hiddenRunning ? `, ${hiddenRunning} running workspaces` : ""}`}
-          className="mb-3 flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-[12px] text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="mb-3 flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           data-testid="hidden-organizations"
         >
           <EyeOff className="size-3 shrink-0" aria-hidden />
@@ -252,7 +252,7 @@ function OrganizationSection({
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onAdd("blank")} disabled={!mayCreate} title={mayCreate ? undefined : NEW_SESSION_ADMIN_REASON} data-testid="cloud-add-blank-project">
                 <Folder /> New project…
-                {!mayCreate && <span className="ml-auto pl-3 text-[10px] text-faint">admins only</span>}
+                {!mayCreate && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -283,7 +283,7 @@ function OrganizationSection({
                 {isDefault && mayCreate !== null && (
                   <DropdownMenuItem onSelect={() => openNewCloudWorkspace()} disabled={!mayCreate} title={mayCreate ? undefined : NEW_WORKSPACE_ADMIN_REASON} data-testid="cloud-new-workspace">
                     <Plus /> New cloud workspace…
-                    {!mayCreate && <span className="ml-auto pl-3 text-[10px] text-faint">admins only</span>}
+                    {!mayCreate && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
                   </DropdownMenuItem>
                 )}
               </>
@@ -334,10 +334,10 @@ function OrganizationSection({
 
   const notes = (
     <>
-      {switchError && <p className="px-2 text-[11px] text-destructive">{switchError}</p>}
+      {switchError && <p className="px-2 text-2xs text-destructive">{switchError}</p>}
       {/* Unread, the pins are not shown, and every project reads as unpinned: say so, rather than drop them silently. */}
       {live && pinsError && (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-[11px] text-destructive" title={pinsError} data-testid="cloud-pins-error">
+        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-2xs text-destructive" title={pinsError} data-testid="cloud-pins-error">
           <span className="min-w-0 flex-1 truncate">Pinned projects could not be read.</span>
           <button type="button" onClick={() => void bootCloudPins()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="cloud-pins-retry">
             Try again
@@ -345,7 +345,7 @@ function OrganizationSection({
         </div>
       )}
       {!live && (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-[12px] text-faint" title={HINT} data-testid="cloud-org-not-live">
+        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs text-faint" title={HINT} data-testid="cloud-org-not-live">
           <span className="min-w-0 flex-1 truncate">Its cloud sessions show when it is the default organization.</span>
           <button type="button" onClick={() => void switchOrg()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="cloud-org-switch">
             Switch
@@ -353,7 +353,7 @@ function OrganizationSection({
         </div>
       )}
       {offline && (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-[11px] text-faint" data-testid="cloud-org-offline" title={catalogErrorText(cached!.error!)}>
+        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-2xs text-faint" data-testid="cloud-org-offline" title={catalogErrorText(cached!.error!)}>
           <span className="min-w-0 truncate">Offline · last known {timeText(cached!.fetchedAt!)}</span>
           <RetryButton orgId={org.id} name={name} />
         </div>
@@ -411,8 +411,8 @@ function OrgProjects({
   const projects = filtered ? all.filter((project) => filter.showsProject(project.key)) : all;
   const visibleArchived = filter.filter === "all" ? archived.filter((node) => filter.showsWorkspace(node.key)) : [];
   return <>
-    {filtered && !projects.length && !visibleArchived.length && <p className="px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-filtered-empty">{empty}</p>}
-    {!all.length && !archived.length && <p className="px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-empty">{emptyOrgText(mayCreate)}</p>}
+    {filtered && !projects.length && !visibleArchived.length && <p className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-filtered-empty">{empty}</p>}
+    {!all.length && !archived.length && <p className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-empty">{emptyOrgText(mayCreate)}</p>}
     <CloudWorkspaceSections orgId={orgId} projects={all} sections={sections} filtered={filtered} onLifecycle={onLifecycle} />
     {visibleArchived.length > 0 && <ArchivedWorkspaces orgId={orgId} nodes={visibleArchived} onLifecycle={onLifecycle} />}
   </>;
@@ -426,14 +426,14 @@ function OrgProjects({
 function OrgLoadState({ orgId, name, error }: { orgId: string; name: string; error: string | null }) {
   if (!error) {
     return (
-      <div role="status" className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-loading">
+      <div role="status" className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint" data-testid="cloud-org-loading">
         <Loader2 className="size-3 animate-spin" aria-hidden />
         Loading cloud projects…
       </div>
     );
   }
   return (
-    <div role="status" className="px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-failed">
+    <div role="status" className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-failed">
       <p>
         Couldn’t load cloud projects. <span data-testid="cloud-org-failed-reason">{catalogErrorText(error)}</span>
       </p>
@@ -470,7 +470,7 @@ function PurgeNotices() {
   return (
     <div className="mb-3 flex min-w-0 flex-col gap-1">
       {notices.map((notice) => (
-        <div key={notice.workspaceId} className="flex min-w-0 items-start gap-1.5 rounded-md bg-well px-2 py-1.5 text-[11px] text-muted-foreground" role="status" data-testid="cloud-tombstone-notice">
+        <div key={notice.workspaceId} className="flex min-w-0 items-start gap-1.5 rounded-md bg-well px-2 py-1.5 text-2xs text-muted-foreground" role="status" data-testid="cloud-tombstone-notice">
           <Trash2 className="mt-0.5 size-3 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1">{purgeNoticeText(notice)}</span>
           <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={() => dismissCloudNotice(notice)}>

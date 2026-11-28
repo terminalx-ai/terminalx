@@ -209,7 +209,7 @@ export function ShortcutsTab() {
               aria-label="Filter shortcuts"
               autoComplete="off"
               spellCheck={false}
-              className="h-7 min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint disabled:opacity-50"
+              className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint disabled:opacity-50"
             />
             {query && !keySearchOpen && (
               <Button
@@ -414,7 +414,7 @@ function ShortcutRow({
   return (
     <RegisteredSetting setting={`shortcuts.${action.id}`}><li
       ref={row}
-      className={cn("flex flex-col px-3 text-[13px]", highlighted && "bg-selected")}
+      className={cn("flex flex-col px-3 text-xs", highlighted && "bg-selected")}
       data-shortcut={action.id}
       data-unsaved-shortcut={unsaved ? "true" : undefined}
     >
@@ -442,7 +442,7 @@ function ShortcutRow({
               ) : (
                 <span className="text-xs text-muted-foreground">Not set</span>
               )}
-              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-warning">
+              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
                 not saved
               </span>
             </>
@@ -771,7 +771,7 @@ function ShortcutEditor({
             className="accent-accent"
           />
           <span>
-            Use physical key{physicalTag ? <span className="ml-1 font-mono text-[11px] text-faint">({physicalTag})</span> : null}
+            Use physical key{physicalTag ? <span className="ml-1 font-mono text-2xs text-faint">({physicalTag})</span> : null}
           </span>
         </label>
       )}

@@ -32,7 +32,7 @@ function FilterChip({ active, label, count, onClick }: { active: boolean; label:
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+        "flex h-6 items-center gap-1 rounded-full border px-2 text-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
         active
           ? "border-ring/50 bg-selected text-foreground"
           : "border-hairline-strong bg-veil-card text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -100,8 +100,8 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-4">
         <div className="min-w-0 flex-1">
-          <h1 className="text-[15px] font-semibold">Skills</h1>
-          <p className="truncate text-[11px] text-faint">
+          <h1 className="text-sm font-semibold">Skills</h1>
+          <p className="truncate text-2xs text-faint">
             {projectPath ? `Personal skills and ${projectPath.split("/").pop() ?? "this project"}` : `Personal skills on ${thisComputer}`}
           </p>
         </div>
@@ -165,17 +165,17 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                 )}
               >
                 <span className="flex w-full items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{skill.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium">{skill.name}</span>
                   <span className="flex shrink-0 items-center gap-1 text-faint">
                     {skill.agents.map((id) => (
                       <AgentMark key={id} id={id} className="size-3.5" />
                     ))}
                   </span>
                 </span>
-                <span className="w-full truncate text-[11px] text-muted-foreground">{skill.description}</span>
+                <span className="w-full truncate text-2xs text-muted-foreground">{skill.description}</span>
                 <span className="flex max-w-full items-center gap-1.5">
-                  <span className="rounded bg-veil-raised px-1.5 py-0.5 text-[10px] text-faint">{SOURCE_LABEL[skill.source]}</span>
-                  <span className="min-w-0 truncate rounded bg-veil-raised px-1.5 py-0.5 font-mono text-[10px] text-faint">{skill.sourceLabel}</span>
+                  <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">{SOURCE_LABEL[skill.source]}</span>
+                  <span className="min-w-0 truncate rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs text-faint">{skill.sourceLabel}</span>
                 </span>
               </button>
             ))}
@@ -218,11 +218,11 @@ function SkillReader({ skill, onRefresh }: { skill: DiscoveredSkill | null; onRe
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h2 className="truncate text-base font-semibold">{skill.name}</h2>
-              <span className="rounded bg-veil-raised px-1.5 py-0.5 text-[10px] text-faint">{SOURCE_LABEL[skill.source]}</span>
-              {skill.source === "plugin" && <span className="truncate text-[11px] text-faint">{skill.sourceLabel}</span>}
+              <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">{SOURCE_LABEL[skill.source]}</span>
+              {skill.source === "plugin" && <span className="truncate text-2xs text-faint">{skill.sourceLabel}</span>}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">{skill.description}</p>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-faint">
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-faint">
               {skill.roots.map((root) => (
                 <span key={root} className="font-mono">{root}</span>
               ))}
@@ -260,20 +260,20 @@ function SkillReader({ skill, onRefresh }: { skill: DiscoveredSkill | null; onRe
           <aside className="max-h-44 w-full shrink-0 overflow-y-auto border-t border-hairline p-3 scrollbar-thin @xl/skill-reader:max-h-none @xl/skill-reader:w-56 @xl/skill-reader:border-t-0 @xl/skill-reader:border-l">
             {detail.executableFiles.length > 0 && (
               <section className="mb-4 rounded-lg bg-warning/8 p-2.5 hairline">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-warning">Executable files</h3>
+                <h3 className="text-2xs font-semibold uppercase tracking-wide text-warning">Executable files</h3>
                 <ul className="mt-1.5 flex flex-col gap-1">
                   {detail.executableFiles.map((path) => (
-                    <li key={path} className="break-all font-mono text-[10px] text-muted-foreground">{path}</li>
+                    <li key={path} className="break-all font-mono text-2xs text-muted-foreground">{path}</li>
                   ))}
                 </ul>
               </section>
             )}
-            <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">Files</h3>
+            <h3 className="mb-1.5 text-2xs font-medium uppercase tracking-wide text-faint">Files</h3>
             <div className="flex flex-col">
               {detail.files.map((file) => {
                 const depth = file.path.split("/").length - 1;
                 return (
-                  <div key={file.path} className="flex h-[22px] min-w-0 items-center gap-1 text-[11px] text-muted-foreground" style={{ paddingLeft: depth * 10 }} title={file.path}>
+                  <div key={file.path} className="flex h-[22px] min-w-0 items-center gap-1 text-2xs text-muted-foreground" style={{ paddingLeft: depth * 10 }} title={file.path}>
                     {file.isDir ? <ChevronDown className="size-3 shrink-0 text-faint" /> : <span className="w-3 shrink-0" />}
                     <FileTypeIcon name={file.name} isDir={file.isDir} isOpen={file.isDir} size={15} className="shrink-0" />
                     <span className="min-w-0 flex-1 truncate">{file.name}</span>

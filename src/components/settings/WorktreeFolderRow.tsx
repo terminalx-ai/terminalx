@@ -83,7 +83,7 @@ export function WorktreeFolderRow({ last = false }: { last?: boolean }) {
     <div className={cn("min-w-0 py-4", !last && "border-b border-hairline")} data-testid="worktree-folder-row">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 flex-1">
-          <h4 className="text-[13px] font-medium">Worktree folder for new projects</h4>
+          <h4 className="text-xs font-medium">Worktree folder for new projects</h4>
           <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
             Where new workspaces go unless a project sets its own. Applies to new worktrees only.
           </p>

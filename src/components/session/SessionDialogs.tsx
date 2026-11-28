@@ -164,14 +164,14 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
             >
               {project.kind === "folder" ? <FolderOpen className="size-4 shrink-0" /> : <FolderGit2 className="size-4 shrink-0" />}
               <span className="min-w-0 flex-1 truncate">{project.name}</span>
-              <span className="min-w-0 max-w-[55%] truncate font-mono text-[11px] text-faint" title={project.path}>{project.path}</span>
+              <span className="min-w-0 max-w-[55%] truncate font-mono text-2xs text-faint" title={project.path}>{project.path}</span>
             </button>
           ))}
           {picked && !projects.some((project) => project.path === picked) && (
             <button type="button" role="radio" aria-checked={target === picked} onClick={() => setTarget(picked)} className={cn(choice, target === picked && "bg-veil-strong text-foreground")}>
               <FolderOpen className="size-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate font-mono text-xs" title={picked}>{picked}</span>
-              <span className="shrink-0 text-[11px] text-faint">added as a project</span>
+              <span className="shrink-0 text-2xs text-faint">added as a project</span>
             </button>
           )}
           {projects.length === 0 && !picked && <p className="px-2 py-1.5 text-xs text-muted-foreground">No projects yet. Add one to move this chat into it.</p>}

@@ -12,7 +12,7 @@ export function MachinesGuideLink() {
     <button
       type="button"
       onClick={() => void openExternalWebUrl(MACHINES_GUIDE_URL)}
-      className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm text-[12.5px] text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       Machines guide <ExternalLink className="size-3" aria-hidden />
     </button>
@@ -21,7 +21,7 @@ export function MachinesGuideLink() {
 
 /** Shared by Settings headers and standalone sections so their introductions stay in sync. */
 export function SettingsDescription({ section, id, className = "" }: { section: SettingsSection; id?: string; className?: string }) {
-  return <p id={id} className={`text-[13px] text-muted-foreground ${className}`}>
+  return <p id={id} className={`text-xs text-muted-foreground ${className}`}>
     {SETTINGS_SECTIONS[section].subtitle}{section === "machines" && <> <MachinesGuideLink /></>}
   </p>;
 }

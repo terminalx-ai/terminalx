@@ -174,7 +174,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       target={undefined}
       rel={undefined}
       className={file
-        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-[12.5px] font-medium text-foreground ring-1 ring-hairline-strong transition-colors hover:bg-veil-raised ${className ?? ""}`
+        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-xs font-medium text-foreground ring-1 ring-hairline-strong transition-colors hover:bg-veil-raised ${className ?? ""}`
         : `wrap-anywhere font-medium text-primary underline ${className ?? ""}`}
       data-streamdown="link"
       data-file-chip={file || undefined}
@@ -260,7 +260,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               <p className="text-xs font-medium text-foreground">
                 {confirmOpen.kind === "directory" ? `Open this folder in ${fileManager}?` : "Open this file with its default application?"}
               </p>
-              <code className="break-all rounded bg-well px-2 py-1 font-mono text-[11px] text-muted-foreground" data-testid="confirm-external-path">
+              <code className="break-all rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground" data-testid="confirm-external-path">
                 {confirmOpen.path}
               </code>
               <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">

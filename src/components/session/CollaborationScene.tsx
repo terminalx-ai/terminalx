@@ -42,7 +42,7 @@ export function CollaborationScene({ className }: { className?: string }) {
       </div>
       {/* Who has come in, under the prompt: the agent from the start, the designer just before their turn. The agent
           has no pointer: it sends through the session, not by hand. */}
-      <div className="absolute inset-x-[12%] bottom-1 flex h-5 items-center gap-3 text-[10.5px] text-muted-foreground">
+      <div className="absolute inset-x-[12%] bottom-1 flex h-5 items-center gap-3 text-2xs text-muted-foreground">
         <Joined className="cs-joined-agent" color={AGENT} who="Agent" />
         <Joined className="cs-joined-designer" color={DESIGNER} who="Designer" />
       </div>
@@ -84,7 +84,7 @@ function Output({ turn, lines }: { turn: 1 | 2; lines: string[] }) {
 /** A name on its colour, as a collaborator's cursor carries it; the same tag marks their messages. */
 function Tag({ color, children }: { color: string; children: string }) {
   return (
-    <span className="shrink-0 rounded-full px-1.5 text-[9.5px] font-medium leading-4 text-black/80" style={{ background: color }}>
+    <span className="shrink-0 rounded-full px-1.5 text-3xs font-medium leading-4 text-black/80" style={{ background: color }}>
       {children}
     </span>
   );

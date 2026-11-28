@@ -300,7 +300,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
 /** The PR's GitHub review threads at a glance (PRO-234, design 05.13): "PR #14 review threads 0 open · 1 resolved". */
 function ReviewThreadsFooter({ view }: { view: ThreadView }) {
   const counts = threadCounts(view.snapshot?.threads ?? []);
-  return <div data-testid="changes-review-threads" className="flex min-w-0 shrink-0 items-center gap-2 border-t border-hairline px-3 py-1.5 text-[11px]">
+  return <div data-testid="changes-review-threads" className="flex min-w-0 shrink-0 items-center gap-2 border-t border-hairline px-3 py-1.5 text-2xs">
     <span className="min-w-0 truncate text-muted-foreground">PR #{view.pr.number} review threads</span>
     <span className="ml-auto shrink-0 tabular-nums text-faint">{counts.open} open · {counts.resolved} resolved</span>
   </div>;

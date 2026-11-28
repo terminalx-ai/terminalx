@@ -121,7 +121,7 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
       <div className={cn(SETTING_ROW_CLASS, disabled && "opacity-60")}>
         <div className={cn("flex gap-4", stacked ? "flex-col" : "items-center justify-between")}>
           <div className="min-w-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-medium">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
               <span id={labelId} className="min-w-0">{label}</span>
               {accessory}
               {titleAccessory}

@@ -141,7 +141,7 @@ export function OrganizationAgentRoutes({
           <RefreshCw className={loading ? "animate-spin" : undefined} />
         </Button>
       </div>
-      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
         How the agents in cloud workspaces you create in {organization} reach their model. By default they use the organization's agent logins,
         managed by TerminalX. You can instead use your own endpoint with a credential you store, or a credential helper you manage in the
         workspace. Other members never see your setup. A stored credential reaches only workspaces you create that nobody else drives; a

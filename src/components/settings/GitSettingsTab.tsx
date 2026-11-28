@@ -11,7 +11,7 @@ import type { SettingsFileLayer } from "@/types/settingsSources";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ValueSource } from "./ValueSource";
 
-const selectClass = "h-8 rounded-md border border-border bg-well px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const selectClass = "h-8 rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 /**
  * PRO-202, design 09.22: global Settings → Git page.

@@ -518,7 +518,7 @@ export function CreationProgress({
       <div className="flex items-center gap-2 text-sm">
         <span className="font-medium">{snapshot.workspace.name}</span>
         {launch && (
-          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground" title="This workspace's own branch">
+          <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted-foreground" title="This workspace's own branch">
             <GitBranch className="size-3" /> {launch.workBranch}
           </span>
         )}

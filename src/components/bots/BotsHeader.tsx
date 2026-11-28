@@ -13,8 +13,8 @@ export function BotsHeader({ title, note, focus = false, onFocused, children }: 
   }, [focus, onFocused]);
   return (
     <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2" data-testid="bots-header">
-      <h1 ref={heading} tabIndex={-1} className="text-[15px] font-semibold text-foreground outline-none">{title}</h1>
-      {note && <p className="min-w-0 flex-1 truncate text-[12.5px] text-faint">{note}</p>}
+      <h1 ref={heading} tabIndex={-1} className="text-sm font-semibold text-foreground outline-none">{title}</h1>
+      {note && <p className="min-w-0 flex-1 truncate text-xs text-faint">{note}</p>}
       {children && <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>}
     </header>
   );

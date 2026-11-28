@@ -91,8 +91,8 @@ export function AgentExecutableRow({ harness, agentName, title = "Executable", r
   const label = `${agentName} executable`;
   return <div className={cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-executable-${harness}`}>
     <div className="min-w-0">
-      <div className="text-[13px] font-medium">{title}</div>
-      <div className="mt-0.5 text-[12.5px] leading-[18px] text-muted-foreground">
+      <div className="text-xs font-medium">{title}</div>
+      <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">
         {description ?? "Leave empty to use the version TerminalX finds on your PATH. TerminalX checks it with --version."}
       </div>
     </div>
@@ -106,7 +106,7 @@ export function AgentExecutableRow({ harness, agentName, title = "Executable", r
             if (event.key === "Enter") { event.preventDefault(); void commit(draft); }
             if (event.key === "Escape") { event.preventDefault(); setDraft(shown); }
           }}
-          className="min-w-0 flex-1 bg-transparent font-mono text-[12px] outline-none placeholder:text-faint disabled:opacity-60" />
+          className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint disabled:opacity-60" />
         {busy
           ? <Loader2 aria-label="Checking with --version" className="size-[13px] shrink-0 animate-spin text-faint" />
           : <button type="button" aria-label="Browse…" title="Browse…" disabled={!value} onClick={() => void browse()}
@@ -124,13 +124,13 @@ export function AgentExecutableRow({ harness, agentName, title = "Executable", r
 
 /** What new tabs run, or why a choice was refused; nothing while it loads. */
 function ExecutableNote({ value, error }: { value: AgentExecutable | null; error: string | null }) {
-  if (error) return <p role="alert" className="text-[12px] text-destructive">{error}</p>;
+  if (error) return <p role="alert" className="text-xs text-destructive">{error}</p>;
   if (!value) return null;
-  if (value.problem) return <p role="alert" className="text-[12px] text-warning">{value.problem}</p>;
-  if (!value.path) return <p className="text-[12px] text-faint">Not found on your PATH. Choose the program with Browse…, or install the agent.</p>;
+  if (value.problem) return <p role="alert" className="text-xs text-warning">{value.problem}</p>;
+  if (!value.path) return <p className="text-xs text-faint">Not found on your PATH. Choose the program with Browse…, or install the agent.</p>;
   const where = value.chosen ? "Chosen" : "From your PATH";
-  return <p className="text-[12px] text-faint" data-testid="executable-note">
-    {where} · <span className="font-mono text-[12px]">{shortPath(value.path)}</span>{value.version ? <> · {value.version}</> : " · didn’t report a version"}
+  return <p className="text-xs text-faint" data-testid="executable-note">
+    {where} · <span className="font-mono text-xs">{shortPath(value.path)}</span>{value.version ? <> · {value.version}</> : " · didn’t report a version"}
   </p>;
 }
 
@@ -158,14 +158,14 @@ export function AgentConfigFileRow({ harness, title, last }: { harness: string; 
   return <div className={cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-config-${harness}`}>
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium">{title}</div>
-        <div className="mt-0.5 text-[12.5px] leading-[18px] text-muted-foreground">
-          <span className="font-mono text-[12px]">{file.displayPath}</span>{!file.exists && <span className="text-faint"> · not made yet; opening it makes an empty one</span>}
+        <div className="text-xs font-medium">{title}</div>
+        <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">
+          <span className="font-mono text-xs">{file.displayPath}</span>{!file.exists && <span className="text-faint"> · not made yet; opening it makes an empty one</span>}
         </div>
       </div>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenuTrigger asChild>
-          <Button size="xs" variant="outline" className="shrink-0 gap-1.5 whitespace-nowrap text-[12px]" aria-label={`Open ${file.displayPath} in`}>
+          <Button size="xs" variant="outline" className="shrink-0 gap-1.5 whitespace-nowrap text-xs" aria-label={`Open ${file.displayPath} in`}>
             <ExternalLink aria-hidden /> Open in <ChevronDown aria-hidden className="opacity-70" />
           </Button>
         </DropdownMenuTrigger>

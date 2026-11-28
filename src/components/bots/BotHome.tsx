@@ -35,9 +35,9 @@ export function BotHome({ bot, onOpenItem }: { bot: Bot; onOpenItem: (number: nu
     <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin" data-testid="bot-home">
       <div className="grid min-w-0 max-w-[1220px] grid-cols-1 gap-6 px-5 py-4 sm:px-6 lg:grid-cols-[minmax(0,1fr)_312px]">
         <div className="flex min-w-0 flex-col gap-6">
-          {error && !list && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">Couldn't read {bot.name}'s work: {error}</p>}
+          {error && !list && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">Couldn't read {bot.name}'s work: {error}</p>}
           {list && list.unreadable > 0 && (
-            <p className="rounded-md bg-warning/10 px-3 py-2 text-[12.5px] text-warning">
+            <p className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">
               {list.unreadable === 1 ? "1 item was" : `${list.unreadable} items were`} saved by a newer TerminalX and can't be shown here.
             </p>
           )}
@@ -76,7 +76,7 @@ export function BotHome({ bot, onOpenItem }: { bot: Bot; onOpenItem: (number: nu
           </Section>
 
           <div className="flex flex-col gap-2">
-            <div className="flex items-center gap-4 text-[12.5px] text-muted-foreground">
+            <div className="flex items-center gap-4 text-xs text-muted-foreground">
               <Fold label="Done today" count={doneToday.length} open={open.done} onToggle={() => setOpen((value) => ({ ...value, done: !value.done }))} />
               <Fold label="Snoozed" count={asleep.length} open={open.snoozed} onToggle={() => setOpen((value) => ({ ...value, snoozed: !value.snoozed }))} />
             </div>
@@ -100,7 +100,7 @@ function Section({ label, count, accent = false, action, testId, children }: { l
   return (
     <section aria-label={label} data-testid={testId} className="flex min-w-0 flex-col gap-2">
       <div className="flex h-6 items-center justify-between gap-2">
-        <h2 className={cn("text-[11px] font-medium uppercase tracking-[.08em]", accent ? "text-accent" : "text-faint")}>
+        <h2 className={cn("text-2xs font-medium uppercase tracking-[.08em]", accent ? "text-accent" : "text-faint")}>
           {label} <span className="ml-1">{count}</span>
         </h2>
         {action}
@@ -111,7 +111,7 @@ function Section({ label, count, accent = false, action, testId, children }: { l
 }
 
 function Empty({ children }: { children: ReactNode }) {
-  return <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-[12.5px] text-faint">{children}</p>;
+  return <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint">{children}</p>;
 }
 
 function Fold({ label, count, open, onToggle }: { label: string; count: number; open: boolean; onToggle: () => void }) {
@@ -153,16 +153,16 @@ function ItemRows({ items, onOpen }: { items: BotItem[]; onOpen: (number: number
             <button type="button" onClick={() => onOpen(item.number)} className="flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left hover:bg-veil" data-testid="bot-item-row" data-state={item.state}>
               <StateIcon item={item} className="size-4 shrink-0" />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] text-foreground" title={item.title}>{item.title}</span>
-                {sub && <span className="block truncate text-[12px] text-faint" title={sub}>{sub}</span>}
+                <span className="block truncate text-xs text-foreground" title={item.title}>{item.title}</span>
+                {sub && <span className="block truncate text-xs text-faint" title={sub}>{sub}</span>}
               </span>
               <span className="hidden shrink-0 items-center gap-1.5 sm:flex">
                 {itemRunChip(item) && <Chip title="The runs it links" data-testid="bot-item-run-chip">{itemRunChip(item)}</Chip>}
                 {lines.length > 0 && <Chip title="Done means met">{met} of {lines.length}</Chip>}
-                {item.state === "waiting" && <span className="text-[12px] text-muted-foreground">Waiting</span>}
+                {item.state === "waiting" && <span className="text-xs text-muted-foreground">Waiting</span>}
                 {!KNOWN.includes(item.state) && <Chip title="A state this version of TerminalX does not know">{item.state}</Chip>}
               </span>
-              <span className="w-10 shrink-0 text-right text-[11.5px] text-faint" title={item.modified}>{relativeTime(item.modified)}</span>
+              <span className="w-10 shrink-0 text-right text-xs text-faint" title={item.modified}>{relativeTime(item.modified)}</span>
             </button>
           </li>
         );
@@ -195,7 +195,7 @@ function GiveWork({ bot, onClose, onGiven }: { bot: Bot; onClose: () => void; on
         onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
         placeholder="What should it do?"
         aria-label="What should it do?"
-        className="h-8 min-w-0 rounded-md border border-border bg-transparent px-2 text-[13px] text-foreground outline-none focus:border-ring"
+        className="h-8 min-w-0 rounded-md border border-border bg-transparent px-2 text-xs text-foreground outline-none focus:border-ring"
       />
       <textarea
         spellCheck={false}
@@ -205,11 +205,11 @@ function GiveWork({ bot, onClose, onGiven }: { bot: Bot; onClose: () => void; on
         onChange={(event) => setSummary(event.target.value)}
         placeholder="More about it (optional)"
         aria-label="More about it"
-        className="min-w-0 resize-y rounded-md border border-border bg-transparent px-2 py-1.5 text-[12.5px] text-foreground outline-none focus:border-ring"
+        className="min-w-0 resize-y rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
       />
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <p className="mr-auto min-w-0 text-[12px] text-faint">{bot.name} is told in its home chat, and plans it in its list.</p>
-        {error && <p role="alert" className="text-[12px] text-destructive">{error}</p>}
+        <p className="mr-auto min-w-0 text-xs text-faint">{bot.name} is told in its home chat, and plans it in its list.</p>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         <Button size="sm" variant="ghost" type="button" onClick={onClose}>Cancel</Button>
         <Button size="sm" variant="accent" type="submit" disabled={busy || !title.trim()}>{busy && <Loader2 className="animate-spin" />} Give work</Button>
       </div>

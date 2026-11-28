@@ -22,7 +22,7 @@ export function PortsPopover(props: PortsInputs) {
   const switches = model.usable || model.awayWithForwards;
   const rows = [...model.forwarded, ...model.notForwarded];
   return (
-    <div className="text-[13px]" data-testid="ports-popover">
+    <div className="text-xs" data-testid="ports-popover">
       <div className="flex h-11 items-center gap-2.5 border-b border-hairline px-3.5">
         <PlugZap className="size-[15px] shrink-0 text-add" aria-hidden />
         <span className="font-medium text-foreground">Forward ports</span>
@@ -34,7 +34,7 @@ export function PortsPopover(props: PortsInputs) {
         )}
       </div>
       {switches && (
-        <label className="flex h-10 items-center gap-2.5 border-b border-hairline px-3.5 text-[12.5px] text-foreground">
+        <label className="flex h-10 items-center gap-2.5 border-b border-hairline px-3.5 text-xs text-foreground">
           <ChevronsRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           Forward new ports automatically
           <span className="ml-auto flex items-center">

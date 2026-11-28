@@ -86,7 +86,7 @@ export function SystemShortcutSection() {
       <div className={SHORTCUT_CARD}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2" data-system-shortcut="floating.toggle">
         <div className="min-w-0 flex-1 basis-56">
-          <div className="text-[13px]">Show or hide the floating chat window</div>
+          <div className="text-xs">Show or hide the floating chat window</div>
           <div className="text-xs leading-relaxed text-muted-foreground">Works from any app, whether or not TerminalX has the focus.</div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">

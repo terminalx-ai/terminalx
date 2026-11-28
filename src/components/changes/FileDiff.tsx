@@ -26,7 +26,7 @@ export function formatSize(bytes: number): string {
 /** The diff header's file: icon and path in a chip, the path cut from the start of its folders last. */
 export function PathChip({ path, size }: { path: string; size?: number | null }) {
   return <>
-    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border border-hairline px-2 font-mono text-[12.5px]" title={path}>
+    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border border-hairline px-2 font-mono text-xs" title={path}>
       <FileTypeIcon name={fileName(path)} isDir={false} size={13} />
       <span className="min-w-0 truncate">{path}</span>
     </span>

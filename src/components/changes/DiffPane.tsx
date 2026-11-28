@@ -163,7 +163,7 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
   // Before paint: a slow diff may already show the draft above it, and the two cards must never both be on screen.
   useLayoutEffect(() => draftHere && placeDraft ? placeDraft() : undefined, [draftHere, placeDraft]);
   return <div className={cn("flex flex-col", !stacked && "h-full min-h-0")}>
-    {selection && commentable && <div className="flex shrink-0 items-center gap-2 px-2 py-1 text-[11px] text-muted-foreground">
+    {selection && commentable && <div className="flex shrink-0 items-center gap-2 px-2 py-1 text-2xs text-muted-foreground">
       <Button size="xs" variant="secondary" disabled={review?.busy} onClick={() => review?.start(selection)} title={`${bindingText("mod+shift+m")} on a line also adds a comment; Shift-click + for a range`}>Comment on selection</Button>
     </div>}
     <div ref={host} className={cn("diff-pane select-text", !stacked && "min-h-0 flex-1 overflow-auto scrollbar-thin")} />

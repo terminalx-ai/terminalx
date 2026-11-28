@@ -105,7 +105,7 @@ export function ExecutionLocation({ provider, name }: { provider: string | null;
   useCloudProviderDescriptors();
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-full border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground"
+      className="inline-flex items-center gap-1 rounded-full border border-hairline px-2 py-0.5 text-2xs text-muted-foreground"
       data-testid="cloud-execution-location"
       title={`Commands run in the cloud workspace ${name} (${providerName(provider)}), not on this computer.`}
     >

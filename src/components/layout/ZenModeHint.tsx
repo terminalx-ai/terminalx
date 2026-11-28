@@ -24,7 +24,7 @@ export function ZenModeBar() {
         type="button"
         data-testid="zen-mode-hint"
         onClick={() => setPrefs({ zenMode: false })}
-        className="rounded-full px-2.5 py-0.5 text-[11.5px] text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="rounded-full px-2.5 py-0.5 text-xs text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         {label}
       </button>

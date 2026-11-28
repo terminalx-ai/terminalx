@@ -7,7 +7,7 @@ import { EFFORT_LABEL } from "@/lib/models";
 import { appRouting, PIECE_KINDS, ROUTE_EFFORTS, ROUTED_AGENTS, sameRoute, TIER_DOT, TIERS } from "@/lib/orchestration";
 import type { OrchestratorPatch, OrchestratorSettings, PieceKind, Route, RoutedAgent, Tier, TierModels } from "@/types/orchestration";
 
-const kicker = "text-[10.5px] font-medium uppercase tracking-[.08em] text-faint";
+const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
 const box = "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-hairline bg-background px-2 text-xs focus-within:ring-2 focus-within:ring-ring/40";
 const bare = "min-w-0 flex-1 appearance-none bg-transparent outline-none disabled:opacity-60";
 // Kind and both agents always. What a kind is used for has a column of its own where there is room, and sits under the kind where there is not.
@@ -95,7 +95,7 @@ function RouteCell({ kind, agent, agentName, route, inherited, models, disabled,
         </select>
       </span>
       {missing && (
-        <span role="note" className="flex basis-full items-center gap-1 text-[11.5px] text-warning">
+        <span role="note" className="flex basis-full items-center gap-1 text-xs text-warning">
           <TriangleAlert aria-hidden className="size-3 shrink-0" />No {shown.tier} model installed: runs on the lead's model
         </span>
       )}
@@ -123,7 +123,7 @@ export function RoutingTableSettings({ settings, project, save }: {
   return (
     <section aria-label={project ? `Starting model by kind of piece in ${project.name}` : "Starting model by kind of piece"} className="@container/routing mt-5 min-w-0" data-testid="routing-table">
       <div className="mb-2 flex items-center gap-2">
-        <div className={project ? "text-[13px] font-medium" : "text-xs font-medium uppercase tracking-wide text-faint"}>Starting model by kind of piece</div>
+        <div className={project ? "text-xs font-medium" : "text-xs font-medium uppercase tracking-wide text-faint"}>Starting model by kind of piece</div>
         <Button size="sm" variant="outline" className="ml-auto" disabled={!ready || !changed} onClick={() => save({ ...scope, resetRouting: true })}>
           <RotateCcw />{project ? "Follow the defaults" : "Reset to defaults"}
         </Button>
@@ -137,10 +137,10 @@ export function RoutingTableSettings({ settings, project, save }: {
         {PIECE_KINDS.map(({ kind, usedFor }) => (
           <div key={kind} role="row" data-kind={kind} className={cn("grid items-center gap-x-3 border-b border-hairline px-4 py-1.5 last:border-b-0", grid)}>
             <div role="cell" className="min-w-0" title={usedFor}>
-              <span className="inline-flex h-5 items-center rounded-[5px] bg-veil-raised px-1.5 font-mono text-[11px] text-muted-foreground">{kind}</span>
-              {!project && <span className="mt-0.5 block text-[11.5px] leading-4 text-faint @[860px]/routing:hidden">{usedFor}</span>}
+              <span className="inline-flex h-5 items-center rounded-[5px] bg-veil-raised px-1.5 font-mono text-2xs text-muted-foreground">{kind}</span>
+              {!project && <span className="mt-0.5 block text-xs leading-4 text-faint @[860px]/routing:hidden">{usedFor}</span>}
             </div>
-            <div role="cell" className="hidden truncate text-[12.5px] text-muted-foreground @[860px]/routing:block">{usedFor}</div>
+            <div role="cell" className="hidden truncate text-xs text-muted-foreground @[860px]/routing:block">{usedFor}</div>
             {ROUTED_AGENTS.map(({ agent, name }) => {
               const cell = own?.[kind]?.[agent];
               return (
@@ -164,7 +164,7 @@ export function RoutingTableSettings({ settings, project, save }: {
           </div>
         ))}
       </div>
-      <p className="mt-2 flex items-start gap-2 text-[11.5px] text-faint">
+      <p className="mt-2 flex items-start gap-2 text-xs text-faint">
         <Info aria-hidden className="mt-0.5 size-3 shrink-0" />
         <span>
           {project

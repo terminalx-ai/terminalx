@@ -114,11 +114,11 @@ export function useTeamOverview<T extends TeamRow>(
         <input aria-label="Filter people" placeholder="Filter people" value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }} className="mx-2 mb-2 w-[calc(100%-1rem)] rounded bg-well px-2 py-1 text-xs" />
         <DropdownMenuItem onSelect={() => choose([])}>Anyone</DropdownMenuItem>
         {[...owners].filter(([, name]) => name.toLowerCase().includes(peopleQuery.toLowerCase())).sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => <DropdownMenuCheckboxItem key={id} checked={selected.includes(id)} onSelect={(event) => event.preventDefault()} onCheckedChange={() => choose(selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id])}>{name}</DropdownMenuCheckboxItem>)}
-        <p className="px-2 py-2 text-[10px] text-muted-foreground">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>
+        <p className="px-2 py-2 text-2xs text-muted-foreground">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>
       </DropdownMenuContent>
     </DropdownMenu>
   </>;
-  const views = <nav aria-label="Views" className="flex w-full shrink-0 flex-wrap gap-1 border-b border-border px-2 pb-3 @min-[600px]:w-44 @min-[600px]:flex-col @min-[600px]:flex-nowrap @min-[600px]:border-b-0 @min-[600px]:border-r"><span className="w-full px-2 py-2 text-[10px] uppercase text-faint">Views</span>{TEAM_VIEWS.map(({ id, label }) => <Button key={id} size="sm" variant={view === id ? "secondary" : "ghost"} className="min-w-0 justify-start gap-2" aria-pressed={view === id} disabled={!known[id]} title={known[id] ? undefined : "Current authorized data is unavailable"} onClick={() => setView({ key, view: id })}>{label}<span className="ml-auto text-faint tabular-nums">{known[id] ? counts[id] : "—"}</span></Button>)}{!known[view] && <p role="status" className="px-2 py-1 text-xs text-faint">Current {view === "active" ? "presence" : "workspace data"} is unavailable. Refresh or choose Everyone.</p>}</nav>;
+  const views = <nav aria-label="Views" className="flex w-full shrink-0 flex-wrap gap-1 border-b border-border px-2 pb-3 @min-[600px]:w-44 @min-[600px]:flex-col @min-[600px]:flex-nowrap @min-[600px]:border-b-0 @min-[600px]:border-r"><span className="w-full px-2 py-2 text-2xs uppercase text-faint">Views</span>{TEAM_VIEWS.map(({ id, label }) => <Button key={id} size="sm" variant={view === id ? "secondary" : "ghost"} className="min-w-0 justify-start gap-2" aria-pressed={view === id} disabled={!known[id]} title={known[id] ? undefined : "Current authorized data is unavailable"} onClick={() => setView({ key, view: id })}>{label}<span className="ml-auto text-faint tabular-nums">{known[id] ? counts[id] : "—"}</span></Button>)}{!known[view] && <p role="status" className="px-2 py-1 text-xs text-faint">Current {view === "active" ? "presence" : "workspace data"} is unavailable. Refresh or choose Everyone.</p>}</nav>;
   return { rows: filtered, controls: useExternalOwnerFilter ? null : controls, views, owners, scoped: view !== "everyone" || (!useExternalOwnerFilter && selected.length > 0), clearScope: () => { setView({ key, view: "everyone" }); if (!useExternalOwnerFilter) choose([]); } };
 }
 
@@ -129,7 +129,7 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
   const { roster } = useOrganizationRoster(orgId, presence.state === "live");
   const catalog = useCloudCatalog();
   const privacy = useDataPrivacy();
-  const unavailable = (label: string) => quiet ? null : <span className="shrink-0 text-[10px] text-faint" aria-label={compact ? label : undefined} title={compact ? label : undefined}>{compact ? "—" : label}</span>;
+  const unavailable = (label: string) => quiet ? null : <span className="shrink-0 text-2xs text-faint" aria-label={compact ? label : undefined} title={compact ? label : undefined}>{compact ? "—" : label}</span>;
   if (privacy.enabled || presence.state !== "live") return unavailable(presence.state === "loading" ? "Loading presence…" : presence.state === "stale" ? "Presence stale" : "Presence unavailable");
   const people = (workspaceId ? presence.workspaces.find((row) => row.workspaceId === workspaceId)?.activeMembers : presence.activeMembers);
   if (!people) return unavailable("Presence unavailable");
@@ -141,7 +141,7 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
       const member = roster?.members.find((member) => member.userId === person.userId) ?? { userId: person.userId, displayName: person.displayName ?? undefined, photoUrl: person.photoUrl ?? undefined, email: "", role: "" };
       return <MemberProfile key={person.userId} member={member} online onClick={(event) => event.stopPropagation()} className="size-5" />;
     })}
-    {!visible.length && !othersOnly && <span className="text-[10px] text-faint">No one online</span>}
+    {!visible.length && !othersOnly && <span className="text-2xs text-faint">No one online</span>}
   </span>;
 }
 export function OwnerProfile({ orgId, userId, name }: { orgId: string; userId: string; name: string }) {

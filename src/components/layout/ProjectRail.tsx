@@ -126,7 +126,7 @@ function DestinationList({ active, destinations }: { active: string | null; dest
           <Button
             key={destination.id}
             variant="ghost"
-            className={cn("h-8 justify-start gap-2.5 rounded-md px-2.5 text-[13px] font-normal", pressed ? "bg-selected text-foreground" : "text-muted-foreground")}
+            className={cn("h-8 justify-start gap-2.5 rounded-md px-2.5 text-xs font-normal", pressed ? "bg-selected text-foreground" : "text-muted-foreground")}
             aria-label={status ? `${destination.label}, ${status}` : destination.label}
             aria-keyshortcuts={keymap[destination.shortcut].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined}
             aria-pressed={pressed}
@@ -140,7 +140,7 @@ function DestinationList({ active, destinations }: { active: string | null; dest
                 <span
                   aria-hidden
                   className={cn(
-                    "min-w-4 rounded-full px-1.5 text-center text-[11px] font-medium tabular-nums",
+                    "min-w-4 rounded-full px-1.5 text-center text-2xs font-medium tabular-nums",
                     destination.dot?.tone === "warning" ? "bg-warning/15 text-warning" : "bg-info/15 text-info",
                   )}
                 >
@@ -261,7 +261,7 @@ export function ProjectAppearance({ project }: { project: Project }) {
           }
           e.stopPropagation();
         }}
-        className="mb-2.5 h-8 w-full rounded-md bg-well px-2 text-[13px] outline-none focus:ring-2 focus:ring-ring/40"
+        className="mb-2.5 h-8 w-full rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
         aria-label="Project name"
       />
       <ProjectIconPicker project={project} />

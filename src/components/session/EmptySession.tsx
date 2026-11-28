@@ -83,7 +83,7 @@ export function EmptySession({ session }: { session: SessionEntry }) {
           {reopenKeys ? (
             <span className="ml-1 flex gap-0.5" aria-hidden>
               {keycaps(reopenKeys).map((cap, index) => (
-                <kbd key={index} className="rounded border border-hairline bg-veil-card px-1 font-sans text-[10px] text-muted-foreground">{cap}</kbd>
+                <kbd key={index} className="rounded border border-hairline bg-veil-card px-1 font-sans text-2xs text-muted-foreground">{cap}</kbd>
               ))}
             </span>
           ) : null}
@@ -101,7 +101,7 @@ export function EmptySession({ session }: { session: SessionEntry }) {
                   <AgentMark id={tab.harness} className="size-4 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm text-foreground" title={label}>{label}</div>
-                    <div className="truncate text-[11px] text-faint">
+                    <div className="truncate text-2xs text-faint">
                       {agentName(tab.harness)} · closed {closedWhen(closedAt)}
                     </div>
                   </div>

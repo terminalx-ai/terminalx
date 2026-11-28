@@ -4,7 +4,7 @@ import { cn } from "@/lib/cn";
 /** The two views of a session that can lead a run: the run, and the chat with the lead. */
 export function RunStrip({ runShown, waiting, paused = false, onChange }: { runShown: boolean; /** The run's plan waits for approval. */ waiting: boolean; /** The run reached its budget and waits for the person (PRO-280). */ paused?: boolean; onChange: (runShown: boolean) => void }) {
   const tab = (selected: boolean) => cn(
-    "relative flex h-full items-center gap-2 px-3 text-[13px] outline-none transition-colors focus-visible:bg-veil-raised",
+    "relative flex h-full items-center gap-2 px-3 text-xs outline-none transition-colors focus-visible:bg-veil-raised",
     selected ? "text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-accent" : "text-muted-foreground hover:text-foreground",
   );
   return (

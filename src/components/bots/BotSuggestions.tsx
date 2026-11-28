@@ -30,8 +30,8 @@ export function BotHomeAside({ bot }: { bot: Bot }) {
 function Heading({ children, detail }: { children: React.ReactNode; detail?: string }) {
   return (
     <div className="flex h-6 min-w-0 items-baseline justify-between gap-2">
-      <h2 className="shrink-0 text-[11px] font-medium uppercase tracking-[.08em] text-faint">{children}</h2>
-      {detail && <span className="min-w-0 truncate text-[11.5px] text-faint" title={detail}>{detail}</span>}
+      <h2 className="shrink-0 text-2xs font-medium uppercase tracking-[.08em] text-faint">{children}</h2>
+      {detail && <span className="min-w-0 truncate text-xs text-faint" title={detail}>{detail}</span>}
     </div>
   );
 }
@@ -52,13 +52,13 @@ function UpNext({ bot }: { bot: Bot }) {
     <section aria-label="Up next" className="flex min-w-0 flex-col gap-2" data-testid="bot-up-next">
       <Heading>Up next</Heading>
       {bot.paused ? (
-        <p className="text-[12.5px] text-faint">Paused: no duty runs until {bot.name} is resumed.</p>
+        <p className="text-xs text-faint">Paused: no duty runs until {bot.name} is resumed.</p>
       ) : next.length === 0 ? (
-        <p className="text-[12.5px] text-faint">{automations.loaded ? "No duty is switched on." : "Reading its duties…"}</p>
+        <p className="text-xs text-faint">{automations.loaded ? "No duty is switched on." : "Reading its duties…"}</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {next.map(({ duty, at }) => (
-            <li key={duty.id} className="flex min-w-0 items-center gap-2 text-[12.5px]" data-testid="bot-up-next-row">
+            <li key={duty.id} className="flex min-w-0 items-center gap-2 text-xs" data-testid="bot-up-next-row">
               <DutyIcon duty={duty} />
               <span className="min-w-0 flex-1 truncate text-foreground" title={duty.name}>{duty.name}</span>
               <span className="shrink-0 tabular-nums text-faint" title={at ?? undefined}>{at ? nextLabel(at) : "on event"}</span>
@@ -91,14 +91,14 @@ function Suggestions({ bot }: { bot: Bot }) {
       {error && !view && <MachineHostError error={`Couldn't read ${bot.name}'s suggestions: ${error}`} onRestarted={reload} />}
       {view && <LookStatus bot={bot} look={look} onChanged={reload} />}
       {view && view.unreadable > 0 && (
-        <p className="text-[12px] text-warning">{view.unreadable === 1 ? "1 suggestion was" : `${view.unreadable} suggestions were`} saved by a newer TerminalX and can't be shown here.</p>
+        <p className="text-xs text-warning">{view.unreadable === 1 ? "1 suggestion was" : `${view.unreadable} suggestions were`} saved by a newer TerminalX and can't be shown here.</p>
       )}
       {open.length > 0 && (
         <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card" aria-label={`${bot.name}'s suggestions`}>
           {open.map((suggestion) => <SuggestionRow key={suggestion.number} bot={bot} suggestion={suggestion} onChanged={reload} />)}
         </ul>
       )}
-      {view && open.length === 0 && <p className="rounded-lg border border-dashed border-hairline-strong px-3 py-2.5 text-[12.5px] text-faint">No suggestions waiting.</p>}
+      {view && open.length === 0 && <p className="rounded-lg border border-dashed border-hairline-strong px-3 py-2.5 text-xs text-faint">No suggestions waiting.</p>}
     </section>
   );
 }
@@ -119,7 +119,7 @@ function LookStatus({ bot, look, onChanged }: { bot: Bot; look: BuiltinStatus | 
     dutiesApi.switch(bot.id, look.dutyId, true).then(onChanged, (cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <div className="flex min-w-0 flex-col gap-1 text-[12px] text-muted-foreground" data-testid="bot-look-status">
+    <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground" data-testid="bot-look-status">
       <p className="min-w-0 break-words">
         {look?.running && <Loader2 className="mr-1 inline size-3 animate-spin align-[-2px]" aria-hidden />}
         {line}
@@ -159,13 +159,13 @@ function SuggestionRow({ bot, suggestion, onChanged }: { bot: Bot; suggestion: B
   };
   return (
     <li className="flex min-w-0 flex-col gap-1.5 px-3 py-2.5" data-testid="bot-suggestion" data-number={suggestion.number}>
-      <span className="block break-words text-[12.5px] text-foreground">{suggestion.title}</span>
-      <span className="block break-words text-[12px] text-faint">{suggestion.why}</span>
+      <span className="block break-words text-xs text-foreground">{suggestion.title}</span>
+      <span className="block break-words text-xs text-faint">{suggestion.why}</span>
       <div className="flex items-center gap-3">
         <Button size="xs" disabled={!!busy || !!bot.paused} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")} data-testid="bot-suggestion-start">
           {busy === "start" ? <Loader2 className="animate-spin" /> : <Play />} Start
         </Button>
-        <button type="button" disabled={!!busy} onClick={() => act("dismiss")} className="text-[12px] text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50" data-testid="bot-suggestion-dismiss">
+        <button type="button" disabled={!!busy} onClick={() => act("dismiss")} className="text-xs text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50" data-testid="bot-suggestion-dismiss">
           Dismiss
         </button>
       </div>

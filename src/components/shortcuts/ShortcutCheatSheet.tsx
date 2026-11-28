@@ -74,7 +74,7 @@ export function ShortcutCheatSheet({
       >
         <div className="flex items-center justify-between gap-3 border-b border-hairline px-5 py-3.5 pr-11">
           <div className="flex min-w-0 items-center gap-2.5">
-            <DialogTitle className="text-[15px] font-semibold">Keyboard shortcuts</DialogTitle>
+            <DialogTitle className="text-sm font-semibold">Keyboard shortcuts</DialogTitle>
             {sheetBindings[0] && <ChordCap binding={sheetBindings[0]} />}
           </div>
           <DialogDescription className="sr-only">
@@ -94,7 +94,7 @@ export function ShortcutCheatSheet({
               aria-label="Filter shortcuts"
               autoComplete="off"
               spellCheck={false}
-              className="h-7 min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint"
+              className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
             />
             {query && (
               <Button
@@ -135,7 +135,7 @@ export function ShortcutCheatSheet({
                         <li
                           key={action.id}
                           data-cheatsheet-shortcut={action.id}
-                          className="flex min-h-[34px] items-center justify-between gap-3 px-3 py-1 text-[13px]"
+                          className="flex min-h-[34px] items-center justify-between gap-3 px-3 py-1 text-xs"
                         >
                           <span className="min-w-0 flex-1 truncate">{action.label}</span>
                           <span className="flex shrink-0 items-center gap-1">

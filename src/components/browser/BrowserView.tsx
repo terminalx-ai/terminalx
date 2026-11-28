@@ -276,7 +276,7 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
             }}
             onBlur={() => setEditing(false)}
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 bg-transparent font-mono text-[12px] outline-none placeholder:text-faint"
+            className="h-7 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint"
             placeholder="Enter a URL"
           />
         </div>
@@ -344,7 +344,7 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
           </div>
         )}
       </div>
-      <div className="flex items-center gap-2 border-t border-hairline px-3 py-1 text-[11px] text-muted-foreground">
+      <div className="flex items-center gap-2 border-t border-hairline px-3 py-1 text-2xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={page.title || page.url}>
           {page.title || page.url}
         </span>
@@ -355,7 +355,7 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
         )}
         {error && <span role="alert" className="max-w-[40%] truncate text-destructive" title={error}>{error}</span>}
         {!compact && <span className="shrink-0 font-mono text-faint" title="Pass this id with --page to target the page from the CLI">{page.browserPageId}</span>}
-        {!compact && <span className="shrink-0 rounded-sm bg-veil-raised px-1 text-[11px] text-faint">{page.profileId}</span>}
+        {!compact && <span className="shrink-0 rounded-sm bg-veil-raised px-1 text-2xs text-faint">{page.profileId}</span>}
       </div>
     </div>
   );

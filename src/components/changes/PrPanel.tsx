@@ -618,7 +618,7 @@ export function PrPanel({
               {openInTab && <WithTooltip label={`Open PR #${pr.number} in centre tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in centre tab`} onClick={() => openInTab(row)}><Maximize2 /></Button></WithTooltip>}
               {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={!!working} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
               <div className="min-w-0 flex-1">
-                <button type="button" onClick={() => void openExternalWebUrl(pr.url).catch((e) => showError("Open pull request", e))} className="group flex items-center gap-1 text-left text-[13px] font-medium hover:underline">
+                <button type="button" onClick={() => void openExternalWebUrl(pr.url).catch((e) => showError("Open pull request", e))} className="group flex items-center gap-1 text-left text-xs font-medium hover:underline">
                   <span className="truncate">{pr.title}</span>
                   <ExternalLink className="size-3 shrink-0 text-faint opacity-0 group-hover:opacity-100" />
                 </button>
@@ -731,7 +731,7 @@ export function PrPanel({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Title"
-            className="h-8 rounded-md border border-hairline bg-transparent px-2 text-[13px] outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="h-8 rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
           />
           <textarea
             aria-label="Pull request description"
@@ -739,7 +739,7 @@ export function PrPanel({
             onChange={(e) => setBody(e.target.value)}
             rows={4}
             placeholder="Description (markdown)"
-            className="rounded-md border border-hairline bg-transparent px-2 py-1.5 text-[13px] outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="rounded-md border border-hairline bg-transparent px-2 py-1.5 text-xs outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
           />
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             Into
@@ -829,7 +829,7 @@ function PrHeader({ pr, commits, summary, linked, onOpen, onUnlink, unlinkDisabl
     <div className="flex min-w-0 flex-col gap-1.5 border-b border-hairline p-3" data-testid="pr-header">
       <div className="flex min-w-0 items-center gap-2">
         <StatePill pr={pr} />
-        <button type="button" onClick={() => void openExternalWebUrl(pr.url)} className="min-w-0 truncate text-left text-[13px] font-medium text-foreground hover:underline" title={pr.title}>{pr.title}</button>
+        <button type="button" onClick={() => void openExternalWebUrl(pr.url)} className="min-w-0 truncate text-left text-xs font-medium text-foreground hover:underline" title={pr.title}>{pr.title}</button>
         <span className="shrink-0 font-mono text-xs text-faint">#{pr.number}</span>
         {linked && <LinkedTag />}
         <span className="ml-auto flex shrink-0 items-center">
@@ -866,7 +866,7 @@ function StatusCard({ pr, ready, actions }: { pr: PullRequest; ready: ReturnType
     <div className="flex min-h-12 min-w-0 items-center gap-2.5 border-b border-hairline px-3 py-2" data-testid="next-step" data-tone={tone}>
       <Icon className={cn("size-[15px] shrink-0", tone === "good" && "text-add", tone === "warn" && "text-warning", tone === "bad" && "text-destructive", tone === "muted" && "text-muted-foreground")} aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] text-foreground" data-testid="pr-status">{ready.label}</div>
+        <div className="truncate text-xs text-foreground" data-testid="pr-status">{ready.label}</div>
         {detail && <div className="truncate text-xs text-faint">{detail}</div>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
@@ -917,14 +917,14 @@ function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, t
     <form className="flex min-w-0 flex-col gap-3 p-3" data-testid="pr-draft" onSubmit={(event) => { event.preventDefault(); if (canCreate && title.trim()) onCreate(); }}>
       <div className="flex min-w-0 items-center gap-2">
         <Circle className="size-3.5 shrink-0 text-faint" aria-hidden />
-        <span className="shrink-0 text-[13px] font-medium">No PR open</span>
+        <span className="shrink-0 text-xs font-medium">No PR open</span>
         <span className="min-w-0 truncate font-mono text-xs text-faint">{head} → {base}</span>
       </div>
       {canCreate && <>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           Title
           <input value={title} onChange={(event) => onTitle(event.target.value)} placeholder="What this pull request does" disabled={disabled}
-            className="h-8 rounded-md border border-border bg-transparent px-2.5 text-[13px] text-foreground outline-none placeholder:text-faint focus:border-ring" />
+            className="h-8 rounded-md border border-border bg-transparent px-2.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring" />
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           <span className="flex items-center gap-2">Description{template && <span className="ml-auto truncate font-mono text-faint" title={template}>{template}</span>}</span>

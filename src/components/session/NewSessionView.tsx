@@ -677,17 +677,17 @@ export function NewSessionView({
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-foreground transition-colors hover:bg-veil-raised";
-  const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
+  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-veil-raised";
+  const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
   const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
   const branchInfo = projectless ? null : cloud ? (whereShown ? null : (
-    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-[12.5px] text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
+    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
     </span>
   )) : !isGit ? (
-    <span className="flex items-center gap-1.5 px-2 text-[12.5px] text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+    <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
       <FolderOpen className="size-3.5" /> No Git
     </span>
   ) : preset?.cwd ? (
@@ -740,13 +740,13 @@ export function NewSessionView({
                     <DropdownMenuItem onSelect={() => setQuickCwd(null)}>
                       <MessageCircle />
                       <span>{defaultFolder}</span>
-                      <span className="ml-auto pl-3 text-[11px] text-faint">default</span>
+                      <span className="ml-auto pl-3 text-2xs text-faint">default</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => void pickQuickFolder()}>
                       <FolderOpen />
                       <span>Choose folder…</span>
                     </DropdownMenuItem>
-                    <div role="note" className="px-2 pb-1 pt-1 text-[11px] leading-snug text-muted-foreground">
+                    <div role="note" className="px-2 pb-1 pt-1 text-2xs leading-snug text-muted-foreground">
                       A folder you choose is used as it is. It is not added as a project.
                     </div>
                   </DropdownMenuContent>
@@ -784,7 +784,7 @@ export function NewSessionView({
                         {/* A member's cloud projects are listed but not startable: the server keeps new cloud sessions for owners and admins. */}
                         {section.mayStart === false && (
                           // Helper text, not a section header: sentence case, as the reason reads everywhere else.
-                          <div role="note" className="max-w-64 px-2 pb-1 text-[11px] leading-snug text-muted-foreground" data-testid="cloud-start-locked">
+                          <div role="note" className="max-w-64 px-2 pb-1 text-2xs leading-snug text-muted-foreground" data-testid="cloud-start-locked">
                             {NEW_SESSION_ADMIN_REASON}.
                           </div>
                         )}
@@ -797,7 +797,7 @@ export function NewSessionView({
                           >
                             <Cloud className={cn(choice.key === cloud?.project?.key && "text-foreground")} />
                             <span className="truncate">{choice.fullName}</span>
-                            {choice.blank && <span className="ml-auto pl-3 text-[11px] text-faint">no repo</span>}
+                            {choice.blank && <span className="ml-auto pl-3 text-2xs text-faint">no repo</span>}
                           </DropdownMenuItem>
                         ))}
                         {section.projects.length === 0 && <DropdownMenuItem disabled>No cloud projects yet</DropdownMenuItem>}
@@ -856,7 +856,7 @@ export function NewSessionView({
                     disabled={busy}
                     picked={
                       picked ? (
-                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-[12.5px] text-info" data-start-pick data-testid={picked.testId}>
+                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-xs text-info" data-start-pick data-testid={picked.testId}>
                           <button type="button" aria-label="Start from" title={picked.text} disabled={busy} onClick={() => openStartFrom("prs")} className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pl-2 pr-1 hover:bg-info/10">
                             {picked.icon}
                             <span className="min-w-0 truncate">{picked.text}</span>
@@ -916,7 +916,7 @@ export function NewSessionView({
                         ? "Add notes for the agent (optional)"
                         : "What do you want to work on?"
                 }
-                className="block w-full resize-none bg-transparent text-[14px] leading-6 outline-none placeholder:text-faint"
+                className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-faint"
               />
               {setupCommand && (
                 <p className="mt-3 flex min-w-0 items-center gap-2 pb-2 text-xs text-muted-foreground" data-testid="setup-script-line">
@@ -954,11 +954,11 @@ export function NewSessionView({
                     aria-label={createLabel}
                     data-testid="new-session-create"
                     title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
-                    className="flex items-center gap-2 px-3 text-[12.5px] font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
+                    className="flex items-center gap-2 px-3 text-xs font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
                   >
                     {busy && !orchestrating ? <Loader2 className="animate-spin" /> : null}
                     {createLabel}
-                    {sendKeys && !busy && <span className="rounded border border-current/30 px-1 font-sans text-[11px] font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
+                    {sendKeys && !busy && <span className="rounded border border-current/30 px-1 font-sans text-2xs font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
                   </button>
                   {orchestrateShown && (
                     <DropdownMenu {...createMenu.root}>
@@ -970,11 +970,11 @@ export function NewSessionView({
                       <DropdownMenuContent align="end" className="max-w-[20rem]">
                         <DropdownMenuItem onSelect={() => void create()}>
                           <span>Create</span>
-                          {sendKeys && <span className="ml-auto pl-3 text-[11px] text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
+                          {sendKeys && <span className="ml-auto pl-3 text-2xs text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => void create(true)} className="flex-col items-start gap-0">
                           <span>Orchestrate</span>
-                          <span className="whitespace-normal text-[11px] leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
+                          <span className="whitespace-normal text-2xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>

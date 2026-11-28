@@ -89,14 +89,14 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
       {!embedded && (
         <div className="flex min-w-0 items-center gap-2">
           <GitMerge aria-hidden className="size-4 shrink-0 text-merged" />
-          <span className="min-w-0 truncate text-[13px] font-medium text-foreground">Pull request #{status.pr.number} merged</span>
+          <span className="min-w-0 truncate text-xs font-medium text-foreground">Pull request #{status.pr.number} merged</span>
         </div>
       )}
       <div className="flex min-w-0 items-start gap-2.5">
         <Archive aria-hidden className={cn("mt-0.5 size-4 shrink-0", state.tone === "warn" ? "text-warning" : "text-muted-foreground")} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className={cn("text-[12.5px] font-medium", state.tone === "warn" ? "text-warning" : "text-foreground")}>{state.label}</span>
-          <p className="text-[11.5px] leading-relaxed text-muted-foreground">{state.body}</p>
+          <span className={cn("text-xs font-medium", state.tone === "warn" ? "text-warning" : "text-foreground")}>{state.label}</span>
+          <p className="text-xs leading-relaxed text-muted-foreground">{state.body}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">{state.actions}</div>
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         </div>
@@ -111,8 +111,8 @@ function ArchiveCard({ onArchive }: { onArchive: () => void }) {
     <section aria-label="Archive the session" data-testid="merged-archive" className="flex min-w-0 items-start gap-2.5 rounded-lg border border-hairline bg-raised p-3">
       <Archive aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <div className="text-[12.5px] font-medium text-foreground">Archive the session</div>
-        <div className="text-[11.5px] text-faint">Runs the archive script and removes the worktree. Chats stay searchable.</div>
+        <div className="text-xs font-medium text-foreground">Archive the session</div>
+        <div className="text-xs text-faint">Runs the archive script and removes the worktree. Chats stay searchable.</div>
       </div>
       <Button size="sm" className="shrink-0 bg-merged font-medium text-merged-foreground hover:bg-merged/90" onClick={onArchive}>Archive</Button>
     </section>

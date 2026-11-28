@@ -53,8 +53,8 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-3" data-testid="repository-prompts-section">
       <div className="min-w-0">
-        <h4 id={titleId} className="text-[15px] font-semibold">Action prompts</h4>
-        <p className="mt-1 text-[13px] text-muted-foreground">
+        <h4 id={titleId} className="text-sm font-semibold">Action prompts</h4>
+        <p className="mt-1 text-xs text-muted-foreground">
           Instructions for agents in {project.name}. General instructions apply to every new Claude Code and Codex tab; action prompts guide Git actions.
         </p>
       </div>
@@ -75,9 +75,9 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[13px] font-medium">{spec.title}</span>
+                    <span className="text-xs font-medium">{spec.title}</span>
                     {edited && (
-                      <span className="inline-flex h-[18px] items-center rounded bg-accent/15 px-1.5 text-[11px] font-medium text-accent">
+                      <span className="inline-flex h-[18px] items-center rounded bg-accent/15 px-1.5 text-2xs font-medium text-accent">
                         Edited
                       </span>
                     )}
@@ -116,12 +116,12 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="font-medium text-foreground">What the agent receives</span>
                     {composed.layers.length > 0 && (
-                      <span className="text-[11px] text-faint">
+                      <span className="text-2xs text-faint">
                         {composed.layers.map((layer) => layer.label).join(" → ")}
                       </span>
                     )}
                   </div>
-                  <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-muted-foreground">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-muted-foreground">
                     {composed.finalText}
                   </pre>
                 </div>
@@ -205,7 +205,7 @@ function PromptEditorDialog({
                 placeholder={spec.placeholder}
                 onChange={(event) => setDraft(event.target.value)}
                 className={cn(
-                  "min-h-[120px] w-full rounded-md border border-border bg-well px-3 py-2 text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "min-h-[120px] w-full rounded-md border border-border bg-well px-3 py-2 text-xs leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                 )}
               />
             </div>
@@ -222,7 +222,7 @@ function PromptEditorDialog({
               {showPreview && (
                 <div className="mt-2 rounded-md border border-hairline bg-well p-3 text-xs" data-testid="dialog-prompt-preview">
                   <div className="mb-1 font-medium text-foreground">What the agent receives</div>
-                  <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-muted-foreground">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-muted-foreground">
                     {composed.finalText}
                   </pre>
                 </div>

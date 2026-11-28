@@ -115,7 +115,7 @@ export function MachineContinueDialog({ cloud, source, onClose }: { cloud: Cloud
         <HandoffScene className="mb-8 mt-6" />
         <DialogHeader>
           <DialogTitle className="text-base font-semibold">Continue in a new tab</DialogTitle>
-          <DialogDescription className="text-[13px] text-muted-foreground">
+          <DialogDescription className="text-xs text-muted-foreground">
             Opens a new agent tab in this session on {name} that carries over this tab's conversation, so the agent picks up where it left off. This tab stays open.
           </DialogDescription>
         </DialogHeader>

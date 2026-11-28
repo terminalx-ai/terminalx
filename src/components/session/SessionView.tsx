@@ -235,7 +235,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
         {/* Where previews stand while there is no connection: restarting, stopped, or closed with it. */}
         {ports && !cloud.machine && (
           <section className="shrink-0 border-t border-hairline" aria-label="Ports" data-testid="cloud-panel-offline-ports">
-            <h2 className="flex items-center gap-1 px-3 pt-2 text-[11px] font-medium text-muted-foreground">
+            <h2 className="flex items-center gap-1 px-3 pt-2 text-2xs font-medium text-muted-foreground">
               <Globe className="size-3" /> Ports
             </h2>
             {ports(false)}
@@ -444,7 +444,7 @@ function CloudLocation({
   const { status } = useAccount();
   const [error, run] = useLifecycleRun();
   const title = `Runs in the cloud workspace ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
-  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
+  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
   const chip = (
     <>
       <Cloud className={HEADER_CHIP_ICON} />
@@ -506,7 +506,7 @@ function CloudLocation({
         </span>
       )}
       {error && (
-        <span className="ml-1 truncate text-[11px] text-destructive" role="alert">
+        <span className="ml-1 truncate text-2xs text-destructive" role="alert">
           {error}
         </span>
       )}
@@ -518,7 +518,7 @@ function CloudLocation({
       {!cloud.locked && (
         <span
           className={cn(
-            "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] hairline",
+            "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs hairline",
             connection.tone === "live" ? "text-foreground" : "text-muted-foreground",
           )}
           data-testid="session-connection"
@@ -866,7 +866,7 @@ export const SessionView = memo(function SessionView({
                 ) : (
                   <span className="truncate">{workspaceLabel}</span>
                 )}
-                {session.worktreeRemoved && <span className="shrink-0 text-[11px] text-faint">· workspace removed</span>}
+                {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
               </span>
               {costChip}
@@ -885,7 +885,7 @@ export const SessionView = memo(function SessionView({
                 <button
                   type="button"
                   onClick={() => void openExternalWebUrl(session.issue!.url)}
-                  className={cn("ml-1 flex shrink-0 items-center gap-1 rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground", HEADER_TIGHT)}
+                  className={cn("ml-1 flex shrink-0 items-center gap-1 rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_TIGHT)}
                 >
                   <CircleDot className="size-3" />
                   <span>{session.issue.identifier}</span>
@@ -893,7 +893,7 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {/* The account the open tab's agent runs on, only when that agent has several (#980). */}
-            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 shrink-0 truncate text-[12px] text-muted-foreground", HEADER_TIGHT)} />}
+            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 shrink-0 truncate text-xs text-muted-foreground", HEADER_TIGHT)} />}
             {/* Who else works on the issue now (#441). It is the first to go when the header narrows. */}
             {session.issue && <SessionIssueWork session={session} sessions={store.sessions} className={cn("ml-1 max-w-48 shrink", HEADER_TIGHT)} />}
             {/* Autopilot is set up in the Branch tab; the header shows it only while it runs (docs/AUTOPILOT-PLACEMENT.md). */}
@@ -904,7 +904,7 @@ export const SessionView = memo(function SessionView({
                   type="button"
                   onClick={() => showPanelTab("branch")}
                   // It gives way like the other chips, down to the dot that says where the pipeline stands (#584 left it rigid, and it ran under the actions).
-                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
+                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
                   data-testid="session-pipeline"
                 >
                   {/* The status laid out as the chip's own icon and label: the dot leads and stays, and the words are one label that is cut, then gone. */}
@@ -923,7 +923,7 @@ export const SessionView = memo(function SessionView({
                 <button
                   type="button"
                   onClick={openAutomations}
-                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
+                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                   data-testid="session-automation"
                 >
                   <CalendarClock className={HEADER_CHIP_ICON} />
@@ -933,7 +933,7 @@ export const SessionView = memo(function SessionView({
             )}
             {quick && (
               // Where a quick chat runs: it has no project to say so.
-              <span className="ml-1 flex min-w-0 max-w-[35%] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
+              <span className="ml-1 flex min-w-0 max-w-[35%] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
                 <FolderOpen className="size-3 shrink-0" />
                 <span className="truncate">{quickChatPlace(session)}</span>
               </span>
@@ -942,7 +942,7 @@ export const SessionView = memo(function SessionView({
             {!local && workspaceLabel && (
               <span
                 className={cn(
-                  "ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground",
+                  "ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground",
                   cloud ? cn(HEADER_CHIP_YIELDS, HEADER_TIGHT) : "min-w-0 gap-1",
                 )}
                 title={workspaceTitle}
@@ -975,7 +975,7 @@ export const SessionView = memo(function SessionView({
             {session.worktreeBase && (session.worktreeBase.warning || !local) && (
               <span
                 role={session.worktreeBase.warning ? "status" : undefined}
-                className={cn("truncate text-[11px]", session.worktreeBase.warning ? "text-warning" : "text-muted-foreground")}
+                className={cn("truncate text-2xs", session.worktreeBase.warning ? "text-warning" : "text-muted-foreground")}
                 title={session.worktreeBase.warning ?? `Base commit: ${session.worktreeBase.commit}`}
               >
                 {session.worktreeBase.warning
@@ -985,7 +985,7 @@ export const SessionView = memo(function SessionView({
             )}
             {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} onShowPorts={showPorts} />}
             {renameError && (
-              <span role="alert" className="ml-1 max-w-64 truncate text-[11px] text-destructive" title={renameError}>
+              <span role="alert" className="ml-1 max-w-64 truncate text-2xs text-destructive" title={renameError}>
                 {renameError}
               </span>
             )}
@@ -1187,7 +1187,7 @@ export const SessionView = memo(function SessionView({
                 >
                   <TerminalView id={pane.id} visible={pane.id === activeShell?.id} moveToDock={!compact} shell />
                   {pane.exited && (
-                    <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-[11px] text-muted-foreground hairline">
+                    <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
                       Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                     </div>
                   )}

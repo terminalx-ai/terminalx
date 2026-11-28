@@ -65,7 +65,7 @@ export function ViewMenu() {
           variant="ghost"
           size="xs"
           aria-label={label}
-          className={cn("h-6 gap-1 px-1.5 text-[12px] font-normal normal-case tracking-normal", filter.active || showArchived ? "bg-veil-raised text-foreground" : "text-faint hover:text-foreground")}
+          className={cn("h-6 gap-1 px-1.5 text-xs font-normal normal-case tracking-normal", filter.active || showArchived ? "bg-veil-raised text-foreground" : "text-faint hover:text-foreground")}
           data-testid="sidebar-filter"
           data-filter={filter.filter}
         >
@@ -73,14 +73,14 @@ export function ViewMenu() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuLabel className="text-[11px] font-normal uppercase tracking-[.08em] text-faint">Group by</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-2xs font-normal uppercase tracking-[.08em] text-faint">Group by</DropdownMenuLabel>
         {groups.map((group) => (
           <DropdownMenuItem key={group.id} role="menuitemradio" aria-checked={layout === group.id} onSelect={() => setPrefs({ sidebarLayout: group.id })}>
             {group.icon} {group.label}
             {layout === group.id && <Check className="ml-auto" />}
           </DropdownMenuItem>
         ))}
-        <DropdownMenuLabel className="text-[11px] font-normal uppercase tracking-[.08em] text-faint">Sort by</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-2xs font-normal uppercase tracking-[.08em] text-faint">Sort by</DropdownMenuLabel>
         {(["updated", "created"] as const).map((choice) => (
           <DropdownMenuItem key={choice} role="menuitemradio" aria-checked={!order.custom && sort === choice} disabled={busy} onSelect={() => void selectSidebarSort(choice)}>
             {choice === "updated" ? "Updated" : "Created"}
@@ -96,7 +96,7 @@ export function ViewMenu() {
           Show archived{check(showArchived)}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-[11px] font-normal uppercase tracking-[.08em] text-faint">Show</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-2xs font-normal uppercase tracking-[.08em] text-faint">Show</DropdownMenuLabel>
         {SIDEBAR_FILTERS.map((entry) => (
           <DropdownMenuItem key={entry.id} role="menuitemradio" aria-checked={filter.filter === entry.id} onSelect={() => setSidebarFilter(entry.id)}>
             {entry.label}
@@ -140,7 +140,7 @@ function ProjectFilterMenu() {
     // Radix's submenu autofocus runs during mount; focus the editable field afterwards.
     if (open) window.setTimeout(() => search.current?.focus(), 0);
   }}>
-    <DropdownMenuSubTrigger><ListFilter /> Filter by project<span className="min-w-0 flex-1 truncate pl-2 text-right text-[12px] text-muted-foreground">{sidebarProject ? choices.get(sidebarProject) ?? "1 project" : "All"}</span></DropdownMenuSubTrigger>
+    <DropdownMenuSubTrigger><ListFilter /> Filter by project<span className="min-w-0 flex-1 truncate pl-2 text-right text-xs text-muted-foreground">{sidebarProject ? choices.get(sidebarProject) ?? "1 project" : "All"}</span></DropdownMenuSubTrigger>
     <DropdownMenuSubContent ref={content} className="w-64" onPointerMoveCapture={keepSearchFocus} onKeyDown={(event) => {
       if (event.key === "ArrowUp" && event.target === content.current?.querySelector('[role="menuitemradio"]')) {
         event.preventDefault(); search.current?.focus();

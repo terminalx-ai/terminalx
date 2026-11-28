@@ -234,7 +234,7 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, ch
 }
 
 function Avatar({ name, tone = "accent" }: { name: string; tone?: "accent" | "info" }) {
-  return <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-full text-[9.5px] font-semibold ${tone === "accent" ? "bg-accent/15 text-accent" : "bg-info/15 text-info"}`}>{threadInitials(name)}</span>;
+  return <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-full text-3xs font-semibold ${tone === "accent" ? "bg-accent/15 text-accent" : "bg-info/15 text-info"}`}>{threadInitials(name)}</span>;
 }
 
 // Signed out, a comment's author is the person Git knows: read once, for every card.
@@ -254,7 +254,7 @@ function useYou(): string {
 }
 
 function Kbd({ children }: { children: ReactNode }) {
-  return <kbd aria-hidden className="ml-0.5 rounded border border-current/25 px-1 font-mono text-[10px] leading-4 opacity-70">{children}</kbd>;
+  return <kbd aria-hidden className="ml-0.5 rounded border border-current/25 px-1 font-mono text-2xs leading-4 opacity-70">{children}</kbd>;
 }
 
 /**
@@ -287,16 +287,16 @@ export function ReviewDraftCard({ inline = false }: { inline?: boolean }) {
       {inline ? <span className="min-w-0 truncate text-faint">{lines} · comment for the agent</span>
         : <span className="min-w-0 truncate font-mono text-faint">{reviewLocation(d.anchor)} ({reviewVersion(d.anchor)})</span>}
     </div>
-    <textarea ref={text} autoFocus aria-label="Review comment" className="block min-h-16 w-full resize-y bg-transparent px-3 py-2 text-[13px] text-foreground outline-none placeholder:text-faint"
+    <textarea ref={text} autoFocus aria-label="Review comment" className="block min-h-16 w-full resize-y bg-transparent px-3 py-2 text-xs text-foreground outline-none placeholder:text-faint"
       value={d.note} disabled={review.busy} onChange={(e) => review.setNote(e.target.value)} placeholder="What should the agent change?" />
     <div className="flex items-center gap-2 px-3 pb-2.5">
-      <span className="text-[11.5px] text-faint">{d.original ? "Editing · not saved" : "Draft · not saved"}</span>
+      <span className="text-xs text-faint">{d.original ? "Editing · not saved" : "Draft · not saved"}</span>
       <Button className="ml-auto" type="button" size="sm" variant="outline" aria-keyshortcuts="Escape" disabled={review.busy} onClick={() => review.cancel()}>Cancel<Kbd>esc</Kbd></Button>
       <Button type="submit" size="sm" aria-keyshortcuts={ariaKeyShortcut("mod+enter")} disabled={review.busy || !d.note.trim()}>Comment<Kbd>{bindingText("mod+enter")}</Kbd></Button>
     </div>
     {asking && <div role="alertdialog" aria-modal="false" aria-labelledby="review-discard-title" aria-describedby="review-discard-detail"
       className="absolute right-4 top-full z-30 mt-1.5 w-[300px] max-w-[calc(100%-2rem)] rounded-lg border border-hairline bg-popover p-3.5 shadow-lg">
-      <div id="review-discard-title" className="text-[13px] font-medium text-foreground">Discard this comment?</div>
+      <div id="review-discard-title" className="text-xs font-medium text-foreground">Discard this comment?</div>
       <p id="review-discard-detail" className="mt-0.5 text-xs text-muted-foreground">What you wrote on {lines} will be lost. It hasn't been sent to the agent.</p>
       <div className="mt-3 flex justify-end gap-2">
         <Button type="button" size="sm" variant="outline" autoFocus onClick={() => asking(false)}>Keep editing</Button>
@@ -319,12 +319,12 @@ export function ReviewCommentCard({ comment: c, workspace }: { comment: ReviewCo
       <Avatar name={name} tone={c.author?.kind === "agent" ? "info" : "accent"} />
       <span className="shrink-0 font-medium text-foreground">{name}</span>
       <span className="min-w-0 truncate text-faint">on {reviewLines(c)}</span>
-      <span className="ml-auto flex shrink-0 gap-1 text-[11px]">
+      <span className="ml-auto flex shrink-0 gap-1 text-2xs">
         {c.outdated && <span className="rounded bg-warning/15 px-1.5 text-warning">Outdated</span>}
         {c.sent ? <span className="rounded bg-add/15 px-1.5 text-add">Sent</span> : <span className="rounded bg-mention/15 px-1.5 text-mention">Draft</span>}
       </span>
     </div>
-    <p className="whitespace-pre-wrap break-words px-3 py-2 text-[13px] text-foreground">{c.note}</p>
+    <p className="whitespace-pre-wrap break-words px-3 py-2 text-xs text-foreground">{c.note}</p>
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5">
       <Button size="sm" disabled={!review.canAdd} onClick={() => review.add([c])}><MessageSquarePlus />Add to chat</Button>
       {others > 1 && <Button size="sm" variant="outline" disabled={!review.canAdd || review.busy} onClick={() => review.add(review.unsent)}>Add all {others} comments</Button>}

@@ -59,7 +59,7 @@ export function RepositoryActionsPage({ projectPath, readRepositoryFile, header 
   return <div className="flex flex-col gap-6">
     {header && <header className="min-w-0">
       <h3 className="text-xl font-semibold tracking-tight">Actions</h3>
-      <p className="mt-1 text-[13px] text-muted-foreground">{ACTIONS_SUBTITLE}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{ACTIONS_SUBTITLE}</p>
     </header>}
     <RepositoryActionsSettings
       key={project.path}

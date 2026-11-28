@@ -83,7 +83,7 @@ export function RenameBranchDialog({
             </label>
           )}
           {renamingBranch && wanted && (
-            <p className="mt-1.5 truncate pl-6 font-mono text-[11px] text-faint" title={`${branch} → ${nextBranch}`}>
+            <p className="mt-1.5 truncate pl-6 font-mono text-2xs text-faint" title={`${branch} → ${nextBranch}`}>
               {branch} → {nextBranch}
             </p>
           )}

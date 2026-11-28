@@ -98,7 +98,7 @@ export function useMachineDraft(localHarnesses: HarnessInfo[], wantedName: strin
   }, [preset, entry, runtime, localHarnesses, machineId, machine, state, client, wantedName]);
 }
 
-const chip = "flex h-7 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] transition-colors hover:bg-veil-raised disabled:opacity-60";
+const chip = "flex h-7 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors hover:bg-veil-raised disabled:opacity-60";
 
 /** A row of the "Where it runs" menu: an icon, the name, and its second line. */
 function WhereItem({ icon, name, detail, chosen, disabled, onSelect, testId }: { icon: ReactNode; name: string; detail: ReactNode; chosen: boolean; disabled?: boolean; onSelect: () => void; testId: string }) {
@@ -109,12 +109,12 @@ function WhereItem({ icon, name, detail, chosen, disabled, onSelect, testId }: {
       data-testid={testId}
       aria-checked={chosen}
       role="menuitemradio"
-      className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-[12.5px] data-[disabled]:opacity-100", chosen && "bg-sel", disabled ? "text-faint [&_svg]:text-faint" : "text-foreground")}
+      className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-xs data-[disabled]:opacity-100", chosen && "bg-sel", disabled ? "text-faint [&_svg]:text-faint" : "text-foreground")}
     >
       <span className="mt-[3px] shrink-0 [&_svg]:!size-3.5">{icon}</span>
       <span className="min-w-0 flex-1">
         {name}
-        <span className="mt-0.5 block text-[12px] leading-[17px] text-faint">{detail}</span>
+        <span className="mt-0.5 block text-xs leading-[17px] text-faint">{detail}</span>
       </span>
       {chosen && <Check className="mr-1 mt-[3px] !size-3.5 shrink-0 !text-accent" aria-hidden />}
     </DropdownMenuItem>
@@ -170,7 +170,7 @@ export function StartOnMachineMenu({ wantedProject, disabled, onPick, label = "S
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-96 max-w-[calc(100vw-2rem)] p-1.5">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-[11px] font-normal uppercase tracking-[.08em] text-faint">Start on</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal uppercase tracking-[.08em] text-faint">Start on</DropdownMenuLabel>
         {machines.map((machine) => (
           <MachineWhereItem key={machine.machineId} machine={machine} chosen={false} wantedProject={wantedProject} onSelect={() => onPick(machine.machineId)} />
         ))}
@@ -231,7 +231,7 @@ export function WhereMenu({
           aria-label={`Where it runs: ${label}`}
           data-testid={current.kind === "cloud" ? "cloud-runs-in" : "where-it-runs"}
           title="Where it runs"
-          className={cn(chip, lead ? "bg-sel text-foreground" : "ml-auto text-[12px] text-muted-foreground")}
+          className={cn(chip, lead ? "bg-sel text-foreground" : "ml-auto text-xs text-muted-foreground")}
         >
           {icon}
           <span className="truncate">{label}</span>
@@ -239,7 +239,7 @@ export function WhereMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={lead ? "start" : "end"} className="w-96 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-menu">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-[11px] font-normal uppercase tracking-[.08em] text-faint">Where it runs</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal uppercase tracking-[.08em] text-faint">Where it runs</DropdownMenuLabel>
         <WhereItem
           testId="where-this-mac"
           icon={<Laptop />}
@@ -279,12 +279,12 @@ export function WhereMenu({
           />
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-[12.5px]" onSelect={onAddMachine} data-testid="where-add-machine">
+        <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onAddMachine} data-testid="where-add-machine">
           <Plus className="!size-3.5" />
           Add a machine…
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <p className="px-2.5 py-1.5 text-[12px] leading-[17px] text-faint">A session runs where it is created and uses that machine’s files, agent sign-ins and git.</p>
+        <p className="px-2.5 py-1.5 text-xs leading-[17px] text-faint">A session runs where it is created and uses that machine’s files, agent sign-ins and git.</p>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -304,7 +304,7 @@ export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; d
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] max-w-[20rem] overflow-y-auto">
         <DropdownMenuLabel>Projects on {draft.name}</DropdownMenuLabel>
-        {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-[12px] text-faint">{draft.name} has no projects yet. Add one there first.</div>}
+        {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-xs text-faint">{draft.name} has no projects yet. Add one there first.</div>}
         {draft.projects.map((project) => (
           <DropdownMenuItem key={project.projectId} onSelect={() => startMachineSessionIn(draft.machineId, project.projectId)} title={project.path}>
             <Folder className={cn(project.projectId === draft.project?.projectId && "text-foreground")} />
@@ -360,14 +360,14 @@ export function MachineBranchMenu({ draft, base, onBase, disabled }: { draft: Ma
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] max-w-[20rem] overflow-y-auto">
         <DropdownMenuLabel>New worktree from</DropdownMenuLabel>
-        {locked && <div className="max-w-64 px-2 pb-1.5 text-[12px] leading-snug text-muted-foreground">{locked}</div>}
+        {locked && <div className="max-w-64 px-2 pb-1.5 text-xs leading-snug text-muted-foreground">{locked}</div>}
         <DropdownMenuItem onSelect={() => onBase(null)}>
           <GitBranch />
           <span className="truncate">{defaultBranch}</span>
-          <span className="ml-auto pl-3 text-[11px] text-faint">default</span>
+          <span className="ml-auto pl-3 text-2xs text-faint">default</span>
         </DropdownMenuItem>
-        {canChoose && list.state === "loading" && <div className="px-2 py-1.5 text-[12px] text-faint">Reading branches on {draft.name}…</div>}
-        {canChoose && list.state === "failed" && <div className="px-2 py-1.5 text-[12px] text-destructive">{list.error}</div>}
+        {canChoose && list.state === "loading" && <div className="px-2 py-1.5 text-xs text-faint">Reading branches on {draft.name}…</div>}
+        {canChoose && list.state === "failed" && <div className="px-2 py-1.5 text-xs text-destructive">{list.error}</div>}
         {canChoose &&
           list.state === "loaded" &&
           list.branches
@@ -375,7 +375,7 @@ export function MachineBranchMenu({ draft, base, onBase, disabled }: { draft: Ma
             .map((branch) => (
               <DropdownMenuItem key={branch.name} onSelect={() => onBase(branch.name)}>
                 <GitBranch className={cn(branch.name === base && "text-foreground")} />
-                <span className="truncate font-mono text-[12px]">{branch.name}</span>
+                <span className="truncate font-mono text-xs">{branch.name}</span>
                 {branch.name === base && <Check className="ml-auto" />}
               </DropdownMenuItem>
             ))}

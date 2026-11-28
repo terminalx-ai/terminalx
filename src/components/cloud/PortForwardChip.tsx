@@ -38,7 +38,7 @@ export function PortForwardChip({ follow, ...inputs }: Omit<PortsInputs, "active
               type="button"
               aria-label={label}
               className={cn(
-                "flex h-7! items-center gap-1.5 rounded-md! px-2 text-[12.5px] tabular-nums text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                "flex h-7! items-center gap-1.5 rounded-md! px-2 text-xs tabular-nums text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 (open || count > 0) && "bg-selected text-foreground",
               )}
               data-testid="port-forward-chip"

@@ -46,7 +46,7 @@ export function ReviewFileList({ workspace, base, files, groups, selected, onSel
       const actions = trailing?.(file);
       if (!status.changed && !actions) return null;
       return <div className="flex shrink-0 items-center gap-1 pr-1">
-        {status.changed && <span title="Changed since viewed" className="whitespace-nowrap text-[10px] text-warning" aria-label={`Changed since viewed: ${file.path}`}>Changed since viewed</span>}
+        {status.changed && <span title="Changed since viewed" className="whitespace-nowrap text-2xs text-warning" aria-label={`Changed since viewed: ${file.path}`}>Changed since viewed</span>}
         {actions && <div className="hidden items-center group-focus-within:flex group-hover:flex">{actions}</div>}
       </div>;
     }} />;
@@ -74,7 +74,7 @@ export function ReviewFileList({ workspace, base, files, groups, selected, onSel
     {groups?.length && visible.length ? groups.map((group) => {
       const matching = group.files.filter(matches);
       return matching.length > 0 && <section key={group.key} aria-label={group.title}>
-        <h3 className="px-3 pt-2 text-[11px] font-medium text-faint">{group.title} · {matching.length}</h3>{list(matching)}
+        <h3 className="px-3 pt-2 text-2xs font-medium text-faint">{group.title} · {matching.length}</h3>{list(matching)}
       </section>;
     }) : list(visible)}
   </>;

@@ -109,12 +109,12 @@ export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen,
           <Glyph aria-hidden className="size-4 text-muted-foreground" />
         </span>
         <span className="flex min-w-0 flex-col text-left">
-          <span className="truncate text-[12px] text-foreground" data-testid="attachment-name">{name}</span>
-          {meta && <span className="truncate text-[11px] text-faint" data-testid="attachment-meta">{meta}</span>}
+          <span className="truncate text-xs text-foreground" data-testid="attachment-name">{name}</span>
+          {meta && <span className="truncate text-2xs text-faint" data-testid="attachment-meta">{meta}</span>}
         </span>
       </span>
       {text && (
-        <pre className="mt-1.5 max-h-[3.5em] overflow-hidden whitespace-pre font-mono text-[10px] leading-[1.15] text-muted-foreground" data-testid="attachment-text" aria-hidden>
+        <pre className="mt-1.5 max-h-[3.5em] overflow-hidden whitespace-pre font-mono text-2xs leading-[1.15] text-muted-foreground" data-testid="attachment-text" aria-hidden>
           {text}
         </pre>
       )}

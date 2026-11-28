@@ -52,7 +52,7 @@ function TextAction({ children, onClick, disabled, busy }: { children: string; o
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline-strong px-3 text-[12.5px] text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
+      className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline-strong px-3 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
     >
       {busy && <Loader2 className="size-3 animate-spin" aria-hidden />}
       {children}
@@ -88,13 +88,13 @@ export function PortRow({
   const dot = state.kind === "open" ? "bg-add" : state.kind === "listening" ? "bg-faint" : "bg-warning";
   return (
     <div className="px-3 py-1.5" data-testid="cloud-port" data-port={port} data-state={state.kind}>
-      <div className="flex h-8 items-center gap-2.5 text-[12.5px]">
+      <div className="flex h-8 items-center gap-2.5 text-xs">
         <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-hidden />
         <span className="w-11 shrink-0 font-mono text-foreground">{port}</span>
         <span className="w-[118px] shrink-0 truncate text-muted-foreground" title={label ?? undefined} data-testid="cloud-port-process">
           {label ?? ""}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[12px]">
+        <span className="min-w-0 flex-1 truncate text-xs">
           {state.kind === "open" && (
             <>
               <span className="font-mono text-add" data-testid="cloud-port-address">

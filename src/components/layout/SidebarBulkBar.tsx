@@ -53,7 +53,7 @@ export function SidebarBulkBar({ sessions }: { sessions: SessionEntry[] }) {
   return (
     <div role="toolbar" aria-label={`${count} selected`} className="shrink-0 border-t border-hairline px-2 py-1.5" data-testid="sidebar-bulk-bar">
       <div className="flex items-center gap-1">
-        <span className="min-w-0 flex-1 truncate px-1 text-[12px] text-muted-foreground" aria-live="polite">{count} selected</span>
+        <span className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground" aria-live="polite">{count} selected</span>
         <WithTooltip label="Clear selection (Esc)">
           <Button variant="ghost" size="icon-xs" aria-label="Clear selection" onClick={clearPicked}>
             <X />
@@ -71,7 +71,7 @@ export function SidebarBulkBar({ sessions }: { sessions: SessionEntry[] }) {
           <Trash2 /> Delete…
         </Button>
       </div>
-      {error && <p role="alert" className="mt-1 px-1 text-[11px] text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-1 px-1 text-2xs text-destructive">{error}</p>}
     </div>
   );
 }

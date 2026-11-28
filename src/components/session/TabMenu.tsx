@@ -578,7 +578,7 @@ export function TabMenuItems({
                 <ContextMenuItem key={harness.id} disabled={!harness.available} onSelect={() => open({ kind: "agent", harness: harness.id, model: getPrefs().lastModel[harness.id], effort: getPrefs().lastEffort[harness.id] ?? null, mode: getPrefs().lastMode })}>
                   <AgentMark id={harness.id} decorative />
                   <span>{harness.name}</span>
-                  {!harness.available ? <span className="ml-auto pl-3 text-[12px] text-faint">not installed</span> : null}
+                  {!harness.available ? <span className="ml-auto pl-3 text-xs text-faint">not installed</span> : null}
                 </ContextMenuItem>
               ))}
             </ContextMenuSubContent>

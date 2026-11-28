@@ -128,7 +128,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
             <PanelRightClose className="rotate-180" />
           </Button>
         </WithTooltip>
-        <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-[10px] tabular-nums text-faint">{editors.length}</span>
+        <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-2xs tabular-nums text-faint">{editors.length}</span>
       </div>
     )}
     {/* A session whose files are all tabs of its own has no pane here, and no strip of open files. */}

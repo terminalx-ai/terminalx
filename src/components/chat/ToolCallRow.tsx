@@ -38,9 +38,9 @@ export function iconFor(toolType: string) {
  * What a step acted on, beside its label: plain muted code, no chip, so the verb leads and the target reads as its
  * object. Shared with a group's file names.
  */
-export const STEP_TARGET = "min-w-0 truncate font-mono text-[12px] text-muted-foreground";
+export const STEP_TARGET = "min-w-0 truncate font-mono text-xs text-muted-foreground";
 /** The facts after a target ("301 lines", "6 matches in 3 files"): quieter still. */
-const STEP_FACT = "shrink-0 text-[12px] text-faint";
+const STEP_FACT = "shrink-0 text-xs text-faint";
 /** A row's open/closed mark: right after what the row says, never pinned to the column's far edge. */
 function RowChevron({ open }: { open: boolean }) {
   return <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />;
@@ -216,7 +216,7 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[13.5px]",
+          "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm",
           expandable && "cursor-pointer hover:bg-veil-raised",
         )}
         data-testid="tool-row"
@@ -244,14 +244,14 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
         {searchFound && <span className={STEP_FACT}>· {searchFound}</span>}
         {readLines ? <span className={STEP_FACT}>· {readLines} {readLines === 1 ? "line" : "lines"}</span> : null}
         {safetyCheck && (
-          <span className="flex min-w-0 max-w-[45%] items-center gap-1 text-[12px] text-warning" title={safetyCheck} data-testid="tool-safety-check">
+          <span className="flex min-w-0 max-w-[45%] items-center gap-1 text-xs text-warning" title={safetyCheck} data-testid="tool-safety-check">
             <SafetyIcon className="size-3 shrink-0" />
             <span className="truncate">{safetyCheck}</span>
           </span>
         )}
         {call.edits?.length ? <EditCounts edits={call.edits} /> : null}
         {exit != null && (
-          <span className={cn("shrink-0 font-mono text-[12px] tabular-nums", exit === 0 ? "text-add" : "text-destructive")} data-testid="tool-exit">
+          <span className={cn("shrink-0 font-mono text-xs tabular-nums", exit === 0 ? "text-add" : "text-destructive")} data-testid="tool-exit">
             exit {exit}{ran != null ? ` · ${stepDuration(ran)}` : ""}
           </span>
         )}
@@ -271,7 +271,7 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
             </div>
           ) : null}
           {shell && (
-            <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap select-text">
+            <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text">
               <span className="text-faint">$ </span>
               <span {...commandSection} data-chat-search-tool><LinkedText text={command} context={linkContext} /></span>
               {call.result?.text ? <><br /><span {...outputSection} data-chat-search-tool><LinkedText text={call.result.text} context={linkContext} /></span></> : null}
@@ -281,7 +281,7 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
           {!shell && call.result?.text && (!call.edits?.length || failed) && (
             <pre
               className={cn(
-                "mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap select-text",
+                "mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
                 failed && "text-destructive",
               )}
             >
@@ -305,7 +305,7 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
   }
   if (!add && !del) return null;
   return (
-    <span className="shrink-0 font-mono text-[12px] tabular-nums" data-testid="edit-counts">
+    <span className="shrink-0 font-mono text-xs tabular-nums" data-testid="edit-counts">
       {add > 0 && <span className="text-add">+{add}</span>}
       {add > 0 && del > 0 && " "}
       {del > 0 && <span className="text-destructive">−{del}</span>}
@@ -330,7 +330,7 @@ export function ToolGroupRow({ name, calls, cwd, linkContext }: { name: string; 
     <div>
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[13.5px] hover:bg-veil-raised"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm hover:bg-veil-raised"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         {!done ? (

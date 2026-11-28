@@ -276,7 +276,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
           <ul ref={listRef} id={listId} className="max-h-[min(26rem,calc(100dvh-10rem))] overflow-auto p-1.5 scrollbar-thin" role="listbox" aria-label="Files">
             {rows.map((row) =>
               row.kind === "heading" ? (
-                <li key={`h:${row.label}`} role="presentation" className="px-2.5 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[.08em] text-faint">
+                <li key={`h:${row.label}`} role="presentation" className="px-2.5 pb-1 pt-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">
                   {row.label}
                 </li>
               ) : (
@@ -296,7 +296,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
             )}
           </ul>
         )}
-        <div className="flex h-9 items-center gap-4 border-t border-hairline px-4 text-[11.5px] text-faint">
+        <div className="flex h-9 items-center gap-4 border-t border-hairline px-4 text-xs text-faint">
           {noMatch ? (
             <span className="flex items-center gap-1.5">
               <Kbd>{keycaps("backspace")[0]}</Kbd>edit the query
@@ -340,21 +340,21 @@ function FileRow({ id, hit, change, selected, onHover, onOpen }: { id: string; h
         className={cn("flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left", selected ? "bg-veil-strong" : "hover:bg-veil-raised")}
       >
         <FileTypeIcon name={hit.name} isDir={false} size={14} className="shrink-0" />
-        <span className="truncate text-[12.5px] text-foreground">{hit.name}</span>
-        <span className="min-w-0 truncate font-mono text-[11.5px] text-faint">{dir}</span>
+        <span className="truncate text-xs text-foreground">{hit.name}</span>
+        <span className="min-w-0 truncate font-mono text-xs text-faint">{dir}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {change && (change.additions > 0 || change.deletions > 0) && (
-            <span className="font-mono text-[11.5px] tabular-nums" aria-label={`${change.additions} added, ${change.deletions} removed`}>
+            <span className="font-mono text-xs tabular-nums" aria-label={`${change.additions} added, ${change.deletions} removed`}>
               {change.additions > 0 && <span className="text-add">+{change.additions}</span>}
               {change.additions > 0 && change.deletions > 0 && " "}
               {change.deletions > 0 && <span className="text-destructive">−{change.deletions}</span>}
             </span>
           )}
-          <span className={cn("w-3 text-center font-mono text-[11px]", mark?.tone)} title={mark?.word} aria-label={mark?.word}>
+          <span className={cn("w-3 text-center font-mono text-2xs", mark?.tone)} title={mark?.word} aria-label={mark?.word}>
             {mark?.letter}
           </span>
           {selected && (
-            <span className="ml-1 flex items-center gap-1 text-[11px] text-faint">
+            <span className="ml-1 flex items-center gap-1 text-2xs text-faint">
               <Kbd>{keycaps("enter")[0]}</Kbd>
               <span>open</span>
               {change && (
@@ -392,7 +392,7 @@ function NoMatch({
   onToggleIgnored: () => void;
 }) {
   const where = branch ? `in ${branch}` : "in this worktree";
-  const action = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-border px-2.5 text-[12px] text-muted-foreground hover:bg-veil hover:text-foreground";
+  const action = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:bg-veil hover:text-foreground";
   return (
     <div className="p-1.5">
       <div className="py-9 text-center" role="status">
@@ -400,7 +400,7 @@ function NoMatch({
           <FileX2 className="size-[18px] text-muted-foreground" />
         </div>
         <div className="mt-3 text-sm font-medium text-foreground">No files match “{query}”</div>
-        <div className="mt-1 px-6 text-[12.5px] text-muted-foreground">
+        <div className="mt-1 px-6 text-xs text-muted-foreground">
           File names and paths {where} were searched. {includeIgnored ? "Gitignored files were searched too." : "Gitignored files are skipped."}
           {searched?.truncated && ` Only the first ${fileWord(searched.files)} were searched; the rest of this worktree was not.`}
         </div>

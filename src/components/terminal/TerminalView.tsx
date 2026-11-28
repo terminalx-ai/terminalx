@@ -516,7 +516,7 @@ export function TerminalView({
               title="Clear the terminal's output and scrollback"
               tabIndex={visible ? 0 : -1}
             >
-              <Eraser className="size-3.5" aria-hidden />Clear <kbd aria-hidden className="rounded-sm bg-veil-strong px-1 font-sans text-[10.5px] font-medium text-foreground/80">{TERMINAL_KEYS.clear.label}</kbd>
+              <Eraser className="size-3.5" aria-hidden />Clear <kbd aria-hidden className="rounded-sm bg-veil-strong px-1 font-sans text-2xs font-medium text-foreground/80">{TERMINAL_KEYS.clear.label}</kbd>
             </button>}
           </div>
         </div>
@@ -539,7 +539,7 @@ function TerminalTitle({ id }: { id: string }) {
     <div className="flex min-w-0 items-center gap-2" data-testid="terminal-title">
       <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="shrink-0 font-medium text-foreground">{pane?.title ?? "Terminal"}</span>
-      {cwd && <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={cwd}>{shortPath(cwd)}</span>}
+      {cwd && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={cwd}>{shortPath(cwd)}</span>}
     </div>
   );
 }

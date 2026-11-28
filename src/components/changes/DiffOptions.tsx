@@ -15,7 +15,7 @@ export function DiffModeToggle() {
     ]} />;
 }
 
-const item = "h-8 gap-2.5 px-2.5 text-[12.5px] [&_svg]:size-3.5";
+const item = "h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5";
 
 /**
  * The diff's ⋮ View options (design 05.05): hide whitespace changes and wrap

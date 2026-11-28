@@ -78,7 +78,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy }: { item: CloudWo
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
           {fields.map(([label, value]) => <div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="break-words text-right">{value}</dd></div>)}
         </dl>
-        <p className="mt-3 text-[11px] text-muted-foreground">Live resources refresh every 10 seconds while connected. Missing or stale readings are unavailable.</p>
+        <p className="mt-3 text-2xs text-muted-foreground">Live resources refresh every 10 seconds while connected. Missing or stale readings are unavailable.</p>
         <div className="mt-3 flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={!d.machineId} onClick={() => void write(d.machineId!)}>Copy machine ID</Button>
           <Button size="sm" variant="outline" onClick={() => void write(workspaceInfo(result))}>Copy workspace info</Button>

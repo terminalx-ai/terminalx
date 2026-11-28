@@ -333,7 +333,7 @@ export const RightPanel = memo(function RightPanel({
                 aria-pressed={tab === t.id}
                 className={cn(
                   // Tabs as the design's pills (05.02): the open one filled.
-                  "flex h-7 shrink-0 items-center rounded-md px-2 text-[12.5px] whitespace-nowrap transition-colors",
+                  "flex h-7 shrink-0 items-center rounded-md px-2 text-xs whitespace-nowrap transition-colors",
                   tab === t.id ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -351,7 +351,7 @@ export const RightPanel = memo(function RightPanel({
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {targetLabel && (
-            <span className="max-w-28 truncate px-1 font-mono text-[10px] text-faint" title={targetLabel}>
+            <span className="max-w-28 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}
@@ -369,7 +369,7 @@ export const RightPanel = memo(function RightPanel({
             aria-label="Repository"
             value={repositories.selected ?? ""}
             onChange={(event) => repositories.onSelect(event.target.value || null)}
-            className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-[11px] outline-none focus:border-ring"
+            className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-2xs outline-none focus:border-ring"
           >
             {!repositories.selected && <option value="">Choose a repository…</option>}
             {repositories.list.map((repo) => (
@@ -381,12 +381,12 @@ export const RightPanel = memo(function RightPanel({
         </div>
       )}
       {!isGit && gitNote && (
-        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-[11px] text-muted-foreground" role="note" data-testid="panel-no-repository">
+        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" role="note" data-testid="panel-no-repository">
           {gitNote}
         </p>
       )}
       {readOnlyReason && (
-        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-[11px] text-muted-foreground" data-testid="panel-read-only">
+        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" data-testid="panel-read-only">
           {readOnlyReason}
         </p>
       )}

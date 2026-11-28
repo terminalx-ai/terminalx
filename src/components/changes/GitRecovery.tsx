@@ -17,7 +17,7 @@ export function CommandDetails({ details }: { details?: string | null }) {
   if (!details) return null;
   return <div className="mt-2 text-xs text-muted-foreground">
     <button type="button" className="underline underline-offset-2" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Hide details" : "Show details"}</button>
-    {expanded && <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-well p-2 font-mono text-[11px]">{details}</pre>}
+    {expanded && <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-well p-2 font-mono text-2xs">{details}</pre>}
   </div>;
 }
 

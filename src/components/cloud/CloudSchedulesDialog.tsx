@@ -288,7 +288,7 @@ function ScheduleRow({
         <span className="min-w-0 truncate font-medium" title={schedule.name}>
           {schedule.name}
         </span>
-        <span className={`shrink-0 rounded-full px-1.5 py-px text-[10px] ${paused ? "bg-well text-muted-foreground" : "bg-add/15 text-add"}`}>{paused ? "Paused" : "Active"}</span>
+        <span className={`shrink-0 rounded-full px-1.5 py-px text-2xs ${paused ? "bg-well text-muted-foreground" : "bg-add/15 text-add"}`}>{paused ? "Paused" : "Active"}</span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {paused ? (
             <Button size="xs" variant="ghost" disabled={busy || blocked !== null} title={blocked ?? undefined} onClick={onAskResume}>

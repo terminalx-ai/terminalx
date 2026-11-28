@@ -89,19 +89,19 @@ export function OrganizationStep({
         <>
           <div className="rounded-xl border border-hairline bg-raised p-3" data-testid="cloud-setup-team-preview">
             <div className="flex h-8 items-center gap-2 px-1">
-              <span className="grid size-5 place-items-center rounded-[5px] bg-accent text-[11px] font-bold text-accent-foreground">{shown[0]!.toUpperCase()}</span>
+              <span className="grid size-5 place-items-center rounded-[5px] bg-accent text-2xs font-bold text-accent-foreground">{shown[0]!.toUpperCase()}</span>
               <span className="min-w-0 truncate font-medium">{shown}</span>
               <ChevronDown className="size-3.5 text-faint" aria-hidden />
             </div>
             {you && (
               <div className="mt-2 flex h-11 items-center gap-2.5">
-                <span className="relative grid size-7 shrink-0 place-items-center rounded-full bg-accent/15 text-[11px] font-semibold text-accent">
+                <span className="relative grid size-7 shrink-0 place-items-center rounded-full bg-accent/15 text-2xs font-semibold text-accent">
                   {initials(you.name, you.email)}
                   <span className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-raised bg-add" />
                 </span>
                 <div className="min-w-0 leading-[17px]">
-                  <div className="truncate text-[13px]">{you.name || you.email}</div>
-                  <div className="truncate text-[11.5px] text-muted-foreground">you · setting up {shown}</div>
+                  <div className="truncate text-xs">{you.name || you.email}</div>
+                  <div className="truncate text-xs text-muted-foreground">you · setting up {shown}</div>
                 </div>
               </div>
             )}
@@ -114,7 +114,7 @@ export function OrganizationStep({
       <input
         id="cloud-setup-organization-name"
         autoFocus
-        className="h-10 w-[420px] max-w-full rounded-md border border-hairline bg-card px-3 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
+        className="h-10 w-[420px] max-w-full rounded-md border border-hairline bg-card px-3 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
         value={name}
         disabled={busy || Boolean(creation)}
         onChange={(event) => {
@@ -137,8 +137,8 @@ export function OrganizationStep({
               <Icon className="size-3.5 text-muted-foreground" />
             </span>
             <div>
-              <div className="text-[13px] font-medium">{title}</div>
-              <div className="text-[12.5px] text-muted-foreground">{text}</div>
+              <div className="text-xs font-medium">{title}</div>
+              <div className="text-xs text-muted-foreground">{text}</div>
             </div>
           </div>
         ))}

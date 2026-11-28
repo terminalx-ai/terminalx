@@ -49,8 +49,8 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
       <section aria-label="Codex goal" className="flex items-center gap-3 rounded-lg border border-info/30 bg-info/5 px-3.5 py-2.5">
         <Target aria-hidden className="size-[15px] shrink-0 text-info" />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-            <span className="shrink-0 text-[11px] font-semibold uppercase tracking-[.08em] text-info">
+          <div className="flex min-w-0 items-center gap-2 text-xs">
+            <span className="shrink-0 text-2xs font-semibold uppercase tracking-[.08em] text-info">
               Goal · <span className={state.tone}>{state.label}</span>
             </span>
             <span className="min-w-0 truncate" title={goal.objective} data-testid="goal-objective">{goal.objective}</span>
@@ -64,21 +64,21 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
                   style={{ width: `${percent}%` }} />
               </div>
             )}
-            <span className="truncate font-mono text-[11px] text-muted-foreground" title={exact}>{usage}</span>
+            <span className="truncate font-mono text-2xs text-muted-foreground" title={exact}>{usage}</span>
           </div>
         </div>
         {(toggle && onCommand) || onEdit ? (
           <div className="flex shrink-0 items-center gap-1">
             {toggle && onCommand && (
               <button type="button" onClick={() => onCommand(`/goal ${toggle}`)}
-                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] text-muted-foreground hover:bg-veil-strong hover:text-foreground">
+                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground hover:bg-veil-strong hover:text-foreground">
                 {toggle === "pause" ? <Pause className="size-[13px]" /> : <Play className="size-[13px]" />}
                 {toggle === "pause" ? "Pause" : "Resume"}
               </button>
             )}
             {onEdit && (
               <button type="button" onClick={() => onEdit(goal.objective)}
-                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] text-muted-foreground hover:bg-veil-strong hover:text-foreground">
+                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground hover:bg-veil-strong hover:text-foreground">
                 <Pencil className="size-[13px]" />
                 Edit
               </button>

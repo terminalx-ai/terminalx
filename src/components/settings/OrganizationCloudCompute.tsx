@@ -85,7 +85,7 @@ export function OrganizationCloudCompute({ organizationName, panels, initialTab 
               tabIndex={selected ? 0 : -1}
               onClick={() => setTab(candidate.id)}
               className={cn(
-                "mr-5 flex h-9 shrink-0 items-center whitespace-nowrap border-b-2 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                "mr-5 flex h-9 shrink-0 items-center whitespace-nowrap border-b-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                 selected ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
               )}
             >

@@ -56,11 +56,11 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
       </span>
       <Counts added={file.added} removed={file.removed} />
       <Badge kind={file.kind} />
-      {opens && !open && rows > 0 && <span className="shrink-0 font-sans text-[12px] text-faint" data-testid="permission-diff-folded">Show {rows} {rows === 1 ? "line" : "lines"}</span>}
+      {opens && !open && rows > 0 && <span className="shrink-0 font-sans text-xs text-faint" data-testid="permission-diff-folded">Show {rows} {rows === 1 ? "line" : "lines"}</span>}
       {opens && <Chevron aria-hidden className="ml-auto size-3.5 shrink-0 text-faint" />}
     </>
   );
-  const headerClass = "flex w-full min-w-0 items-center gap-2 px-4 py-2 font-mono text-[12.5px] text-muted-foreground";
+  const headerClass = "flex w-full min-w-0 items-center gap-2 px-4 py-2 font-mono text-xs text-muted-foreground";
   return (
     <section className={cn(!first && "border-t border-hairline")} data-testid="permission-diff-file" aria-label={to ? `${name} → ${to}` : name}>
       {opens ? (
@@ -75,9 +75,9 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
       ) : (
         <div className={headerClass}>{header}</div>
       )}
-      {open && file.note && <p className="px-4 pb-1.5 text-[12px] text-warning">{file.note}</p>}
+      {open && file.note && <p className="px-4 pb-1.5 text-xs text-warning">{file.note}</p>}
       {open && shown.length > 0 && (
-        <div className="border-t border-hairline py-1 font-mono text-[12px] leading-[1.5]">
+        <div className="border-t border-hairline py-1 font-mono text-xs leading-[1.5]">
           {shown.map((line, i) => (
             <Row key={i} line={line} no={numbered ? i + 1 : null} />
           ))}
@@ -88,7 +88,7 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
           type="button"
           onClick={() => setAll((on) => !on)}
           aria-expanded={all}
-          className="mb-1 ml-3 rounded px-1 py-0.5 text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="mb-1 ml-3 rounded px-1 py-0.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {all ? "Show fewer lines" : `Show all ${file.lines.length} lines`}
         </button>
@@ -100,14 +100,14 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
 function Badge({ kind }: { kind: ApprovalFile["kind"] }) {
   const label = kind === "create" ? "new file" : kind === "delete" ? "deleted" : kind === "rename" ? "renamed" : kind === "write" ? "whole file" : null;
   if (!label) return null;
-  return <span className={cn("shrink-0 font-sans text-[12px]", kind === "create" ? "text-add" : kind === "delete" ? "text-destructive" : "text-faint")}>{label}</span>;
+  return <span className={cn("shrink-0 font-sans text-xs", kind === "create" ? "text-add" : kind === "delete" ? "text-destructive" : "text-faint")}>{label}</span>;
 }
 
 /** Lines added and removed, as the changes row writes them. */
 export function Counts({ added, removed, className }: { added: number; removed: number; className?: string }) {
   if (!added && !removed) return null;
   return (
-    <span className={cn("shrink-0 font-mono text-[12px] tabular-nums", className)} data-testid="permission-diff-counts">
+    <span className={cn("shrink-0 font-mono text-xs tabular-nums", className)} data-testid="permission-diff-counts">
       {added > 0 && <span className="text-add">+{added}</span>}
       {added > 0 && removed > 0 && " "}
       {removed > 0 && <span className="text-destructive">−{removed}</span>}
@@ -118,7 +118,7 @@ export function Counts({ added, removed, className }: { added: number; removed: 
 /** `no`: the row's line in the file, where the request says it; null leaves the gutter to the sign alone. */
 function Row({ line, no }: { line: ApprovalLine; no: number | null }) {
   if (line.kind === "hunk") {
-    return <div className="select-none px-4 py-0.5 text-[12px] text-faint [overflow-wrap:anywhere]" data-kind="hunk">{line.text || "⋯"}</div>;
+    return <div className="select-none px-4 py-0.5 text-xs text-faint [overflow-wrap:anywhere]" data-kind="hunk">{line.text || "⋯"}</div>;
   }
   return (
     <div

@@ -119,7 +119,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           </DialogDescription>
         </DialogHeader>
 
-        <div className="-mr-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 text-[13px]">
+        <div className="-mr-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 text-xs">
           <div className="flex items-center gap-2">
             <span
               className={cn("size-1.5 shrink-0 rounded-full", state.phase === "synced" ? "bg-add" : state.phase === "failed" || state.phase === "diverged" ? "bg-warning" : "bg-faint")}
@@ -160,7 +160,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
               {state.root && (
                 <>
                   <dt className="text-muted-foreground">Folder</dt>
-                  <dd className="break-all font-mono text-[11px]">{state.root}</dd>
+                  <dd className="break-all font-mono text-2xs">{state.root}</dd>
                 </>
               )}
             </dl>
@@ -173,7 +173,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                 Files in the mirror were changed on this computer. The mirror is not being updated, and nothing here was overwritten or sent to the workspace. To sync again, choose what
                 happens to these {state.divergedTotal === 1 ? "" : `${state.divergedTotal} `}local {state.divergedTotal === 1 ? "change" : "changes"}:
               </p>
-              <ul className="max-h-40 space-y-0.5 overflow-y-auto font-mono text-[11px]">
+              <ul className="max-h-40 space-y-0.5 overflow-y-auto font-mono text-2xs">
                 {state.diverged.map((item) => (
                   <li key={item.path} className="flex gap-2">
                     <span className="min-w-0 flex-1 truncate">{item.path}</span>
@@ -221,7 +221,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
           {exportedTo && (
             <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-exported">
-              Your versions were copied to <span className="break-all font-mono text-[11px]">{exportedTo}</span>
+              Your versions were copied to <span className="break-all font-mono text-2xs">{exportedTo}</span>
             </p>
           )}
 
@@ -303,7 +303,7 @@ export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string;
       type="button"
       onClick={onOpen}
       className={cn(
-        "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         attention ? "text-warning" : "text-muted-foreground hover:text-foreground",
       )}
       data-testid="cloud-mirror-chip"

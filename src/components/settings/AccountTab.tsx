@@ -31,9 +31,9 @@ function IdentityHeader({ identity }: { identity: AccountIdentity }) {
       </span>
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-[15px] font-medium">{identity.name ?? identity.email}</span>
+          <span className="truncate text-sm font-medium">{identity.name ?? identity.email}</span>
           {identity.organization && (
-            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent" title="Active organization">{identity.organization}</span>
+            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent" title="Active organization">{identity.organization}</span>
           )}
         </div>
         <div className="truncate text-xs text-muted-foreground">{identity.email}</div>
@@ -51,7 +51,7 @@ function AccountListingRow({ listing, email }: { listing: AccountListing; email:
   const listed = listing.state === "listed";
   return (
     <div className="py-3" data-testid="account-listing" data-state={listing.state}>
-      <div className="text-[13px] font-medium">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
+      <div className="text-xs font-medium">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
       {listed ? (
         <p className="text-xs leading-relaxed text-muted-foreground">
           Your other computers signed in as {email} find {thisComputer} under Add a machine → On your account.
@@ -107,7 +107,7 @@ export function AccountTab() {
           {identity.organization && activeId && (
             <RegisteredSetting setting="account.organizationSettings"><div className="flex items-center justify-between gap-4 py-3" data-testid="account-organization-settings">
               <div className="min-w-0">
-                <div className="truncate text-[13px] font-medium">{identity.organization} settings</div>
+                <div className="truncate text-xs font-medium">{identity.organization} settings</div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Members, compute, agent logins, GitHub and the other settings of {identity.organization} are on its own page in Settings → Organizations, with each organization you belong to.
                 </p>
@@ -120,12 +120,12 @@ export function AccountTab() {
           <div className="py-1"><DataPrivacySettings /></div>
           {pairing.status.host && (
             <RegisteredSetting setting="account.sharing"><details className="py-3">
-              <summary className="cursor-pointer text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Advanced</summary>
+              <summary className="cursor-pointer text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Advanced</summary>
               <div className="mt-3 text-xs font-medium">What {thisComputer} shares</div>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+              <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
                 The account directory receives exactly the seven binding fields below so your signed-in phone can find {thisComputer}. Sessions, projects, worktrees, transcripts, paths, scrollback, and device credentials never leave through account binding. The work status above names, for each session linked to an issue, only the issue, the session’s title and branch, its state and when it was last active.
               </p>
-              <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[11px]">
+              <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-2xs">
                 <dt className="text-faint">Host ID</dt><dd className="truncate font-mono">{pairing.status.host.hostId}</dd>
                 <dt className="text-faint">Public key</dt><dd className="truncate font-mono">{pairing.status.host.publicKey}</dd>
                 <dt className="text-faint">Generation</dt><dd>{pairing.status.host.bindingGeneration}</dd>
@@ -135,7 +135,7 @@ export function AccountTab() {
                 <dt className="text-faint">Environment</dt><dd>{pairing.status.host.environmentKind}</dd>
                 <dt className="text-faint">Capability</dt><dd className="truncate font-mono">{pairing.status.host.capabilities.join(", ")}</dd>
               </dl>
-              <p className="mt-3 text-[11px] leading-relaxed text-faint">
+              <p className="mt-3 text-2xs leading-relaxed text-faint">
                 Relay proof also sends app version {pairing.status.host.appVersion}; the directory derives liveness from the last heartbeat{pairing.status.host.lastSeenAt ? ` at ${new Date(pairing.status.host.lastSeenAt).toLocaleString()}` : ""}.
               </p>
             </details></RegisteredSetting>
@@ -143,7 +143,7 @@ export function AccountTab() {
           <RegisteredSetting setting="account.signOut"><div className="py-3" data-testid="account-sign-out">
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
-                <div className="text-[13px] font-medium">Sign out</div>
+                <div className="text-xs font-medium">Sign out</div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Signs out of TerminalX on {thisComputer}. Local sessions keep working; cloud workspaces and pairing need an account.{profile.secretStore ? ` Your session is kept in ${profile.secretStore} until then.` : null}
                 </p>

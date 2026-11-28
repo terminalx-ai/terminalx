@@ -72,7 +72,7 @@ export function askDetail(ask: Pick<PendingAsk, "toolName" | "input" | "title">)
 const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; tone: "warning" | "info"; children: ReactNode; actions: ReactNode; aside?: ReactNode; note?: ReactNode; heading?: ReactNode; meta?: string | null }>(
   function AskShell({ icon, label, tone, children, actions, aside, note, heading, meta }, ref) {
     const labelText = (
-      <span className={cn("flex shrink-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide", tone === "warning" ? "text-warning" : "text-info")}>
+      <span className={cn("flex shrink-0 items-center gap-1.5 text-2xs font-medium uppercase tracking-wide", tone === "warning" ? "text-warning" : "text-info")}>
         {icon}
         {label}
       </span>
@@ -86,8 +86,8 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
           <>
             <div className="flex min-w-0 items-center gap-2.5 px-4 py-2.5" data-testid="ask-header">
               {labelText}
-              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13.5px] font-medium leading-snug text-foreground">{heading}</div>
-              {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-[12px] text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-medium leading-snug text-foreground">{heading}</div>
+              {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
             </div>
             <div className="divide-y divide-hairline border-t border-hairline empty:hidden">{children}</div>
           </>
@@ -109,7 +109,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
 
 /** The Return hint on a request's default action. */
 function EnterKey() {
-  return <Kbd className="ml-1.5 h-4 min-w-4 bg-black/15 text-[10px] text-current">⏎</Kbd>;
+  return <Kbd className="ml-1.5 h-4 min-w-4 bg-black/15 text-2xs text-current">⏎</Kbd>;
 }
 
 /** The option a request's Escape answers: its first deny. */
@@ -204,7 +204,7 @@ export function PermissionCard({
         </>
       }
       meta={meta}
-      aside={aside ?? <span className="text-[12px] text-muted-foreground">The agent waits until you decide.</span>}
+      aside={aside ?? <span className="text-xs text-muted-foreground">The agent waits until you decide.</span>}
       note={blocked ? blockedReason : null}
       actions={barOrder(ask.options ?? []).map(({ option: o, primary }) => (
         <Button
@@ -222,7 +222,7 @@ export function PermissionCard({
           {/* Return answers nothing for someone who may not answer. */}
           {primary && !blocked && <EnterKey />}
           {o.kind === "deny" && !primary && !blocked && takesKeys && o.id === deny?.id && escKeys.length > 0 && (
-            <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-[10px] lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
+            <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-2xs lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
           )}
         </Button>
       ))}
@@ -232,7 +232,7 @@ export function PermissionCard({
       {(detail || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
-            <pre className="max-h-60 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-[12px] text-muted-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+            <pre className="max-h-60 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
           )}
           {workdir && <p className="break-words text-xs text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (
@@ -354,8 +354,8 @@ export function QuestionCard({
             const picked = chosen[qi] ?? [];
             return (
               <div key={qi}>
-                <div className="text-[14px] font-medium leading-snug text-foreground"><LinkedText text={q.question} /></div>
-                {q.multiSelect && <div className="mt-0.5 text-[12px] text-faint">Choose any that apply</div>}
+                <div className="text-sm font-medium leading-snug text-foreground"><LinkedText text={q.question} /></div>
+                {q.multiSelect && <div className="mt-0.5 text-xs text-faint">Choose any that apply</div>}
                 <div className="mt-3 flex flex-col gap-1.5">
                   {q.options.map((o, oi) => {
                     const on = picked.includes(oi);
@@ -386,8 +386,8 @@ export function QuestionCard({
                           {on && (q.multiSelect ? <Check className="size-3 text-accent-foreground" strokeWidth={3} /> : <span className="size-1.5 rounded-full bg-accent-foreground" />)}
                         </button>
                         <span className="min-w-0">
-                          <span className="block text-[13px] font-medium leading-5 text-foreground"><LinkedText text={o.label} /></span>
-                          {o.description && <span className="mt-0.5 block text-[12px] leading-relaxed text-muted-foreground"><LinkedText text={o.description} /></span>}
+                          <span className="block text-xs font-medium leading-5 text-foreground"><LinkedText text={o.label} /></span>
+                          {o.description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground"><LinkedText text={o.description} /></span>}
                         </span>
                       </div>
                     );
@@ -400,7 +400,7 @@ export function QuestionCard({
                       value={free[qi] ?? ""}
                       onChange={(e) => setFree((f) => ({ ...f, [qi]: e.target.value }))}
                       placeholder="Or type your own answer"
-                      className="mt-1 h-9 rounded-lg border border-hairline bg-well px-3 text-[13px] outline-none placeholder:text-faint focus:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="mt-1 h-9 rounded-lg border border-hairline bg-well px-3 text-xs outline-none placeholder:text-faint focus:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60"
                     />
                   )}
                 </div>
@@ -477,12 +477,12 @@ export function TerminalPromptCard({
       <AskShell icon={<SquareTerminal className="size-3.5" />} label="In the terminal" tone="info" aside={aside} note={answering && blocked ? blockedReason : null} actions={actions} heading={<span>{heading}</span>}>
         <div className="space-y-3 px-4 py-3">
           {!readable && (
-            <p className="text-[13px] leading-relaxed text-muted-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               It stopped on a prompt of its own that TerminalX cannot show here. Open the terminal view to read it and answer there.
             </p>
           )}
           {prompt.text?.split("\n\n").map((paragraph, i) => (
-            <p key={i} className="text-[13px] leading-relaxed text-muted-foreground"><LinkedText text={paragraph} /></p>
+            <p key={i} className="text-xs leading-relaxed text-muted-foreground"><LinkedText text={paragraph} /></p>
           ))}
           {readable && (
             <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={prompt.title ?? "Options"}>
@@ -506,16 +506,16 @@ export function TerminalPromptCard({
                       {on && <span className="size-1.5 rounded-full bg-accent-foreground" />}
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-[13px] font-medium leading-5 text-foreground">{option.label}</span>
-                      {option.description && <span className="mt-0.5 block text-[12px] leading-relaxed text-muted-foreground">{option.description}</span>}
+                      <span className="block text-xs font-medium leading-5 text-foreground">{option.label}</span>
+                      {option.description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{option.description}</span>}
                     </span>
                   </button>
                 );
               })}
             </div>
           )}
-          {readable && !onAnswer && <p className="text-[12px] text-muted-foreground">Answer it in the terminal view.</p>}
-          {readable && prompt.hint && <p className="text-[11.5px] text-faint" data-testid="terminal-prompt-hint">In the terminal: {prompt.hint}</p>}
+          {readable && !onAnswer && <p className="text-xs text-muted-foreground">Answer it in the terminal view.</p>}
+          {readable && prompt.hint && <p className="text-xs text-faint" data-testid="terminal-prompt-hint">In the terminal: {prompt.hint}</p>}
         </div>
       </AskShell>
     </form>

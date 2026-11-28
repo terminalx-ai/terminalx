@@ -161,7 +161,7 @@ export function useChatFind({ root, scroller, transcript, footerHeight }: {
     <input ref={input} value={query} onChange={(event) => { setQuery(event.target.value); setSelected(0); }}
       onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); move(event.shiftKey); } }}
       aria-label="Find in chat" placeholder="Find in chat…" spellCheck={false} autoComplete="off"
-      className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-faint" />
+      className="h-full min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint" />
     <span role="status" className="shrink-0 tabular-nums text-faint">{query.trim() ? matches.length ? `${current + 1} of ${matches.length}${matches.length === MAX_CHAT_MATCHES ? "+" : ""}` : "No matches" : ""}</span>
     <WithTooltip label="Previous match" keys={keycaps("mod+shift+g")}><Button variant="ghost" size="icon-xs" aria-label="Previous match" disabled={!matches.length} onClick={() => move(true)}><ArrowUp /></Button></WithTooltip>
     <WithTooltip label="Next match" keys={keycaps("mod+g")}><Button variant="ghost" size="icon-xs" aria-label="Next match" disabled={!matches.length} onClick={() => move(false)}><ArrowDown /></Button></WithTooltip>

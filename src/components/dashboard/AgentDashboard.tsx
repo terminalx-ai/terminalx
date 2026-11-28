@@ -241,7 +241,7 @@ export function AgentDashboard() {
       changes: additions === null || deletions === null ? null : additions + deletions,
       owner: session.ownerId ? owners.get(session.ownerId) ?? null : null,
       ownerCell: isCloudDashboardSession(session) ? (session.ownerId ? <OwnerProfile orgId={session.orgId} userId={session.ownerId} name={owners.get(session.ownerId) ?? "Owner unavailable"} /> : "Owner unavailable") : undefined,
-      locationCell: isCloudDashboardSession(session) ? <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
+      locationCell: isCloudDashboardSession(session) ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
       // A cloud row's last activity is its workspace's own lastActivityAt and nothing else:
       // absent or invalid stays unknown rather than borrowing another time (docs/PHASE2-PRESENCE-UI.md).
       updated: isCloudDashboardSession(session) ? cloudLastActive(catalog.orgs[session.orgId]?.workspaces.find((item) => item.workspace.id === session.workspaceId)?.workspace.lastActivityAt) : session.lastMessageAt ?? session.modified,
@@ -506,7 +506,7 @@ function PlaceItem({ label, icon, mark, count, selected, onSelect }: { label: st
       {icon}
       <span className="min-w-0 truncate">{label}</span>
       {mark}
-      <span className="ml-auto flex items-center gap-1.5 text-[11px] text-faint tabular-nums">
+      <span className="ml-auto flex items-center gap-1.5 text-2xs text-faint tabular-nums">
         {count}
         <Check aria-hidden className={cn("size-3.5", !selected && "invisible")} />
       </span>
@@ -563,8 +563,8 @@ function Column({
             (id === "not-started" || id === "archived") && "bg-faint",
           )}
         />
-        <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
-        <span className="rounded-full bg-veil-raised px-1.5 text-[10px] text-faint tabular-nums">{count}</span>
+        <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
+        <span className="rounded-full bg-veil-raised px-1.5 text-2xs text-faint tabular-nums">{count}</span>
       </header>
       <div className="flex flex-col gap-1.5 pr-0.5 @min-[1000px]:min-h-0 @min-[1000px]:flex-1 @min-[1000px]:overflow-y-auto scrollbar-thin">
         {loading && count === 0 ? (
@@ -573,7 +573,7 @@ function Column({
             <AgentCardSkeleton />
           </>
         ) : empty ? (
-          <div className="rounded-lg px-2 py-3 text-[12px] text-faint">{clearScope ? <>No running sessions in the current view. <button type="button" className="underline" onClick={clearScope}>Show all sessions</button></> : EMPTY[id]}</div>
+          <div className="rounded-lg px-2 py-3 text-xs text-faint">{clearScope ? <>No running sessions in the current view. <button type="button" className="underline" onClick={clearScope}>Show all sessions</button></> : EMPTY[id]}</div>
         ) : (
           children
         )}

@@ -61,28 +61,28 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
     <div className="flex min-h-0 flex-1 flex-col" data-testid="bots-hire-page">
       <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2" data-testid="bots-header">
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
-          <button type="button" onClick={() => showBotsTeam()} className="rounded-sm text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+          <button type="button" onClick={() => showBotsTeam()} className="rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
             Bots
           </button>
           <ChevronRight className="size-3.5 text-faint" />
-          <h1 className="text-[15px] font-semibold text-foreground">Hire a bot</h1>
+          <h1 className="text-sm font-semibold text-foreground">Hire a bot</h1>
         </nav>
-        <p className="min-w-0 flex-1 truncate text-[12.5px] text-faint">Pick a role and a name. Everything else starts from your defaults.</p>
-        <label className="ml-auto flex h-8 w-56 min-w-0 items-center gap-2 rounded-lg border border-hairline bg-input px-2.5 text-[12.5px] focus-within:ring-2 focus-within:ring-ring/40">
+        <p className="min-w-0 flex-1 truncate text-xs text-faint">Pick a role and a name. Everything else starts from your defaults.</p>
+        <label className="ml-auto flex h-8 w-56 min-w-0 items-center gap-2 rounded-lg border border-hairline bg-input px-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40">
           <Search className="size-3.5 shrink-0 text-faint" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search roles" aria-label="Search roles" spellCheck={false} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
         </label>
       </header>
 
-      {loadError && <p role="alert" className="mx-6 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">Couldn't read the roles: {loadError}</p>}
+      {loadError && <p role="alert" className="mx-6 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">Couldn't read the roles: {loadError}</p>}
 
       <div className="@container/hire-layout flex min-h-0 flex-1 flex-col @2xl/hire-layout:flex-row">
         <nav aria-label="Roles" className="max-h-[35%] w-full shrink-0 overflow-y-auto scrollbar-thin border-b border-hairline px-3 py-3 @2xl/hire-layout:max-h-none @2xl/hire-layout:w-[260px] @2xl/hire-layout:border-r @2xl/hire-layout:border-b-0" data-testid="bots-hire-roles">
-          {!templates && !loadError && <p role="status" className="flex items-center gap-2 px-2 text-[12.5px] text-faint"><Loader2 className="size-3.5 animate-spin" /> Reading the roles…</p>}
-          {templates && shown.length === 0 && <p className="px-2 text-[12.5px] text-faint">No role matches.</p>}
+          {!templates && !loadError && <p role="status" className="flex items-center gap-2 px-2 text-xs text-faint"><Loader2 className="size-3.5 animate-spin" /> Reading the roles…</p>}
+          {templates && shown.length === 0 && <p className="px-2 text-xs text-faint">No role matches.</p>}
           {groupRoles(shown).map((group) => (
             <div key={group.label} className="mb-3">
-              <p className="px-2 pb-1 text-[11px] font-medium uppercase tracking-[.08em] text-faint">{group.label}</p>
+              <p className="px-2 pb-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">{group.label}</p>
               <ul className="flex flex-col gap-0.5">
                 {group.templates.map((template) => {
                   const picked = role?.id === template.id;
@@ -98,8 +98,8 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
                       >
                         <BotAvatar roleTemplateId={template.id} />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[13px] text-foreground">{template.title}</span>
-                          <span className="block truncate text-[11.5px] text-faint">{template.description}</span>
+                          <span className="block truncate text-xs text-foreground">{template.title}</span>
+                          <span className="block truncate text-xs text-faint">{template.description}</span>
                         </span>
                       </button>
                     </li>
@@ -116,8 +116,8 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
               <div className="flex min-w-0 items-start gap-3.5">
                 <BotAvatar roleTemplateId={role.id} size="lg" />
                 <div className="min-w-0">
-                  <h2 className="text-[17px] font-semibold text-foreground">{role.title}</h2>
-                  <p className="mt-0.5 text-[13px] text-muted-foreground">{role.description}</p>
+                  <h2 className="text-base font-semibold text-foreground">{role.title}</h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{role.description}</p>
                 </div>
               </div>
               <div className="flex min-w-0 flex-col gap-6 @3xl/hire:flex-row">
@@ -135,7 +135,7 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
 
 function Heading({ children, note }: { children: ReactNode; note?: string }) {
   return (
-    <h3 className="mb-2 text-[11px] font-medium uppercase tracking-[.08em] text-faint">
+    <h3 className="mb-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">
       {children}
       {note && <span className="ml-1 font-normal normal-case tracking-normal"> · {note}</span>}
     </h3>
@@ -149,11 +149,11 @@ function RoleDetail({ role }: { role: BotRoleTemplate }) {
       <section>
         <Heading>What it does</Heading>
         {duties.length ? (
-          <ul className="flex list-disc flex-col gap-1 pl-4 text-[13px] leading-[1.55] text-muted-foreground marker:text-faint">
+          <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-[1.55] text-muted-foreground marker:text-faint">
             {duties.map((duty) => <li key={duty}>{duty}</li>)}
           </ul>
         ) : (
-          <p className="text-[13px] leading-[1.55] text-muted-foreground">{role.description}</p>
+          <p className="text-xs leading-[1.55] text-muted-foreground">{role.description}</p>
         )}
       </section>
       {role.duties.length > 0 && (
@@ -165,8 +165,8 @@ function RoleDetail({ role }: { role: BotRoleTemplate }) {
               return (
                 <li key={duty.id} className="flex min-w-0 items-center gap-2.5 py-2" title={duty.description}>
                   <Icon className="size-3.5 shrink-0 text-faint" />
-                  <span className="min-w-0 truncate text-[13px] text-foreground">{duty.title}</span>
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-faint">{wakeLabel(duty.wake)}</span>
+                  <span className="min-w-0 truncate text-xs text-foreground">{duty.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-faint">{wakeLabel(duty.wake)}</span>
                   <Switch size="md" checked={false} disabled aria-label={`${duty.title}: off until the bot is hired`} />
                 </li>
               );
@@ -179,7 +179,7 @@ function RoleDetail({ role }: { role: BotRoleTemplate }) {
           <Heading>Skills</Heading>
           <ul className="flex flex-wrap gap-1.5">
             {role.skills.map((skill) => (
-              <li key={skill} className="inline-flex items-center gap-1 rounded-md border border-hairline px-2 py-0.5 text-[12px] text-muted-foreground">
+              <li key={skill} className="inline-flex items-center gap-1 rounded-md border border-hairline px-2 py-0.5 text-xs text-muted-foreground">
                 <Sparkles className="size-3 text-faint" /> {skill}
               </li>
             ))}
@@ -189,7 +189,7 @@ function RoleDetail({ role }: { role: BotRoleTemplate }) {
       <section>
         <Heading>Where it reports</Heading>
         <ul className="flex flex-wrap gap-1.5">
-          <li className="inline-flex items-center gap-1 rounded-md border border-hairline px-2 py-0.5 text-[12px] text-muted-foreground">
+          <li className="inline-flex items-center gap-1 rounded-md border border-hairline px-2 py-0.5 text-xs text-muted-foreground">
             <MessageSquare className="size-3 text-faint" /> TerminalX · its Home chat
           </li>
         </ul>
@@ -247,7 +247,7 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
       data-testid="bots-hire-form"
     >
       <label className="flex flex-col gap-1.5">
-        <span className="text-[13px] text-foreground">Name</span>
+        <span className="text-xs text-foreground">Name</span>
         <input
           ref={input}
           value={name}
@@ -255,10 +255,10 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
           placeholder="What you'll call it"
           spellCheck={false}
           autoComplete="off"
-          className="h-9 rounded-lg border border-hairline bg-input px-3 text-[13.5px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="h-9 rounded-lg border border-hairline bg-input px-3 text-sm outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
           data-testid="bots-hire-name"
         />
-        <span className="break-words text-[12px] text-faint">The name is the only thing to fill in. You can change the rest once it is hired.</span>
+        <span className="break-words text-xs text-faint">The name is the only thing to fill in. You can change the rest once it is hired.</span>
       </label>
       {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="rounded-md bg-destructive/10 px-3 py-2" />}
       <div>
@@ -268,8 +268,8 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
       </div>
       <div className="rounded-lg border border-hairline bg-card" data-testid="bots-hire-defaults">
         <div className="flex items-center gap-2 px-3 py-2">
-          <p className="flex-1 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Starts with your defaults</p>
-          <button type="button" onClick={() => setMore((value) => !value)} aria-expanded={more} className="inline-flex items-center gap-1 rounded-sm text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+          <p className="flex-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">Starts with your defaults</p>
+          <button type="button" onClick={() => setMore((value) => !value)} aria-expanded={more} className="inline-flex items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
             More options <ChevronDown className={cn("size-3 transition-transform", more && "rotate-180")} />
           </button>
         </div>
@@ -281,7 +281,7 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
           {/* What the store gives every new bot (src-tauri bots `create`): it works for you alone. */}
           <Default icon={<Waypoints />} label="Works in" value={worksInLabel(["personal"])} />
         </dl>
-        {more && <p className="border-t border-hairline px-3 py-2 text-[12px] text-faint">Each of these can be changed on the bot once it is hired. Hiring asks for nothing more than a role and a name.</p>}
+        {more && <p className="border-t border-hairline px-3 py-2 text-xs text-faint">Each of these can be changed on the bot once it is hired. Hiring asks for nothing more than a role and a name.</p>}
       </div>
     </form>
   );
@@ -289,7 +289,7 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
 
 function Default({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
   return (
-    <div className="flex min-w-0 items-center gap-2.5 py-2 text-[12.5px]">
+    <div className="flex min-w-0 items-center gap-2.5 py-2 text-xs">
       <span className="shrink-0 text-faint [&_svg]:size-3.5">{icon}</span>
       <dt className="w-32 shrink-0 text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate text-foreground">{value}</dd>

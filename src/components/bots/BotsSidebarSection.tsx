@@ -49,7 +49,7 @@ function BotsList() {
       notes={
         <>
           {store.error && (
-            <p role="alert" className="flex items-center gap-1 px-2.5 py-1 text-[12px] text-destructive" title={store.error}>
+            <p role="alert" className="flex items-center gap-1 px-2.5 py-1 text-xs text-destructive" title={store.error}>
               <span className="min-w-0 flex-1">Couldn't read the bots: {store.error}</span>
               <WithTooltip label="Read the bots again">
                 <Button variant="ghost" size="icon-xs" aria-label="Read the bots again" onClick={() => void reloadBots()}>
@@ -58,7 +58,7 @@ function BotsList() {
               </WithTooltip>
             </p>
           )}
-          {store.unreadable > 0 && <p className="px-2.5 py-1 text-[12px] text-warning" data-testid="bots-sidebar-unreadable">{unreadableText(store.unreadable)}</p>}
+          {store.unreadable > 0 && <p className="px-2.5 py-1 text-xs text-warning" data-testid="bots-sidebar-unreadable">{unreadableText(store.unreadable)}</p>}
         </>
       }
       actions={
@@ -70,7 +70,7 @@ function BotsList() {
       }
     >
       {store.loaded && !store.error && store.bots.length === 0 && store.unreadable === 0 && (
-        <p className="px-2.5 py-1 text-[12px] leading-[1.45] text-faint" data-testid="bots-sidebar-empty">{NO_BOTS_TEXT}</p>
+        <p className="px-2.5 py-1 text-xs leading-[1.45] text-faint" data-testid="bots-sidebar-empty">{NO_BOTS_TEXT}</p>
       )}
       {store.bots.length > 0 && (
         <ul className="flex flex-col gap-px" aria-label="Bots">
@@ -118,15 +118,15 @@ function BotRow({ bot }: { bot: Bot }) {
         <BotAvatar roleTemplateId={bot.roleTemplateId} paused={!!bot.paused} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="min-w-0 max-w-[60%] shrink-0 truncate text-[13px] text-foreground">{bot.name}</span>
-            <span className="min-w-0 truncate text-[11px] text-faint">{bot.roleTitle}</span>
+            <span className="min-w-0 max-w-[60%] shrink-0 truncate text-xs text-foreground">{bot.name}</span>
+            <span className="min-w-0 truncate text-2xs text-faint">{bot.roleTitle}</span>
           </span>
-          <span className={cn("truncate text-[11.5px]", bot.paused ? "text-warning" : doing?.state === "waiting" ? "text-accent" : doing ? "text-muted-foreground" : "text-faint")} title={doing ? status : undefined} data-testid="bot-row-status" data-doing={bot.paused ? "paused" : doing?.state ?? "quiet"}>{status}</span>
+          <span className={cn("truncate text-xs", bot.paused ? "text-warning" : doing?.state === "waiting" ? "text-accent" : doing ? "text-muted-foreground" : "text-faint")} title={doing ? status : undefined} data-testid="bot-row-status" data-doing={bot.paused ? "paused" : doing?.state ?? "quiet"}>{status}</span>
         </span>
         {trouble ? (
-          <span className="shrink-0 text-[11.5px] font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-row-needs-you-error">!</span>
+          <span className="shrink-0 text-xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-row-needs-you-error">!</span>
         ) : asking > 0 ? (
-          <span className="shrink-0 text-[11.5px] font-medium text-accent" title={`${asking} need${asking === 1 ? "s" : ""} you`} data-testid="bot-row-needs-you">{asking}</span>
+          <span className="shrink-0 text-xs font-medium text-accent" title={`${asking} need${asking === 1 ? "s" : ""} you`} data-testid="bot-row-needs-you">{asking}</span>
         ) : (
           <span title={place} className="shrink-0 text-faint [&_svg]:size-3">
             <RunsOnIcon runsOn={bot.runsOn} />
@@ -145,7 +145,7 @@ function BotRow({ bot }: { bot: Bot }) {
         </ContextMenuItem>
       </ContextMenuContent>
       </ContextMenu>
-      {error && <p role="alert" className="px-2.5 py-1 text-[12px] text-destructive" data-testid="bot-row-pause-error">{error}</p>}
+      {error && <p role="alert" className="px-2.5 py-1 text-xs text-destructive" data-testid="bot-row-pause-error">{error}</p>}
     </li>
   );
 }

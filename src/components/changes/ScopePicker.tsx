@@ -43,17 +43,17 @@ type Summary = { count: number; additions: number; deletions: number };
 const summary = (list: ChangedFile[]): Summary => ({ count: list.length, ...sumChanges(list) });
 
 function Heading({ children }: { children: React.ReactNode }) {
-  return <div className="px-2.5 pb-1 pt-2 text-[11px] uppercase tracking-[.08em] text-faint">{children}</div>;
+  return <div className="px-2.5 pb-1 pt-2 text-2xs uppercase tracking-[.08em] text-faint">{children}</div>;
 }
 
 /** One choice: icon, name, a second line, a check on the chosen one. */
 function Option({ icon, name, detail, chosen, onSelect, title, disabled }: { icon: React.ReactNode; name: React.ReactNode; detail?: React.ReactNode; chosen: boolean; onSelect: () => void; title?: string; disabled?: boolean }) {
   return <button type="button" aria-current={chosen || undefined} title={title} disabled={disabled} onClick={onSelect}
-    className={cn("flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[12.5px] text-foreground outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
+    className={cn("flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
     <span aria-hidden className="mt-[2px] shrink-0 text-muted-foreground [&_svg]:size-3.5">{icon}</span>
     <span className="min-w-0 flex-1">
       <span className="block truncate">{name}</span>
-      {detail && <span className="mt-0.5 block truncate text-[11.5px] leading-4 text-faint">{detail}</span>}
+      {detail && <span className="mt-0.5 block truncate text-xs leading-4 text-faint">{detail}</span>}
     </span>
     {chosen && <Check aria-hidden className="mt-[2px] size-3.5 shrink-0" />}
   </button>;
@@ -152,9 +152,9 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
           chosen={choice.scope === "checkpoint" && choice.checkpoint === entry.id} onSelect={() => pick({ ...choice, scope: "checkpoint", checkpoint: entry.id })} />)}
         <Heading>{commits?.length === 8 ? "Latest 8 commits" : "Commits"}</Heading>
         {choice.scope === "commit" && choice.commit && !commits?.some((commit) => commit.sha.startsWith(choice.commit!)) && <CommitOption sha={choice.commit} subject="" chosen onSelect={() => setOpen(false)} />}
-        {commitsFailed ? <p className="px-2.5 py-1.5 text-[12px] text-faint">Could not load branch commits.</p>
-          : commits === null ? <p className="px-2.5 py-1.5 text-[12px] text-faint">Loading commits…</p>
-          : commits.length === 0 ? <p className="px-2.5 py-1.5 text-[12px] text-faint">No commits ahead of {against}.</p>
+        {commitsFailed ? <p className="px-2.5 py-1.5 text-xs text-faint">Could not load branch commits.</p>
+          : commits === null ? <p className="px-2.5 py-1.5 text-xs text-faint">Loading commits…</p>
+          : commits.length === 0 ? <p className="px-2.5 py-1.5 text-xs text-faint">No commits ahead of {against}.</p>
           : commits.map((commit) => <CommitOption key={commit.sha} sha={commit.shortSha || short(commit.sha)} subject={commit.subject}
             chosen={choice.scope === "commit" && !!choice.commit && commit.sha.startsWith(choice.commit)} onSelect={() => pick({ ...choice, scope: "commit", commit: commit.sha })} />)}
         <Option icon={<History />} name="All commits…" detail="Browse the history and review any commit" chosen={choice.scope === "history"} onSelect={() => pick({ ...choice, scope: "history" })} />
@@ -165,9 +165,9 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
 
 function CommitOption({ sha, subject, chosen, onSelect }: { sha: string; subject: string; chosen: boolean; onSelect: () => void }) {
   return <button type="button" aria-current={chosen || undefined} title={subject || undefined} onClick={onSelect}
-    className={cn("flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-[12.5px] outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40", chosen && "bg-selected")}>
+    className={cn("flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-xs outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40", chosen && "bg-selected")}>
     <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    <span className="shrink-0 font-mono text-[12px]">{short(sha)}</span>
+    <span className="shrink-0 font-mono text-xs">{short(sha)}</span>
     <span className="min-w-0 flex-1 truncate text-muted-foreground">{subject}</span>
     {chosen && <Check aria-hidden className="size-3.5 shrink-0" />}
   </button>;
@@ -221,10 +221,10 @@ export function TargetPicker({ open, onOpenChange, label, value, branches, busy,
 
 function BranchOption({ name, detail, chosen, onSelect, mono, disabled }: { name: string; detail?: string; chosen: boolean; onSelect: () => void; mono?: boolean; disabled?: boolean }) {
   return <button type="button" aria-current={chosen || undefined} disabled={disabled} onClick={onSelect}
-    className={cn("flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
+    className={cn("flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-xs outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
     <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    <span className={cn("min-w-0 truncate", mono && "font-mono text-[12px]")}>{name}</span>
-    {detail && <span className="ml-auto shrink-0 pl-2 text-[11px] text-faint">{detail}</span>}
+    <span className={cn("min-w-0 truncate", mono && "font-mono text-xs")}>{name}</span>
+    {detail && <span className="ml-auto shrink-0 pl-2 text-2xs text-faint">{detail}</span>}
     {chosen && <Check aria-hidden className="size-3.5 shrink-0" />}
   </button>;
 }

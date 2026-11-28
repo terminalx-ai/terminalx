@@ -92,7 +92,7 @@ export function BaseBranchMenu({
           aria-label={`Base branch: ${value}`}
           title={`Works on a new branch of its own, made from ${value}, so it never touches your other work.`}
           data-testid="base-branch-chip"
-          className={cn("flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50", open && "bg-veil-raised text-foreground")}
+          className={cn("flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50", open && "bg-veil-raised text-foreground")}
         >
           <GitBranch className="size-[13px] shrink-0" aria-hidden />
           <span className="min-w-0 truncate">from {value}</span>
@@ -109,7 +109,7 @@ export function BaseBranchMenu({
             input.current?.focus();
           }}
           data-testid="base-branch-menu"
-          className="z-(--z-menu) w-[330px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg bg-popover text-[12.5px] text-popover-foreground shadow-surface hairline animate-fade-in"
+          className="z-(--z-menu) w-[330px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg bg-popover text-xs text-popover-foreground shadow-surface hairline animate-fade-in"
         >
           <div className="flex h-9 items-center gap-2 border-b border-hairline px-2.5">
             <Search className="size-[13px] shrink-0 text-faint" aria-hidden />
@@ -139,7 +139,7 @@ export function BaseBranchMenu({
             />
           </div>
           <div className="p-1">
-            <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Start the worktree from</div>
+            <div className="px-2.5 pb-1 pt-1.5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Start the worktree from</div>
             <div ref={list} id={`${id}-list`} role="listbox" aria-label="Base branch" className="max-h-64 overflow-y-auto scrollbar-thin">
               {rows.map(({ branch, second, byline }, index) => (
                 <button
@@ -156,9 +156,9 @@ export function BaseBranchMenu({
                   <GitBranch className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-mono text-xs">{branch.name}</span>
-                    {second && <span className="block truncate text-[11.5px] leading-4 text-faint">{second}</span>}
+                    {second && <span className="block truncate text-xs leading-4 text-faint">{second}</span>}
                   </span>
-                  {branch.name === value ? <Check className="size-3.5 shrink-0 text-foreground" aria-label="Chosen" /> : byline ? <span className="shrink-0 whitespace-nowrap text-[11px] text-faint">{byline}</span> : null}
+                  {branch.name === value ? <Check className="size-3.5 shrink-0 text-foreground" aria-label="Chosen" /> : byline ? <span className="shrink-0 whitespace-nowrap text-2xs text-faint">{byline}</span> : null}
                 </button>
               ))}
             </div>

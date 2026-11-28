@@ -163,8 +163,8 @@ export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpe
             </select>
           </label>
         )}
-        <div className="mb-2 rounded-md bg-well p-2 text-[13px] leading-relaxed">
-          <div className="mb-1 text-[11px] font-medium text-muted-foreground">{done ? "Result" : "Original"}</div>
+        <div className="mb-2 rounded-md bg-well p-2 text-xs leading-relaxed">
+          <div className="mb-1 text-2xs font-medium text-muted-foreground">{done ? "Result" : "Original"}</div>
           <div className="max-h-52 overflow-y-auto">
             {done ? <ResultText source={done.source} result={done.result} mode={done.mode} /> : <p className="whitespace-pre-wrap break-words">{draft}</p>}
           </div>

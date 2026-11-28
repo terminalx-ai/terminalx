@@ -371,7 +371,7 @@ export function DictationStatus({ dictation }: { dictation: Dictation }) {
           <div className="flex min-w-[min(13.625rem,100%)] flex-1 items-start gap-x-2.5 @max-[24rem]:min-h-0 @max-[24rem]:flex-[0_1_auto] @max-[24rem]:overflow-y-auto overscroll-contain scrollbar-thin" data-dictation-error-words>
             <MicOff className="mt-0.5 size-4 shrink-0 text-destructive" />
             <div className="min-w-[min(12rem,100%)] flex-1 @max-[24rem]:min-w-0">
-              <div className="text-[12.5px] font-medium">Microphone access is off for TerminalX</div>
+              <div className="text-xs font-medium">Microphone access is off for TerminalX</div>
               <div className="mt-0.5 text-xs text-muted-foreground">{message}</div>
             </div>
           </div>

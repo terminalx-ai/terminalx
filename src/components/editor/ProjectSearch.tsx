@@ -421,7 +421,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
                     aria-selected={isSelected}
                     onMouseEnter={() => idx >= 0 && setSel(idx)}
                     className={cn(
-                      "group/hit flex w-full items-center gap-2 rounded-md px-2 text-left font-mono text-[12px] text-muted-foreground hover:bg-veil-strong hover:text-foreground",
+                      "group/hit flex w-full items-center gap-2 rounded-md px-2 text-left font-mono text-xs text-muted-foreground hover:bg-veil-strong hover:text-foreground",
                       isSelected && "bg-veil-strong text-foreground",
                       replaceOpen && !on && "opacity-50",
                     )}
@@ -460,7 +460,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
               <div className="mt-3 text-sm font-medium text-foreground">No matches for “{q}”</div>
               {(onNames.length > 0 || near) && (
                 <>
-                  <div className="mx-auto mt-1 max-w-[26rem] text-[12.5px] text-muted-foreground" aria-live="polite">
+                  <div className="mx-auto mt-1 max-w-[26rem] text-xs text-muted-foreground" aria-live="polite">
                     {onNames.length > 0 && `${joinNames(onNames)} ${onNames.length === 1 ? "is" : "are"} on. `}
                     {near && (
                       <>

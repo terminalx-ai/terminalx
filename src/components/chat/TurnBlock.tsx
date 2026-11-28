@@ -180,7 +180,7 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-[13px] text-muted-foreground hover:bg-veil-raised"
+            className="flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground hover:bg-veil-raised"
             data-testid="turn-fold"
           >
             <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", expanded && "rotate-90")} />
@@ -205,16 +205,16 @@ function TurnBody({
       )}
 
       {streamThinking.map((s) => (
-        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-2 flex items-start gap-2 text-[13px] text-thinking">
+        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-2 flex items-start gap-2 text-xs text-thinking">
           <Brain className="mt-1 size-3.5 shrink-0 animate-pulse-soft" />
           <div className="line-clamp-3 whitespace-pre-wrap italic opacity-80"><LinkedText text={s.text.slice(-600)} context={linkContext} /></div>
         </div>
       ))}
       {streamingTool && (
-        <div className="mb-1 flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-[13px]">
+        <div className="mb-1 flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs">
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
           <span className="shrink-0 text-warning">{streamingTool.toolName ?? "Calling a tool"}</span>
-          <span className="min-w-0 truncate font-mono text-[12px] text-muted-foreground"><LinkedText text={previewFromPartialJson(streamingTool.partialJson)} context={linkContext} /></span>
+          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground"><LinkedText text={previewFromPartialJson(streamingTool.partialJson)} context={linkContext} /></span>
         </div>
       )}
       {streamText.map((s, index) => {
@@ -225,7 +225,7 @@ function TurnBody({
       })}
 
       {working && !streamText.length && !streamThinking.length && !streamingTool && (
-        <div role="status" className="mb-3 flex items-center gap-2 -mx-1.5 px-1.5 text-[13px] text-warning" data-testid="working-line">
+        <div role="status" className="mb-3 flex items-center gap-2 -mx-1.5 px-1.5 text-xs text-warning" data-testid="working-line">
           <Loader2 className="size-4 shrink-0 animate-spin" />
           <span>Working<Elapsed since={workingSince} /></span>
         </div>
@@ -300,7 +300,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, re
   // Not offered here: the control stays, off, with why (#1289).
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
   return (
-    <div ref={ref} role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[13px]" data-testid="turn-failure">
+    <div ref={ref} role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs" data-testid="turn-failure">
       <div className="flex items-start gap-2">
         <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0 flex-1 select-text text-foreground">
@@ -332,7 +332,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, re
 function AgentSaid({ text, searchPart }: { text: string; searchPart: string }) {
   const section = useSearchSection(searchPart);
   return (
-    <p className="mt-1 break-words font-mono text-[12px] text-destructive/80" data-testid="agent-said">
+    <p className="mt-1 break-words font-mono text-xs text-destructive/80" data-testid="agent-said">
       <span className="sr-only">The agent said: </span>
       <span {...section}>{text}</span>
     </p>
@@ -579,7 +579,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, linkContext, onSendQueuedNow,
       );
     case "subagent":
       return (
-        <div className="flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-[13px] text-muted-foreground">
+        <div className="flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground">
           <Users className="size-3.5" />
           <span className={cn(!item.done && "text-shimmer")}><LinkedText text={item.label ?? "Subagent"} context={linkContext} /></span>
           {item.done && <Check className="size-3.5 text-faint" />}
@@ -607,7 +607,7 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(item.text), eventSeq: item.seq, inView });
   return (
-    <div ref={ref} className="my-1 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
+    <div ref={ref} className="my-1 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 select-text">
         <span {...section} className="whitespace-pre-wrap"><LinkedText text={item.text} context={linkContext} /></span>
@@ -658,7 +658,7 @@ export function QueuedCard({
   [key: `data-${string}`]: string | undefined;
 }) {
   return (
-    <div className="my-3 rounded-lg border border-dashed border-hairline-strong px-3 py-2 text-[13px] text-muted-foreground" data-testid="queued-message" {...data}>
+    <div className="my-3 rounded-lg border border-dashed border-hairline-strong px-3 py-2 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
       <div className="flex flex-wrap items-center gap-2">
         <Clock className="size-3.5 shrink-0" />
         {label && <span className="text-xs">{label}</span>}
@@ -725,7 +725,7 @@ export function SendingMessage({ message, cwd, failed = false }: { message: { te
   return (
     <div className="transcript-turn flow-root" data-testid="sending-message" aria-busy={!failed}>
       <ReaderMessage message={message} cwd={cwd} className="mb-1 opacity-70" />
-      {!failed && <div role="status" className={cn("mb-4 flex px-1 text-[11px] text-muted-foreground", layout === "chat" && "justify-end")}>
+      {!failed && <div role="status" className={cn("mb-4 flex px-1 text-2xs text-muted-foreground", layout === "chat" && "justify-end")}>
         Sending…
       </div>}
     </div>
@@ -785,14 +785,14 @@ function ReaderMessage({
   return (
     <div className={cn(className, "group/msg relative flex", steered ? cn("flex-col", layout === "chat" ? "items-end" : "items-stretch") : layout === "chat" ? "justify-end" : "justify-stretch")} data-testid="reader-message">
       {steered && (
-        <p className="mb-1 flex items-center justify-end gap-1.5 text-[11px] text-info" data-testid="steered-note">
+        <p className="mb-1 flex items-center justify-end gap-1.5 text-2xs text-info" data-testid="steered-note">
           <Navigation aria-hidden className="size-[11px] shrink-0" />
           {steered}
         </p>
       )}
       <div
         className={cn(
-          "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-xl border bg-card px-4 pt-3 pb-2 text-[14px] leading-relaxed",
+          "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-xl border bg-card px-4 pt-3 pb-2 text-sm leading-relaxed",
           layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
           steered ? "border-info/40" : "border-hairline",
         )}
@@ -938,16 +938,16 @@ function ReasoningRow({ name, text, durationMs, linkContext }: { name: string; t
     <div>
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md -mx-1.5 px-1.5 py-1.5 text-left text-[13.5px] hover:bg-veil-raised"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-md -mx-1.5 px-1.5 py-1.5 text-left text-sm hover:bg-veil-raised"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={open ? "Collapse reasoning" : "Expand reasoning"} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           <Brain className="size-4 shrink-0 text-thinking" />
           <span className="shrink-0 text-thinking">{label}</span>
         </button>
-        {!open && first && <span className="min-w-0 truncate text-[13px] italic text-muted-foreground"><LinkedText text={first} context={linkContext} /></span>}
+        {!open && first && <span className="min-w-0 truncate text-xs italic text-muted-foreground"><LinkedText text={first} context={linkContext} /></span>}
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />
       </div>
-      {open && <div {...section} className="ml-6 mb-2 whitespace-pre-wrap text-[13px] italic text-thinking/90 select-text"><LinkedText text={text} context={linkContext} /></div>}
+      {open && <div {...section} className="ml-6 mb-2 whitespace-pre-wrap text-xs italic text-thinking/90 select-text"><LinkedText text={text} context={linkContext} /></div>}
     </div>
   );
 }

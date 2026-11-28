@@ -366,7 +366,7 @@ export function PortInput({ model, autoFocus, className, onDone }: { model: Port
   const fieldLabel = model.machine ? `Port on ${model.machine.name}` : "Workspace port";
   return (
     <form
-      className={cn("flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised px-2.5 text-[12.5px]", className)}
+      className={cn("flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised px-2.5 text-xs", className)}
       onSubmit={(event) => {
         event.preventDefault();
         if (!valid || model.busy !== null) return;
@@ -497,7 +497,7 @@ export function CloudPortsView(props: PortsInputs) {
   const model = usePorts(props);
   const { machine } = model;
   const header = (
-    <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3.5 py-3 text-[13px]">
+    <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3.5 py-3 text-xs">
       <PlugZap className="size-[15px] shrink-0 text-add" aria-hidden />
       <span className="font-medium text-foreground">Ports and previews</span>
       {(model.usable || model.awayWithForwards) && (

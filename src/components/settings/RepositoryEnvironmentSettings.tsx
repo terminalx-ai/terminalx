@@ -38,7 +38,7 @@ export function RepositoryEnvironmentSettings({ projectPath }: { projectPath: st
 /** A quiet disclosure row, then a card of the variables with where each is set and a + to set one here. */
 function DocumentedVariables({ rows, onAdd }: { rows: EnvironmentRow[]; onAdd: (name: string) => void }) {
   const documented = documentedVariables(rows);
-  return <details className="group text-[13px]">
+  return <details className="group text-xs">
     <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
       <ChevronRight aria-hidden className="size-[13px] shrink-0 transition-transform group-open:rotate-90" />
       <span className="shrink-0">Documented variables <span className="text-faint">({documented.length})</span></span>
@@ -51,7 +51,7 @@ function DocumentedVariables({ rows, onAdd }: { rows: EnvironmentRow[]; onAdd: (
         return <li key={v.name} className="flex min-h-14 items-center gap-3 px-3 py-2">
           <Icon aria-hidden className="size-3.5 shrink-0 text-faint" />
           <div className="min-w-0 flex-1"><p className="truncate font-mono text-xs" title={v.name}>{v.name}</p><p className="truncate text-xs text-muted-foreground">{v.description ?? "Named in this repository's settings file."}</p></div>
-          <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] ${v.set ? "bg-add/12 text-add" : "bg-well text-muted-foreground"}`}>{v.status}</span>
+          <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-2xs ${v.set ? "bg-add/12 text-add" : "bg-well text-muted-foreground"}`}>{v.status}</span>
           {here ? <span aria-hidden className="size-6 shrink-0" /> : <Button size="icon-xs" variant="ghost" className="text-muted-foreground" title="Add to this project" aria-label={`Add ${v.name}`} onClick={() => onAdd(v.name)}><Plus /></Button>}
         </li>;
       })}

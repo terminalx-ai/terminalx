@@ -401,7 +401,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
           <button
             type="button"
             onClick={newChat}
-            className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-[12px] text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <SquarePen className="size-4" />
             Start a chat. It joins a project as soon as it works in one.
@@ -484,7 +484,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
 /** What the list says when the sidebar's filter leaves nothing in it, and the way back to everything. */
 export function FilteredEmpty({ text }: { text: string }) {
   return (
-    <div className="px-3 py-6 text-center text-[12px] text-faint" data-testid="sidebar-filter-empty">
+    <div className="px-3 py-6 text-center text-xs text-faint" data-testid="sidebar-filter-empty">
       {text}{" "}
       <button type="button" className="underline underline-offset-2 outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => { setSidebarFilter("all"); setPrefs({ sidebarProject: null }); }}>
         Show all sessions
@@ -500,7 +500,7 @@ export function FilteredEmpty({ text }: { text: string }) {
 export function ListHeading({ label, note, actions, className }: { label: string; note?: string; actions?: ReactNode; className?: string }) {
   return (
     <div className={cn("flex h-7 min-w-0 items-center gap-1 pl-2.5 pr-1", className)} data-testid="list-heading">
-      <h2 className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[.08em] text-faint">
+      <h2 className="min-w-0 truncate text-2xs font-medium uppercase tracking-[.08em] text-faint">
         {label}
         {note && <span className="ml-1 font-normal normal-case tracking-normal"> · {note}</span>}
       </h2>
@@ -573,12 +573,12 @@ export function ListSection({
               title={title}
               className={cn(
                 "flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                !mark && "text-[11px] font-medium uppercase tracking-[.08em] text-faint hover:text-muted-foreground",
+                !mark && "text-2xs font-medium uppercase tracking-[.08em] text-faint hover:text-muted-foreground",
               )}
             >
               {mark}
-              <span data-list-name className={cn("min-w-0 shrink-0 truncate", mark && "max-w-[60%] text-[12.5px] font-medium text-foreground/90")}>{label}</span>
-              {note && <span className="min-w-0 truncate text-[11px] text-faint">{note}</span>}
+              <span data-list-name className={cn("min-w-0 shrink-0 truncate", mark && "max-w-[60%] text-xs font-medium text-foreground/90")}>{label}</span>
+              {note && <span className="min-w-0 truncate text-2xs text-faint">{note}</span>}
             </button>
           </WithTooltip>
           {description && <span id={descriptionId} className="sr-only">{description}</span>}
@@ -824,7 +824,7 @@ function ProjectGroup({
             aria-label={group.project ? `${group.name} overview` : undefined}
             className="flex h-full min-w-0 flex-1 items-center rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
-            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-muted-foreground">{group.name}</span>
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{group.name}</span>
           </button>
           <RowActions>
             <WithTooltip label={`New chat in ${group.name}`}>
@@ -945,13 +945,13 @@ function ProjectGroup({
               onClick={() => setShowArchived(true)}
               title="Show archived"
               data-testid="only-archived"
-              className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-[12px] text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
             >
               <Archive className="size-3 shrink-0" />
               <span className="min-w-0 truncate">{hiddenArchived === 1 ? "1 archived chat" : `${hiddenArchived} archived chats`}</span>
             </button>
           </li>
-        ) : <li className="flex h-7 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-[12px] text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>)}
+        ) : <li className="flex h-7 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>)}
         {removed.length > 0 && (
           <RemovedWorkspaces
             id={canon(group.path)}
@@ -1003,7 +1003,7 @@ export function RemovedWorkspaces({ id, count, opened, children }: { id: string;
         onClick={toggle}
         aria-expanded={expanded}
         title="Their workspaces were removed. The conversations are kept, and a message resumes one in its project's folder."
-        className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-[12px] text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span className="min-w-0 truncate">Removed workspaces ({count})</span>
         <ChevronDown className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")} />
@@ -1028,7 +1028,7 @@ export function ArchivedSessions({ id, count, opened, children }: { id: string; 
         onClick={toggle}
         aria-expanded={expanded}
         title="Archived: out of the list and kept whole. Unarchive puts one back, and so does a message to it."
-        className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-[12px] text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <Archive className="size-3 shrink-0" />
         <span className="min-w-0 truncate">Archived ({count})</span>
@@ -1102,9 +1102,9 @@ function BranchRow({
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm pl-[calc(1rem+var(--indent,0px))] pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <BranchGlyph merged={merged} cleanup={cleanup} />
-          <span className="min-w-0 flex-1 truncate text-[13px]">{named ?? (branch || "No branch")}</span>
-          {removed && <span className="shrink-0 text-[12px] text-faint">removed</span>}
-          <span className={cn("shrink-0 font-mono text-[12px] tabular-nums text-faint", yieldsToRowActions)}>{sessions.length}</span>
+          <span className="min-w-0 flex-1 truncate text-xs">{named ?? (branch || "No branch")}</span>
+          {removed && <span className="shrink-0 text-xs text-faint">removed</span>}
+          <span className={cn("shrink-0 font-mono text-xs tabular-nums text-faint", yieldsToRowActions)}>{sessions.length}</span>
           <ChevronDown className={cn("size-3 shrink-0 text-faint transition-transform", !expanded && "-rotate-90")} />
         </button>
         {onNewSession && (
@@ -1173,7 +1173,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className="-mx-2 flex h-8 w-[calc(100%+1rem)] items-center gap-2.5 px-4 text-left text-[12.5px] text-faint outline-none hover:bg-selected/50 hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="-mx-2 flex h-8 w-[calc(100%+1rem)] items-center gap-2.5 px-4 text-left text-xs text-faint outline-none hover:bg-selected/50 hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <EyeOff className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{projects.length === 1 ? "1 hidden project" : `${projects.length} hidden projects`}</span>
@@ -1184,7 +1184,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
           {projects.map((project) => (
             <li key={project.path} className={cn(actionRow, "relative -mx-2 flex h-8 items-center gap-2 pl-[calc(1rem+10px)] pr-3 text-muted-foreground hover:bg-selected/50")} title={project.path}>
               <ProjectGlyph project={project} />
-              <span className="min-w-0 flex-1 truncate text-[12.5px]">{project.name}</span>
+              <span className="min-w-0 flex-1 truncate text-xs">{project.name}</span>
               <Button variant="ghost" size="xs" aria-label={`Show ${project.name} in the sidebar`} onClick={() => void updateProject(project.path, { hidden: false }).catch(reportError(`Couldn't show “${project.name}”`))}>
                 <Eye /> Show
               </Button>
@@ -1209,7 +1209,7 @@ function CleanupLine() {
       type="button"
       onClick={openWorktreeCleanup}
       data-testid="sidebar-cleanup-line"
-      className="mt-1 flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[12.5px] text-muted-foreground outline-none hover:bg-selected/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="mt-1 flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-selected/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
       <span className="min-w-0 flex-1 truncate">Clean up {kept} merged {kept === 1 ? "workspace" : "workspaces"}</span>
@@ -1581,11 +1581,11 @@ export function ConversationRow({
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : <StatusMarkIcon status={rowStatus} decorative />}
               <span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && !inPinned && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
-              <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-[12.5px]" : "text-[13px]", earlierTry && "text-muted-foreground")}>{title}</span>
+              <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-xs", earlierTry && "text-muted-foreground")}>{title}</span>
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
-              {removed && <span className="shrink-0 text-[12px] text-faint">removed</span>}
-              {session.archived && !inArchive && <span className="shrink-0 text-[12px] text-faint">archived</span>}
+              {removed && <span className="shrink-0 text-xs text-faint">removed</span>}
+              {session.archived && !inArchive && <span className="shrink-0 text-xs text-faint">archived</span>}
               {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
               {runLead && summary ? <LeadTrailing family={family} folded={folded} summary={summary} fallback={<SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} />} />
                 : worker ? <WorkerTier piece={piece} found={found} session={session} />

@@ -42,7 +42,7 @@ export function SessionOptions({
             aria-label="Session options"
             title="Branch and automation"
             data-testid="worktree-chip"
-            className={cn("relative flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground", open && "bg-veil-raised text-foreground")}
+            className={cn("relative flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground", open && "bg-veil-raised text-foreground")}
           >
             <GitFork className="size-[13px]" aria-hidden />
             {chip}

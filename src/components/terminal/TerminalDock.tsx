@@ -258,7 +258,7 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
             <div key={pane.id} className={cn("absolute inset-0", (view !== "terminal" || pane.id !== current?.id) && "invisible")}>
               {/* The terminal's own header row (title, Move to tab, Clear); the dock's row has no Move button of its own. */}
               <TerminalView id={pane.id} visible={view === "terminal" && pane.id === current?.id} redraw={false} moveToTab />
-              {pane.exited && <span className="absolute bottom-2 left-3 rounded bg-popover px-2 py-1 text-[11px] text-muted-foreground">Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.</span>}
+              {pane.exited && <span className="absolute bottom-2 left-3 rounded bg-popover px-2 py-1 text-2xs text-muted-foreground">Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.</span>}
             </div>
           ))}
         </div>
@@ -277,12 +277,12 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
   const runKeys = joinKeycaps(useShortcutKeys("session.runAction"));
   if (!actions.length) {
     return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="run-empty">
-      <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
+      <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
       <p className="text-xs text-muted-foreground">No run script yet. Add one in <span className="text-foreground">{RUN_ACTIONS_PLACE}</span>: it starts the project's dev server or app{runKeys ? <>, and {runKeys} runs it</> : null}.</p>
     </div>;
   }
   return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="run-pane">
-    <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
+    <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
     <ul className="flex flex-col gap-1.5">
       {actions.map((action) => {
         const run = runs.get(action.id);
@@ -292,9 +292,9 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
           <RepositoryIcon value={action.icon} />
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-xs text-foreground">{action.name}</span>
-            <code className="truncate font-mono text-[11px] text-muted-foreground" title={action.command}>{action.command}</code>
+            <code className="truncate font-mono text-2xs text-muted-foreground" title={action.command}>{action.command}</code>
           </div>
-          {state && <span className={cn("shrink-0 text-[11px]", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
+          {state && <span className={cn("shrink-0 text-2xs", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
           {run && <Button size="xs" variant="ghost" onClick={() => selectSessionTab(sessionId, { kind: "terminal", id: run.paneId })}>Show</Button>}
           <Button size="xs" variant="outline" onClick={() => void startAction({ id: sessionId, cwd }, action, { restart: running && !action.concurrent })}>
             {running && !action.concurrent ? "Restart" : "Run"}

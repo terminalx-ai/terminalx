@@ -105,7 +105,7 @@ export function MachineSessionStrips({
                   role="tab"
                   aria-selected={on}
                   onClick={() => selectSessionTab(session.id, { kind: "agent", id: tab.id })}
-                  className={cn("flex h-full min-w-0 items-center gap-1.5 pr-6 pl-2 text-[12.5px]", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
+                  className={cn("flex h-full min-w-0 items-center gap-1.5 pr-6 pl-2 text-xs", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
                   title={tab.title ?? undefined}
                 >
                   <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative />
@@ -138,7 +138,7 @@ export function MachineSessionStrips({
               aria-pressed={terminalView.on}
               disabled={terminalView.disabled}
               onClick={terminalView.toggle}
-              className={cn("flex shrink-0 items-center gap-1.5 px-3 text-[12px]", terminalView.on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
+              className={cn("flex shrink-0 items-center gap-1.5 px-3 text-xs", terminalView.on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
               data-testid="machine-terminal-view"
             >
               {terminalView.on ? <MessageSquare className="size-3.5" aria-hidden /> : (
@@ -174,7 +174,7 @@ export function MachineConnectionNotice({ machineId, name, state }: { machineId:
     const trying = state.state === "updating" ? "Back in under a minute." : tryingText(state.trying);
     const detail = [trying, "The agent keeps working there."].filter(Boolean).join(" ");
     return (
-      <div className="flex shrink-0 items-start gap-2.5 border-b border-hairline px-4 py-2.5 text-[12.5px]" role="status" data-testid="machine-session-reconnecting">
+      <div className="flex shrink-0 items-start gap-2.5 border-b border-hairline px-4 py-2.5 text-xs" role="status" data-testid="machine-session-reconnecting">
         <LoaderCircle className="mt-0.5 size-3.5 shrink-0 animate-spin text-warning" aria-hidden />
         <div className="min-w-0">
           <div className="text-foreground">{title}</div>
@@ -223,7 +223,7 @@ export function MachineConnectionNotice({ machineId, name, state }: { machineId:
   if (state.state === "disconnected") {
     // The person on the machine pressed Disconnect (PRO-357): nothing retries until Try again, which works once they let this Mac back.
     return (
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-2 text-[12.5px]" role="status" data-testid="machine-session-unreachable" data-state="disconnected">
+      <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-2 text-xs" role="status" data-testid="machine-session-unreachable" data-state="disconnected">
         <Unplug className="size-3.5 shrink-0 text-warning" aria-hidden />
         <span className="min-w-0 flex-1 text-foreground">{name} disconnected {thisComputer}. Try again once it lets {thisComputer} back.</span>
         <Button size="xs" variant="outline" onClick={() => void reconnectMachine(machineId)}>
@@ -235,7 +235,7 @@ export function MachineConnectionNotice({ machineId, name, state }: { machineId:
   if (state.state === "idle" && isMachineDisconnected(machineId)) {
     // Let go of with Disconnect: nothing reconnects until Try again. (Idle before the first read at launch says nothing.)
     return (
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-2 text-[12.5px]" role="status" data-testid="machine-session-disconnected">
+      <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-2 text-xs" role="status" data-testid="machine-session-disconnected">
         <Unplug className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1 text-foreground">Not connected to {name}. Sessions there keep running.</span>
         <Button size="xs" variant="outline" onClick={() => void reconnectMachine(machineId)}>

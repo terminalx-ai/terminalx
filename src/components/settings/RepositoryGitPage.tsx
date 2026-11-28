@@ -16,8 +16,8 @@ import type { SettingsFileLayer } from "@/types/settingsSources";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ValueSource } from "./ValueSource";
 
-const selectClass = "h-8 min-w-[13rem] rounded-md border border-border bg-well px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
-const inputClass = "h-8 w-48 rounded-md border border-border bg-well px-2.5 font-mono text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const selectClass = "h-8 min-w-[13rem] rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const inputClass = "h-8 w-48 rounded-md border border-border bg-well px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 type PrefixChoice = "default" | "github" | "custom" | "none";
 
@@ -249,7 +249,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
       <RegisteredSetting setting="repositories.branchPrefix" instance={project.path}>
         <section className="flex flex-col gap-2.5 border-b border-hairline py-4" aria-labelledby={prefixGroupId}>
           <div className="flex flex-wrap items-center gap-2">
-            <span id={prefixGroupId} className="text-[13px] font-medium">Branch name prefix</span>
+            <span id={prefixGroupId} className="text-xs font-medium">Branch name prefix</span>
             {prefixEntry && (
               <ValueSource
                 value={prefixEntry}
@@ -269,7 +269,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
               ["none", "None", null],
             ] as const).map(([option, title, shown]) => (
               <div key={option} className="flex flex-col gap-1.5">
-                <label className={cn("flex w-fit items-center gap-2.5 text-[13px]", (prefixLocked || (option === "github" && !login)) && "opacity-60")}>
+                <label className={cn("flex w-fit items-center gap-2.5 text-xs", (prefixLocked || (option === "github" && !login)) && "opacity-60")}>
                   <input
                     type="radio"
                     name={prefixGroupId}

@@ -1234,7 +1234,7 @@ export function CommandPalette({
 
         {subview ? (
           // A view of one action (design 07.13): the way back, and what it acts on.
-          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-[12.5px]">
+          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs">
             <button
               type="button"
               className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-veil-strong px-2 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -1257,7 +1257,7 @@ export function CommandPalette({
                 aria-selected={tab === item.id}
                 tabIndex={-1}
                 className={cn(
-                  "flex h-7 items-center rounded-md px-2.5 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "flex h-7 items-center rounded-md px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   tab === item.id ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
                 onClick={() => {
@@ -1279,7 +1279,7 @@ export function CommandPalette({
             <section key={group.id} role="group" {...(group.label ? { "aria-labelledby": `palette-group-${group.id}` } : { "aria-label": group.id === "sections" ? "Sections" : "More" })}>
               {group.note && (
                 <div role="status" className="py-5 text-center">
-                  <p className="text-[13px] text-muted-foreground">{group.note.title}</p>
+                  <p className="text-xs text-muted-foreground">{group.note.title}</p>
                   <p className="mt-0.5 text-xs text-faint">{group.note.detail}</p>
                 </div>
               )}
@@ -1408,11 +1408,11 @@ function PaletteResultRow({
     >
       {row.layout ? <>
         {busy ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
-          : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-[13px] leading-none">{row.emoji}</span>
+          : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-xs leading-none">{row.emoji}</span>
             : row.manualStatus ? <ManualStatusIcon status={row.manualStatus} />
               : row.project ? <ProjectGlyph project={row.project} size={14} />
                 : <Icon className="size-3.5 shrink-0 text-muted-foreground" />}
-        <span className={cn("min-w-0 truncate text-[13px] text-foreground", row.layout === "line" && "max-w-[70%] shrink-0")}>
+        <span className={cn("min-w-0 truncate text-xs text-foreground", row.layout === "line" && "max-w-[70%] shrink-0")}>
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
         {row.layout === "page" ? (
@@ -1439,7 +1439,7 @@ function PaletteResultRow({
         {busy ? <Loader2 className="size-3.5 animate-spin" /> : row.manualStatus ? <ManualStatusIcon status={row.manualStatus} /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-foreground">
+        <span className="block truncate text-xs font-medium text-foreground">
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
         <span className="block truncate text-xs text-faint">
