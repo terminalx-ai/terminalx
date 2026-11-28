@@ -1,4 +1,5 @@
 import { Image, StyleSheet, Text, View } from "react-native";
+import { PROJECT_HUES } from "@terminalx/portable/botFace";
 import {
   Activity, BookOpen, Box, Braces, Bug, Check, Cloud, Code, Database, FileCode2,
   FlaskConical, Folder, FolderGit2, GitBranch, Globe, Hammer, Heart, Layers, Package,
@@ -7,6 +8,16 @@ import {
 } from "lucide-react-native";
 import type { NewSessionProject } from "@mobile/data/host-api";
 import { useTheme } from "@mobile/ui/theme";
+
+const PROJECT_HUE_BY_ID = new Map(PROJECT_HUES.map((entry) => [entry.id, entry.css]));
+
+/** Resolves a desktop project colour id (e.g. "amber", "slate") or hex value to a valid React Native colour string. */
+export function resolveProjectTint(color: string | undefined, fallback: string): string {
+  if (!color || color === "slate") return fallback;
+  const hue = PROJECT_HUE_BY_ID.get(color);
+  if (hue) return hue;
+  return color.startsWith("#") ? color : fallback;
+}
 
 const REPOSITORY_ICONS: Record<string, LucideIcon> = {
   terminal: Terminal,
@@ -42,7 +53,7 @@ const REPOSITORY_ICONS: Record<string, LucideIcon> = {
 /** Renders a project's chosen logo, icon, emoji, GitHub avatar, or default glyph. */
 export function ProjectGlyph({ project, size = 20 }: { project: NewSessionProject; size?: number }) {
   const { palette } = useTheme();
-  const tint = project.color || palette.muted;
+  const tint = resolveProjectTint(project.color, palette.muted);
 
   if (project.logoDataUrl && project.logoDataUrl.startsWith("data:image/")) {
     return (

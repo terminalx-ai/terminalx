@@ -17,7 +17,7 @@ vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => mocks.app }));
 // its provider loads native modules. No cloud account here: the screen as it
 // is drawn without the provider.
 vi.mock("@mobile/cloud/CloudProvider", () => ({ useCloudCatalog: () => null, useCatalogSnapshot: () => ({ organizations: [], loading: false, error: null, refreshedAt: null, saved: false, titles: {}, deletesOrganizations: false }) }));
-vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: {}, name: "Den", setName: vi.fn() }), THEMES: ["Den"], themePalette: () => ({ page: "#000", accent: "#fff" }) }));
+vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: { muted: "#8a8a92" }, name: "Den", setName: vi.fn() }), THEMES: ["Den"], themePalette: () => ({ page: "#000", accent: "#fff" }) }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.1", ios: { buildNumber: "2" } } } }));
 vi.mock("lucide-react-native", () => new Proxy({}, {
   get: (_target, name) => (
@@ -165,14 +165,15 @@ describe("starting a session from the phone", () => {
     expect(container.textContent).toContain("Update TerminalX on this computer");
   });
 
-  it("renders project icons, emoji, GitHub avatars, uploaded logos, and color tint on project rows (PRO-185)", async () => {
+  it("renders project icons, emoji, GitHub avatars, uploaded logos, and mapped desktop color ids on project rows (PRO-185)", async () => {
     mocks.app.api.newSessionOptions.mockResolvedValue({
       ...options,
       projects: [
         { id: "p-logo", name: "branded", git: true, lastUsed: true, logoDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
         { id: "p-emoji", name: "notes", git: false, lastUsed: false, icon: { kind: "emoji", value: "🦝" } },
         { id: "p-gh", name: "octo", git: true, lastUsed: false, icon: { kind: "github", owner: "procyonlabs" } },
-        { id: "p-lucide", name: "engine", git: true, lastUsed: false, icon: { kind: "icon", id: "rocket" }, color: "#e11d48" },
+        { id: "p-amber", name: "engine", git: true, lastUsed: false, icon: { kind: "icon", id: "rocket" }, color: "amber" },
+        { id: "p-slate", name: "archive", git: true, lastUsed: false, icon: { kind: "icon", id: "box" }, color: "slate" },
       ],
     });
     await render(<NewSessionScreen />);
@@ -186,10 +187,15 @@ describe("starting a session from the phone", () => {
     const ghRow = button("octo")!;
     expect(ghRow.querySelector("img")?.getAttribute("src")).toBe("https://github.com/procyonlabs.png?size=64");
 
-    const lucideRow = button("engine")!;
-    const glyph = lucideRow.querySelector("[data-lucide='Rocket']");
-    expect(glyph).not.toBeNull();
-    expect(glyph?.getAttribute("data-color")).toBe("#e11d48");
+    const amberRow = button("engine")!;
+    const amberGlyph = amberRow.querySelector("[data-lucide='Rocket']");
+    expect(amberGlyph).not.toBeNull();
+    expect(amberGlyph?.getAttribute("data-color")).toBe("#e8913a");
+
+    const slateRow = button("archive")!;
+    const slateGlyph = slateRow.querySelector("[data-lucide='Box']");
+    expect(slateGlyph).not.toBeNull();
+    expect(slateGlyph?.getAttribute("data-color")).toBe("#8a8a92");
   });
 
   it("no longer puts New session on the sessions screen: it is the tab bar's", async () => {
