@@ -6,7 +6,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArrowUp, AtSign, ChevronDown, CircleAlert, FileText, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square } from "@/icons";
+import { ArrowUp, AtSign, ChevronDown, CircleAlert, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -39,11 +39,14 @@ import { TranscriptionInputSubmenu } from "./TranscriptionInputPicker";
 import { ModelSwitchConfirm, ModelSwitchNotice } from "./ModelSwitch";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { chooseMode } from "@/lib/dialogs";
-import { files as filesApi, type FileHit, type FileInput, type ImageInput, type SlashCommand } from "@/lib/api";
+import { files as filesApi, type ClaudeSubagent, type FileHit, type FileInput, type ImageInput, type SlashCommand, type TerminalOutputDump } from "@/lib/api";
+import type { TerminalPane } from "@/lib/terminal";
 import type { TabEntry } from "@/types/session";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
+import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
+import { LinkedDirsBar } from "./LinkedDirsBar";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
@@ -148,6 +151,7 @@ export function Composer({
   autoFocus,
   onOpenCodexTab,
   onAppSlashCommand,
+  mentionExtras,
   beforeSend,
   aiEditor = null,
   aiEditorUnavailable = null,
@@ -247,6 +251,14 @@ export function Composer({
   onOpenCodexTab?: () => void;
   /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
   onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
+  /** Extra `@` menu sources and linked-directory controls for local agent tabs (PRO-213). */
+  mentionExtras?: {
+    shells: readonly TerminalPane[];
+    onDumpTerminal: (paneId: string) => Promise<TerminalOutputDump>;
+    onNewTerminal?: () => void;
+    onOpenLinkDirectory: () => void;
+    onRemoveDirectory: (dir: string) => void;
+  };
   /** Shown beside the send button: a bot's home chat says where else its replies go (PRO-481, design 23.04). */
   beforeSend?: ReactNode;
 }) {
@@ -271,6 +283,8 @@ export function Composer({
     [givenFiles?.key, cwd],
   );
   const [fileHits, setFileHits] = useState<FileHit[]>([]);
+  const [subagents, setSubagents] = useState<ClaudeSubagent[]>([]);
+  const [terminalMenuExpanded, setTerminalMenuExpanded] = useState(false);
   const [highlight, setHighlight] = useState<{ list: string | null; row: number }>({ list: null, row: 0 });
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   const sending = !!useComposerSend(sendScope).pending;
@@ -417,7 +431,23 @@ export function Composer({
   const prMention = usePrMention(!disabled && dismissedToken !== tokenKey ? prSource : null, draft, caret, onDraftChange, ref, setCaret, { onAttachFile: (file) => void attach.addInputs([file]) });
   // Prompts kept from a turn's menu (PRO-379), offered beside the agent's commands.
   const snippets = useSyncExternalStore(subscribePrefs, savedSnippets, savedSnippets);
-  const pickerOpen = !!token && token.kind !== "pr" && dismissedToken !== tokenKey && (token.kind === "mention" ? !!fileSource : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList.note);
+  const pickerOpen = !!token && token.kind !== "pr" && dismissedToken !== tokenKey && (token.kind === "mention" ? (!!fileSource || !!mentionExtras) : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList.note);
+
+  // Reset terminal output drill-down when the `@` token closes or changes.
+  useEffect(() => {
+    if (token?.kind !== "mention") setTerminalMenuExpanded(false);
+  }, [token?.kind, tokenKey]);
+
+  // Discover Claude sub-agents for the `@` menu on Claude tabs only (PRO-213).
+  useEffect(() => {
+    if (!mentionExtras || !cwd || tab.harness !== "claude") {
+      setSubagents([]);
+      return;
+    }
+    let cancelled = false;
+    filesApi.claudeSubagents(cwd).then((found) => !cancelled && setSubagents(found)).catch(() => !cancelled && setSubagents([]));
+    return () => { cancelled = true; };
+  }, [cwd, tab.harness, !!mentionExtras]);
 
   // File hits follow the query, lightly debounced.
   useEffect(() => {
@@ -446,8 +476,16 @@ export function Composer({
         includeAppCommands: !!onAppSlashCommand,
       });
     }
-    return fileHits.map((h) => ({ id: h.path, label: h.name, detail: h.path, icon: <FileText className="size-3.5" /> }));
-  }, [token, tab.harness, commands, fileHits, snippets, onAppSlashCommand]);
+    return buildMentionPickerItems({
+      harness: tab.harness,
+      query: token.query,
+      shells: mentionExtras?.shells ?? [],
+      subagents,
+      fileHits,
+      terminalExpanded: terminalMenuExpanded,
+      includeExtras: !!mentionExtras,
+    });
+  }, [token, tab.harness, commands, fileHits, snippets, onAppSlashCommand, mentionExtras, subagents, terminalMenuExpanded]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -481,12 +519,53 @@ export function Composer({
   const complete = useCallback(
     (item: PickerItem) => {
       if (!token) return;
+      if (token.kind === "mention" && mentionExtras) {
+        const action = parseMentionItem(item.id);
+        if (action.kind === "expand-terminals") {
+          setTerminalMenuExpanded(true);
+          return;
+        }
+        if (action.kind === "add-dir") {
+          // Clear the typed `@...` token and open the Link a folder or session picker.
+          const before = draft.slice(0, token.start);
+          const after = draft.slice(caret);
+          placeInDraft(before + after, before.length);
+          mentionExtras.onOpenLinkDirectory();
+          return;
+        }
+        if (action.kind === "terminal") {
+          setTerminalMenuExpanded(false);
+          const start = token.start;
+          const end = caret;
+          void mentionExtras.onDumpTerminal(action.paneId).then(
+            (dump) => {
+              if (dump.empty || !dump.path) {
+                showError("No terminal output in this shell yet.", undefined, { title: "Nothing to attach", copy: false });
+                return;
+              }
+              const insertion = formatPathMention(dump.path);
+              const current = latestDraft.current;
+              const next = current.slice(0, start) + insertion + current.slice(end);
+              placeInDraft(next, start + insertion.length);
+            },
+            (err) => showError("Couldn't attach terminal output", err),
+          );
+          return;
+        }
+        if (action.kind === "subagent") {
+          const insertion = formatSubagentMention(action.name);
+          const before = draft.slice(0, token.start);
+          const after = draft.slice(caret);
+          placeInDraft(before + insertion + after, before.length + insertion.length);
+          return;
+        }
+      }
       const snippet = token.kind === "slash" && item.id.startsWith(SNIPPET_PREFIX) ? snippets.find((saved) => `${SNIPPET_PREFIX}${saved.id}` === item.id) : undefined;
       if (snippet && snippetVariables(snippet.text).length) {
         setFilling({ text: snippet.text, start: token.start, end: caret });
         return;
       }
-      const replacement = snippet ? snippet.text : token.kind === "slash" ? `/${item.id} ` : `@${item.id} `;
+      const replacement = snippet ? snippet.text : token.kind === "slash" ? `/${item.id} ` : formatPathMention(item.id);
       const before = draft.slice(0, token.start);
       const after = draft.slice(caret);
       const next = before + replacement + after;
@@ -501,7 +580,7 @@ export function Composer({
         }
       });
     },
-    [token, draft, caret, onDraftChange, snippets],
+    [token, draft, caret, onDraftChange, snippets, mentionExtras, placeInDraft],
   );
 
   const [reviewReceiptError, setReviewReceiptError] = useState<{ message: string; retry: () => Promise<void> } | null>(null);
@@ -615,9 +694,23 @@ export function Composer({
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        setDismissedToken(tokenKey);
+        if (terminalMenuExpanded) {
+          setTerminalMenuExpanded(false);
+        } else {
+          setDismissedToken(tokenKey);
+        }
         return;
       }
+    } else if (pickerOpen && e.key === "Escape") {
+      e.preventDefault();
+      if (terminalMenuExpanded) setTerminalMenuExpanded(false);
+      else setDismissedToken(tokenKey);
+      return;
+    }
+    if (e.key === "Backspace" && !draft && !sendable.length && mentionExtras && tab.addedDirs?.length) {
+      e.preventDefault();
+      mentionExtras.onRemoveDirectory(tab.addedDirs[tab.addedDirs.length - 1]);
+      return;
     }
     // An open menu owns the arrows (the pickers above, the model and permission menus); dictation owns the draft.
     if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !dictation.dictating && recall.onKeyDown(e)) return;
@@ -735,13 +828,31 @@ export function Composer({
             highlighted={highlighted}
             onPick={complete}
             onHover={setHighlighted}
-            title={token?.kind === "slash" ? "Commands" : "Files"}
-            empty={token?.kind === "slash" ? "No matching command" : "No matching file"}
+            title={token?.kind === "slash" ? "Commands" : terminalMenuExpanded ? "Attach what a shell printed" : "Files"}
+            empty={token?.kind === "slash" ? "No matching command" : terminalMenuExpanded ? "No terminal output in this session yet" : "No matching file"}
             note={token?.kind === "slash" ? commandList.note : null}
+            footer={terminalMenuExpanded && items.length === 0 ? (
+              <div className="space-y-2 px-2 py-2 text-xs text-muted-foreground" data-testid="terminal-output-empty">
+                <div>No terminal output in this session yet.</div>
+                <div className="flex items-center gap-1.5">
+                  {mentionExtras?.onNewTerminal && (
+                    <Button size="xs" variant="outline" onMouseDown={(e) => { e.preventDefault(); setTerminalMenuExpanded(false); mentionExtras.onNewTerminal?.(); }}>
+                      New terminal
+                    </Button>
+                  )}
+                  <Button size="xs" variant="ghost" onMouseDown={(e) => { e.preventDefault(); setTerminalMenuExpanded(false); }}>
+                    Back
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           />
         )}
         {prMention.menu}
         <DropHint dragging={attach.dragging} mentionFiles={!attach.imagesOnly} />
+        {mentionExtras && tab.addedDirs && tab.addedDirs.length > 0 && (
+          <LinkedDirsBar dirs={tab.addedDirs} disabled={disabled} onRemove={mentionExtras.onRemoveDirectory} />
+        )}
         {!busy && !draft && handoffs && handoffs.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5 px-1" aria-label="Next steps">
             {handoffs.map((h) => (

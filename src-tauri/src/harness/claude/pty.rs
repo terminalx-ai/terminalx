@@ -98,6 +98,8 @@ pub struct LaunchOptions<'a> {
     /// Shown in the CLI's own title and picker, so a tab is recognisable.
     pub title: Option<&'a str>,
     pub settings: &'a Value,
+    /// Extra directories linked to this tab via `/add-dir` (PRO-213).
+    pub added_dirs: &'a [String],
 }
 
 fn quote(s: &str) -> String {
@@ -186,6 +188,9 @@ pub fn launch_command_with_trust(opts: LaunchOptions<'_>, repo_trusted: bool) ->
     }
     if let Some(t) = opts.title.filter(|t| !t.is_empty()) {
         c.push_str(&format!(" --name {}", quote(t)));
+    }
+    for dir in opts.added_dirs.iter().filter(|d| !d.trim().is_empty()) {
+        c.push_str(&format!(" --add-dir {}", quote(dir)));
     }
     if !repo_trusted {
         c.push_str(" --setting-sources user");
@@ -574,7 +579,7 @@ mod tests {
         std::fs::write(&launcher, "@exit /b 0\r\n").unwrap();
         let _program = claude_program_for_tests(launcher);
         let settings = json!({ "hooks": { "Stop": "it's \"quoted\" & 100%" } });
-        let line = launch_command(LaunchOptions { provider_session_id: "id", resume: false, fork_from: None, model: "", effort: None, permission_mode: "default", title: None, settings: &settings }).unwrap();
+        let line = launch_command(LaunchOptions { provider_session_id: "id", resume: false, fork_from: None, model: "", effort: None, permission_mode: "default", title: None, settings: &settings, added_dirs: &[] }).unwrap();
         let words = crate::pty::direct_program(&line).expect("a launcher is started itself");
         let at = words.iter().position(|word| word == "--settings").unwrap();
         let held: Value = serde_json::from_str(&std::fs::read_to_string(&words[at + 1]).unwrap()).unwrap();
@@ -763,6 +768,7 @@ mod tests {
             permission_mode: "ask",
             title: Some("fix login"),
             settings: &settings,
+            added_dirs: &[],
         })
         .unwrap();
         assert!(fresh.contains("--session-id 'abc'"));
@@ -781,6 +787,7 @@ mod tests {
             permission_mode: "plan",
             title: None,
             settings: &settings,
+            added_dirs: &[],
         })
         .unwrap();
         assert!(back.contains("--resume 'abc'"));
@@ -796,6 +803,7 @@ mod tests {
             permission_mode: "auto",
             title: None,
             settings: &settings,
+            added_dirs: &[],
         })
         .unwrap();
         assert!(forked.contains("--resume 'parent' --fork-session --session-id 'new'"));
@@ -818,6 +826,7 @@ mod tests {
                 permission_mode: mode,
                 title: None,
                 settings: &settings,
+                added_dirs: &[],
             })
             .unwrap()
         };
@@ -884,6 +893,7 @@ mod tests {
             permission_mode: "plan",
             title: None,
             settings: &settings,
+            added_dirs: &[],
         })
         .unwrap();
         assert!(c.contains("--resume 'the-conversation-so-far' --fork-session --session-id 'minted'"));
@@ -907,6 +917,7 @@ mod tests {
                 permission_mode: "manual",
                 title: None,
                 settings: &settings,
+                added_dirs: &[],
             },
             false,
         )
@@ -923,5 +934,26 @@ mod tests {
         let mut argv_trusted = vec!["/opt/claude".into(), "--session-id".into(), "s1".into(), "--settings".into(), "{}".into()];
         harden_untrusted_launch_argv(&mut argv_trusted, cwd);
         assert!(!argv_trusted.iter().any(|a| a == "--setting-sources"), "approved cwd may load project settings: {argv_trusted:?}");
+    }
+
+    #[test]
+    fn launch_command_includes_linked_directories() {
+        let _program = claude_program_for_tests(std::path::PathBuf::from("/opt/claude"));
+        let settings = json!({});
+        let dirs = vec!["/code/shared".to_string(), "/code/my libs".to_string()];
+        let cmd = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &dirs,
+        })
+        .unwrap();
+        assert!(cmd.contains("--add-dir '/code/shared'"), "{cmd}");
+        assert!(cmd.contains("--add-dir '/code/my libs'"), "{cmd}");
     }
 }

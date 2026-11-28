@@ -286,6 +286,29 @@ impl TabEntry {
         self.follow.front == Front::ByHand
     }
 
+    /// Extra directories linked to this tab via `/add-dir` or the `@` menu (PRO-213).
+    /// Persisted in `unknown["addedDirs"]` so existing tab serialization stays additive.
+    pub fn added_dirs(&self) -> Vec<String> {
+        self.unknown
+            .get("addedDirs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Persist the tab's linked directories (PRO-213).
+    pub fn set_added_dirs(&mut self, dirs: Vec<String>) {
+        if dirs.is_empty() {
+            self.unknown.remove("addedDirs");
+        } else {
+            self.unknown.insert("addedDirs".into(), serde_json::json!(dirs));
+        }
+    }
+
     /// The conversation the tab holds now, as a record to keep when it moves
     /// on to another.
     pub fn past(&self) -> PastConversation {

@@ -4168,6 +4168,51 @@ pub async fn save_terminal_selection(state: State<'_, AppState>, session_id: Str
     tauri::async_runtime::spawn_blocking(move || sessions.save_terminal_selection(&session_id, &tab_id, &text)).await.map_err(err)?.map_err(err)
 }
 
+/// Dump a shell pane's recent vt100 scrollback to a private session attachment file (PRO-213).
+#[tauri::command]
+pub async fn dump_terminal_output(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    pane_id: String,
+    max_lines: Option<usize>,
+) -> CmdResult<crate::session::TerminalOutputDump> {
+    let sessions = state.sessions().map_err(err)?;
+    let max = max_lines.unwrap_or(400);
+    tauri::async_runtime::spawn_blocking(move || sessions.dump_terminal_output(&session_id, &tab_id, &pane_id, max))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Discover Claude Code sub-agents in `<cwd>/.claude/agents` and `~/.claude/agents` (PRO-213).
+#[tauri::command]
+pub async fn list_claude_subagents(cwd: String) -> CmdResult<Vec<harness::claude::subagents::ClaudeSubagent>> {
+    tauri::async_runtime::spawn_blocking(move || Ok(harness::claude::subagents::list(Path::new(&cwd))))
+        .await
+        .map_err(err)?
+}
+
+/// Link an extra directory to an agent tab (PRO-213).
+#[tauri::command]
+pub async fn add_tab_directory(state: State<'_, AppState>, session_id: String, tab_id: String, path: String) -> CmdResult<Vec<String>> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.add_tab_directory(&session_id, &tab_id, &path))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Remove a linked directory from an agent tab (PRO-213).
+#[tauri::command]
+pub async fn remove_tab_directory(state: State<'_, AppState>, session_id: String, tab_id: String, path: String) -> CmdResult<Vec<String>> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.remove_tab_directory(&session_id, &tab_id, &path))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
 #[tauri::command]
 pub async fn pty_write(state: State<'_, AppState>, id: String, data: String) -> CmdResult<()> {
     let runtime = state.runtime().ok_or_else(|| state.runtime_error.lock().unwrap().clone())?;

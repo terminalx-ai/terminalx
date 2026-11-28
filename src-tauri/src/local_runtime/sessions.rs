@@ -137,6 +137,18 @@ impl Sessions {
         self.tab("saveTerminalSelection", session, tab, json!({"text":text}))
     }
 
+    pub fn dump_terminal_output(&self, session: &str, tab: &str, pane_id: &str, max_lines: usize) -> Result<crate::session::TerminalOutputDump> {
+        self.tab("dumpTerminalOutput", session, tab, json!({"paneId": pane_id, "maxLines": max_lines}))
+    }
+
+    pub fn add_tab_directory(&self, session: &str, tab: &str, path: &str) -> Result<Vec<String>> {
+        self.tab("addDirectory", session, tab, json!({"path": path}))
+    }
+
+    pub fn remove_tab_directory(&self, session: &str, tab: &str, path: &str) -> Result<Vec<String>> {
+        self.tab("removeDirectory", session, tab, json!({"path": path}))
+    }
+
     pub fn delete_session(&self, session: &str) -> Result<()> {
         self.call("runtime.session.deleteSession", json!({"sessionId":session}))
     }

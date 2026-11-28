@@ -87,6 +87,8 @@ export interface TabEntry {
   conversation?: string | null;
   /** The conversations the tab held before, oldest first. */
   history?: PastConversation[];
+  /** Extra directories linked to this tab via /add-dir or the @ menu (PRO-213). */
+  addedDirs?: string[];
 }
 
 export type TabFront = "agent" | "by_hand" | "terminal";

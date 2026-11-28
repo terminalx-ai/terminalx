@@ -6795,6 +6795,152 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Link an extra directory to a tab and apply it to the running CLI (PRO-213).
+    /// Claude takes `/add-dir <path>` live in its PTY; Codex relaunches with
+    /// `--add-dir <path>` once idle.
+    pub fn add_tab_directory(&self, session_id: &str, tab_id: &str, path: &str) -> Result<Vec<String>> {
+        let trimmed = path.trim();
+        anyhow::ensure!(!trimmed.is_empty(), "Choose a folder to link.");
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            dirs::home_dir()
+                .ok_or_else(|| anyhow!("no home directory"))?
+                .join(rest)
+        } else {
+            PathBuf::from(trimmed)
+        };
+        let canonical = crate::paths::canonicalize(&expanded)
+            .with_context(|| format!("Folder not found: {trimmed}"))?;
+        anyhow::ensure!(canonical.is_dir(), "Not a folder: {trimmed}");
+        let canonical_str = canonical.to_string_lossy().into_owned();
+
+        let (dirs, added) = index::update_tab(session_id, tab_id, |t| {
+            let mut dirs = t.added_dirs();
+            let added = if dirs.iter().any(|existing| existing == &canonical_str) {
+                false
+            } else {
+                dirs.push(canonical_str.clone());
+                t.set_added_dirs(dirs.clone());
+                true
+            };
+            Ok((dirs, added))
+        })?;
+        if let Ok(session) = index::get(session_id) {
+            self.sink.emit("session_updated", &session);
+        }
+        if !added {
+            return Ok(dirs);
+        }
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut restart = false;
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            let turn_open = rt.turn_open;
+            match &mut rt.engine {
+                Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => {
+                    let arg = if canonical_str.chars().any(char::is_whitespace) {
+                        format!("\"{}\"", canonical_str.replace('"', "\\\""))
+                    } else {
+                        canonical_str.clone()
+                    };
+                    self.type_command(p, &rt_arc, format!("/add-dir {arg}"));
+                }
+                Engine::Cli(p) if p.harness == CliKind::Codex && p.by_hand.is_none() => {
+                    if turn_open {
+                        p.restart_when_idle = true;
+                    } else {
+                        restart = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if restart {
+            self.restart_for_settings(session_id, tab_id)?;
+        }
+        Ok(dirs)
+    }
+
+    /// Unlink an extra directory from a tab (PRO-213). Persists the updated list
+    /// and schedules a relaunch for running CLIs so the removal takes effect.
+    pub fn remove_tab_directory(&self, session_id: &str, tab_id: &str, path: &str) -> Result<Vec<String>> {
+        let target = path.trim();
+        let (dirs, removed) = index::update_tab(session_id, tab_id, |t| {
+            let mut dirs = t.added_dirs();
+            let before = dirs.len();
+            dirs.retain(|existing| existing != target);
+            let removed = dirs.len() != before;
+            if removed {
+                t.set_added_dirs(dirs.clone());
+            }
+            Ok((dirs, removed))
+        })?;
+        if let Ok(session) = index::get(session_id) {
+            self.sink.emit("session_updated", &session);
+        }
+        if !removed {
+            return Ok(dirs);
+        }
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut restart = false;
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            let turn_open = rt.turn_open;
+            if let Engine::Cli(p) = &mut rt.engine {
+                if p.by_hand.is_none() {
+                    if turn_open {
+                        p.restart_when_idle = true;
+                    } else {
+                        restart = true;
+                    }
+                }
+            }
+        }
+        if restart {
+            self.restart_for_settings(session_id, tab_id)?;
+        }
+        Ok(dirs)
+    }
+
+    /// Dump a terminal pane's recent vt100 scrollback into a private session
+    /// attachment file so the composer can insert `@path` (PRO-213).
+    pub fn dump_terminal_output(&self, session_id: &str, tab_id: &str, pane_id: &str, max_lines: usize) -> Result<TerminalOutputDump> {
+        let text = self.terminals.dump_scrollback(pane_id, max_lines.clamp(1, 2000))?;
+        save_terminal_scrollback_file(session_id, tab_id, &text)
+    }
+}
+
+/// Result of dumping a shell pane's recent scrollback to an attachment file (PRO-213).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOutputDump {
+    pub path: Option<String>,
+    pub line_count: usize,
+    pub empty: bool,
+}
+
+/// Write rendered terminal scrollback text privately alongside a session's attachments.
+pub fn save_terminal_scrollback_file(session_id: &str, tab_id: &str, text: &str) -> Result<TerminalOutputDump> {
+    uuid::Uuid::parse_str(session_id)?;
+    if text.trim().is_empty() {
+        return Ok(TerminalOutputDump { path: None, line_count: 0, empty: true });
+    }
+    anyhow::ensure!(text.len() <= 4 * 1024 * 1024, "Terminal output exceeds 4 MB attachment limit.");
+    let _admission = crate::issue_pipeline::admission::lock();
+    crate::issue_pipeline::admission::open(session_id, Some(tab_id))?;
+    let entry = index::get(session_id)?;
+    anyhow::ensure!(entry.tabs.iter().any(|tab| tab.id == tab_id), "The destination agent tab is closed.");
+    let path = crate::store::attachments_dir(session_id)?.join(format!("terminal-output-{}.txt", uuid::Uuid::now_v7()));
+    crate::store::write_atomic(&path, text.as_bytes())?;
+    let line_count = text.lines().count();
+    Ok(TerminalOutputDump {
+        path: Some(path.to_string_lossy().into_owned()),
+        line_count,
+        empty: false,
+    })
+}
+
+impl SessionManager {
+
     /// Claude takes effort live through its own `/effort`. Codex has no such
     /// command, so its tab is restarted on the same conversation; the
     /// headless peers have no effort setting at all, and say so rather than
@@ -7419,6 +7565,7 @@ impl SessionManager {
         // A route that names its model runs on it: the endpoint may serve no
         // model of the tab's name.
         let route_model = route.and_then(|route| route.model.clone());
+        let added_dirs = tab.added_dirs();
         let command = claude::pty::launch_command(claude::pty::LaunchOptions {
             provider_session_id: &provider_id,
             resume,
@@ -7428,6 +7575,7 @@ impl SessionManager {
             permission_mode: &tab.permission_mode,
             title: tab.title.as_deref(),
             settings: &settings,
+            added_dirs: &added_dirs,
         })
         .ok_or_else(|| anyhow!("Claude Code is not installed. Install it and log in, then try again."))?;
 
@@ -7557,11 +7705,13 @@ impl SessionManager {
         if crate::orchestration::guard::limited(entry) {
             crate::orchestration::guard::write_codex_rules(Path::new(&entry.cwd)).context("write the run worker's deny rules")?;
         }
+        let added_dirs = tab.added_dirs();
         let command = launcher.command(codex::pty::LaunchOptions {
             resume: resume.as_deref(),
             model: &model,
             effort: tab.effort.as_deref(),
             permission_mode: &tab.permission_mode,
+            added_dirs: &added_dirs,
         });
         // The route's model provider, as user-level overrides.
         let command = format!("{command}{}", route.map(|route| route.codex_args.as_str()).unwrap_or_default());

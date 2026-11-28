@@ -33,6 +33,8 @@ import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
+import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
+import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
@@ -229,6 +231,7 @@ export function TabView({
   const recoveryLock = useRef(false);
   const [stopped, setStopped] = useState(false);
   const [continueOpen, setContinueOpen] = useState(false);
+  const [linkDirOpen, setLinkDirOpen] = useState(false);
   const [terminalCommand, setTerminalCommand] = useState<string | null>(null);
   const keysOf = useShortcutKeycaps();
   useEffect(() => {
@@ -498,7 +501,7 @@ export function TabView({
   );
 
   // TerminalX app slash commands (/clear, /restart, /plan, /compact, /fast, /add-dir) (PRO-211).
-  const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, _args: string): Promise<boolean> => {
+  const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, args: string): Promise<boolean> => {
     if (blockedRef.current || !local) return false;
     if (command === "clear") {
       const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
@@ -528,8 +531,37 @@ export function TabView({
       }
       return true;
     }
+    if (command === "add-dir") {
+      if (args.trim()) {
+        try {
+          await filesApi.addTabDirectory(session.id, tab.id, args.trim());
+        } catch (e) {
+          setError(errorMessage(e));
+        }
+      } else {
+        setLinkDirOpen(true);
+      }
+      return true;
+    }
     return false;
   }, [backend, byHand, gate, local, session, tab]);
+
+  const sessionShells = useMemo(
+    () => (local ? terms.panes.filter((p) => p.sessionId === session.id && !p.hidden && !p.owned) : []),
+    [local, terms.panes, session.id],
+  );
+  const mentionExtras = useMemo(
+    () => (local ? {
+      shells: sessionShells,
+      onDumpTerminal: (shellPaneId: string) => filesApi.dumpTerminalOutput(session.id, tab.id, shellPaneId, 400),
+      onNewTerminal: () => { void openTerminal(session.id, session.cwd); },
+      onOpenLinkDirectory: () => setLinkDirOpen(true),
+      onRemoveDirectory: (dir: string) => {
+        void filesApi.removeTabDirectory(session.id, tab.id, dir).catch((e) => setError(errorMessage(e)));
+      },
+    } : undefined),
+    [local, sessionShells, session.id, session.cwd, tab.id],
+  );
   const sentAfter = useCallback(() => lastSeq(backend.logSessionId, tab.id), [backend.logSessionId, tab.id]);
   // The message being sent, until its own event is in the conversation: the
   // runtime's broadcast of it can come before its answer to the send.
@@ -1218,6 +1250,7 @@ export function TabView({
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
             onAppSlashCommand: local ? handleAppSlashCommand : undefined,
+            mentionExtras,
           }}
         />
         </>
@@ -1403,6 +1436,17 @@ export function TabView({
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>
     </div>}
     {snippetPrompt !== null && <SaveSnippetDialog prompt={snippetPrompt} onClose={() => setSnippetPrompt(null)} />}
+    {local && (
+      <LinkDirectoryDialog
+        open={linkDirOpen}
+        currentCwd={session.cwd}
+        linkedDirs={tab.addedDirs ?? []}
+        onClose={() => setLinkDirOpen(false)}
+        onLink={async (dir) => {
+          await filesApi.addTabDirectory(session.id, tab.id, dir);
+        }}
+      />
+    )}
     {remoteHandoff && (
       <RemoteHandoffDialog
         key={`${tab.id}:${remoteHandoff.agent}:${remoteHandoff.purpose.kind}`}

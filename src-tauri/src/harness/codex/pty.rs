@@ -147,6 +147,8 @@ pub struct LaunchOptions<'a> {
     pub model: &'a str,
     pub effort: Option<&'a str>,
     pub permission_mode: &'a str,
+    /// Extra writable directories linked to this tab via `--add-dir` (PRO-213).
+    pub added_dirs: &'a [String],
 }
 
 fn quote(s: &str) -> String {
@@ -244,6 +246,9 @@ impl Launcher {
         }
         if let Some(e) = opts.effort.filter(|e| !e.is_empty()) {
             c.push_str(&format!(" -c {}", quote(&format!("model_reasoning_effort={e}"))));
+        }
+        for dir in opts.added_dirs.iter().filter(|d| !d.trim().is_empty()) {
+            c.push_str(&format!(" --add-dir {}", quote(dir)));
         }
         let (approval, sandbox) = super::stance(opts.permission_mode);
         if approval == BYPASS {
@@ -404,8 +409,8 @@ mod tests {
     #[ignore = "requires installed Codex with daemon support; isolated home, loopback provider, no model or account"]
     fn fresh_and_resumed_tabs_keep_their_hook_routing_with_a_shared_daemon() {
         let launcher = Launcher::resolve().expect("install a supported Codex to run its live routing regression");
-        let fresh = launcher.command(LaunchOptions { resume: None, model: "", effort: None, permission_mode: "bypassPermissions" });
-        let resumed = launcher.command(LaunchOptions { resume: Some("fixture-resume-id"), model: "", effort: None, permission_mode: "bypassPermissions" });
+        let fresh = launcher.command(LaunchOptions { resume: None, model: "", effort: None, permission_mode: "bypassPermissions", added_dirs: &[] });
+        let resumed = launcher.command(LaunchOptions { resume: Some("fixture-resume-id"), model: "", effort: None, permission_mode: "bypassPermissions", added_dirs: &[] });
         let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/local-runtime/codex-routing-probe.py");
         let output = std::process::Command::new("python3")
             .arg(probe)
@@ -455,14 +460,14 @@ mod tests {
     #[test]
     fn a_new_tab_starts_a_conversation_and_an_old_one_resumes_it() {
         let launcher = Launcher { program: PathBuf::from("/opt/codex") };
-        let fresh = launcher.command(LaunchOptions { resume: None, model: "gpt-5.6-sol", effort: Some("high"), permission_mode: "auto" });
+        let fresh = launcher.command(LaunchOptions { resume: None, model: "gpt-5.6-sol", effort: Some("high"), permission_mode: "auto", added_dirs: &[] });
         assert!(fresh.starts_with("'/opt/codex' --no-daemon "));
         assert!(!fresh.contains(" resume "));
         assert!(fresh.contains(" -m 'gpt-5.6-sol'"));
         assert!(fresh.contains(" -c 'model_reasoning_effort=high'"));
         assert!(fresh.contains(" -a on-request -s workspace-write"));
 
-        let back = launcher.command(LaunchOptions { resume: Some("01a0-uuid"), model: "", effort: None, permission_mode: "auto" });
+        let back = launcher.command(LaunchOptions { resume: Some("01a0-uuid"), model: "", effort: None, permission_mode: "auto", added_dirs: &[] });
         assert!(back.starts_with("'/opt/codex' --no-daemon resume '01a0-uuid' "));
         assert!(back.contains(" resume '01a0-uuid'"));
         assert!(back.contains(r#" -c 'tui.resume_cwd="current"'"#), "no working-directory question on resume: {back}");
@@ -474,7 +479,7 @@ mod tests {
     #[test]
     fn each_permission_mode_names_a_stance_the_cli_accepts() {
         let launcher = Launcher { program: PathBuf::from("/opt/codex") };
-        let line = |mode| launcher.command(LaunchOptions { resume: None, model: "", effort: None, permission_mode: mode });
+        let line = |mode| launcher.command(LaunchOptions { resume: None, model: "", effort: None, permission_mode: mode, added_dirs: &[] });
         // Plan reads but never writes.
         assert!(line("plan").contains(" -a on-request -s read-only"));
         // Ask every time still runs Codex on its own terms; the gate is the
@@ -495,11 +500,11 @@ mod tests {
         let launcher = Launcher { program: PathBuf::from("/opt/codex") };
         for resume in [None, Some("01a0-uuid")] {
             for mode in ["", crate::store::index::DEFAULT_PERMISSION_MODE] {
-                let c = launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: mode });
+                let c = launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: mode, added_dirs: &[] });
                 assert!(c.contains(" --dangerously-bypass-approvals-and-sandbox"), "{mode:?} {resume:?}: {c}");
                 assert!(!c.contains(" -a "), "{mode:?} {resume:?}");
             }
-            let manual = launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: "manual" });
+            let manual = launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: "manual", added_dirs: &[] });
             assert!(manual.contains(" -a on-request -s workspace-write"));
             assert!(!manual.contains("dangerously"));
         }
@@ -554,7 +559,7 @@ mod tests {
         let program = help_program(directory.path(), "printf 'Usage: codex [OPTIONS]\nOptions:\n  --no-alt-screen\n'");
         for resume in [None, Some("saved-conversation")] {
             let result = Launcher::inspect(program.clone(), Duration::from_secs(5))
-                .map(|launcher| launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: "bypassPermissions" }));
+                .map(|launcher| launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: "bypassPermissions", added_dirs: &[] }));
             let error = result.expect_err("a CLI without isolation support must be rejected before building an agent command").to_string();
             assert!(error.contains("--no-daemon"));
             assert!(error.contains("Update Codex"));
@@ -569,7 +574,7 @@ mod tests {
         let launcher = Launcher::inspect(program.clone(), Duration::from_secs(5)).unwrap();
         for resume in [None, Some("saved-conversation")] {
             for mode in ["bypassPermissions", "manual", "plan"] {
-                let command = launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: mode });
+                let command = launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: mode, added_dirs: &[] });
                 let prefix = format!("{} --no-daemon{}", quote(&program.to_string_lossy()), if resume.is_some() { " resume 'saved-conversation'" } else { "" });
                 assert!(command.starts_with(&prefix));
                 assert_eq!(command.contains("--dangerously-bypass-approvals-and-sandbox"), mode == "bypassPermissions");
@@ -648,5 +653,20 @@ mod tests {
         assert_eq!(block["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(!block["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().is_empty());
         assert_eq!(pre_tool_decision(true), json!({}));
+    }
+
+    #[test]
+    fn launch_command_includes_linked_writable_directories() {
+        let launcher = Launcher { program: PathBuf::from("/opt/codex") };
+        let dirs = vec!["/code/shared".to_string(), "/code/my libs".to_string()];
+        let cmd = launcher.command(LaunchOptions {
+            resume: Some("01a0-uuid"),
+            model: "gpt-5.6-sol",
+            effort: None,
+            permission_mode: "auto",
+            added_dirs: &dirs,
+        });
+        assert!(cmd.contains("--add-dir '/code/shared'"), "{cmd}");
+        assert!(cmd.contains("--add-dir '/code/my libs'"), "{cmd}");
     }
 }

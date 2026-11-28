@@ -2695,6 +2695,19 @@ export interface SlashCommand {
   source: "builtin" | "plugin" | "user" | "skill";
 }
 
+export interface ClaudeSubagent {
+  name: string;
+  description: string;
+  source: "project" | "user";
+  path: string;
+}
+
+export interface TerminalOutputDump {
+  path: string | null;
+  lineCount: number;
+  empty: boolean;
+}
+
 /** Every file the All files tree shows (hidden ones too, `.gitignore`d ones not), cut at `limit`. */
 export interface FileCount {
   files: number;
@@ -2720,6 +2733,13 @@ export const files = {
   /** How a path dropped on a terminal is quoted: as the shell its terminals run reads it. */
   terminalQuoteStyle: () => invoke<"posix" | "powershell" | "cmd">("terminal_quote_style"),
   slashCommands: (cwd: string, harness: string) => invoke<SlashCommand[]>("list_slash_commands", { cwd, harness }),
+  claudeSubagents: (cwd: string) => invoke<ClaudeSubagent[]>("list_claude_subagents", { cwd }),
+  dumpTerminalOutput: (sessionId: string, tabId: string, paneId: string, maxLines = 400) =>
+    invoke<TerminalOutputDump>("dump_terminal_output", { sessionId, tabId, paneId, maxLines }),
+  addTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("add_tab_directory", { sessionId, tabId, path }),
+  removeTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("remove_tab_directory", { sessionId, tabId, path }),
 };
 
 export const skills = {

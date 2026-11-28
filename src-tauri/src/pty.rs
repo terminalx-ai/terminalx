@@ -1039,6 +1039,42 @@ pub struct PaneFront {
     pub tty: Option<std::path::PathBuf>,
 }
 
+/// Render raw PTY bytes through a vt100 parser and return up to the last
+/// `max_lines` non-empty-trimmed lines (PRO-213).
+pub fn render_scrollback_lines(raw: &[u8], rows: u16, cols: u16, max_lines: usize) -> String {
+    if raw.is_empty() || max_lines == 0 {
+        return String::new();
+    }
+    let rows = rows.max(4);
+    let cols = cols.max(20);
+    let scrollback_cap = max_lines.max(400);
+    let mut parser = vt100::Parser::new(screen_size(rows), screen_size(cols), scrollback_cap);
+    parser.process(raw);
+
+    parser.screen_mut().set_scrollback(usize::MAX);
+    let total_scrollback = parser.screen().scrollback();
+
+    let mut lines: Vec<String> = Vec::with_capacity(total_scrollback + usize::from(rows));
+    for offset in (1..=total_scrollback).rev() {
+        parser.screen_mut().set_scrollback(offset);
+        if let Some(line) = parser.screen().rows(0, cols).next() {
+            lines.push(line.trim_end().to_string());
+        }
+    }
+    parser.screen_mut().set_scrollback(0);
+    for line in parser.screen().rows(0, cols) {
+        lines.push(line.trim_end().to_string());
+    }
+
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let first_non_empty = lines.iter().position(|line| !line.is_empty()).unwrap_or(lines.len());
+    let slice = &lines[first_non_empty..];
+    let keep_from = slice.len().saturating_sub(max_lines);
+    slice[keep_from..].join("\n")
+}
+
 /// The session a shell pane belongs to: shells are named `<session>:<n>`. An
 /// agent tab's own pane (`tab:<id>`) is not a shell tab, and neither is an
 /// agent setup terminal (`setup:<agent>:<run>`, PRO-152), which has no session.
@@ -2397,6 +2433,18 @@ impl Terminals {
             Some(scrollback) => Some(scrollback.lock().unwrap().iter().copied().collect()),
             None => self.retained.lock().unwrap().get(id).map(|history| history.data.clone()),
         }
+    }
+
+    /// Render the pane's vt100 scrollback and live screen as plain text lines
+    /// (up to `max_lines`, newest at the end) for attaching terminal output
+    /// from the `@` menu (PRO-213).
+    pub fn dump_scrollback(&self, id: &str, max_lines: usize) -> Result<String> {
+        let raw = self.read_output(id).ok_or_else(|| anyhow!("no such terminal"))?;
+        if raw.is_empty() {
+            return Ok(String::new());
+        }
+        let (cols, rows) = self.size(id).unwrap_or((120, 40));
+        Ok(render_scrollback_lines(&raw, rows, cols, max_lines))
     }
 
     /// What the pane's own program printed, as far as the scrollback still
@@ -4445,5 +4493,20 @@ time.sleep(60)
         let complex = r"echo 'a\' && exit 0";
         let fish_complex = unix_shell_args("/usr/bin/fish", Some(complex), cwd);
         assert_eq!(fish_complex[2], format!("exec /bin/sh -c {}", fish_quote(complex)));
+    }
+
+    #[test]
+    fn render_scrollback_lines_strips_ansi_and_caps_line_count() {
+        let mut raw = Vec::new();
+        for i in 1..=30 {
+            raw.extend_from_slice(format!("\x1b[32mline {i:02}\x1b[0m\r\n").as_bytes());
+        }
+        let rendered = render_scrollback_lines(&raw, 10, 80, 12);
+        let lines: Vec<_> = rendered.lines().collect();
+        assert_eq!(lines.len(), 12, "{lines:?}");
+        assert_eq!(lines.first().copied(), Some("line 19"));
+        assert_eq!(lines.last().copied(), Some("line 30"));
+        assert!(!rendered.contains("\x1b["), "ANSI escapes must be stripped");
+        assert_eq!(render_scrollback_lines(b"", 10, 80, 400), "");
     }
 }
