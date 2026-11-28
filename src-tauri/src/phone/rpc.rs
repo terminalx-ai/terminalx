@@ -4390,7 +4390,7 @@ mod tests {
         let repo = store::projects::add(root.join("repo").to_str().unwrap()).unwrap();
         let old = store::projects::add(root.join("old").to_str().unwrap()).unwrap();
         store::projects::update(&old.path, store::projects::ProjectPatch { archived: Some(true), ..Default::default() }).unwrap();
-        store::projects::update(&repo.path, store::projects::ProjectPatch { repository_settings: Some(store::projects::RepositorySettings { files_to_copy: vec![".env*".into()] }), ..Default::default() }).unwrap();
+        store::projects::update(&repo.path, store::projects::ProjectPatch { repository_settings: Some(store::projects::RepositorySettings { files_to_copy: vec![".env*".into()], ..Default::default() }), ..Default::default() }).unwrap();
         let projects = phone_projects().unwrap();
         assert_eq!(projects, vec![json!({ "id": store::projects::public_id(&repo.path), "name": "repo", "git": false, "repositorySettings": {"filesToCopy": [".env*"]}, "lastUsed": false })]);
         assert!(!serde_json::to_string(&projects).unwrap().contains(&root.to_string_lossy().into_owned()));

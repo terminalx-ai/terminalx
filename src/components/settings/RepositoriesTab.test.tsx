@@ -70,11 +70,11 @@ function NavigationHarness() {
 }
 
 describe("Project settings", () => {
-  it("shows root and worktree folders as paths whose menu reveals or copies them, with no Change", async () => {
+  it("shows root and worktree folders as paths whose menu reveals or copies them, with Change… on Worktree folder (PRO-202)", async () => {
     render(<RepositoriesTab projectPath="/repo" />);
     const worktrees = await screen.findByRole("button", { name: "Worktree folder: /repo/.raccoon/worktrees" });
     expect(screen.queryByRole("button", { name: /^Reveal|^Copy/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Change/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Change…" })).toBeTruthy();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Root path: /repo" }), { button: 0, ctrlKey: false });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy path" }));
     await waitFor(() => expect(mock.copy).toHaveBeenCalledWith("/repo"));

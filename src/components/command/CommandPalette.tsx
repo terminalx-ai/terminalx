@@ -170,6 +170,7 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
   localVms: Monitor,
   transcription: Mic,
   integrations: Plug,
+  git: GitBranch,
   projects: FolderPlus,
   repositories: FolderGit2,
   organizations: Users,

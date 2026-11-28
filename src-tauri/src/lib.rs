@@ -126,6 +126,7 @@ mod fork_allocation;
 #[cfg(feature = "desktop")]
 mod repo_mirror;
 mod checkpoints;
+mod worktree_dir;
 mod worktree_files;
 mod sparse_checkout;
 mod git_media;

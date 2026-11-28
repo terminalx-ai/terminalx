@@ -16,6 +16,7 @@ const StorageTab = lazy(() => import("./StorageTab").then((m) => ({ default: m.S
 const RecoveryIncidentSettings = lazy(() => import("./RecoveryIncidentSettings").then((m) => ({ default: m.RecoveryIncidentSettings })));
 const ShortcutsTab = lazy(() => import("./ShortcutsTab").then((m) => ({ default: m.ShortcutsTab })));
 const AdvancedTab = lazy(() => import("./AdvancedSettings").then((m) => ({ default: m.AdvancedTab })));
+const GitSettingsTab = lazy(() => import("./GitSettingsTab").then((m) => ({ default: m.GitSettingsTab })));
 const EnvironmentSettings = lazy(() => import("./EnvironmentSettings").then((m) => ({ default: m.EnvironmentSettings })));
 const EnvironmentsTab = lazy(() => import("@/components/localVm/EnvironmentsTab").then((m) => ({ default: m.EnvironmentsTab })));
 const ProjectTemplatesSettings = lazy(() => import("./ProjectTemplatesSettings").then((m) => ({ default: m.ProjectTemplatesSettings })));
@@ -50,6 +51,7 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   localVms: () => <RegisteredSetting setting="localVms.tasks"><section><EnvironmentsTab /></section></RegisteredSetting>,
   transcription: () => <TranscriptionTab />,
   integrations: () => <IntegrationsTab />,
+  git: () => <GitSettingsTab />,
   projects: () => <ProjectTemplatesSettings />,
   repositories: ({ projectPath, projectPage }) => <RepositoriesTab projectPath={projectPath} page={projectPage} />,
   storage: () => <><MergedCleanupSettings /><div className="mb-2 mt-6 text-xs font-medium uppercase tracking-wide text-faint">Leftovers</div><StorageTab /><RecoveryIncidentSettings /></>,

@@ -4,12 +4,18 @@
 import { useCallback } from "react";
 import { refreshHarnesses } from "@/lib/sessions";
 import { AgentExecutableRow } from "./AgentExecutable";
+import { WorktreeFolderRow } from "./WorktreeFolderRow";
 import { RegisteredSetting } from "./settingsRegistry";
 
 export function AdvancedTab() {
   // A new program can change whether an agent is installed, for every picker.
   const changed = useCallback(() => { void refreshHarnesses().catch(() => {}); }, []);
   return <div className="flex flex-col" data-testid="advanced-settings">
+    <RegisteredSetting setting="advanced.worktreeDir">
+      <div>
+        <WorktreeFolderRow />
+      </div>
+    </RegisteredSetting>
     <RegisteredSetting setting="advanced.claudeExecutable">
       <div>
         <AgentExecutableRow harness="claude" agentName="Claude Code" title="Claude Code executable" resetLabel="Use system Claude Code"

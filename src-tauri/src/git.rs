@@ -1627,13 +1627,11 @@ pub fn work_status(cwd: &Path) -> WorkStatus {
 // ---------------------------------------------------------------- worktrees
 
 pub fn worktree_root(project: &Path) -> PathBuf {
-    let dir = crate::store::settings::load().worktree_dir;
-    // Written with `/` on every system: joined part by part, so the path is
-    // spelled the way git and a resolved path spell it here.
-    if Path::new(&dir).is_absolute() {
-        return project.join(dir);
-    }
-    dir.split(['/', '\\']).filter(|part| !part.is_empty()).fold(project.to_path_buf(), |path, part| path.join(part))
+    let project_override = crate::store::projects::repository_settings(project)
+        .ok()
+        .and_then(|s| s.worktree_dir);
+    let global_dir = crate::store::settings::load().worktree_dir;
+    crate::worktree_dir::resolve_root(project, project_override.as_deref(), &global_dir)
 }
 
 pub fn worktree_path(project: &Path, name: &str) -> PathBuf {
@@ -2090,8 +2088,14 @@ pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<Create
 /// Keep the worktree directory out of the project's own status without
 /// touching `.gitignore`: `.git/info/exclude` is local to this clone.
 pub(crate) fn ensure_worktree_dir_ignored(project: &Path) {
-    let dir = crate::store::settings::load().worktree_dir;
-    let top = dir.split('/').next().unwrap_or(".raccoon").to_string();
+    let root = worktree_root(project);
+    let Ok(relative) = root.strip_prefix(project) else {
+        // External worktree directories live outside the repository and need no exclude entry.
+        return;
+    };
+    let Some(top) = relative.components().next().and_then(|c| c.as_os_str().to_str()).filter(|s| !s.is_empty()) else {
+        return;
+    };
     if let Ok(git_dir) = run(project, &["rev-parse", "--git-common-dir"]) {
         let git_dir = path_line(&git_dir);
         let git_dir = if Path::new(git_dir).is_absolute() { PathBuf::from(git_dir) } else { project.join(git_dir) };

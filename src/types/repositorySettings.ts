@@ -1,6 +1,8 @@
 /** Local choices; repository files are resolved by Rust without overwriting this layer. */
 export interface RepositorySettings {
   filesToCopy: string[];
+  /** Per-project override for where new worktrees go; absent inherits global worktreeDir. */
+  worktreeDir?: string | null;
 }
 
 export interface RepositoryFilesPreview {

@@ -1,8 +1,9 @@
 import { fileManager } from "@/lib/platform";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
 import { useEffect, useState, type ReactNode } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ChevronDown, CircleCheck, Copy, FileJson, FileTerminal, Folder, FolderOpen, KeyRound, RefreshCw, Settings2, TriangleAlert, Trash2, Zap } from "@/icons";
+import { ChevronDown, CircleCheck, Copy, FileJson, FileTerminal, Folder, FolderOpen, GitBranch, KeyRound, RefreshCw, RotateCcw, Settings2, TriangleAlert, Trash2, Zap } from "@/icons";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -23,16 +24,18 @@ import { SparseCheckoutRow } from "./SparseCheckoutRow";
 import { RepositoryActionsPage } from "./RepositoryActionsPage";
 import { RepositoryPreviewUrlsPage } from "./RepositoryPreviewUrlsPage";
 import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
+import { RepositoryGitPage } from "./RepositoryGitPage";
 import { ProjectAgentAccounts } from "./ProjectAgentAccounts";
 import { ProjectSettingsFiles } from "./SettingsFiles";
 
-/** A project's pages, nested under it in the Settings sidebar (design 11.02, 11.10). */
-export type ProjectPage = "general" | "scripts" | "actions" | "environment" | "settingsFiles";
+/** A project's pages, nested under it in the Settings sidebar (design 11.02, 11.09, 11.10). */
+export type ProjectPage = "general" | "scripts" | "actions" | "environment" | "git" | "settingsFiles";
 export const PROJECT_PAGES: readonly { page: ProjectPage; label: string; icon: LucideIcon }[] = [
   { page: "general", label: "General", icon: Settings2 },
   { page: "scripts", label: "Scripts", icon: FileTerminal },
   { page: "actions", label: "Actions", icon: Zap },
   { page: "environment", label: "Environment", icon: KeyRound },
+  { page: "git", label: "Git", icon: GitBranch },
   { page: "settingsFiles", label: "Settings files", icon: FileJson },
 ];
 /** A folder project has only General. */
@@ -43,6 +46,7 @@ export function projectPageForRow(row: string | null | undefined): ProjectPage {
   if (row === "repositories.scripts") return "scripts";
   if (row === "repositories.actions") return "actions";
   if (row === "repositories.environment") return "environment";
+  if (row === "repositories.removeWorkspaceBehavior") return "git";
   return "general";
 }
 
@@ -59,6 +63,7 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
     {page === "scripts" && <RepositoryScriptsTab projectPath={project.path} />}
     {page === "actions" && <RegisteredSetting setting="repositories.actions" instance={project.path}><div><RepositoryActionsPage key={project.path} header={false} projectPath={project.path} /></div></RegisteredSetting>}
     {page === "environment" && <RegisteredSetting setting="repositories.environment" instance={project.path}><div><RepositoryEnvironmentSettings key={project.path} projectPath={project.path} /></div></RegisteredSetting>}
+    {page === "git" && <RepositoryGitPage key={project.path} project={project} />}
     {page === "settingsFiles" && <ProjectSettingsFiles key={project.path} projectPath={project.path} />}
     <div hidden={!general}>
       <div className="border-b border-hairline py-4"><MergedCleanupSettings projectPath={project.path} /></div>
@@ -169,10 +174,10 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
     if (lines(commit).join("\n") === lines(stored).join("\n")) return;
     setSaving(true);
     setSaveError(null);
-    updateProject(project.path, { repositorySettings: { filesToCopy: lines(commit) } })
+    updateProject(project.path, { repositorySettings: { ...project.repositorySettings, filesToCopy: lines(commit) } })
       .catch((cause) => setSaveError(errorMessage(cause)))
       .finally(() => setSaving(false));
-  }, [valid, commit, text, stored, project.path, saving]);
+  }, [valid, commit, text, stored, project.path, project.repositorySettings, saving]);
 
   const commitDraft = () => {
     if (draft !== null && !preview?.fromIncludeFile) setCommit(draft);
@@ -188,6 +193,34 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
   const failing = patterns.filter((item) => !item.error && !item.matches.length);
   const warn = <TriangleAlert aria-hidden className="mr-1 inline size-3 -translate-y-px text-warning" />;
 
+  const [worktreeSaving, setWorktreeSaving] = useState(false);
+  const [worktreeError, setWorktreeError] = useState<string | null>(null);
+  const saveWorktreeDir = async (next: string | null) => {
+    setWorktreeSaving(true);
+    setWorktreeError(null);
+    try {
+      await updateProject(project.path, {
+        repositorySettings: {
+          ...project.repositorySettings,
+          filesToCopy: project.repositorySettings?.filesToCopy ?? [],
+          worktreeDir: next,
+        },
+      });
+      setSnapshot(crypto.randomUUID());
+    } catch (cause) {
+      setWorktreeError(errorMessage(cause));
+    } finally {
+      setWorktreeSaving(false);
+    }
+  };
+  const changeWorktreeDir = async () => {
+    const selected = await openDialog({ directory: true, multiple: false, title: "Worktree folder" });
+    if (typeof selected === "string" && selected.trim()) {
+      await saveWorktreeDir(selected);
+    }
+  };
+  const hasCustomWorktreeDir = !!project.repositorySettings?.worktreeDir?.trim();
+
   return (
     <div className="min-w-0">
       <RegisteredSetting setting="repositories.rootPath" instance={project.path}>
@@ -196,8 +229,16 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
         </ProjectRow></div>
       </RegisteredSetting>
       {preview && <RegisteredSetting setting="repositories.workspacesPath" instance={project.path}>
-        <div className="outline-none"><ProjectRow title="Worktree folder" description={<>{warn}New workspaces are created here. Remove workspaces in TerminalX rather than deleting folders.</>}>
+        <div className="outline-none"><ProjectRow
+          title="Worktree folder"
+          description={<>{warn}New workspaces are created here. Remove workspaces in TerminalX rather than deleting folders.</>}
+          action={<>
+            <Button type="button" size="sm" variant="outline" disabled={worktreeSaving} onClick={() => void changeWorktreeDir()}>Change…</Button>
+            {hasCustomWorktreeDir && <Button type="button" size="sm" variant="ghost" disabled={worktreeSaving} onClick={() => void saveWorktreeDir(null)}><RotateCcw />Reset</Button>}
+          </>}
+        >
           <PathMenu label="Worktree folder" path={preview.workspacesPath} onError={report} />
+          {worktreeError && <p role="alert" className="mt-1.5 text-xs text-destructive">{worktreeError}</p>}
         </ProjectRow></div>
       </RegisteredSetting>}
       <RegisteredSetting setting="repositories.sparseCheckout" instance={project.path}><SparseCheckoutRow project={project} /></RegisteredSetting>

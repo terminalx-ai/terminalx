@@ -154,6 +154,9 @@ pub fn scripts(path: &Path) -> Result<RepositoryScripts> {
 #[serde(rename_all = "camelCase", default)]
 pub struct RepositorySettings {
     pub files_to_copy: Vec<String>,
+    /// Per-project override for where new worktrees go (PRO-202). Absent follows global `worktreeDir`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_dir: Option<String>,
 }
 
 pub fn repository_settings(path: &Path) -> Result<RepositorySettings> {
@@ -367,11 +370,13 @@ fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(Some(Option::<String>::deserialize(d)?))
 }
 
-pub fn update(path: &str, patch: ProjectPatch) -> Result<Project> {
-    if let Some(settings) = &patch.repository_settings {
+pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
+    if let Some(settings) = &mut patch.repository_settings {
         crate::worktree_files::validate_patterns(&settings.files_to_copy)?;
-        anyhow::ensure!(!crate::worktree_files::has_include_file(Path::new(path))?,
-            "Patterns come from this repository's .worktreeinclude");
+        settings.worktree_dir = match settings.worktree_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(crate::worktree_dir::validate(raw, Some(Path::new(path)))?),
+            None => None,
+        };
     }
     if let Some(actions) = &patch.actions {
         validate_actions(actions)?;
@@ -381,6 +386,14 @@ pub fn update(path: &str, patch: ProjectPatch) -> Result<Project> {
     }
     let mut f = load()?;
     let p = f.projects.iter_mut().find(|p| p.path == path).with_context(|| format!("project {path} is not attached"))?;
+    if let Some(settings) = &patch.repository_settings {
+        let only_files_patch = settings.worktree_dir == p.repository_settings.worktree_dir;
+        if (settings.files_to_copy != p.repository_settings.files_to_copy || only_files_patch)
+            && crate::worktree_files::has_include_file(Path::new(path))?
+        {
+            anyhow::bail!("Patterns come from this repository's .worktreeinclude");
+        }
+    }
     if let Some(n) = patch.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
         p.name = n;
     }
