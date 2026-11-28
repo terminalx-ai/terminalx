@@ -312,6 +312,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "shortcuts.composer.historySearch",
   "shortcuts.composer.snippets",
   "shortcuts.composer.pastePaths",
+  "shortcuts.composer.openModelPicker",
+  "shortcuts.composer.cycleEffort",
   "shortcuts.composer.send",
   "shortcuts.composer.sendAlternate",
   "shortcuts.composer.newLine",

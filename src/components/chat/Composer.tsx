@@ -47,6 +47,9 @@ import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
+import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
+import { composerPlaceholder } from "./composerPlaceholder";
+import { filterModels, ModelSearchInput, nextEffortChoice } from "./ModelPickerSearch";
 import { SnippetPickerDialog } from "./SnippetPickerDialog";
 import { SnippetVariablesDialog } from "./SnippetVariablesDialog";
 import { snippetVariables } from "@/lib/snippetVariables";
@@ -152,12 +155,27 @@ export function Composer({
   beforeSend,
   aiEditor = null,
   aiEditorUnavailable = null,
+  planOpen = false,
+  editingHeldIndex = null,
+  waking = false,
+  onLinkIssue,
+  narrow: narrowOverride,
 }: {
   attachmentDraft?: AttachmentDraft;
   /** Fixes, restyles or translates the draft. Null where this tab can't use it. */
   aiEditor?: AiEditorBackend | null;
   /** Why this tab has no AI Editor. */
   aiEditorUnavailable?: string | null;
+  /** A plan approval card is open above the composer (PRO-208). */
+  planOpen?: boolean;
+  /** 1-based index of a held follow-up currently being edited (PRO-208). */
+  editingHeldIndex?: number | null;
+  /** The cloud workspace is waking up; sending opens once it is ready (PRO-208). */
+  waking?: boolean;
+  /** Open the Link issue dialog for this session from the composer options menu (PRO-208). */
+  onLinkIssue?: () => void;
+  /** Optional width override to force the narrow-composer overflow menu (used by tests). */
+  narrow?: boolean;
   tab: TabEntry;
   /** Stable backend/tab identity; pending sends survive view replacement. */
   sendScope?: string;
@@ -284,8 +302,38 @@ export function Composer({
     };
   }, []);
   // The model and permission pickers open on a click and an accessibility press too.
-  const modelMenu = useRowMenu({ onOpenChange: (open) => open && void refreshPickerModels() });
+  const [modelQuery, setModelQuery] = useState("");
+  const modelSearchRef = useRef<HTMLInputElement>(null);
+  const modelMenu = useRowMenu({
+    onOpenChange: (open) => {
+      if (open) {
+        void refreshPickerModels();
+      } else {
+        setModelQuery("");
+      }
+    },
+  });
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [measuredNarrow, setMeasuredNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const width = el.getBoundingClientRect?.().width ?? el.clientWidth ?? 0;
+      if (width > 0) setMeasuredNarrow(width < 460);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const isNarrow = narrowOverride ?? measuredNarrow;
+  const lastNonPlanMode = useRef<string>("auto");
+  useEffect(() => {
+    const currentMode = pickerMode(tab.permissionMode)?.id;
+    if (currentMode && currentMode !== "plan") lastNonPlanMode.current = currentMode;
+  }, [tab.permissionMode]);
   // A model picked mid-chat waits for the reader's word (the prompt cache is rebuilt); once given, it can be undone.
   const [confirmModel, setConfirmModel] = useState<string | null>(null);
   const [switched, setSwitched] = useState<{ to: string; from: string } | null>(null);
@@ -666,6 +714,20 @@ export function Composer({
       void attach.pasteCopiedPaths();
       return;
     }
+    if (!disabled && !modelLock && matchesShortcut(e.nativeEvent, "composer.openModelPicker")) {
+      e.preventDefault();
+      modelMenu.root.onOpenChange(true);
+      requestAnimationFrame(() => modelSearchRef.current?.focus({ preventScroll: true }));
+      return;
+    }
+    if (!disabled && !modelLock && matchesShortcut(e.nativeEvent, "composer.cycleEffort")) {
+      const nextEffort = nextEffortChoice(efforts, tab.effort, model?.defaultEffort);
+      if (nextEffort) {
+        e.preventDefault();
+        onSetEffort(nextEffort);
+        return;
+      }
+    }
     if (matchesShortcut(e.nativeEvent, "composer.send")) {
       e.preventDefault();
       void send();
@@ -688,7 +750,31 @@ export function Composer({
   const sendHint = busy && followUps && alternateKeys
     ? `${sendLabel} · ${alternateKeys} ${followUps === "hold" ? "interrupts and sends" : "holds until the turn ends"}`
     : sendLabel;
-  const placeholder = heldReason ? heldReason : busy ? (followUps === "hold" ? "Hold a follow-up until the turn ends" : "Send a follow-up — it waits until the agent pauses") : "Ask, build, or describe the next step";
+  const placeholder = composerPlaceholder({
+    busy,
+    followUps,
+    disabled,
+    waking,
+    heldReason,
+    planOpen,
+    editingHeldIndex,
+  });
+  const filteredModels = useMemo(() => filterModels(models, modelQuery), [models, modelQuery]);
+  const modelSearchHint = joinKeycaps(keysOf("composer.openModelPicker"));
+  const cycleEffortHint = joinKeycaps(keysOf("composer.cycleEffort"));
+  const snippetsShortcutHint = joinKeycaps(keysOf("composer.snippets"));
+  const canPlanMode = PERMISSION_MODES.some((m) => m.id === "plan");
+  const startMention = useCallback(() => {
+    const sep = draft && !/\s$/.test(draft) ? " " : "";
+    const next = draft + sep + "@";
+    onDraftChange(next);
+    setDismissedToken(null);
+    requestAnimationFrame(() => {
+      ref.current?.focus({ preventScroll: true });
+      ref.current?.setSelectionRange(next.length, next.length);
+      setCaret(next.length);
+    });
+  }, [draft, onDraftChange]);
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
@@ -741,7 +827,7 @@ export function Composer({
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div className="@container mx-auto flex min-h-0 w-full max-w-3xl flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-3xl flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
       {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
       <DictationStatus dictation={dictation} />
       {reviewsReady > 0 && (
@@ -838,6 +924,36 @@ export function Composer({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-[15rem]">
+              {!noModels && (
+                <ModelSearchInput
+                  value={modelQuery}
+                  onChange={setModelQuery}
+                  inputRef={modelSearchRef}
+                  shortcutHint={modelSearchHint}
+                />
+              )}
+              {modelQuery.trim() ? (
+                filteredModels.length === 0 ? (
+                  <div className="px-2.5 py-3 text-xs text-muted-foreground" data-testid="model-picker-no-match">
+                    No models match “{modelQuery.trim()}”
+                  </div>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto py-1">
+                    <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(id) => { pickModel(id); modelMenu.root.onOpenChange(false); }}>
+                      {filteredModels.map((m) => {
+                        const note = m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models);
+                        return (
+                          <DropdownMenuRadioItem key={m.id} value={m.id} disabled={!modelsAreLocal && !listed.some((choice) => choice.id === m.id)}>
+                            {m.label}
+                            {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
+                          </DropdownMenuRadioItem>
+                        );
+                      })}
+                    </DropdownMenuRadioGroup>
+                  </div>
+                )
+              ) : (
+                <>
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-agent">
                   <span className="flex-1">Agent</span>
@@ -917,9 +1033,20 @@ export function Composer({
                         </DropdownMenuRadioItem>
                       ))}
                     </DropdownMenuRadioGroup>
+                    {cycleEffortHint && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <div className="flex items-center justify-between px-2 py-1 text-2xs text-faint" data-testid="model-picker-cycle-effort-hint">
+                          <span>Cycle effort</span>
+                          <span className="font-mono">{cycleEffortHint}</span>
+                        </div>
+                      </>
+                    )}
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               ) : null}
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
 
@@ -942,7 +1069,7 @@ export function Composer({
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
             {percent != null && <span aria-hidden className="-ml-1 pr-1 text-xs tabular-nums text-muted-foreground" data-testid="context-percent">{percent}%</span>}
-            {fileSource && (
+            {!isNarrow && fileSource && (
               <WithTooltip label="Mention a file" keys={["@"]}>
                 <Button
                   variant="ghost"
@@ -950,25 +1077,15 @@ export function Composer({
                   className="shrink-0"
                   aria-label="Mention a file"
                   disabled={disabled}
-                  onClick={() => {
-                    const sep = draft && !/\s$/.test(draft) ? " " : "";
-                    const next = draft + sep + "@";
-                    onDraftChange(next);
-                    setDismissedToken(null);
-                    requestAnimationFrame(() => {
-                      ref.current?.focus({ preventScroll: true });
-                      ref.current?.setSelectionRange(next.length, next.length);
-                      setCaret(next.length);
-                    });
-                  }}
+                  onClick={startMention}
                 >
                   <AtSign />
                 </Button>
               </WithTooltip>
             )}
             {/* Nothing can be sent: attaching and dictating into it are off too. */}
-            <AttachButton attach={attach} disabled={disabled} />
-            {showAiEditor && (
+            {!isNarrow && <AttachButton attach={attach} disabled={disabled} />}
+            {!isNarrow && showAiEditor && (
               <ComposerAiEditor
                 draft={draft}
                 backend={aiEditor}
@@ -990,7 +1107,25 @@ export function Composer({
                 }}
               />
             )}
-            <MicButton dictation={dictation} disabled={disabled} />
+            {!isNarrow && <MicButton dictation={dictation} disabled={disabled} />}
+            <ComposerOptionsMenu
+              disabled={disabled}
+              narrow={isNarrow}
+              onLinkIssue={onLinkIssue}
+              canPlanMode={canPlanMode}
+              planModeActive={pickedMode === "plan"}
+              planModeLocked={modeLock}
+              onTogglePlanMode={() => chooseMode(tab.harness, pickedMode === "plan" ? lastNonPlanMode.current : "plan", onSetMode)}
+              hasSnippets={snippets.length > 0}
+              snippetsShortcut={snippetsShortcutHint}
+              onOpenSnippets={() => setSnippetsOpen(true)}
+              onMentionFile={fileSource ? startMention : undefined}
+              onAttachFiles={() => void attach.chooseFiles()}
+              onOpenAiEditor={showAiEditor && aiEditor ? () => setAiEditorOpen(true) : undefined}
+              aiEditorDisabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
+              onToggleDictate={dictation.available !== false ? dictation.toggle : undefined}
+              dictating={dictation.dictating}
+            />
             {beforeSend}
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
             {/* What is on its way is drawn in the chat, as sending (#727); the button waits for it. */}

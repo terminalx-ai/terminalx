@@ -6,6 +6,7 @@ export interface PickerItem {
   label: string;
   detail?: string;
   hint?: string;
+  ariaLabel?: string;
   icon?: React.ReactNode;
 }
 
@@ -22,6 +23,7 @@ export function PickerMenu({
   title,
   empty,
   note = null,
+  embedded = false,
 }: {
   items: PickerItem[];
   highlighted: number;
@@ -31,16 +33,22 @@ export function PickerMenu({
   empty: string;
   /** Why the list is shorter than the reader may expect; said under it. */
   note?: string | null;
+  /** Render inside an external popover container (e.g. CaretPopover) instead of absolute-positioning above a composer. */
+  embedded?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: "nearest" });
+    ref.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
   return (
     <div
       ref={ref}
       role="listbox"
-      className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-72 overflow-y-auto scrollbar-thin rounded-lg bg-popover p-1 shadow-surface hairline animate-fade-in"
+      aria-label={title}
+      className={cn(
+        "max-h-72 overflow-y-auto scrollbar-thin p-1",
+        !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-lg bg-popover shadow-surface hairline animate-fade-in",
+      )}
     >
       <div className="px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint">{title}</div>
       {items.length === 0 && <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>}
@@ -48,6 +56,7 @@ export function PickerMenu({
         <div
           key={it.id}
           role="option"
+          aria-label={it.ariaLabel}
           aria-selected={i === highlighted}
           data-index={i}
           onMouseEnter={() => onHover(i)}

@@ -189,6 +189,8 @@ const ACTIONS = [
   { id: "composer.historySearch", label: "Search this chat's messages", group: "Composer", keys: ["mod+shift+g"], scope: "context" },
   { id: "composer.snippets", label: "Open prompt snippets", group: "Composer", keys: ["mod+;"], scope: "context" },
   { id: "composer.pastePaths", label: "Paste copied files as paths", group: "Composer", keys: ["mod+shift+v"], scope: "context" },
+  { id: "composer.openModelPicker", label: "Open model picker", group: "Composer", keys: ["mod+/"], scope: "context" },
+  { id: "composer.cycleEffort", label: "Cycle effort", group: "Composer", keys: ["mod+shift+/"], scope: "context" },
   { id: "composer.send", label: "Send", group: "Composer", keys: ["enter"], scope: "context" },
   { id: "composer.sendAlternate", label: "Send the other way (hold or interrupt)", group: "Composer", keys: ["mod+enter"], scope: "context" },
   { id: "composer.newLine", label: "New line", group: "Composer", keys: ["shift+enter"], scope: "context" },

@@ -56,7 +56,7 @@ export function againNow(action: HeldQueueChange, target: number, queue: HeldQue
  * one card above the composer, a one-line row each. Editing one keeps the
  * queue running; a change that fails is said in a toast with Try again.
  */
-export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row }: {
+export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row, onEditingChange }: {
   queue: HeldQueue;
   onChange(change: HeldQueueChange): Promise<void>;
   disabled?: boolean;
@@ -71,6 +71,8 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   unavailable?: { move?: string; pause?: string };
   /** Who sent a held message, and why this person may not change it, where that applies (a shared workspace). */
   row?: (id: string) => { author?: string | null; locked?: string | null; editLocked?: string | null } | undefined;
+  /** Notifies the composer which 1-based held message is currently being edited, or null (PRO-208). */
+  onEditingChange?: (index: number | null) => void;
 }) {
   const [expanded, setExpanded] = useState(true);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
@@ -93,7 +95,11 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
     else if (lastEdited.current) section.current?.querySelector<HTMLButtonElement>(`[data-edit-held="${CSS.escape(lastEdited.current)}"]`)?.focus();
   }, [editing?.id]);
   // The queue keeps running while a message is edited: one that went out first cannot be changed any more.
-  const editedGone = !!editing && !queue.items.some(item => item.id === editing.id);
+  const editedIndex = editing ? queue.items.findIndex(item => item.id === editing.id) : -1;
+  const editedGone = !!editing && editedIndex < 0;
+  useEffect(() => {
+    onEditingChange?.(editedIndex >= 0 ? editedIndex + 1 : null);
+  }, [editedIndex, onEditingChange]);
   useEffect(() => {
     if (!editedGone) return;
     showError("It went to the agent before the edit was saved, as it was", undefined, { title: "Couldn't save the held message", key: `${scope}:edit`, copy: false });

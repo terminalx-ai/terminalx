@@ -116,8 +116,10 @@ function mergeSnippets(prefList: PromptSnippet[], diskList: Snippet[] | null): S
   return sortSnippets([...byId.values()]);
 }
 
+const EMPTY_PREF_SNIPPETS: PromptSnippet[] = [];
+
 export function getSnippets(): Snippet[] {
-  const prefList = getPrefs().promptSnippets;
+  const prefList = getPrefs()?.promptSnippets ?? EMPTY_PREF_SNIPPETS;
   if (prefList !== cachedPrefSource || diskSnippets !== cachedDiskSource) {
     cachedPrefSource = prefList;
     cachedDiskSource = diskSnippets;
@@ -128,11 +130,13 @@ export function getSnippets(): Snippet[] {
 
 export function subscribeSnippets(listener: () => void): () => void {
   listeners.add(listener);
-  const unsubPrefs = subscribePrefs(() => {
-    // Recompute snapshot when prefs.promptSnippets changes directly (e.g. tests or Settings).
-    cachedPrefSource = null;
-    listener();
-  });
+  const unsubPrefs = typeof subscribePrefs === "function"
+    ? subscribePrefs(() => {
+        // Recompute snapshot when prefs.promptSnippets changes directly (e.g. tests or Settings).
+        cachedPrefSource = null;
+        listener();
+      })
+    : () => {};
   return () => {
     listeners.delete(listener);
     unsubPrefs();
@@ -162,7 +166,7 @@ export function loadSnippets(force = false): Promise<Snippet[]> {
       // Migrate any legacy localStorage snippets into the disk store on first load.
       const diskKeywords = new Set(diskSnippets.map((item) => item.keyword));
       const diskIds = new Set(diskSnippets.map((item) => item.id));
-      const legacy = getPrefs().promptSnippets.map(fromPref).filter((item) => !diskIds.has(item.id) && !diskKeywords.has(item.keyword));
+      const legacy = (getPrefs()?.promptSnippets ?? []).map(fromPref).filter((item) => !diskIds.has(item.id) && !diskKeywords.has(item.keyword));
       for (const item of legacy) {
         void Promise.resolve()
           .then(() => invoke<RustSnippetRecord>("save_snippet", {
@@ -171,7 +175,7 @@ export function loadSnippets(force = false): Promise<Snippet[]> {
           .catch(() => {});
       }
       if (diskSnippets.length > 0 || legacy.length > 0) {
-        const merged = mergeSnippets(getPrefs().promptSnippets, diskSnippets);
+        const merged = mergeSnippets(getPrefs()?.promptSnippets ?? [], diskSnippets);
         setPrefs({ promptSnippets: merged.map(toPref) });
       }
       cachedDiskSource = null;
