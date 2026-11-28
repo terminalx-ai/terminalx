@@ -38,6 +38,7 @@ import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
 import { GeneralBehaviorRows, GeneralLowerBehaviorRows } from "./GeneralBehaviorSettings";
 import { AboutHelpSection, AboutUpdatesSection } from "./AboutUpdateSection";
+import { SystemPowerRows } from "./SystemPowerSettings";
 
 export function GeneralTab() {
   const prefs = usePrefs();
@@ -111,6 +112,7 @@ export function GeneralTab() {
       {cliError && <div className="-mt-2 mb-3 text-xs text-destructive">{cliError}</div>}
       <LayeredConfiguration />
       <ComputerUseRows />
+      <SystemPowerRows />
       <BrowserRuntimeRow />
       <GeneralBehaviorRows />
       <RegisteredSetting setting="general.animations"

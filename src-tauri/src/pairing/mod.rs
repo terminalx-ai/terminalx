@@ -2225,11 +2225,15 @@ impl PairingManager {
         }
     }
 
-    /// Hold the power assertion exactly while the setting is on and a phone
-    /// connection is live.
+    /// Hold the power assertion exactly while the setting is on, a phone
+    /// connection is live, and this Mac is plugged in on AC power (PRO-151 / PRO-303).
     fn refresh_keep_awake(&self) {
+        self.refresh_keep_awake_with_reading(crate::power::current_reading());
+    }
+
+    pub fn refresh_keep_awake_with_reading(&self, reading: crate::power::PowerReading) {
         let live = !self.connections.lock().unwrap().is_empty();
-        let wanted = live && !self.is_stopped() && self.keep_awake_enabled();
+        let wanted = live && !self.is_stopped() && self.keep_awake_enabled() && reading.allows_phone_keep_awake();
         let mut keep_awake = self.keep_awake.lock().unwrap();
         if !wanted {
             keep_awake.assertion = None;

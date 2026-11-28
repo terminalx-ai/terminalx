@@ -200,6 +200,8 @@ mod machines;
 /// real runtimes. The desktop reaches it as `machines::pair`.
 #[path = "machines/pair.rs"]
 pub mod machine_pair;
+pub mod full_disk_access;
+pub mod keep_awake;
 pub mod power;
 mod project_start;
 mod project_templates;
@@ -278,6 +280,8 @@ pub struct AppState {
     pub workspace_config: Arc<organization_workspace_config::WorkspaceConfigService>,
     pub organization_environment: Arc<organization_environment::OrganizationEnvironmentService>,
     pub pairing: Arc<pairing::PairingManager>,
+    /// Keep this Mac awake while agents work (PRO-151).
+    pub keep_awake: Arc<keep_awake::AgentKeepAwake>,
     /// Who works on which issue, across machines and teammates (#441).
     pub work_claims: Arc<work_claims::WorkClaims>,
     pub host: Arc<harness::host::Host>,
@@ -433,6 +437,7 @@ pub fn run() {
         workspace_config,
         organization_environment,
         pairing: pairing.clone(),
+        keep_awake: Arc::new(keep_awake::AgentKeepAwake::default()),
         work_claims: work_claims.clone(),
         host: host.clone(),
         terminals: terminals.clone(),
@@ -525,6 +530,7 @@ pub fn run() {
             account.configure(&app.config().identifier)?;
             account.attach_app(app.handle());
             pairing.configure(Arc::new(app.handle().clone()), app.path().app_log_dir().ok(), &app.config().identifier)?;
+            app.state::<AppState>().keep_awake.start_monitor(app.handle().clone());
             // Pairing codes and approvals from this window prove it is the
             // window, which has no terminal (PRO-369).
             #[cfg(any(target_os = "macos", windows))]
@@ -1265,6 +1271,11 @@ pub fn run() {
             store::settings::file::reset_user_setting,
             commands::get_notifications_enabled,
             commands::set_notifications_enabled,
+            keep_awake::keep_awake_status,
+            keep_awake::set_keep_awake_agents,
+            keep_awake::set_agents_working,
+            full_disk_access::full_disk_access_status,
+            full_disk_access::open_full_disk_access_settings,
             commands::set_experimental_settings,
             commands::orchestrator_settings,
             commands::set_orchestrator_settings,
@@ -1541,6 +1552,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "create_settings_file"
             | "reset_user_setting"
             | "set_notifications_enabled"
+            | "set_keep_awake_agents"
+            | "open_full_disk_access_settings"
             | "environment_save"
             | "environment_delete"
             | "agent_login_save_key"

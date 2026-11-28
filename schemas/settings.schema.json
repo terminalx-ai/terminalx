@@ -30,6 +30,10 @@
           ],
           "type": "integer"
         },
+        "keepAwake": {
+          "description": "Prevent idle sleep while an agent turn is running. Automatically releases if battery drops below 10%.",
+          "type": "boolean"
+        },
         "readOnlyCommands": {
           "description": "Run common discovery commands without an approval card: ls, cat, rg, grep, pwd, and git status, diff and log. Every command in a chain or pipe must qualify. Redirects, shell expansions, unknown options and commands that can run helpers still ask. Turn this off to ask for every command. Commands you explicitly allow for a session keep that allowance in the approved directory until TerminalX restarts.",
           "type": "boolean"

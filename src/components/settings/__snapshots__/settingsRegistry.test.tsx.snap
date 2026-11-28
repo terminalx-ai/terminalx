@@ -104,6 +104,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.floatingOnTop",
   "general.quickChatRetention",
   "general.computerUse",
+  "general.keepAwakeAgents",
+  "general.fullDiskAccess",
   "general.quitBehavior",
   "integrations.github",
   "integrations.linear",

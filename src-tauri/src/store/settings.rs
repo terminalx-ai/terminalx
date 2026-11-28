@@ -532,6 +532,8 @@ impl Default for DiagnosticsSettings {
 pub struct AgentSettings {
     /// Skip Ask mode's card for built-in read-only discovery commands.
     pub read_only_commands: bool,
+    /// Keep this Mac awake while an agent turn is running, releasing below 10% battery (PRO-151).
+    pub keep_awake: bool,
     /// Minutes an agent may sit idle before it is stopped; 0 never stops one
     /// for that alone.
     #[serde(deserialize_with = "idle_stop_minutes")]
@@ -558,7 +560,7 @@ fn idle_stop_minutes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::
 
 impl Default for AgentSettings {
     fn default() -> Self {
-        Self { idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES, read_only_commands: true, executables: Default::default() }
+        Self { idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES, read_only_commands: true, keep_awake: true, executables: Default::default() }
     }
 }
 

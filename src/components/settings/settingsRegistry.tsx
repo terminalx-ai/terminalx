@@ -759,6 +759,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "system", location: "OS permissions" },
   }),
   defineSetting({
+    id: "general.keepAwakeAgents", section: "general", title: "Keep this Mac awake while agents work", macOnly: true,
+    description: "Prevent idle sleep while an agent turn is running. Automatically releases if battery drops below 10%.",
+    searchTerms: ["general", "awake", "sleep", "power", "battery", "caffeinate", "agents"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.keepAwake" },
+  }),
+  defineSetting({
+    id: "general.fullDiskAccess", section: "general", title: "Full Disk Access", macOnly: true,
+    description: "Lets agents read protected macOS folders without failing on permission errors.",
+    searchTerms: ["general", "full", "disk", "access", "privacy", "security", "permissions", "macos"], scope: "user",
+    storage: { kind: "system", location: "macOS Privacy & Security → Full Disk Access" },
+  }),
+  defineSetting({
     id: "general.quitBehavior", section: "general", title: "When quitting TerminalX",
     description: "Keep agents running in the background or stop them when quitting.",
     searchTerms: ["general", "when", "quitting", "terminalx"], scope: "user",
