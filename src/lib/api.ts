@@ -909,6 +909,31 @@ export const api = {
     invoke<CloudMirrorPublished>("cloud_mirror_publish", { organizationId, workspaceId, manifest, etags }),
   cloudMirrorResolve: (organizationId: string, workspaceId: string, manifest: CloudMirrorManifestInput, resolution: "discard" | "export") =>
     invoke<{ paths: number; exportedTo: string | null }>("cloud_mirror_resolve", { organizationId, workspaceId, manifest, resolution }),
+  // Two-way sync local watcher & persistent upload queue (PRO-139).
+  cloudSyncWatchStart: (organizationId: string, workspaceId: string) =>
+    invoke<void>("cloud_sync_watch_start", { organizationId, workspaceId }),
+  cloudSyncWatchStop: (organizationId: string, workspaceId: string) =>
+    invoke<void>("cloud_sync_watch_stop", { organizationId, workspaceId }),
+  cloudSyncScan: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncOp[]>("cloud_sync_scan", { organizationId, workspaceId }),
+  cloudSyncQueue: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncOp[]>("cloud_sync_queue", { organizationId, workspaceId }),
+  cloudSyncReadUpload: (organizationId: string, workspaceId: string, relative: string) =>
+    invoke<CloudSyncUploadPayload>("cloud_sync_read_upload", { organizationId, workspaceId, relative }),
+  cloudSyncAck: (
+    organizationId: string,
+    workspaceId: string,
+    op: CloudSyncOp,
+    result?: { etag?: string | null; version?: string | null; size?: number | null },
+  ) =>
+    invoke<number>("cloud_sync_ack", {
+      organizationId,
+      workspaceId,
+      op,
+      etag: result?.etag ?? null,
+      version: result?.version ?? null,
+      size: result?.size ?? null,
+    }),
   /** The person's global Git identity; it authors their commits in cloud workspaces. */
   gitIdentity: () => invoke<{ name: string; email: string } | null>("git_identity"),
   listBranches: (cwd: string) => invoke<BranchInfo[]>("list_branches", { cwd }),
@@ -1104,6 +1129,26 @@ export interface CloudMirrorPublished {
   removed: number;
   /** Written, then removed again: on the disk they turned out to be something a mirror never holds. */
   takenBack: number;
+}
+
+export type CloudSyncOp =
+  | { kind: "write"; path: string; expectedEtag: string | null; localEtag: string; size: number; queuedAtMs: number }
+  | { kind: "rename"; from: string; to: string; expectedEtag: string | null; queuedAtMs: number }
+  | { kind: "delete"; path: string; expectedEtag: string | null; queuedAtMs: number }
+  | { kind: "mkdir"; path: string; queuedAtMs: number };
+
+export interface CloudSyncUploadPayload {
+  path: string;
+  dataB64: string;
+  size: number;
+  etag: string;
+  expectedEtag: string | null;
+}
+
+export interface CloudSyncQueueChangedEvent {
+  organizationId: string;
+  workspaceId: string;
+  pending: number;
 }
 
 /**

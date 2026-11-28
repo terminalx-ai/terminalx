@@ -56,6 +56,7 @@ const EXPORTS: &str = "exports";
 const MAX_LISTED: usize = 200;
 /// Largest file a mirror holds, `fs.read`'s limit.
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES_PUB: usize = MAX_FILE_BYTES;
 /// A mirror's bounds, enforced here whatever the workspace says of itself.
 pub const MAX_FILES: usize = 50_000;
 pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -374,8 +375,103 @@ impl Mirror {
         Ok(())
     }
 
-    fn files(&self) -> PathBuf {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn files(&self) -> PathBuf {
         self.dir.join(FILES)
+    }
+
+    pub fn is_enabled(&self) -> Result<bool> {
+        Ok(self.record()?.is_some_and(|record| record.enabled))
+    }
+
+    /// Snapshot of every owned path's last-synced content etag.
+    pub fn owned_etags(&self) -> Result<BTreeMap<String, String>> {
+        let record = self.working_record()?;
+        Ok(record.owned.into_iter().map(|(path, owned)| (path, owned.etag)).collect())
+    }
+
+    /// Paths currently paused due to unresolved conflicts (populated in PRO-143).
+    pub fn paused_conflict_paths(&self) -> Result<BTreeSet<String>> {
+        Ok(BTreeSet::new())
+    }
+
+    /// Read a local file for upload back to the cloud workspace, enforcing the
+    /// mirror's path, symlink, size, and dangerous-content guards.
+    pub fn read_for_upload(&self, relative: &str) -> Result<crate::cloud_sync::UploadPayload> {
+        use base64::Engine as _;
+        let record = self.working_record()?;
+        let path = self.local_path(relative)?;
+        let meta = std::fs::symlink_metadata(&path).with_context(|| format!("stat {relative}"))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            bail!("{relative} is not a regular file");
+        }
+        if meta.len() as usize > MAX_FILE_BYTES {
+            bail!("{relative} is larger than the 32 MB upload limit");
+        }
+        let bytes = std::fs::read(&path).with_context(|| format!("read {relative}"))?;
+        let content_etag = etag(&bytes);
+        let expected_etag = record.owned.get(relative).map(|owned| owned.etag.clone());
+        Ok(crate::cloud_sync::UploadPayload {
+            path: relative.to_string(),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            size: bytes.len() as u64,
+            etag: content_etag,
+            expected_etag,
+        })
+    }
+
+    /// Update ownership after a local write has been accepted by the cloud workspace.
+    pub fn record_uploaded(&self, relative: &str, new_etag: &str, new_version: &str, size: u64) -> Result<()> {
+        let mut record = self.working_record()?;
+        let path = self.local_path(relative)?;
+        let local = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => signature(&meta),
+            _ => Signature { size, modified_ns: 0 },
+        };
+        record.owned.insert(
+            relative.to_string(),
+            Owned {
+                version: new_version.to_string(),
+                etag: new_etag.to_ascii_lowercase(),
+                size,
+                local,
+            },
+        );
+        self.save(&record)
+    }
+
+    /// Update ownership after a local delete has been accepted by the cloud workspace.
+    pub fn record_deleted(&self, relative: &str) -> Result<()> {
+        let mut record = self.working_record()?;
+        record.owned.remove(relative);
+        self.save(&record)
+    }
+
+    /// Update ownership after a local rename has been accepted by the cloud workspace.
+    pub fn record_renamed(&self, from: &str, to: &str, new_etag: Option<&str>, new_version: Option<&str>) -> Result<()> {
+        let mut record = self.working_record()?;
+        let previous = record.owned.remove(from);
+        let path = self.local_path(to)?;
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.is_file() {
+                let tag = match new_etag {
+                    Some(tag) => tag.to_ascii_lowercase(),
+                    None => previous.as_ref().map(|item| item.etag.clone()).unwrap_or_else(|| etag_of_file(&path).unwrap_or_default()),
+                };
+                let version = new_version
+                    .map(str::to_string)
+                    .or_else(|| previous.as_ref().map(|item| item.version.clone()))
+                    .unwrap_or_default();
+                record.owned.insert(
+                    to.to_string(),
+                    Owned { version, etag: tag, size: meta.len(), local: signature(&meta) },
+                );
+            }
+        }
+        self.save(&record)
     }
 
     fn record(&self) -> Result<Option<Record>> {
@@ -496,6 +592,7 @@ impl Mirror {
             }
             let _ = std::fs::remove_file(self.dir.join(JOURNAL));
             let _ = std::fs::remove_file(self.dir.join(RECORD));
+            crate::cloud_sync::clear_queue(&self.dir);
             return self.status();
         }
         record.enabled = false;
@@ -535,6 +632,7 @@ impl Mirror {
         }
         let _ = std::fs::remove_dir_all(self.dir.join(STAGING));
         let _ = std::fs::remove_file(self.dir.join(JOURNAL));
+        crate::cloud_sync::clear_queue(&self.dir);
         std::fs::remove_file(self.dir.join(RECORD)).context("remove the mirror's record")?;
         // Gone entirely when nothing of the person's is left in it.
         let _ = std::fs::remove_dir(self.files());
@@ -863,6 +961,7 @@ impl Mirror {
             // otherwise delete the file just written under the new name.
             for path in &remove {
                 if let Ok(target) = self.local_path_unchecked(path) {
+                    crate::cloud_sync::note_remote_delete(&self.files(), path);
                     match std::fs::symlink_metadata(&target) {
                         Ok(meta) if meta.is_dir() => bail!("a local folder is in the way at {path}; move it, then sync again"),
                         Ok(_) => std::fs::remove_file(&target).with_context(|| format!("remove {path}"))?,
@@ -883,6 +982,7 @@ impl Mirror {
                     bail!("a local folder is in the way at {path}; move it, then sync again");
                 }
                 seal(staged)?;
+                crate::cloud_sync::note_remote_write(&self.files(), path, etag);
                 std::fs::rename(staged, target).with_context(|| format!("put {path} in place"))?;
                 let meta = std::fs::symlink_metadata(target)?;
                 record.owned.insert(path.clone(), Owned { version: entry.version.clone(), etag: etag.clone(), size: meta.len(), local: signature(&meta) });

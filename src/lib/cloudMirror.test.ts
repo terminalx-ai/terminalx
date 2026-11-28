@@ -16,6 +16,12 @@ const mocks = vi.hoisted(() => ({
     cloudMirrorPurge: vi.fn(),
     cloudMirrorClaimOwner: vi.fn(),
     cloudMirrorNoteUnreadable: vi.fn(),
+    cloudSyncWatchStart: vi.fn(),
+    cloudSyncWatchStop: vi.fn(),
+    cloudSyncScan: vi.fn(),
+    cloudSyncQueue: vi.fn(),
+    cloudSyncReadUpload: vi.fn(),
+    cloudSyncAck: vi.fn(),
   },
   listeners: new Set<Listener>(),
   connected: new Map<string, unknown>(),
@@ -23,8 +29,12 @@ const mocks = vi.hoisted(() => ({
   wake: vi.fn(),
   readMirrorManifest: vi.fn(),
   readRemoteFile: vi.fn(),
+  writeRemoteFile: vi.fn(),
 }));
 
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => undefined),
+}));
 vi.mock("@/lib/api", () => ({ api: mocks.api }));
 vi.mock("@/lib/cloudConnections", () => ({
   onCloudConnected: (listener: Listener) => {
@@ -37,7 +47,10 @@ vi.mock("@/lib/cloudConnections", () => ({
   wakeCloudConnection: mocks.wake,
 }));
 vi.mock("@terminalx/portable/workspaceMirror", () => ({ readMirrorManifest: mocks.readMirrorManifest }));
-vi.mock("@terminalx/portable/workspaceFiles", () => ({ readRemoteFile: mocks.readRemoteFile }));
+vi.mock("@terminalx/portable/workspaceFiles", () => ({
+  readRemoteFile: mocks.readRemoteFile,
+  writeRemoteFile: mocks.writeRemoteFile,
+}));
 
 const mirror = await import("@/lib/cloudMirror");
 
@@ -82,9 +95,15 @@ beforeEach(async () => {
   for (const mock of Object.values(mocks.api)) mock.mockReset();
   mocks.readMirrorManifest.mockReset();
   mocks.readRemoteFile.mockReset();
+  mocks.writeRemoteFile.mockReset();
   mocks.retain.mockReset();
   mocks.wake.mockReset();
   mocks.connected.clear();
+  mocks.api.cloudSyncWatchStart.mockResolvedValue(undefined);
+  mocks.api.cloudSyncWatchStop.mockResolvedValue(undefined);
+  mocks.api.cloudSyncScan.mockResolvedValue([]);
+  mocks.api.cloudSyncQueue.mockResolvedValue([]);
+  mocks.api.cloudSyncAck.mockResolvedValue(0);
   mocks.readMirrorManifest.mockImplementation(async () => {
     sent.push({ method: "mirror.manifest" });
     return manifest("m1", ["a.ts", "b.ts"]);
@@ -468,5 +487,104 @@ describe("the local mirror's sync loop", () => {
     const scans = mocks.readMirrorManifest.mock.calls.length;
     await vi.advanceTimersByTimeAsync(mirror.MIRROR_SCAN_MS * 3);
     expect(mocks.readMirrorManifest).toHaveBeenCalledTimes(scans);
+  });
+
+  it("uploads local saves, renames, deletes, and mkdirs when user has manage rights", async () => {
+    const mutate = vi.fn(async () => ({}));
+    const writableClient = {
+      hasCapability: (capability: string) => ["fs/1", "mirror/1"].includes(capability),
+      connection: { state: "connected", authority: "manage", you: { role: "manager" } },
+      mutate,
+    };
+    mocks.api.cloudMirrorStatus.mockResolvedValue(status(true, "m1"));
+    mocks.api.cloudSyncScan.mockResolvedValueOnce([]);
+    connect(writableClient);
+    await settle();
+    expect(mirror.cloudMirrorState(KEY).mode).toBe("two-way");
+    expect(mocks.api.cloudSyncWatchStart).toHaveBeenCalledWith("org-1", "ws-1");
+
+    // Local watcher fires after a save, rename, mkdir, and delete.
+    const ops = [
+      { kind: "mkdir", path: "src/sub", queuedAtMs: 1 },
+      { kind: "write", path: "src/sub/a.ts", expectedEtag: "etag-old", localEtag: "etag-new", size: 5, queuedAtMs: 2 },
+      { kind: "rename", from: "old.ts", to: "new.ts", expectedEtag: "etag-r", queuedAtMs: 3 },
+      { kind: "delete", path: "gone.ts", expectedEtag: "etag-d", queuedAtMs: 4 },
+    ];
+    mocks.api.cloudSyncQueue.mockResolvedValueOnce(ops);
+    mocks.api.cloudSyncReadUpload.mockResolvedValueOnce({
+      path: "src/sub/a.ts",
+      dataB64: btoa("hello"),
+      size: 5,
+      etag: "etag-new",
+      expectedEtag: "etag-old",
+    });
+    mocks.writeRemoteFile.mockResolvedValueOnce({ path: "src/sub/a.ts", etag: "etag-new", size: 5, version: "v2" });
+
+    mirror.handleCloudSyncQueueChanged({ organizationId: "org-1", workspaceId: "ws-1", pending: 4 });
+    await settle();
+
+    expect(mutate).toHaveBeenCalledWith("fs.mkdir", { path: "src/sub" });
+    expect(mocks.writeRemoteFile).toHaveBeenCalledWith(writableClient, "src/sub/a.ts", expect.any(Uint8Array), "etag-old");
+    expect(mutate).toHaveBeenCalledWith("fs.rename", { from: "old.ts", to: "new.ts" });
+    expect(mutate).toHaveBeenCalledWith("fs.delete", { path: "gone.ts" });
+    expect(mocks.api.cloudSyncAck).toHaveBeenCalledTimes(4);
+    expect(mirror.cloudMirrorState(KEY).pendingUploads).toBe(0);
+  });
+
+  it("flushes offline queued edits automatically on reconnect", async () => {
+    const mutate = vi.fn(async () => ({}));
+    const writableClient = {
+      hasCapability: (capability: string) => ["fs/1", "mirror/1"].includes(capability),
+      connection: { state: "connected", authority: "manage" },
+      mutate,
+    };
+    mocks.api.cloudMirrorStatus.mockResolvedValue(status(true, "m1"));
+    const disconnect = connect(writableClient);
+    await settle();
+    disconnect();
+    expect(mirror.cloudMirrorState(KEY).phase).toBe("paused");
+
+    // Edit happens while offline: watcher notifies pending count, nothing uploaded yet.
+    mirror.handleCloudSyncQueueChanged({ organizationId: "org-1", workspaceId: "ws-1", pending: 1 });
+    expect(mirror.cloudMirrorState(KEY).pendingUploads).toBe(1);
+    expect(mocks.writeRemoteFile).not.toHaveBeenCalled();
+
+    // Workspace reconnects: queued edit flushes automatically.
+    mocks.api.cloudSyncScan.mockResolvedValueOnce([
+      { kind: "write", path: "a.ts", expectedEtag: "etag-1", localEtag: "etag-2", size: 3, queuedAtMs: 10 },
+    ]);
+    mocks.api.cloudSyncReadUpload.mockResolvedValueOnce({
+      path: "a.ts",
+      dataB64: btoa("hey"),
+      size: 3,
+      etag: "etag-2",
+      expectedEtag: "etag-1",
+    });
+    mocks.writeRemoteFile.mockResolvedValueOnce({ path: "a.ts", etag: "etag-2", size: 3, version: "v2" });
+    connect(writableClient);
+    await settle();
+
+    expect(mocks.writeRemoteFile).toHaveBeenCalledWith(writableClient, "a.ts", expect.any(Uint8Array), "etag-1");
+    expect(mirror.cloudMirrorState(KEY).pendingUploads).toBe(0);
+  });
+
+  it("keeps viewers strictly one-way with no watcher or uploads", async () => {
+    const mutate = vi.fn(async () => ({}));
+    const viewerClient = {
+      hasCapability: (capability: string) => ["fs/1", "mirror/1"].includes(capability),
+      connection: { state: "connected", authority: "participate", you: { role: "viewer" } },
+      mutate,
+    };
+    mocks.api.cloudMirrorStatus.mockResolvedValue(status(true, "m1"));
+    connect(viewerClient);
+    await settle();
+
+    expect(mirror.cloudMirrorState(KEY).mode).toBe("one-way");
+    expect(mocks.api.cloudSyncWatchStart).not.toHaveBeenCalled();
+    expect(mocks.api.cloudSyncWatchStop).toHaveBeenCalledWith("org-1", "ws-1");
+    mirror.handleCloudSyncQueueChanged({ organizationId: "org-1", workspaceId: "ws-1", pending: 2 });
+    await settle();
+    expect(mocks.writeRemoteFile).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
   });
 });
