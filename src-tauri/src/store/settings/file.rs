@@ -524,17 +524,65 @@ fn write_without(path: &Path, state: &mut FileState, settings: &Settings, absent
     Ok(())
 }
 
+fn readonly_error(path: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} is read-only — allow writing to it before saving settings.",
+        display_path(path)
+    )
+}
+
+fn is_readonly_io_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(13 | 1 | 30)) {
+        // EACCES (13), EPERM (1, e.g. macOS UF_IMMUTABLE / Finder Locked), EROFS (30)
+        return true;
+    }
+    false
+}
+
 /// The user file is private: it can hold the Linear credential.
 fn write_document(path: &Path, document: &Value) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(document)?;
+    // Respect a read-only or Finder-locked settings file instead of silently
+    // changing its permissions or replacing it via atomic rename (PRO-302).
+    if path.exists() {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.permissions().readonly() {
+                return Err(readonly_error(path));
+            }
+        }
+        if let Err(error) = std::fs::OpenOptions::new().write(true).open(path) {
+            if is_readonly_io_error(&error) {
+                return Err(readonly_error(path));
+            }
+        }
+    }
     // Tighten before making the temporary copy too, not after exposing a
     // credential in a file whose old permissions may have been too broad.
     #[cfg(unix)]
     if path.exists() {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            if is_readonly_io_error(&error) {
+                return Err(readonly_error(path));
+            }
+            return Err(error.into());
+        }
     }
-    crate::store::write_atomic(path, &bytes)
+    crate::store::write_atomic(path, &bytes).map_err(|error| {
+        if error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+            .any(is_readonly_io_error)
+        {
+            readonly_error(path)
+        } else {
+            error
+        }
+    })
 }
 
 pub(super) fn save(settings: &Settings) -> Result<()> {
@@ -948,6 +996,58 @@ mod tests {
             assert!(error.contains("orchestrator.windowCeiling") && error.contains("\"none\""), "{error}");
         }
         assert!(parse(&json!({"orchestrator": {"projects": {"/repo": {"budgetDollars": "lots"}}}}).to_string()).unwrap_err().to_string().contains("budgetDollars"));
+    }
+
+    #[test]
+    fn read_only_settings_file_returns_a_distinct_readable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"preferences":{"shortcuts":{}}}"#).unwrap();
+
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+
+        let err = change_preferences(
+            &path,
+            patch(json!({"shortcuts": {"app.toggleSidebar": ["mod+shift+v"]}})),
+            false,
+            false,
+        )
+        .err()
+        .expect("expected read-only error")
+        .to_string();
+        assert!(err.to_lowercase().contains("read-only"), "expected read-only error, got: {err}");
+        assert!(err.contains("settings.json"), "expected file name in error, got: {err}");
+
+        // The read-only file must stay intact on disk.
+        let untouched: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(untouched["preferences"]["shortcuts"], json!({}));
+
+        // Once writable again, retrying the exact same write succeeds.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut writable = std::fs::metadata(&path).unwrap().permissions();
+            writable.set_readonly(false);
+            std::fs::set_permissions(&path, writable).unwrap();
+        }
+
+        let updated = change_preferences(
+            &path,
+            patch(json!({"shortcuts": {"app.toggleSidebar": ["mod+shift+v"]}})),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            updated.preferences["shortcuts"],
+            json!({"app.toggleSidebar": ["mod+shift+v"]})
+        );
     }
 
     #[test]
