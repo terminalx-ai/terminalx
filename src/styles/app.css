@@ -8,6 +8,7 @@
 @import "./accessibility.css";
 @import "./fonts.css";
 @import "./tufte.css";
+@import "./typeScale.css";
 
 @custom-variant dark ([data-mode="dark"] &);
 
@@ -65,6 +66,41 @@
 
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
+  --font-weight-book: var(--font-weight-book);
+
+  --text-3xs: var(--type-3xs);
+  --text-3xs--line-height: var(--type-3xs-leading);
+  --text-3xs--letter-spacing: var(--type-3xs-tracking);
+  --text-2xs: var(--type-2xs);
+  --text-2xs--line-height: var(--type-2xs-leading);
+  --text-2xs--letter-spacing: var(--type-2xs-tracking);
+  --text-xs: var(--type-xs);
+  --text-xs--line-height: var(--type-xs-leading);
+  --text-xs--letter-spacing: var(--type-xs-tracking);
+  --text-sm: var(--type-sm);
+  --text-sm--line-height: var(--type-sm-leading);
+  --text-sm--letter-spacing: var(--type-sm-tracking);
+  --text-base: var(--type-base);
+  --text-base--line-height: var(--type-base-leading);
+  --text-base--letter-spacing: var(--type-base-tracking);
+  --text-lg: var(--type-lg);
+  --text-lg--line-height: var(--type-lg-leading);
+  --text-lg--letter-spacing: var(--type-lg-tracking);
+  --text-xl: var(--type-xl);
+  --text-xl--line-height: var(--type-xl-leading);
+  --text-xl--letter-spacing: var(--type-xl-tracking);
+  --text-2xl: var(--type-2xl);
+  --text-2xl--line-height: var(--type-2xl-leading);
+  --text-2xl--letter-spacing: var(--type-2xl-tracking);
+  --text-3xl: var(--type-3xl);
+  --text-3xl--line-height: var(--type-3xl-leading);
+  --text-3xl--letter-spacing: var(--type-3xl-tracking);
+  --text-4xl: var(--type-4xl);
+  --text-4xl--line-height: var(--type-4xl-leading);
+  --text-4xl--letter-spacing: var(--type-4xl-tracking);
+  --text-5xl: var(--type-5xl);
+  --text-5xl--line-height: var(--type-5xl-leading);
+  --text-5xl--letter-spacing: var(--type-5xl-tracking);
 
   --shadow-surface: var(--shadow-surface);
   --shadow-card: var(--shadow-card);

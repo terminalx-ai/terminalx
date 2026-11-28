@@ -17,6 +17,8 @@
     "smoke:computer": "node scripts/computer-use-smoke.mjs",
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
+    "lint:type-scale": "node scripts/lint-type-scale.mjs",
+    "codemod:type-scale": "node scripts/codemods/type-scale.mjs",
     "preview": "vite preview",
     "interop:pairing": "node scripts/pairing-interop.mjs",
     "ensure:agent-browser": "node scripts/ensure-agent-browser.mjs",
