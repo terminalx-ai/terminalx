@@ -229,4 +229,15 @@ export async function sendPageInput(pageId: string, events: PageInputEvent[]) {
   await invoke("browser_input", { pageId, events });
 }
 
+/** Resolve a concise CSS selector at `(x, y)` CSS pixels on the live page (PRO-250). */
+export async function elementAtPagePoint(pageId: string, x: number, y: number): Promise<string | null> {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  try {
+    const result = await invoke<string | null>("browser_element_at", { pageId, x, y });
+    return typeof result === "string" && result.trim() ? result.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

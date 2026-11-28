@@ -52,6 +52,7 @@ import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } fr
 import { FavouriteModelsMenu } from "./FavouriteModelsMenu";
 import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
+import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
@@ -421,6 +422,8 @@ export function Composer({
   // A file dropped from this computer can be mentioned only to an agent that runs here.
   const mentionDropped = !remote;
   const attach = useAttachments({ sharedDraft: attachmentDraft, textareaRef: ref, draft, onDraftChange, mentionFiles: mentionDropped, anyFile: attachFiles ?? !remote });
+  // Accept annotated browser screenshots sent from BrowserView to this tab's composer (PRO-250).
+  useEffect(() => subscribeComposerFiles(tab.id, (queued) => { void attach.addInputs(queued); }), [tab.id, attach.addInputs]);
   // Refused chips stay above the draft but are never sent, and alone do not make a message.
   const sendable = useMemo(() => attach.attachments.filter((a) => !a.refused), [attach.attachments]);
 

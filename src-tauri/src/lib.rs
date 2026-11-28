@@ -1500,6 +1500,7 @@ pub fn run() {
             browser::ui::browser_runtime_status,
             browser::ui::browser_install_browser,
             browser::ui::browser_profiles,
+            browser::ui::browser_element_at,
             installation::cli_tool_status,
             installation::install_cli_tool,
             installation::cli_skill_status,
