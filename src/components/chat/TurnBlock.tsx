@@ -902,23 +902,27 @@ function ReaderMessage({
         )}
         <BubbleTime ts={message.messageTs} />
       </div>
-      {speechKey && <PromptHoverActions text={message.text} speechKey={speechKey} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
+      {(speechKey || onSaveSnippet) && <PromptHoverActions text={message.text} speechKey={speechKey} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );
 }
 
 /** The reader's message time, in the bubble's bottom-right corner: the time today, with the day before that. */
-function BubbleTime({ ts }: { ts?: string }) {
+function BubbleTime({ ts, inline = false }: { ts?: string; inline?: boolean }) {
   const time = messageTime(ts);
   if (!time) return null;
   const at = new Date(time.iso);
   const now = new Date();
   const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  const el = (
+    <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
+      {today ? time.short : dividerLabel(at, now)}
+    </time>
+  );
+  if (inline) return el;
   return (
     <div className="mt-1 flex justify-end whitespace-normal">
-      <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
-        {today ? time.short : dividerLabel(at, now)}
-      </time>
+      {el}
     </div>
   );
 }

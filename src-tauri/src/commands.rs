@@ -2513,6 +2513,112 @@ pub fn copy_text(text: String) -> CmdResult<()> {
     Ok(())
 }
 
+/// Read local file paths currently copied to the system clipboard (e.g. Finder ⌘C)
+/// so ⌘⇧V can paste them as `@path` mentions (PRO-238).
+#[tauri::command(async)]
+pub fn read_clipboard_file_paths() -> CmdResult<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"ObjC.import('AppKit');
+var pb = $.NSPasteboard.generalPasteboard;
+var items = pb.pasteboardItems;
+var out = [];
+if (items) {
+  var count = items.count;
+  for (var i = 0; i < count; i++) {
+    var raw = items.objectAtIndex(i).stringForType($.NSPasteboardTypeFileURL);
+    if (raw) {
+      var u = $.NSURL.URLWithString(raw);
+      if (u && u.path) out.push(ObjC.unwrap(u.path));
+    }
+  }
+}
+out.join('\n');"#;
+        let output = std::process::Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", script])
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let paths: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                return Ok(paths);
+            }
+        }
+        Ok(Vec::new())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let output = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            std::process::Command::new("wl-paste")
+                .args(["-t", "text/uri-list"])
+                .output()
+        } else {
+            std::process::Command::new("xclip")
+                .args(["-o", "-selection", "clipboard", "-t", "text/uri-list"])
+                .output()
+        };
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let paths = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .filter_map(|line| url::Url::parse(line).ok())
+                    .filter_map(|u| u.to_file_path().ok())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                return Ok(paths);
+            }
+        }
+        Ok(Vec::new())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }"])
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let paths: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                return Ok(paths);
+            }
+        }
+        Ok(Vec::new())
+    }
+}
+
+/// List local prompt snippets stored under `$TERMINALX_HOME/snippets` (PRO-238).
+#[tauri::command(async)]
+pub fn list_snippets() -> CmdResult<Vec<crate::store::snippets::PromptSnippetRecord>> {
+    crate::store::snippets::list().map_err(err)
+}
+
+/// Create or update a local prompt snippet under `$TERMINALX_HOME/snippets` (PRO-238).
+#[tauri::command(async)]
+pub fn save_snippet(
+    snippet: crate::store::snippets::PromptSnippetInput,
+) -> CmdResult<crate::store::snippets::PromptSnippetRecord> {
+    crate::store::snippets::save(snippet).map_err(err)
+}
+
+/// Delete a local prompt snippet by id (PRO-238).
+#[tauri::command(async)]
+pub fn delete_snippet(id: String) -> CmdResult<()> {
+    crate::store::snippets::delete(&id).map_err(err)
+}
+
 /// A project at a glance: branches, contributors, the newest commits and pull requests.
 #[tauri::command]
 pub async fn project_overview(project_path: String) -> CmdResult<crate::project_overview::ProjectOverview> {

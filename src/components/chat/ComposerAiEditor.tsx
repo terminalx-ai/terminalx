@@ -50,7 +50,7 @@ function ResultText({ source, result, mode }: { source: string; result: string; 
  * Fix, restyle or translate the draft. The result is only shown until the
  * person applies it, and a draft edited meanwhile is never overwritten.
  */
-export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpenChange, onApply, onApplyAndSend, canSend }: {
+export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpenChange, onApply, onApplyAndSend, canSend, hideTrigger = false }: {
   draft: string;
   backend: AiEditorBackend | null;
   disabled: boolean;
@@ -61,6 +61,8 @@ export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpe
   onApply: (text: string) => void;
   onApplyAndSend: (text: string) => void;
   canSend: boolean;
+  /** Hide the inline toolbar button when folded into the narrow overflow menu while keeping the popover mounted. */
+  hideTrigger?: boolean;
 }) {
   const [mode, setMode] = useState<Mode>("fix");
   const [style, setStyle] = useState<AiEditStyle>("clear");
@@ -122,9 +124,13 @@ export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpe
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label="AI Editor" title={reason ?? "AI Editor: fix, restyle or translate"} disabled={disabled} data-testid="ai-editor">
-          <Sparkles />
-        </Button>
+        {hideTrigger ? (
+          <span aria-hidden className="sr-only" />
+        ) : (
+          <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label="AI Editor" title={reason ?? "AI Editor: fix, restyle or translate"} disabled={disabled} data-testid="ai-editor">
+            <Sparkles />
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent label="AI Editor" side="top" align="end" className="w-[26rem]" data-testid="ai-editor-panel">
         <Segmented<Mode>

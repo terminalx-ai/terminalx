@@ -15,10 +15,12 @@ import userPreferenceDefaults from "./userPreferenceDefaults.json";
  * User-facing preferences live in settings.json after the one-time migration.
  * Transient navigation/layout state stays in localStorage.
  */
-/** A prompt kept to send again: offered as `/name` in the composer, which puts its text in. */
+/** A prompt kept to send again: offered as `/name` and `;keyword` in the composer, which puts its text in. */
 export interface PromptSnippet {
   id: string;
   name: string;
+  title?: string;
+  keyword?: string;
   text: string;
 }
 
@@ -108,6 +110,10 @@ export interface Prefs {
    * notes beside them (see `@/lib/autocorrect`). Off unless the reader turned it on.
    */
   autocorrect: boolean;
+  /** Pasting plain text over 5,000 characters attaches it as a file with an `@path` mention (PRO-238). */
+  longPasteAsAttachment: boolean;
+  /** Render the composer with inline atom chips for mentions, commands, skills and linked folders (PRO-205). */
+  richComposer: boolean;
   /** The composer's AI Editor button. A draft leaves only when the reader asks. */
   aiEditor: boolean;
   /**
@@ -255,6 +261,8 @@ const DEFAULTS: Prefs = {
   fixErrorsInstructions: "",
   promptSnippets: [],
   autocorrect: false,
+  longPasteAsAttachment: true,
+  richComposer: false,
   aiEditor: true,
   optionAsMeta: true,
   followUps: "now",
@@ -380,6 +388,8 @@ function load(legacyOnly = false): Prefs {
       if (!prefs[key] || typeof prefs[key] !== "object" || Array.isArray(prefs[key])) prefs[key] = {};
     }
     prefs.autocorrect = prefs.autocorrect === true;
+    prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
+    prefs.richComposer = prefs.richComposer === true;
     prefs.aiEditor = prefs.aiEditor !== false;
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";

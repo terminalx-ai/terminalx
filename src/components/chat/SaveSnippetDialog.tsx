@@ -2,9 +2,10 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePromptTextProps } from "@/lib/autocorrect";
-import { getPrefs, setPrefs, type PromptSnippet } from "@/lib/prefs";
+import { getPrefs, type PromptSnippet } from "@/lib/prefs";
+import { saveSnippet } from "@/lib/snippets";
 
-/** A snippet's name as it is typed after "/": lower case, words joined by dashes. */
+/** A snippet's name as it is typed after "/" or ";": lower case, words joined by dashes. */
 export function snippetName(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 }
@@ -15,8 +16,8 @@ function suggestedName(text: string): string {
 }
 
 /**
- * Keep a turn's prompt as a snippet (PRO-379): named, and offered as
- * `/name` in the composer, where choosing it puts the text in.
+ * Keep a turn's prompt as a snippet (PRO-379 / PRO-238): named, stored under
+ * `$TERMINALX_HOME/snippets`, and offered as `/name` and `;keyword` in the composer.
  */
 export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string; /** The saved snippet being changed, which may be renamed. */ editing?: PromptSnippet; onClose: () => void }) {
   const [name, setName] = useState(() => editing?.name ?? (prompt ? suggestedName(prompt) : ""));
@@ -26,8 +27,12 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
   const taken = getPrefs().promptSnippets.find((snippet) => snippet.name === key && snippet.id !== editing?.id);
   const save = () => {
     if (!key || !text.trim()) return;
-    const others = getPrefs().promptSnippets.filter((snippet) => snippet.name !== key && snippet.id !== editing?.id);
-    setPrefs({ promptSnippets: [...others, { id: editing?.id ?? taken?.id ?? crypto.randomUUID(), name: key, text: text.trim() }] });
+    void saveSnippet({
+      id: editing?.id ?? taken?.id,
+      name: editing?.title?.trim() || key,
+      keyword: key,
+      body: text.trim(),
+    });
     onClose();
   };
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>

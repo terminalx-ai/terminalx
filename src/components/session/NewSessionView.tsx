@@ -36,7 +36,7 @@ import { AgentMenu } from "./AgentMenu";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
-import { useFileMention } from "@/components/chat/useFileMention";
+import { useNewSessionPicker } from "./useNewSessionPicker";
 import { SessionOptions } from "./SessionOptions";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
@@ -340,8 +340,9 @@ export function NewSessionView({
     setPullRequest(pr);
   };
   const prMention = usePrMention(!remote && !projectless && isGit && !busy ? project?.path ?? null : null, text, caret, setText, ref, setCaret, { floating: true });
-  // `@` names a file of the folder the session will work in; a cloud draft or a chat with no folder has none to list here.
-  const fileMention = useFileMention(!remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null, text, caret, setText, ref, setCaret);
+  // `/` commands, `@` files, and `;` snippets reuse PickerMenu against the selected project root, cached per repo (PRO-208).
+  const pickerCwd = !remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null;
+  const picker = useNewSessionPicker({ cwd: pickerCwd, harness: harness?.id ?? null, draft: text, caret, onChange: setText, field: ref, onCaret: setCaret });
   /** What Start from picked, shown as a chip in the header; `clear` goes back to a new branch. */
   const picked = pullRequest
     ? { testId: "picked-pr", icon: <GitPullRequest className="size-[13px] shrink-0" aria-hidden />, text: `#${pullRequest.number} ${pullRequest.title}`, remove: "Remove pull request", clear: () => setPullRequest(null) }
@@ -874,7 +875,7 @@ export function NewSessionView({
 
             <div className="relative px-4 pb-4 pt-4">
               {prMention.menu}
-              {fileMention.menu}
+              {picker.menu}
               <AttachmentChips attach={attach} />
               <textarea
                 ref={ref}
@@ -888,12 +889,17 @@ export function NewSessionView({
                 onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return;
-                  if (prMention.onKeyDown(e) || fileMention.onKeyDown(e)) return;
+                  if (prMention.onKeyDown(e) || picker.onKeyDown(e)) return;
                   // Escape takes back what Start from picked before it closes the form.
                   if (e.key === "Escape" && picked && !busy) {
                     e.preventDefault();
                     e.stopPropagation();
                     picked.clear();
+                    return;
+                  }
+                  if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+                    e.preventDefault();
+                    void attach.pasteCopiedPaths();
                     return;
                   }
                   if (matchesShortcut(e.nativeEvent, "composer.send")) {
@@ -938,7 +944,7 @@ export function NewSessionView({
               <div className="ml-auto flex shrink-0 items-center gap-0.5">
                 {!remote && (projectless ? !!quickCwd : !!project) && (
                   <WithTooltip label="Mention a file" side="top">
-                    <Button variant="ghost" size="icon-sm" aria-label="Mention a file" disabled={busy} onClick={fileMention.start}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Mention a file" disabled={busy} onClick={picker.startMention}>
                       <AtSign />
                     </Button>
                   </WithTooltip>

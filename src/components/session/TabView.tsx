@@ -63,7 +63,7 @@ import type { ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
 import { modeLabel, modelLabel, useModels } from "@/lib/models";
-import { openAgentHandoff, openWorkspaceDelete } from "@/lib/dialogs";
+import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import { usePickerModels, useRuntimeModels } from "@/lib/cloudModels";
 import { TAB_STATUS_LABEL, type PastConversation, type SessionEntry, type TabEntry } from "@/types/session";
@@ -195,6 +195,7 @@ export function TabView({
   const [busyRefused, setBusyRefused] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<{ endSeq: number | null; target?: ResetTarget } | null>(null);
   const [snippetPrompt, setSnippetPrompt] = useState<string | null>(null);
+  const [editingHeldIndex, setEditingHeldIndex] = useState<number | null>(null);
   const [localError, setError] = useState<string | null>(null);
   const error = localError ?? (sendState.error != null && !sendBusy ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
   const views = useTabViews();
@@ -1150,6 +1151,7 @@ export function TabView({
           canSteer={canSteer}
           onSteer={steer}
           heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-3xl px-6"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked} busy={live}
+            onEditingChange={setEditingHeldIndex}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
             attachmentDraft,
@@ -1160,6 +1162,10 @@ export function TabView({
                 onSignIn={ptyFirst ? openMcpInTerminal : undefined}
               />
             ) : undefined,
+            planOpen: transcript.pendingAsks.some((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode"),
+            editingHeldIndex,
+            waking: outbox?.workspaceStatus === "resuming",
+            onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local && tab.harness === "claude" ? localAiEditor(session.id, tab.id) : null,
             aiEditorUnavailable: local ? "The AI Editor works in Claude Code tabs for now" : "The AI Editor works in local tabs for now",

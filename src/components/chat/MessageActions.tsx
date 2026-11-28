@@ -99,6 +99,7 @@ export function PromptHoverActions({
           type="button"
           aria-label="Save as snippet"
           title="Save as snippet"
+          data-testid="prompt-save-snippet"
           onClick={() => onSaveSnippet(text)}
           className={btn}
         >

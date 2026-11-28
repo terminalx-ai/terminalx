@@ -28,6 +28,8 @@
   "writeCommitMessagesWithAgent": false,
   "promptMap": true,
   "autocorrect": false,
+  "longPasteAsAttachment": true,
+  "richComposer": false,
   "optionAsMeta": true,
   "useWorktree": true,
   "sidebarLayout": "simple",

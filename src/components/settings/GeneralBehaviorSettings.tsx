@@ -33,6 +33,8 @@ export function GeneralLowerBehaviorRows() {
   return (
     <>
       <HideSycophanticOpenerRow />
+      <LongPasteAsAttachmentRow />
+      <RichComposerRow />
       <RestartWhenIdleRow setting="general.restartWhenIdle" />
     </>
   );
@@ -185,6 +187,38 @@ export function HideSycophanticOpenerRow() {
           aria-label="Hide “You’re absolutely right”"
           checked={prefs.hideSycophanticOpener}
           onCheckedChange={(hideSycophanticOpener) => setPrefs({ hideSycophanticOpener })}
+        />
+      }
+    />
+  );
+}
+
+export function LongPasteAsAttachmentRow() {
+  const prefs = usePrefs();
+  return (
+    <RegisteredSetting
+      setting="general.longPasteAsAttachment"
+      control={
+        <Switch
+          aria-label="Long pastes become attachments"
+          checked={prefs.longPasteAsAttachment}
+          onCheckedChange={(longPasteAsAttachment) => setPrefs({ longPasteAsAttachment })}
+        />
+      }
+    />
+  );
+}
+
+export function RichComposerRow() {
+  const prefs = usePrefs();
+  return (
+    <RegisteredSetting
+      setting="general.richComposer"
+      control={
+        <Switch
+          aria-label="Rich composer with inline chips"
+          checked={prefs.richComposer}
+          onCheckedChange={(richComposer) => setPrefs({ richComposer })}
         />
       }
     />

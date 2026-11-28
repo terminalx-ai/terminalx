@@ -50,13 +50,15 @@ export function attachmentMeta(name: string, size?: number): string {
  * not load falls back to the card. `onRemove` puts the × on it (the
  * composer); `onOpen` makes a card a button (a sent file opens in a tab).
  */
-export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen, onRemove, title }: {
+export function AttachmentPreview({ name, size, thumbnail, text, note, onView, onOpen, onRemove, title }: {
   name: string;
   size?: number;
   /** A URL the web view can draw: a `blob:`, `data:`, media-server or asset URL. */
   thumbnail?: string;
   /** The first lines of a text file. */
   text?: string | null;
+  /** Optional smart-paste note (e.g. re-encoded size or pasted char count, PRO-238). */
+  note?: string;
   /** Open the larger preview of an image. */
   onView?: () => void;
   onOpen?: () => void;
@@ -65,8 +67,8 @@ export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen,
 }) {
   const [broken, setBroken] = useState(false);
   useEffect(() => setBroken(false), [thumbnail]);
-  const meta = attachmentMeta(name, size);
-  const tip = title ?? name;
+  const meta = note ?? attachmentMeta(name, size);
+  const tip = title ?? (note ? `${name} · ${note}` : name);
   const remove = onRemove && (
     <button
       type="button"
@@ -96,6 +98,11 @@ export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen,
           <span className="block size-16 overflow-hidden rounded-lg border border-hairline bg-raised">{image}</span>
         )}
         <span className="sr-only" data-testid="attachment-name">{name}</span>
+        {note && (
+          <span className="pointer-events-none absolute inset-x-0.5 bottom-0.5 truncate rounded bg-background/85 px-1 text-center text-3xs text-foreground" data-testid="attachment-note">
+            {note}
+          </span>
+        )}
         {remove}
       </span>
     );

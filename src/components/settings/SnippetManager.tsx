@@ -1,15 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pencil, Trash2 } from "@/icons";
 import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import { Button } from "@/components/ui/button";
-import { setPrefs, usePrefs, type PromptSnippet } from "@/lib/prefs";
+import { usePrefs, type PromptSnippet } from "@/lib/prefs";
+import { deleteSnippet, loadSnippets } from "@/lib/snippets";
 import { RegisteredSetting } from "./settingsRegistry";
 
-/** The saved prompts offered under `/` in the composer. */
+/** The saved prompts offered under `/` and `;` in the composer. */
 export function SnippetManager() {
   const prefs = usePrefs();
   const [editing, setEditing] = useState<PromptSnippet | "new" | null>(null);
-  const remove = (id: string) => setPrefs({ promptSnippets: prefs.promptSnippets.filter((snippet) => snippet.id !== id) });
+  useEffect(() => { void loadSnippets(); }, []);
+  const remove = (id: string) => { void deleteSnippet(id); };
   return <RegisteredSetting setting="general.snippets">
     <section className="flex min-w-0 flex-col gap-2 py-3 outline-none">
       <div className="flex items-center justify-between gap-3">
