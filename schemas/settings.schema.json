@@ -62,6 +62,7 @@
       "type": "object"
     },
     "branchPrefix": {
+      "description": "Default prefix placed in front of new workspace branches unless a repository overrides it.",
       "type": "string"
     },
     "conversations": {
@@ -101,6 +102,10 @@
         },
         "bots": {
           "description": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
+          "type": "boolean"
+        },
+        "graphiteStacks": {
+          "description": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
           "type": "boolean"
         },
         "localVmTasks": {
@@ -664,6 +669,10 @@
           ],
           "type": "string"
         },
+        "createPrInstructions": {
+          "description": "Extra instructions appended when the agent writes a pull request title and description.",
+          "type": "string"
+        },
         "foldToolCalls": {
           "description": "Once an agent has answered, the tool calls it made fold under one line; opened, they read in the order it made them. On by default. Off keeps every step in view.",
           "type": "boolean"
@@ -734,6 +743,19 @@
           ],
           "type": "string"
         },
+        "nameBranchesFromFirstMessage": {
+          "description": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+          "type": "boolean"
+        },
+        "openPrIn": {
+          "description": "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
+          "enum": [
+            "github",
+            "linear",
+            "graphite"
+          ],
+          "type": "string"
+        },
         "optionAsMeta": {
           "description": "On a Mac, Option in a terminal works as Meta, for the shell's Option-B and Option-F. Off, Option types the characters your keyboard layout puts on it, such as @, [ or | on many European layouts.",
           "type": "boolean"
@@ -748,6 +770,10 @@
         },
         "promptMap": {
           "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
+          "type": "boolean"
+        },
+        "renameSessionWithBranch": {
+          "description": "Also update an unpinned session title when its placeholder branch is automatically named.",
           "type": "boolean"
         },
         "restartToUpdateWhenIdle": {
@@ -791,6 +817,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "showAutomergeButton": {
+          "description": "Show a GitHub Automerge toggle on open pull requests in the PR tab.",
+          "type": "boolean"
         },
         "sidebarLayout": {
           "enum": [
@@ -836,6 +866,10 @@
           ],
           "type": "string"
         },
+        "treatOptionalChecksAsBlocking": {
+          "description": "Hide Merge while any check has failed, including ones GitHub calls optional.",
+          "type": "boolean"
+        },
         "turnChanges": {
           "description": "Under each finished turn, the files the agent changed with the lines it added and removed. Click a file to open it.",
           "type": "boolean"
@@ -847,6 +881,10 @@
             "beta"
           ],
           "type": "string"
+        },
+        "useStackedPrs": {
+          "description": "Tell agents they may use gh stack to split work into stacked PRs.",
+          "type": "boolean"
         },
         "useWorktree": {
           "description": "Each session gets its own git worktree so agents never step on each other. Off runs sessions in the project's own checkout.",

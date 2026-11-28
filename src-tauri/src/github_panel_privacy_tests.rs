@@ -135,7 +135,7 @@ pub(super) fn ipc_queues(root: &Path, cwd: &Path, managed: bool, runtime: &tokio
         match operation {
             "list" => crate::commands::pr_list(path, "main".into(), None).await.is_ok_and(panel_ok),
             "details" => crate::commands::pr_details(path, 7, None, None).await.is_ok_and(|pr| panel_ok(vec![pr])),
-            "queue" => crate::commands::pr_merge(path, 7, "queue".into(), None).await.is_ok(),
+            "queue" => crate::commands::pr_merge(path, 7, "queue".into(), None, None).await.is_ok(),
             _ => unreachable!(),
         }
     }

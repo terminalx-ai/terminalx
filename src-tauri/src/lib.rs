@@ -37,6 +37,7 @@ mod desktop_links;
 mod automations;
 mod bots;
 mod binpath;
+mod graphite;
 mod chat_link;
 mod cleanup;
 #[cfg(feature = "desktop")]
@@ -151,6 +152,7 @@ pub mod artifacts;
 mod artifacts_commands;
 mod branch_overview;
 #[cfg(feature = "desktop")]
+mod branch_rename;
 mod branch_step;
 mod git;
 mod github_pat;
@@ -1253,6 +1255,8 @@ pub fn run() {
             commands::gh_login_start,
             commands::gh_create_repository,
             commands::git_pull,
+            commands::git_remote_url,
+            commands::git_pull_rebase,
             commands::git_discard,
             commands::turn_checkpoint,
             commands::keep_turn,
@@ -1287,6 +1291,11 @@ pub fn run() {
             commands::pr_landed,
             commands::pr_create,
             commands::pr_merge,
+            commands::pr_set_auto_merge,
+            commands::pr_stack,
+            commands::pr_merge_stack,
+            commands::graphite_state,
+            commands::graphite_sync,
             commands::pr_delete_branch,
             commands::pr_ready,
             commands::pr_check_authority,

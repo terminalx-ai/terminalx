@@ -4429,6 +4429,16 @@ pub async fn git_pull(cwd: String) -> CmdResult<String> {
 }
 
 #[tauri::command]
+pub async fn git_remote_url(cwd: String) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || git::remote_url(Path::new(&cwd))).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn git_pull_rebase(cwd: String) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || git::pull_rebase_configured(Path::new(&cwd))).await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn git_discard(cwd: String, path: String, base: Option<String>, old_path: Option<String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || crate::checkpoints::discard(&cwd, &path, base.as_deref(), old_path.as_deref()).map_err(err)).await.map_err(err)?
 }
@@ -4780,8 +4790,42 @@ pub async fn pr_create(cwd: String, title: String, body: String, base: Option<St
 }
 
 #[tauri::command]
-pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::merge_associated_pr(Path::new(&cwd), number, &method, url.as_deref()).map_err(err)).await.map_err(err)?
+pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>, head_sha: Option<String>) -> CmdResult<()> {
+    github_work(move || crate::github::merge_associated_pr_at(Path::new(&cwd), number, &method, url.as_deref(), head_sha.as_deref()).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_set_auto_merge(cwd: String, number: u64, enable: bool, method: Option<String>, url: Option<String>) -> CmdResult<()> {
+    github_work(move || crate::github::set_auto_merge(Path::new(&cwd), number, enable, method.as_deref(), url.as_deref()).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_stack(cwd: String, number: u64) -> CmdResult<Option<crate::github::stack::PrStack>> {
+    github_work(move || crate::github::stack::read_stack(Path::new(&cwd), number).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_merge_stack(
+    cwd: String,
+    entries: Vec<crate::github::stack::StackMergeEntry>,
+    root_base: String,
+    method: String,
+) -> CmdResult<crate::github::stack::MergeStackResult> {
+    github_work(move || crate::github::stack::merge_stack(Path::new(&cwd), &entries, &root_base, &method).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn graphite_state(cwd: String) -> CmdResult<crate::graphite::GraphiteState> {
+    tauri::async_runtime::spawn_blocking(move || crate::graphite::state(Path::new(&cwd)).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn graphite_sync(cwd: String) -> CmdResult<crate::graphite::GraphiteSyncResult> {
+    tauri::async_runtime::spawn_blocking(move || crate::graphite::sync(Path::new(&cwd)).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
@@ -7684,6 +7728,7 @@ pub async fn set_experimental_settings(
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
     agent_tools_mcp: Option<bool>,
+    graphite_stacks: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -7716,6 +7761,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = agent_tools_mcp {
         settings.experimental.agent_tools_mcp = on;
+    }
+    if let Some(on) = graphite_stacks {
+        settings.experimental.graphite_stacks = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched

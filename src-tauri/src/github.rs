@@ -3,6 +3,7 @@
 
 pub mod conversation;
 pub mod reviews;
+pub mod stack;
 
 use std::path::{Path, PathBuf};
 use std::collections::BTreeSet;
@@ -135,6 +136,9 @@ pub struct PullRequest {
     /// `owner/name` of the repository the head is on, when that is a fork. Read only where it was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_repository: Option<String>,
+    /// The repository's allowed merge methods and default (PRO-255).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_methods: Option<conversation::MergeMethods>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +202,7 @@ pub(crate) fn parse_pr(v: &Value) -> PullRequest {
             .unwrap_or(false)
             .then(|| Some(format!("{}/{}", v["headRepositoryOwner"]["login"].as_str()?, v["headRepository"]["name"].as_str()?)))
             .flatten(),
+        merge_methods: None,
     }
 }
 
@@ -212,8 +217,19 @@ pub(crate) fn queue_query(url: &str) -> Result<(String, String)> {
     let identity = crate::pr_associations::identity(url)?;
     let parts: Vec<_> = identity.trim_start_matches("https://").split('/').collect();
     let [host, owner, repo, "pull", number] = parts.as_slice() else { bail!("Invalid pull request URL"); };
-    let query = format!("query={{repository(owner:{},name:{}){{pullRequest(number:{number}){{state headRefOid mergeStateStatus isMergeQueueEnabled autoMergeRequest{{enabledAt}} mergeQueueEntry{{position state}}}}}}}}", serde_json::json!(owner), serde_json::json!(repo));
+    let query = format!("query={{repository(owner:{},name:{}){{viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed pullRequest(number:{number}){{state headRefOid mergeStateStatus isMergeQueueEnabled autoMergeRequest{{enabledAt}} mergeQueueEntry{{position state}}}}}}}}", serde_json::json!(owner), serde_json::json!(repo));
     Ok((host.to_string(), query))
+}
+
+pub(crate) fn parse_repo_merge_methods(out: &str) -> Option<conversation::MergeMethods> {
+    let value: Value = serde_json::from_str(out).ok()?;
+    let repo = &value["data"]["repository"];
+    repo["squashMergeAllowed"].is_boolean().then(|| conversation::MergeMethods {
+        default: repo["viewerDefaultMergeMethod"].as_str().map(str::to_string),
+        merge: repo["mergeCommitAllowed"].as_bool().unwrap_or(true),
+        squash: repo["squashMergeAllowed"].as_bool().unwrap_or(true),
+        rebase: repo["rebaseMergeAllowed"].as_bool().unwrap_or(true),
+    })
 }
 
 pub(crate) fn parse_queue_response(out: &str) -> Result<Value> {
@@ -261,6 +277,7 @@ pub(crate) fn enrich_panel_pr(pr: &mut PullRequest, mut run: impl FnMut(&[&str])
         let out = run(&["api", "graphql", "--hostname", &host, "-f", &query])?;
         if !out.success { bail!("{}", out.stderr); }
         apply_queue_response(pr, &parse_queue_response(&out.stdout)?)?;
+        pr.merge_methods = parse_repo_merge_methods(&out.stdout);
         pr.required_checks = Some(names);
         Ok(())
     })();
@@ -300,6 +317,7 @@ fn enrich_panel_pr_concurrent(pr: &mut PullRequest) {
         let out = queue_out?;
         if !out.success { bail!("{}", out.stderr); }
         apply_queue_response(pr, &parse_queue_response(&out.stdout)?)?;
+        pr.merge_methods = parse_repo_merge_methods(&out.stdout);
         pr.required_checks = Some(names);
         Ok(())
     })();
@@ -366,9 +384,21 @@ pub fn prs_for_branch(cwd: &Path, branch: &str) -> Result<Vec<PullRequest>> {
     prs_for_branch_with(cwd, branch, run)
 }
 
+fn preferred_remote_repo(cwd: &Path) -> Option<String> {
+    if crate::git::preferred_remote(cwd) == "origin" {
+        return None;
+    }
+    crate::git::remote_url(cwd).as_deref().and_then(remote_repo)
+}
+
 fn prs_for_branch_with(cwd: &Path, branch: &str, run: impl FnOnce(&Path, &[&str]) -> Result<String>) -> Result<Vec<PullRequest>> {
     let fields = format!("{FIELDS},isCrossRepository,headRepository,headRepositoryOwner");
-    let out = run(cwd, &["pr", "list", "--head", branch, "--state", "all", "--json", &fields, "--limit", "1000"])?;
+    let repo_override = preferred_remote_repo(cwd);
+    let mut args = vec!["pr", "list", "--head", branch, "--state", "all", "--json", &fields, "--limit", "1000"];
+    if let Some(ref repo) = repo_override {
+        args.extend(["--repo", repo.as_str()]);
+    }
+    let out = run(cwd, &args)?;
     let v: Value = serde_json::from_str(&out)?;
     let ours = branch_head_repositories(cwd, branch);
     let mut prs: Vec<PullRequest> = v.as_array().map(|a| a.iter().filter(|pr| has_own_head(pr, &ours)).map(parse_pr).collect()).unwrap_or_default();
@@ -608,11 +638,58 @@ pub fn pr_state(cwd: &Path, number: u64, url: Option<&str>) -> Result<String> {
     value["state"].as_str().map(str::to_string).context("GitHub gave no state for the pull request")
 }
 
+#[cfg(test)]
 pub fn merge_associated_pr(cwd: &Path, number: u64, method: &str, url: Option<&str>) -> Result<()> {
+    merge_associated_pr_at(cwd, number, method, url, None)
+}
+
+/// Head-pinned merge from the PR panel (PRO-255): when `head_sha` is given and
+/// `method` is merge/squash/rebase, pins the merge via `--match-head-commit`.
+pub fn merge_associated_pr_at(cwd: &Path, number: u64, method: &str, url: Option<&str>, head_sha: Option<&str>) -> Result<()> {
     let _request = crate::github_process::scope();
+    let head = head_sha.map(str::trim).filter(|s| !s.is_empty());
+    if let (Some(commit), true) = (head, matches!(method, "merge" | "squash" | "rebase")) {
+        let outcome = if let Some(pr_url) = url {
+            let (repo, num) = pr_url_parts(pr_url).context("Invalid pull request URL")?;
+            if num != number { bail!("Pull request number does not match its URL"); }
+            merge_pr_at_in(&repo, number, method, commit)?
+        } else {
+            merge_pr_at(cwd, number, method, commit)?
+        };
+        return match outcome {
+            PinnedMerge::Merged | PinnedMerge::Accepted => Ok(()),
+            PinnedMerge::HeadMoved { .. } => bail!("The pull request head changed. Refresh before merging."),
+            PinnedMerge::Refused(reason) => bail!("{reason}"),
+        };
+    }
     if url.is_none() { return merge_pr(cwd, number, method); }
     let target = associated_target(number, url)?;
     merge_pr_target(&outside_checkouts(), &target, method)
+}
+
+/// Toggle GitHub auto-merge on a pull request (PRO-255).
+pub fn set_auto_merge(cwd: &Path, number: u64, enable: bool, method: Option<&str>, url: Option<&str>) -> Result<()> {
+    let _request = crate::github_process::scope();
+    let (dir, target) = match url {
+        Some(_) => (outside_checkouts(), associated_target(number, url)?),
+        None => (cwd.to_path_buf(), number.to_string()),
+    };
+    set_auto_merge_with(&dir, &target, enable, method, run)
+}
+
+pub(crate) fn set_auto_merge_with(
+    dir: &Path,
+    target: &str,
+    enable: bool,
+    method: Option<&str>,
+    run: impl FnOnce(&Path, &[&str]) -> Result<String>,
+) -> Result<()> {
+    if enable {
+        let flag = merge_flag(method.unwrap_or("squash"));
+        run(dir, &["pr", "merge", target, "--auto", flag]).map(|_| ())
+    } else {
+        run(dir, &["pr", "merge", target, "--disable-auto"]).map(|_| ())
+    }
 }
 
 /// "Delete the branch after merge" in the panel's merge menu: the pull request's head branch on GitHub, only once it has
@@ -690,7 +767,11 @@ fn authenticated_login_with(cwd: &Path, destination: &str, run: impl FnOnce(&Pat
 }
 
 fn create_pr_with(cwd: &Path, title: &str, body: &str, base: Option<&str>, draft: bool, run: impl FnOnce(&Path, &[&str]) -> Result<String>) -> Result<String> {
+    let repo_override = preferred_remote_repo(cwd);
     let mut args = vec!["pr", "create", "--title", title, "--body", body];
+    if let Some(ref repo) = repo_override {
+        args.extend(["--repo", repo.as_str()]);
+    }
     if let Some(b) = base {
         args.extend(["--base", b]);
     }
@@ -3693,5 +3774,49 @@ mod start_from_tests {
         let grouped = group_branches_by_repo(tracked);
         assert_eq!(grouped.len(), 1, "worktrees sharing common git dir batch into one repo group");
         assert_eq!(grouped[0].1, vec!["feat-a", "feat-b", "main"]);
+    }
+
+    #[test]
+    fn repo_merge_methods_parse_squash_only_and_default_from_graphql() {
+        let graphql = r#"{
+          "data": {
+            "repository": {
+              "viewerDefaultMergeMethod": "SQUASH",
+              "mergeCommitAllowed": false,
+              "squashMergeAllowed": true,
+              "rebaseMergeAllowed": false,
+              "pullRequest": {
+                "state": "OPEN",
+                "headRefOid": "a91c3e01234567890abcdef1234567890abcdef1",
+                "mergeStateStatus": "CLEAN",
+                "isMergeQueueEnabled": false,
+                "autoMergeRequest": null,
+                "mergeQueueEntry": null
+              }
+            }
+          }
+        }"#;
+        let methods = parse_repo_merge_methods(graphql).unwrap();
+        assert_eq!(
+            methods,
+            conversation::MergeMethods {
+                default: Some("SQUASH".into()),
+                merge: false,
+                squash: true,
+                rebase: false,
+            }
+        );
+    }
+
+    #[test]
+    fn set_auto_merge_uses_expected_gh_flags() {
+        set_auto_merge_with(Path::new("/repo"), "42", true, Some("squash"), |_, args| {
+            assert_eq!(args, ["pr", "merge", "42", "--auto", "--squash"]);
+            Ok(String::new())
+        }).unwrap();
+        set_auto_merge_with(Path::new("/repo"), "42", false, None, |_, args| {
+            assert_eq!(args, ["pr", "merge", "42", "--disable-auto"]);
+            Ok(String::new())
+        }).unwrap();
     }
 }

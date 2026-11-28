@@ -131,6 +131,20 @@ export interface Prefs {
   resetFiles: boolean;
   /** Appended to the prompt that sends failed CI logs to an agent. */
   fixErrorsInstructions: string;
+  /** Extra instructions appended to agent Create PR prompts (PRO-253). */
+  createPrInstructions: string;
+  /** Hide Merge while any check has failed, including optional checks (PRO-255). */
+  treatOptionalChecksAsBlocking: boolean;
+  /** Where to open pull requests externally: GitHub, Linear, or Graphite (PRO-255). */
+  openPrIn: "github" | "linear" | "graphite";
+  /** Automatically suggest and rename unpushed placeholder branches after the first message (PRO-255). */
+  nameBranchesFromFirstMessage: boolean;
+  /** Rename the session title when its branch is automatically named (PRO-255). */
+  renameSessionWithBranch: boolean;
+  /** Show a GitHub Automerge toggle button in the PR panel (PRO-255). */
+  showAutomergeButton: boolean;
+  /** Tell agents they may split work into stacked pull requests (PRO-257). */
+  useStackedPrs: boolean;
   /** Prompts saved from a turn's menu (PRO-379), offered by name under / in the composer. */
   promptSnippets: PromptSnippet[];
   /** Favourite model slots (PRO-154): five places, slot 1 the default for new chats. */
@@ -311,6 +325,13 @@ const DEFAULTS: Prefs = {
   promptMap: true,
   resetFiles: false,
   fixErrorsInstructions: "",
+  createPrInstructions: "",
+  treatOptionalChecksAsBlocking: false,
+  openPrIn: "github",
+  nameBranchesFromFirstMessage: false,
+  renameSessionWithBranch: false,
+  showAutomergeButton: false,
+  useStackedPrs: false,
   promptSnippets: [],
   favouriteSlots: [],
   actionPrompts: {},

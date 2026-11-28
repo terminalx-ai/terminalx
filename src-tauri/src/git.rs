@@ -1464,6 +1464,9 @@ pub struct WorkStatus {
     pub default_branch: Option<String>,
     /// Commits on this branch that `origin/<default>` doesn't have.
     pub ahead_of_base: Option<u32>,
+    /// Commits on `origin/<default>` (or local default) that this branch doesn't have (PRO-253).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_base: Option<u32>,
     pub head: Option<String>,
     /// A merge, rebase, cherry-pick, revert or bisect left in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1480,9 +1483,44 @@ pub(crate) fn comparison_ref(cwd: &Path) -> Option<String> {
         return Some(upstream.trim().into());
     }
     let branch = current_branch(cwd)?;
-    let remote = format!("refs/remotes/origin/{branch}");
-    run(cwd, &["rev-parse", "--verify", "--quiet", &remote]).ok()?;
-    Some(remote)
+    let remote_name = preferred_remote(cwd);
+    let remote = format!("refs/remotes/{remote_name}/{branch}");
+    if run(cwd, &["rev-parse", "--verify", "--quiet", &remote]).is_ok() {
+        return Some(remote);
+    }
+    if remote_name != "origin" {
+        let origin_ref = format!("refs/remotes/origin/{branch}");
+        if run(cwd, &["rev-parse", "--verify", "--quiet", &origin_ref]).is_ok() {
+            return Some(origin_ref);
+        }
+    }
+    None
+}
+
+/// The project's configured Git remote (PRO-181 / PRO-255), falling back to
+/// `"origin"` when unset or not configured in this checkout.
+pub fn preferred_remote(cwd: &Path) -> String {
+    let target = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let target_common = common_dir(&target);
+    if let Ok((projects, _)) = crate::store::projects::list() {
+        for project in projects {
+            let Some(configured) = project.repository_settings.remote.as_deref().map(str::trim).filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            let proj_path = Path::new(&project.path);
+            let proj_canon = crate::paths::canonicalize(proj_path).unwrap_or_else(|_| proj_path.to_path_buf());
+            let same_repo = proj_canon == target
+                || target.starts_with(&proj_canon)
+                || target_common.as_ref().is_some_and(|c| common_dir(&proj_canon).as_ref() == Some(c));
+            if same_repo
+                && reject_dash_arg("remote", configured).is_ok()
+                && run(cwd, &["remote", "get-url", "--", configured]).is_ok()
+            {
+                return configured.to_string();
+            }
+        }
+    }
+    "origin".to_string()
 }
 
 pub fn upstream_counts(cwd: &Path) -> (u32, u32) {
@@ -1658,18 +1696,22 @@ pub(crate) fn work_status_detailed(cwd: &Path) -> Result<(WorkStatus, WorkStatus
         (None, 0, 0)
     };
 
-    let ahead_of_base = if v2.head.is_none() {
-        None
+    let (ahead_of_base, behind_base) = if v2.head.is_none() {
+        (None, None)
     } else {
-        default.as_ref().filter(|d| reject_dash_arg("branch", d).is_ok()).and_then(|d| {
+        default.as_ref().filter(|d| reject_dash_arg("branch", d).is_ok()).map(|d| {
             if !default_has_origin && v2.branch.as_deref() == Some(d.as_str()) {
-                return Some(0);
+                return (Some(0), Some(0));
             }
             let base = if default_has_origin { format!("origin/{d}") } else { d.clone() };
-            run(cwd, &["rev-list", "--count", "--end-of-options", &format!("{base}..HEAD"), "--"])
+            match run(cwd, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("{base}...HEAD"), "--"])
                 .ok()
-                .and_then(|s| s.trim().parse().ok())
-        })
+                .and_then(|s| parse_upstream_counts(&s))
+            {
+                Some((behind_b, ahead_b)) => (Some(ahead_b), Some(behind_b)),
+                None => (None, None),
+            }
+        }).unwrap_or((None, None))
     };
 
     let status = WorkStatus {
@@ -1681,6 +1723,7 @@ pub(crate) fn work_status_detailed(cwd: &Path) -> Result<(WorkStatus, WorkStatus
         behind,
         default_branch: default,
         ahead_of_base,
+        behind_base,
         head: v2.head,
         operation,
         conflicted: v2.conflicted,
@@ -2968,7 +3011,8 @@ pub fn push(cwd: &Path) -> Result<String> {
     if has_upstream {
         transfer(cwd, &["push"])
     } else {
-        transfer(cwd, &["push", "-u", "--", "origin", &branch])
+        let remote = preferred_remote(cwd);
+        transfer(cwd, &["push", "-u", "--", &remote, &branch])
     }
 }
 
@@ -2993,10 +3037,27 @@ pub fn pull(cwd: &Path) -> Result<String> {
     if run(cwd, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).is_err()
         && comparison_ref(cwd).is_some() {
         if let Some(branch) = current_branch(cwd).filter(|b| reject_dash_arg("branch", b).is_ok()) {
-            return run(cwd, &["pull", "--ff-only", "--", "origin", &branch]);
+            let remote = preferred_remote(cwd);
+            return run(cwd, &["pull", "--ff-only", "--", &remote, &branch]);
         }
     }
     run(cwd, &["pull", "--ff-only"])
+}
+
+/// Whether `branch.<current>.rebase` or `pull.rebase` asks Git to rebase
+/// instead of merge when pulling (PRO-253).
+pub fn pull_rebase_configured(cwd: &Path) -> bool {
+    let branch_key = current_branch(cwd).map(|b| format!("branch.{b}.rebase"));
+    let raw = branch_key
+        .as_deref()
+        .and_then(|key| run(cwd, &["config", "--get", key]).ok())
+        .or_else(|| run(cwd, &["config", "--get", "pull.rebase"]).ok());
+    raw.as_deref().is_some_and(|val| {
+        matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "true" | "merges" | "interactive" | "preserve" | "1" | "yes" | "on"
+        )
+    })
 }
 
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
@@ -3057,7 +3118,12 @@ pub fn global_identity() -> Option<Identity> {
 }
 
 pub fn remote_url(cwd: &Path) -> Option<String> {
-    run(cwd, &["remote", "get-url", "origin"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    let remote = preferred_remote(cwd);
+    run(cwd, &["remote", "get-url", "--", &remote])
+        .ok()
+        .or_else(|| if remote != "origin" { run(cwd, &["remote", "get-url", "origin"]).ok() } else { None })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// The URL `branch` is pushed to, as `git push` picks the remote: the branch's
@@ -4385,5 +4451,47 @@ mod tests {
         a_dot_git_that_names_no_repository_is_refused();
         a_name_in_another_case_never_reaches_outside_the_worktree_folder();
         log_and_commit();
+    }
+
+    #[test]
+    fn preferred_remote_is_used_by_push_and_pull() {
+        let _home = crate::store::temp_home();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("repo");
+        let origin_bare = root.path().join("origin.git");
+        let upstream_bare = root.path().join("upstream.git");
+        std::fs::create_dir(&cwd).unwrap();
+        run(&cwd, &["init", "--initial-branch=main"]).unwrap();
+        run(&cwd, &["config", "user.name", "Test"]).unwrap();
+        run(&cwd, &["config", "user.email", "test@example.com"]).unwrap();
+        run(&cwd, &["config", "commit.gpgsign", "false"]).unwrap();
+        std::fs::write(cwd.join("a.txt"), "one\n").unwrap();
+        commit_all(&cwd, "Init", None).unwrap();
+
+        run(root.path(), &["init", "--bare", "--initial-branch=main", origin_bare.to_str().unwrap()]).unwrap();
+        run(root.path(), &["init", "--bare", "--initial-branch=main", upstream_bare.to_str().unwrap()]).unwrap();
+        run(&cwd, &["remote", "add", "origin", origin_bare.to_str().unwrap()]).unwrap();
+        run(&cwd, &["remote", "add", "upstream", upstream_bare.to_str().unwrap()]).unwrap();
+
+        let project = crate::store::projects::ensure(cwd.to_str().unwrap()).unwrap();
+        let mut settings = project.repository_settings.clone();
+        settings.remote = Some("upstream".into());
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(settings),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(preferred_remote(&cwd), "upstream");
+        assert_eq!(remote_url(&cwd).as_deref(), Some(upstream_bare.to_str().unwrap()));
+
+        run(&cwd, &["checkout", "-b", "feat-remote"]).unwrap();
+        push(&cwd).unwrap();
+        // Verify commit landed on `upstream`, NOT `origin`.
+        assert!(run(&upstream_bare, &["show-ref", "--verify", "refs/heads/feat-remote"]).is_ok());
+        assert!(run(&origin_bare, &["show-ref", "--verify", "refs/heads/feat-remote"]).is_err());
     }
 }

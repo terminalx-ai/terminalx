@@ -179,6 +179,54 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#removeWorkspaceBehavior" },
   }),
   defineSetting({
+    id: "git.createPrInstructions", section: "git", title: "Create PR instructions",
+    description: "Extra instructions appended when the agent writes a pull request title and description.",
+    searchTerms: ["git", "pr", "pull request", "create pr", "instructions", "prompt", "template"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.createPrInstructions" }, layout: "content",
+  }),
+  defineSetting({
+    id: "git.treatOptionalChecksAsBlocking", section: "git", title: "Treat optional checks as blocking",
+    description: "Hide Merge while any check has failed, including ones GitHub calls optional.",
+    searchTerms: ["git", "pr", "checks", "optional", "blocking", "merge", "ci"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.treatOptionalChecksAsBlocking" },
+  }),
+  defineSetting({
+    id: "git.openPrIn", section: "git", title: "Open pull requests in",
+    description: "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
+    searchTerms: ["git", "pr", "pull request", "open", "github", "linear", "graphite"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.openPrIn" },
+  }),
+  defineSetting({
+    id: "git.showAutomergeButton", section: "git", title: "Show an automerge button",
+    description: "Show a GitHub Automerge toggle on open pull requests in the PR tab.",
+    searchTerms: ["git", "pr", "automerge", "auto-merge", "merge"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.showAutomergeButton" },
+  }),
+  defineSetting({
+    id: "git.useStackedPrs", section: "git", title: "Use stacked pull requests",
+    description: "Tell agents they may use gh stack to split work into stacked PRs.",
+    searchTerms: ["git", "pr", "stack", "stacked", "pull request"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.useStackedPrs" },
+  }),
+  defineSetting({
+    id: "git.nameBranchesFromFirstMessage", section: "git", title: "Name branches from the first message",
+    description: "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+    searchTerms: ["git", "branch", "rename", "first message", "placeholder", "naming"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.nameBranchesFromFirstMessage" },
+  }),
+  defineSetting({
+    id: "git.renameSessionWithBranch", section: "git", title: "Rename the session when its branch is named",
+    description: "Also update an unpinned session title when its placeholder branch is automatically named.",
+    searchTerms: ["git", "branch", "rename", "session", "title"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.renameSessionWithBranch" },
+  }),
+  defineSetting({
+    id: "git.branchPrefix", section: "git", title: "Branch name prefix",
+    description: "Default prefix placed in front of new workspace branches unless a repository overrides it.",
+    searchTerms: ["git", "branch", "prefix", "raccoon", "github", "custom", "none"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#branchPrefix" }, layout: "content",
+  }),
+  defineSetting({
     id: "advanced.claudeExecutable", section: "advanced", title: "Claude Code executable",
     description: "Leave empty to use the one on your PATH. TerminalX checks it with --version.",
     searchTerms: ["advanced", "claude", "executable", "binary", "path", "use system claude code"], scope: "user",
@@ -646,6 +694,12 @@ export const SETTINGS_ROWS = [
     description: "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
     searchTerms: ["experimental", "mcp", "agent", "tools", "terminalx", "claude", "codex", "progress", "diff"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
+  }),
+  defineSetting({
+    id: "experimental.graphiteStacks", section: "experimental", title: "Graphite stacks",
+    description: "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
+    searchTerms: ["experimental", "graphite", "gt", "stack", "stacked", "pr", "sync"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.graphiteStacks" },
   }),
   defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
@@ -1229,8 +1283,8 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "repositories.remote", section: "repositories", title: "Remote",
-    description: "Preferred Git remote used when resolving the default base branch.",
-    searchTerms: ["repository", "project", "git", "remote", "origin", "upstream"], scope: "repository",
+    description: "Where TerminalX pushes, pulls and opens pull requests.",
+    searchTerms: ["repository", "project", "git", "remote", "origin", "upstream", "push", "pull", "pr"], scope: "repository",
     storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.remote" },
   }),
   defineSetting({

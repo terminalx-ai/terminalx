@@ -4451,6 +4451,20 @@ impl SessionManager {
         self.forget_baseline(session_id, tab_id);
         if let Ok(outcome) = &outcome {
             self.note_received(session_id, tab_id, outcome, &received, admitted);
+            if !outcome.queued {
+                if let Some(prompt_text) = outcome.events.iter().find_map(|e| match &e.payload {
+                    Payload::UserMessage { text, .. } => Some((e.harness.clone(), text.clone())),
+                    _ => None,
+                }) {
+                    crate::branch_rename::maybe_rename_after_first_message(
+                        Arc::clone(&self.sink),
+                        session_id.to_string(),
+                        tab_id.to_string(),
+                        prompt_text.0,
+                        prompt_text.1,
+                    );
+                }
+            }
         }
         outcome
     }

@@ -3166,6 +3166,8 @@ export interface PullRequest {
   author: string;
   /** `owner/name` of the fork its head is on; only a pull request search reads it. */
   headRepository?: string | null;
+  /** The repository's allowed merge methods and default (PRO-255). */
+  mergeMethods?: import("@terminalx/portable/workspaceGit").PrMergeMethods | null;
 }
 
 export const git = {
@@ -3174,6 +3176,8 @@ export const git = {
   commit: (cwd: string, message: string, paths?: string[]) => invoke<string>("git_commit", { cwd, message, paths: paths ?? null }),
   push: (cwd: string) => invoke<string>("git_push", { cwd }),
   pull: (cwd: string) => invoke<string>("git_pull", { cwd }),
+  remoteUrl: (cwd: string) => invoke<string | null>("git_remote_url", { cwd }),
+  pullRebase: (cwd: string) => invoke<boolean>("git_pull_rebase", { cwd }),
   discard: (cwd: string, path: string, base: string | null = null, oldPath: string | null = null) => invoke<void>("git_discard", { cwd, path, base, oldPath }),
   checkout: (cwd: string, name: string, create: boolean) => invoke<void>("git_checkout", { cwd, name, create }),
   /** On a detached HEAD, make a branch at the commit it is on, named from `name`, and check it out (PRO-295); returns the branch. */
@@ -3316,10 +3320,90 @@ export const gh = {
   details: (cwd: string, number: number, url?: string, authority?: CheckAuthority) => invoke<PullRequest>("pr_details", { cwd, number, ...(url ? { url } : {}), ...(authority ? { authority } : {}) }),
   create: (cwd: string, title: string, body: string, base: string | null, draft: boolean, sessionId?: string) =>
     invoke<string>("pr_create", { cwd, title, body, base, draft, ...(sessionId ? { sessionId } : {}) }),
-  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string) => invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}) }),
+  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string, headSha?: string) =>
+    invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}), ...(headSha ? { headSha } : {}) }),
+  setAutoMerge: (cwd: string, number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string) =>
+    invoke<void>("pr_set_auto_merge", { cwd, number, enable, ...(method ? { method } : {}), ...(url ? { url } : {}) }),
+  stack: (cwd: string, number: number) => invoke<PrStack | null>("pr_stack", { cwd, number }),
+  mergeStack: (cwd: string, entries: StackMergeEntry[], rootBase: string, method: "merge" | "squash" | "rebase") =>
+    invoke<MergeStackResult>("pr_merge_stack", { cwd, entries, rootBase, method }),
   /** After a merge: the head branch on GitHub, only when merged, in this repository and still at the merged head. */
   deleteBranch: (cwd: string, number: number, url?: string) => invoke<void>("pr_delete_branch", { cwd, number, ...(url ? { url } : {}) }),
   ready: (cwd: string, number: number, url?: string) => invoke<void>("pr_ready", { cwd, number, ...(url ? { url } : {}) }),
+};
+
+export interface StackItem {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  isDraft: boolean;
+  base: string;
+  head: string;
+  headSha: string;
+  isCurrent: boolean;
+  blockedBy?: number | null;
+  needsRebase: boolean;
+  retargetedTo?: string | null;
+  position: number;
+}
+
+export interface PrStack {
+  rootBase: string;
+  items: StackItem[];
+  openCount: number;
+  currentNumber: number;
+  nextOpenNumber?: number | null;
+  source: "github" | "graphite";
+  stackUrl?: string | null;
+}
+
+export interface StackMergeEntry {
+  number: number;
+  headSha: string;
+}
+
+export interface StackMergeFailure {
+  number: number;
+  reason: string;
+}
+
+export interface MergeStackResult {
+  merged: number[];
+  retargeted: number[];
+  failed?: StackMergeFailure | null;
+}
+
+export interface GraphiteBranch {
+  name: string;
+  parent: string;
+  needsRestack: boolean;
+  isCurrent: boolean;
+  prNumber?: number | null;
+}
+
+export interface GraphiteStackInfo {
+  rootBase: string;
+  currentBranch: string;
+  currentParent: string;
+  branches: GraphiteBranch[];
+  stackUrl?: string | null;
+}
+
+export type GraphiteState =
+  | { status: "disabled" }
+  | { status: "missing_cli"; installCommand: string; instructions: string }
+  | { status: "not_stacked" }
+  | { status: "ready"; stack: GraphiteStackInfo };
+
+export interface GraphiteSyncResult {
+  ok: boolean;
+  output: string;
+}
+
+export const graphite = {
+  state: (cwd: string) => invoke<GraphiteState>("graphite_state", { cwd }),
+  sync: (cwd: string) => invoke<GraphiteSyncResult>("graphite_sync", { cwd }),
 };
 
 // ---- built-in browser pages
@@ -3865,6 +3949,8 @@ export interface ExperimentalSettings {
   matrixWorkingIndicator?: boolean;
   /** Expose TerminalX's built-in workspace tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
   agentToolsMcp?: boolean;
+  /** Detect gt stacks in the active local workspace and run gt stack sync (PRO-259). */
+  graphiteStacks?: boolean;
 }
 
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
@@ -3880,6 +3966,7 @@ export const experimental = {
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
   setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
+  setGraphiteStacks: (graphiteStacks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { graphiteStacks }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

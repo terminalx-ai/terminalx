@@ -706,3 +706,39 @@ it("says a scope's changes could not be read, and reads them again on Retry (3.6
   expect(await screen.findByRole("button", { name: /turn.ts/ })).toBeTruthy();
   expect(screen.queryByText(/diff timed out/)).toBeNull();
 });
+
+it("shows the Pull latest banner when behind base, fast-forwards when possible, and falls back to an agent prompt honoring pull.rebase (PRO-253)", async () => {
+  const source = fakeSource("pull-latest-banner");
+  source.canWrite = true;
+  source.workStatus = vi.fn(async () => ({
+    isRepo: true,
+    dirty: false,
+    branch: "feat/demo",
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    defaultBranch: "main",
+    aheadOfBase: 0,
+    behindBase: 3,
+    head: "abc123",
+  }));
+  source.pull = vi.fn(async () => null);
+  source.pullRebase = vi.fn(async () => true);
+  sessions.value = [{ id: "s1", activeTab: "t1", tabs: [{ id: "t1", front: "agent" }] }];
+
+  render(<ChangesPanel source={source} sessionId="s1" events={[]} version={0} active live={false} />);
+  const banner = await screen.findByTestId("pull-latest-banner");
+  expect(banner.textContent).toContain("Pull latest from main (3 commits)");
+  fireEvent.click(within(banner).getByRole("button", { name: "Pull" }));
+  await waitFor(() => expect(source.pull).toHaveBeenCalledTimes(1));
+  expect((await screen.findByRole("status")).textContent).toContain("Pulled latest from main");
+
+  // When fast-forward fails and an agent tab is available, sends a rebase prompt honoring pull.rebase.
+  vi.mocked(source.pull).mockRejectedValueOnce(new Error("fatal: Not possible to fast-forward, aborting."));
+  fireEvent.click(within(screen.getByTestId("pull-latest-banner")).getByRole("button", { name: "Pull" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({
+    sessionId: "s1",
+    tabId: "t1",
+    text: expect.stringContaining("Rebase `feat/demo` onto `origin/main`"),
+  })));
+});

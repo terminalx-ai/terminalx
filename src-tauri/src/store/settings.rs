@@ -789,6 +789,10 @@ pub struct ExperimentalSettings {
     /// to new Claude Code and Codex tabs (PRO-229). Enabled by default.
     #[serde(default = "default_agent_tools_mcp")]
     pub agent_tools_mcp: bool,
+    /// Graphite stacks (PRO-259): detect `gt` stacks in the active local workspace
+    /// and run `gt stack sync`. Cloud workspaces are unaffected. When off, TerminalX
+    /// never runs `gt`.
+    pub graphite_stacks: bool,
 }
 
 impl Default for ExperimentalSettings {
@@ -802,6 +806,7 @@ impl Default for ExperimentalSettings {
             bots: false,
             matrix_working_indicator: false,
             agent_tools_mcp: true,
+            graphite_stacks: false,
         }
     }
 }

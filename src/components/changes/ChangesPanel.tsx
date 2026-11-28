@@ -8,9 +8,9 @@ import { changeRange, type ChangeRange } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, CircleDot, GitCommitHorizontal, Layers, MessageSquare } from "@/icons";
+import { ArrowDown, ArrowLeft, CircleDot, GitCommitHorizontal, Layers, Loader2, MessageSquare } from "@/icons";
 import type { AgentEvent } from "@/types/events";
-import type { BranchInfo, ChangedFile, UnfinishedMerge } from "@/types/session";
+import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
 import { FileDiff } from "./FileDiff";
 import { useDiffOptions } from "@/lib/diffOptions";
 import { ReviewFileList } from "./ReviewFileList";
@@ -20,12 +20,15 @@ import { EmptyState } from "./EmptyState";
 import { checkpointChoices, commitRange, readChangesChoice, saveChangesChoice, type ChangesChoice } from "@/lib/changesScope";
 import { MergeInProgress } from "./MergeInProgress";
 import { RepoPanel } from "./RepoPanel";
-import { showCompareSwitchFailed } from "@/lib/branchToasts";
+import { gitErrorLine, showCompareSwitchFailed } from "@/lib/branchToasts";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
+import { buildPullLatestPrompt } from "@/lib/gitPrompts";
 import { isEditable, useShortcut } from "@/lib/hotkeys";
 import { focusAdjacentComment, onUncommittedScope, startOnDemandReview } from "@/lib/onDemandReview";
 import { matchesShortcut } from "@/lib/shortcuts";
+import { onStackChangesScope } from "@/lib/stackScope";
 import { useViewedChanges } from "@/lib/viewedChanges";
+import { useAgentTab } from "./useAgentTab";
 import { onThreadJump, onThreadJumpFallback, pendingThreadJump, setPendingThreadJump, threadCounts, threadFile, type ThreadView } from "@/lib/reviewThreads";
 import { useSessionThreads } from "./ReviewThreads";
 
@@ -92,6 +95,10 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     mergeWork: { range: ChangeRange; files: ChangedFile[] } | null; } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [workStatus, setWorkStatus] = useState<WorkStatus | null>(null);
+  const [pulling, setPulling] = useState(false);
+  const [pullNotice, setPullNotice] = useState<string | null>(null);
+  const agentTab = useAgentTab(sessionId);
   // History is the repository's view, which reads for itself. Uncommitted is too, except while a
   // merge is in progress (#736): then the merge's own view (what is the base's, what was changed
   // here, what is conflicted) leads, so it is read here like the other scopes.
@@ -109,6 +116,9 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     setLoading(true);
     saveChangesChoice(source.key, next);
   };
+  useEffect(() => onStackChangesScope(source.key, (baseBranch) => {
+    choose({ ...latestChoice.current, scope: "stack", target: baseBranch, stackBase: baseBranch, commit: null });
+  }), [source.key]);
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
@@ -170,6 +180,10 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         }
         range = turn.head ? turn : { base: turn.base, head: (await source.reviewRange(null, true)).head };
         target = `Turn snapshot ${range.base.slice(0, 7)}`;
+      } else if (choice.scope === "stack") {
+        const review = await source.reviewRange(choice.stackBase ?? choice.target, false);
+        range = review;
+        target = review.target;
       } else {
         const review = await source.reviewRange(choice.target, choice.scope === "uncommitted");
         range = review;
@@ -200,7 +214,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       if (!cancelled) { setResult(null); setError(source.errorMessage(e)); }
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [source, choice.scope, choice.target, choice.commit, choice.checkpoint, checkpoint?.base, checkpoint?.head, choice.scope === "turn" ? turnRange?.base : null, choice.scope === "turn" ? turnRange?.head : null, active, tick, workingTree, live, reads, hideWhitespace]);
+  }, [source, choice.scope, choice.target, choice.stackBase, choice.commit, choice.checkpoint, checkpoint?.base, checkpoint?.head, choice.scope === "turn" ? turnRange?.base : null, choice.scope === "turn" ? turnRange?.head : null, active, tick, workingTree, live, reads, hideWhitespace]);
   // A comparison branch is tried before it is switched to (PRO-295): one that cannot be used leaves the comparison
   // where it was, and a toast says why, what it still compares against, and git's own words.
   const applyTarget = async (target: string | null) => {
@@ -285,7 +299,9 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   const commitSubject = choice.scope === "commit" && result?.target ? result.target.split(" · ").slice(1).join(" · ") : "";
   const emptyState = choice.scope === "all"
     ? <EmptyState icon={<Layers />} title="No file changes yet">This branch has no changes against <span className="font-mono">{result?.target ?? "its base branch"}</span>.</EmptyState>
-    : choice.scope === "uncommitted"
+    : choice.scope === "stack"
+      ? <EmptyState icon={<Layers />} title="No stack changes yet" actions={backButton}>This pull request has no changes over <span className="font-mono">{choice.stackBase ?? result?.target ?? "its base PR"}</span>.</EmptyState>
+      : choice.scope === "uncommitted"
       ? <EmptyState icon={<CircleDot />} title="No uncommitted changes" actions={backButton}>Everything in this workspace is committed.</EmptyState>
       : choice.scope === "commit"
         ? <EmptyState icon={<GitCommitHorizontal />} title={`No file changes in ${choice.commit?.slice(0, 7) ?? "this commit"}`}
@@ -297,6 +313,76 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   const unavailable = loading ? null : choice.scope === "commit" && !choice.commit
     ? <EmptyState icon={<GitCommitHorizontal />} title="Choose a commit" actions={<Button size="sm" variant="outline" className="border" onClick={() => setScopeOpen(true)}><GitCommitHorizontal /> Pick a commit</Button>}>Choose a commit to review its changes.</EmptyState>
     : <EmptyState role="note" icon={choice.scope === "turn" || choice.scope === "checkpoint" ? <MessageSquare /> : <Layers />} title="Changes unavailable" actions={<><Button size="sm" variant="outline" className="border" onClick={() => setTick((t) => t + 1)}>Retry</Button>{choice.scope !== "all" ? backButton : null}</>}><p role="alert">{error ?? "Changes unavailable."}</p></EmptyState>;
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    void source.workStatus().then(
+      (next) => { if (!cancelled) setWorkStatus(next); },
+      () => { if (!cancelled) setWorkStatus(null); },
+    );
+    return () => { cancelled = true; };
+  }, [source, active, tick]);
+
+  const behindUpstream = workStatus?.behind ?? 0;
+  const behindBase = workStatus?.behindBase ?? 0;
+  const behindTotal = Math.max(behindUpstream, behindBase);
+  const pullTargetLabel = behindUpstream > 0
+    ? (workStatus?.upstream?.replace(/^origin\//, "") ?? workStatus?.defaultBranch ?? "upstream")
+    : (workStatus?.defaultBranch ?? "main");
+
+  const handlePullLatest = async () => {
+    if (pulling || !workStatus) return;
+    setPulling(true);
+    setPullNotice(null);
+    const branch = workStatus.branch ?? "HEAD";
+    const remoteTarget = behindUpstream > 0
+      ? (workStatus.upstream ?? `origin/${branch}`)
+      : `origin/${workStatus.defaultBranch ?? "main"}`;
+    const askAgentToPull = async () => {
+      const rebase = await (source.pullRebase?.().catch(() => false) ?? Promise.resolve(false));
+      const prompt = buildPullLatestPrompt({ branch, target: remoteTarget, rebase, dirty: workStatus.dirty });
+      await agentTab.send(prompt);
+      setPullNotice(`Asked agent to ${rebase ? "rebase" : "merge"} latest from ${pullTargetLabel}.`);
+    };
+    try {
+      if (workStatus.dirty || behindBase > 0 && behindUpstream === 0 && (workStatus.aheadOfBase ?? 0) > 0) {
+        if (!agentTab.unavailable) {
+          await askAgentToPull();
+          return;
+        }
+      }
+      await source.pull();
+      setPullNotice(`Pulled latest from ${pullTargetLabel}.`);
+      setTick((t) => t + 1);
+    } catch (cause) {
+      const detail = source.errorMessage(cause);
+      if (!agentTab.unavailable) {
+        try {
+          await askAgentToPull();
+          return;
+        } catch {
+          // Fall through to failure toast below.
+        }
+      }
+      showError(`Fast-forward pull did not succeed.`, gitErrorLine(detail), {
+        title: `Couldn't pull from ${remoteTarget}`,
+        key: `pull-latest:${source.key}`,
+        tone: "error",
+        detail: "line",
+        actions: !agentTab.unavailable ? [{
+          label: "Ask agent to fix",
+          primary: true,
+          run: async () => {
+            await askAgentToPull();
+            return true;
+          },
+        }] : undefined,
+      });
+    } finally {
+      setPulling(false);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-2">
@@ -306,6 +392,23 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
         {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
       </div>
+      {behindTotal > 0 && source.canWrite && (
+        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 border-b border-hairline bg-well px-3 py-1.5 text-xs">
+          <ArrowDown aria-hidden className="size-3.5 shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate text-foreground">
+            Pull latest from <span className="font-mono">{pullTargetLabel}</span> ({behindTotal} {behindTotal === 1 ? "commit" : "commits"})
+          </span>
+          <Button size="xs" variant="secondary" disabled={pulling} onClick={() => void handlePullLatest()}>
+            {pulling && <Loader2 className="size-3 animate-spin" />}
+            Pull
+          </Button>
+        </div>
+      )}
+      {pullNotice && (
+        <div role="status" className="shrink-0 border-b border-hairline bg-well px-3 py-1 text-xs text-muted-foreground">
+          {pullNotice}
+        </div>
+      )}
       {choice.scope === "all" && branchError && targetOpen && <p className="px-3 pt-1 text-xs text-muted-foreground">Branch suggestions unavailable: {branchError}</p>}
       {merge && <div className={cn("overflow-y-auto pb-2 scrollbar-thin", mergeOnly ? "min-h-0 flex-1" : "max-h-[55%] shrink-0 border-b border-hairline")}>
         <MergeInProgress source={source} merge={merge} files={result?.mergeWork?.files ?? []} sessionId={sessionId}

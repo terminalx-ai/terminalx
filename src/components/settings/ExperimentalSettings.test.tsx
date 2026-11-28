@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   setOpenCode: vi.fn(),
   setBots: vi.fn(),
   setMatrixWorkingIndicator: vi.fn(),
+  setGraphiteStacks: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -41,6 +42,7 @@ beforeEach(() => {
   mocks.setOpenCode.mockReset();
   mocks.setBots.mockReset();
   mocks.setMatrixWorkingIndicator.mockReset();
+  mocks.setGraphiteStacks.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();
@@ -244,5 +246,21 @@ describe("Settings → Experimental: switches this computer cannot run", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
     expect(screen.queryByTestId("experimental-unsupported-note")).toBeNull();
+  });
+});
+
+describe("Settings → Experimental: Graphite stacks (PRO-259)", () => {
+  const gtSwitch = () => screen.getByRole("switch", { name: "Graphite stacks" });
+
+  it("is off by default and saves its toggle without touching other switches", async () => {
+    mocks.setGraphiteStacks.mockResolvedValue({ nativeCodex: false, graphiteStacks: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(gtSwitch().hasAttribute("disabled")).toBe(false));
+    expect(gtSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("When off, TerminalX never runs gt.");
+    fireEvent.click(gtSwitch());
+    await waitFor(() => expect(mocks.setGraphiteStacks).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(gtSwitch().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setNativeCodex).not.toHaveBeenCalled();
   });
 });
