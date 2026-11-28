@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PrivacyEmptyState } from "./DataPrivacySettings";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -13,6 +14,8 @@ import { OrganizationSettings, type OrganizationPage } from "./OrganizationSetti
 import { openCloudSetup, unfinishedFlow } from "@/lib/cloudSetupFlow";
 import { loadSetups } from "@/lib/organizationSetup";
 import { OrganizationInvitations } from "@/components/invites/OrganizationInvitations";
+import { SsoSignInModal } from "@/components/account/SsoSignInModal";
+import type { OrganizationSummary } from "@/lib/api";
 
 interface OrganizationsTabProps {
   /** The organization whose pages are open in the menu; none: the list of organizations. */
@@ -29,6 +32,8 @@ export function OrganizationsTab(props: OrganizationsTabProps = {}) {
 function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: OrganizationsTabProps) {
   const prefs = usePrefs();
   const { status, busy } = useAccount();
+  const [ssoOrg, setSsoOrg] = useState<OrganizationSummary | null>(null);
+  const signedInViaSso = status.identity?.authMethod === "sso";
   const { all, selectedOrganization, temporaryOrganization } = useOrganizationVisibility();
   const catalog = useCloudCatalog();
   const switchingEnabled = useOrganizationSwitchingEnabled();
@@ -46,6 +51,11 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
   };
   const settingsButton = (org: (typeof memberships)[number]) => (
     <>
+      {org.sso?.enabled && !signedInViaSso && (
+        <Button size="xs" variant={org.sso.required ? "default" : "outline"} onClick={() => setSsoOrg(org)} data-testid={`org-sso-sign-in-${org.id}`}>
+          Sign in with SSO
+        </Button>
+      )}
       {/* A setup left with "Finish later" resumes at the same step (PRO-370). */}
       {unfinished.has(org.id) && (
         <Button size="xs" aria-label={`Finish setting up ${organizationName(org)}`} onClick={() => openCloudSetup({ kind: "resume", organizationId: org.id })}>
@@ -106,6 +116,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
       {memberships.filter((org) => !all.some((listed) => listed.id === org.id)).map((org) => (
         <RegisteredSetting setting="organizations.organization" instance={org.id} key={org.id} label={organizationName(org)} description={org.role} control={<div className="flex items-center gap-2">{settingsButton(org)}</div>} />
       ))}
+      <SsoSignInModal organization={ssoOrg} onClose={() => setSsoOrg(null)} />
     </div>
   );
 }

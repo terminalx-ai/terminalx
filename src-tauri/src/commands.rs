@@ -90,6 +90,37 @@ pub async fn account_sign_in(
     tauri::async_runtime::spawn_blocking(move || account.begin_sign_in(&app)).await.map_err(err)?.map_err(err)
 }
 
+#[tauri::command]
+pub async fn account_sign_in_sso(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
+    organization_id: String,
+    connection_id: Option<String>,
+) -> CmdResult<crate::account::AccountStatus> {
+    require_main_window(&window)?;
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        account.begin_sso_sign_in(&app, &organization_id, connection_id.as_deref())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn account_cancel_sign_in(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::account::AccountStatus> {
+    require_main_window(&window)?;
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || account.cancel_sign_in(&app))
+        .await
+        .map_err(err)
+}
+
 /// A sign-in link pasted in place of the browser's button opening the app
 /// (a development build has no URL scheme for it to open): checked as a
 /// delivered link is, then exchanged.

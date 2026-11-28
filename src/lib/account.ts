@@ -527,6 +527,26 @@ export async function signIn(): Promise<void> {
   }
 }
 
+export async function signInWithSso(organizationId: string, connectionId?: string | null): Promise<void> {
+  set({ busy: true, status: { ...state.status, lastError: null } });
+  try {
+    applyStatus(await api.accountSignInSso(organizationId, connectionId));
+    if (import.meta.env.DEV) set({ pasteLink: true });
+  } catch (error) {
+    set({ status: { ...state.status, lastError: errorMessage(error) }, ready: true });
+  } finally {
+    set({ busy: false });
+  }
+}
+
+export async function cancelSignIn(): Promise<void> {
+  try {
+    applyStatus(await api.accountCancelSignIn());
+  } catch {
+    // Ignore when already idle or unavailable in test mocks.
+  }
+}
+
 /** Puts away the dev app's sign-in link dialog; the sign-in itself stays under way. */
 export function closePasteLink(): void {
   set({ pasteLink: false });
