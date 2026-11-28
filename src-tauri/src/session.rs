@@ -4805,8 +4805,8 @@ impl SessionManager {
 
     /// Keep the device grant and tab epoch through synchronous headless input;
     /// the PTY writer takes the same permit again immediately before typing.
-    pub(crate) fn send_mobile(&self, session_id: &str, tab_id: &str, text: String, display: String,
-        images: Vec<ImageInput>, permit: crate::local_runtime::mobile::WritePermit) -> Result<SendOutcome> {
+    pub(crate) fn send_mobile(&self, (session_id, tab_id): (&str, &str), text: String, display: String,
+        images: Vec<ImageInput>, permit: crate::local_runtime::mobile::WritePermit, request_id: Option<uuid::Uuid>) -> Result<SendOutcome> {
         // Admission precedes sharing, device grants and tab revisions. Delete
         // and stop-all hold admission while invalidating those same permits.
         self.prepare_baseline(session_id, tab_id);
@@ -4816,7 +4816,7 @@ impl SessionManager {
             let _admitted = permit.enter()?;
             let _privacy = permit.grant.privacy.scope()?;
             permit.check_mode(session_id, tab_id)?;
-            self.send_admitted(&admission, session_id, tab_id, PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile:Some(permit.clone()),
+            self.send_admitted(&admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile:Some(permit.clone()),
                 shared_connection:None,author:None,agent:text,display }, images, None, crate::recovery_log::Origin::Phone)
         })();
         self.forget_baseline(session_id, tab_id);

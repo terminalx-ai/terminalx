@@ -1,3 +1,4 @@
+import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import type { CloudApi } from "./api";
 import { CloudCryptoError, openCheckpoint, type CheckpointEnvelope, type CommandScope } from "./crypto";
 import type { WorkspaceKeys } from "./keys";
@@ -30,6 +31,7 @@ export interface TabProjection {
   events: unknown[];
   truncated: boolean;
   pendingPermissions: unknown[];
+  followUps: HeldFollowUpInfo[];
   session?: { title?: string | null; branch?: string | null } | null;
 }
 
@@ -80,6 +82,9 @@ function projectionOf(value: Record<string, unknown>, tabId: string): TabProject
     events: Array.isArray(value.events) ? value.events : [],
     truncated: value.truncated === true,
     pendingPermissions: Array.isArray(value.pendingPermissions) ? value.pendingPermissions : [],
+    followUps: Array.isArray(value.followUps) ? value.followUps.filter((item): item is HeldFollowUpInfo =>
+      typeof item?.clientCommandId === "string" && typeof item.text === "string"
+      && (item.files === undefined || (Array.isArray(item.files) && item.files.every((file: unknown) => typeof file === "string")))) : [],
     session: value.session && typeof value.session === "object" ? (value.session as TabProjection["session"]) : null,
   };
 }
