@@ -921,6 +921,18 @@
       },
       "type": "object"
     },
+    "terminal": {
+      "additionalProperties": false,
+      "properties": {
+        "scrollbackMb": {
+          "description": "Maximum output kept per terminal tab (1–64 MB, default 10 MB), with a total memory guard across panes.",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "transcriptionInputDevice": {
       "description": "Choose the microphone used for dictation.",
       "type": [

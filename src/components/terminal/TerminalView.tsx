@@ -24,6 +24,7 @@ import { hideWebgl, recoverWebgl, showWebgl } from "@/lib/terminalWebgl";
 import { onAppResume } from "@/lib/appResume";
 import { subscribeAppZoom } from "@/lib/appZoom";
 import { clampTerminalFontSize, resolveTerminalFont } from "@/lib/fonts";
+import { scrollbackLinesForMb } from "@/lib/newTabPresets";
 import { useTheme } from "@/lib/theme";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { REMOTE_DROP_REFUSAL, TerminalDropHint, useTerminalDrop, type TerminalDropRefusal } from "./TerminalDrop";
@@ -184,7 +185,7 @@ export function createTerminal(mode: "dark" | "light"): TerminalInstance {
     fontFamily: resolveTerminalFont(prefs.terminalFont).fontFamily,
     fontSize: clampTerminalFontSize(prefs.terminalFontSize),
     lineHeight: 1.25,
-    scrollback: 10_000,
+    scrollback: scrollbackLinesForMb(prefs.terminalScrollbackMb),
     theme: themeFor(mode),
     macOptionIsMeta: prefs.optionAsMeta,
     linkHandler: createTerminalLinkHandler(),

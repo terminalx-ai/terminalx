@@ -4,6 +4,7 @@
 import { useCallback } from "react";
 import { refreshHarnesses } from "@/lib/sessions";
 import { AgentExecutableRow } from "./AgentExecutable";
+import { AdvancedTerminalSettings } from "./AdvancedTerminalSettings";
 import { WorktreeFolderRow } from "./WorktreeFolderRow";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -25,8 +26,9 @@ export function AdvancedTab() {
     <RegisteredSetting setting="advanced.codexExecutable">
       <div>
         <AgentExecutableRow harness="codex" agentName="Codex" title="Codex executable" resetLabel="Use system Codex"
-          description="Leave empty to use the one on your PATH. TerminalX checks it with --version." onChanged={changed} last />
+          description="Leave empty to use the one on your PATH. TerminalX checks it with --version." onChanged={changed} />
       </div>
     </RegisteredSetting>
+    <AdvancedTerminalSettings />
   </div>;
 }

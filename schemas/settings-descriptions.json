@@ -241,6 +241,7 @@
   "statusBar.usage": "Show the tightest usage window and its reset countdown.",
   "statusBar.usageRefreshMinutes": "How often usage is fetched again while the app is on screen. Off still refreshes when you return to the app or press Refresh.",
   "statusBar.visible": "Show app-wide agent usage and the resources used by live tabs along the bottom edge.",
+  "terminal.scrollbackMb": "Maximum output kept per terminal tab (1–64 MB, default 10 MB), with a total memory guard across panes.",
   "transcriptionInputDevice": "Choose the microphone used for dictation.",
   "transcriptionModel": "Select, download, or delete an on-device speech recognition model.",
   "transcriptionMute": "Keeps whatever is playing out of the transcript. Unmuted automatically when recording stops.",

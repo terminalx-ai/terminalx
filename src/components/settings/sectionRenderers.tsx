@@ -64,5 +64,5 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   shortcuts: () => <ShortcutsTab />,
   experimental: () => <ExperimentalTab />,
   advanced: () => <AdvancedTab />,
-  about: () => <AboutTab />,
+  about: ({ row }) => <AboutTab row={row} />,
 };

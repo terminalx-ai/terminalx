@@ -11,6 +11,14 @@ import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
 import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
 import type { ReviewModelChoice } from "@/lib/onDemandReview";
+import {
+  clampTerminalScrollbackMb,
+  DEFAULT_TERMINAL_SCROLLBACK_MB,
+  normalizeDefaultNewTab,
+  normalizeNewTabPresets,
+  type DefaultNewTab,
+  type NewTabPreset,
+} from "@/lib/newTabPresets";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
 
 /**
@@ -104,6 +112,12 @@ export interface Prefs {
   terminalFont: string;
   /** Terminal font size in pixels, 10–20 (PRO-165). */
   terminalFontSize: number;
+  /** Terminal scrollback size in MB, 1–64, default 10 (PRO-192). */
+  terminalScrollbackMb: number;
+  /** User-defined terminal command presets shown under Presets in the + menu (PRO-192). */
+  newTabPresets: NewTabPreset[];
+  /** Default tab opened on ⌘T and primary + click (PRO-192). Empty opens the menu. */
+  defaultNewTab: DefaultNewTab;
   transcriptLayout: "wide" | "chat";
   foldToolCalls: boolean;
   /** Under each finished turn, a chip per file it changed with the lines added and removed. */
@@ -285,6 +299,9 @@ const DEFAULTS: Prefs = {
   markdownStyle: "default",
   terminalFont: "",
   terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+  terminalScrollbackMb: DEFAULT_TERMINAL_SCROLLBACK_MB,
+  newTabPresets: [],
+  defaultNewTab: "",
   transcriptLayout: "chat",
   // On: a settled turn's steps fold behind one summary row; opened, they read in the order the agent did them.
   foldToolCalls: true,
@@ -458,6 +475,9 @@ function load(legacyOnly = false): Prefs {
     prefs.markdownStyle = coerceMarkdownStyle(prefs.markdownStyle);
     prefs.terminalFont = typeof prefs.terminalFont === "string" ? sanitizeFontName(prefs.terminalFont) : "";
     prefs.terminalFontSize = clampTerminalFontSize(prefs.terminalFontSize);
+    prefs.terminalScrollbackMb = clampTerminalScrollbackMb(prefs.terminalScrollbackMb);
+    prefs.newTabPresets = normalizeNewTabPresets(prefs.newTabPresets);
+    prefs.defaultNewTab = normalizeDefaultNewTab(prefs.defaultNewTab);
     prefs.diffWrapFiles = prefs.diffWrapFiles && typeof prefs.diffWrapFiles === "object" && !Array.isArray(prefs.diffWrapFiles)
       ? Object.fromEntries(Object.entries(prefs.diffWrapFiles).filter(([, value]) => typeof value === "boolean")) : {};
     prefs.cloudSections = cleanCloudSections(prefs.cloudSections);

@@ -101,7 +101,7 @@ const STANDARD_ACTIONS = [
   { id: "app.shortcutCheatSheet", label: "Shortcut cheat sheet", group: "App", keys: ["mod+alt+/"] },
   // PRO-241 (17.14): the first-run intro again, while its switch is on (Settings → Experimental → Intro).
   { id: "app.showIntro", label: "Show intro", group: "App", keys: [], menu: { section: "help", order: 1.5, label: "Show Intro" }, requires: "intro" },
-  { id: "app.reportIssue", label: "Report an issue", group: "App", keys: [], menu: { section: "help", order: 2, label: "Report an Issue…" } },
+  { id: "app.reportIssue", label: "Send feedback", group: "App", keys: ["mod+alt+f"], menu: { section: "help", order: 2, label: "Send Feedback…" } },
   { id: "app.supportReport", label: "Send a support report", group: "App", keys: [], menu: { section: "help", order: 3, label: "Send a Support Report…" } },
 
   { id: "app.commandPalette", label: "Command palette", group: "App", keys: ["mod+k"] },
@@ -192,7 +192,7 @@ const STANDARD_ACTIONS = [
   { id: "files.replace", label: "Replace in project", group: "Files", keys: ["mod+shift+h"] },
   { id: "files.find", label: "Find in the focused chat, file or terminal", group: "Files", keys: ["mod+f"] },
   { id: "files.save", label: "Save the open file", group: "Files", keys: ["mod+s"] },
-  { id: "files.copyContents", label: "Copy the open file's contents", group: "Files", keys: ["mod+alt+f"] },
+  { id: "files.copyContents", label: "Copy the open file's contents", group: "Files", keys: ["mod+alt+shift+c"] },
   { id: "files.togglePreview", label: "Preview or source for a markdown file", group: "Files", keys: ["mod+shift+p"] },
   { id: "files.closeAll", label: "Close all open files", group: "Files", keys: ["mod+alt+w"] },
   // PRO-242 (designs 05.04, 09.15, 09.16): on-demand review and diff navigation.

@@ -7,8 +7,8 @@ import { setPrefs, usePrefs } from "@/lib/prefs";
 import { checkForUpdate, installUpdate, retryUpdateInstall, useUpdate } from "@/lib/updates";
 import { openManualDownload } from "@/lib/updateErrors";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { REPO_URL, repoFile } from "@/lib/repo";
-import { openStartupDiagnostics } from "@/lib/startupDiagnostics";
+import { repoFile } from "@/lib/repo";
+import { openSendFeedback } from "@/lib/localDiagnostics";
 
 /**
  * Updates and Help rows for Settings → About (PRO-304).
@@ -130,7 +130,7 @@ export function AboutUpdatesSection({ version }: { version: string }) {
   );
 }
 
-export function AboutHelpSection() {
+export function AboutHelpSection({ onOpenDiagnostics }: { onOpenDiagnostics?: () => void }) {
   return (
     <RegisteredSetting setting="about.help">
       <div className="flex flex-col gap-2" data-testid="about-help-group">
@@ -146,14 +146,14 @@ export function AboutHelpSection() {
           <Button
             size="sm"
             variant="outline"
-            onClick={() => void openExternalWebUrl(`${REPO_URL}/issues/new`)}
+            onClick={openSendFeedback}
           >
-            Send feedback <ExternalLink className="size-3" />
+            Send feedback
           </Button>
           <Button
             size="sm"
             variant="outline"
-            onClick={openStartupDiagnostics}
+            onClick={() => onOpenDiagnostics?.()}
           >
             Diagnostics
           </Button>

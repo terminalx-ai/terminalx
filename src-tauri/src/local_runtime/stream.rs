@@ -88,7 +88,7 @@ impl Failure {
 
 struct Queued {
     bytes: Vec<u8>,
-    _budget: OwnedSemaphorePermit,
+    _budget: Option<OwnedSemaphorePermit>,
     _view: Option<OwnedSemaphorePermit>,
 }
 
@@ -119,7 +119,7 @@ impl Output {
             self.failure.fail(format!("the client read nothing while {} of replies and notices waited", size(CONTROL_BYTES)));
             return false;
         };
-        self.queue(Queued { bytes, _budget: budget, _view: None })
+        self.queue(Queued { bytes, _budget: Some(budget), _view: None })
     }
 
     /// An event, or a piece of a view's output, if the connection has room
@@ -130,7 +130,19 @@ impl Output {
             None => None,
         };
         let Some(budget) = take(&self.frames, bytes.len()) else { return false };
-        self.queue(Queued { bytes, _budget: budget, _view: view })
+        self.queue(Queued { bytes, _budget: Some(budget), _view: view })
+    }
+
+    /// An initial scrollback replay frame (`size.is_none()`): chunked under
+    /// [`MAX_FRAME`] so a configured multi-megabyte scrollback (PRO-192) replays
+    /// in full without tripping the live-flood [`VIEW_QUEUED_BYTES`] cap.
+    fn replay_frame(&self, bytes: Vec<u8>) -> bool {
+        let Some(budget) = take(&self.frames, bytes.len().min(QUEUED_BYTES)) else {
+            // Replay frames may exceed the live connection queue; send directly
+            // without holding a semaphore permit so the writer drains them in order.
+            return self.tx.send(Queued { bytes, _budget: None, _view: None }).is_ok();
+        };
+        self.queue(Queued { bytes, _budget: Some(budget), _view: None })
     }
 
     fn queue(&self, queued: Queued) -> bool {
@@ -284,10 +296,16 @@ impl ViewTap {
     /// `false` once the view has fallen behind: the pane stops sending to it.
     fn send(&self, bytes: &[u8], size: Option<crate::pty::OutputSize>) -> bool {
         // Size-only completions must survive even when the program is silent.
+        let is_large_replay = size.is_none() && bytes.len() > PTY_PIECE;
         for piece in bytes.chunks(PTY_PIECE).chain((bytes.is_empty() && size.is_some()).then_some(bytes)) {
             let frame = encode(&json!({"type":"pty", "id":self.id, "token":self.token,
                 "data":base64::engine::general_purpose::STANDARD.encode(piece), "size":size}));
-            if !frame.is_some_and(|frame| self.output.frame(frame, Some(&self.budget))) {
+            let ok = if is_large_replay {
+                frame.is_some_and(|frame| self.output.replay_frame(frame))
+            } else {
+                frame.is_some_and(|frame| self.output.frame(frame, Some(&self.budget)))
+            };
+            if !ok {
                 return self.fell_behind();
             }
         }

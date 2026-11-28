@@ -141,6 +141,12 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
         rule: Rule::FixedPortMappings,
         why: "expected fixed port mappings with ports from 1 to 65535 and no duplicates",
     },
+    whole(
+        "terminal.scrollbackMb",
+        super::MIN_TERMINAL_SCROLLBACK_MB,
+        super::MAX_TERMINAL_SCROLLBACK_MB,
+        "expected a scrollback size in MB from 1 to 64",
+    ),
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {

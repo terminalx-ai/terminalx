@@ -7545,6 +7545,37 @@ pub async fn diagnostics_settings() -> CmdResult<crate::store::settings::Diagnos
         .map_err(err)
 }
 
+/// Settings → Advanced: terminal scrollback size in MB (1–64, default 10) (PRO-192).
+#[tauri::command]
+pub async fn terminal_settings() -> CmdResult<crate::store::settings::TerminalSettings> {
+    tauri::async_runtime::spawn_blocking(|| store::settings::load().terminal)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_terminal_scrollback_mb(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    scrollback_mb: u32,
+) -> CmdResult<crate::store::settings::TerminalSettings> {
+    require_main_window(&window)?;
+    let clamped = scrollback_mb.clamp(
+        crate::store::settings::MIN_TERMINAL_SCROLLBACK_MB,
+        crate::store::settings::MAX_TERMINAL_SCROLLBACK_MB,
+    );
+    let terminals = state.terminals.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.terminal.scrollback_mb = clamped;
+        store::settings::save(&settings).map_err(err)?;
+        terminals.set_scrollback_mb(clamped);
+        Ok(settings.terminal)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// The runtime follows the change at its next line: it reads the file again
 /// whenever the file has changed.
 #[tauri::command]
