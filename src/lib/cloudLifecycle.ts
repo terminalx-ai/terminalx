@@ -226,6 +226,8 @@ export function resumeBehaviourText(name: string, preservesProcesses: boolean | 
 }
 
 const MESSAGES: Record<string, string> = {
+  COMPUTE_QUOTA_EXCEEDED: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
+  compute_suspended: "TerminalX compute is suspended for this organization. Contact TerminalX support or connect your own cloud provider.",
   cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.",
   cloud_workspace_active_work: "An agent is still working in this workspace.",
   cloud_workspace_archived: "This workspace is archived. Unarchive it first.",

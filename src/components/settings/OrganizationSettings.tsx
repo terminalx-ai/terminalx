@@ -133,7 +133,7 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
       case "cloudCompute":
         return <OrganizationCloudCompute key={organization.id} organizationName={name} panels={{
           providers: <RegisteredSetting setting="organizations.providers" instance={organization.id}><div className="contents"><ProviderControls contextRevision={contextRevision} /></div></RegisteredSetting>,
-          limits: <RegisteredSetting setting="organizations.compute" instance={organization.id}><div className="contents"><OrganizationCompute contextRevision={contextRevision} /></div></RegisteredSetting>,
+          limits: <RegisteredSetting setting="organizations.compute" instance={organization.id}><div className="contents"><OrganizationCompute contextRevision={contextRevision} organizationId={organization.id} /></div></RegisteredSetting>,
         }} />;
       case "billing":
         return <RegisteredSetting setting="organizations.billing" instance={organization.id}><div className="contents"><OrganizationBilling key={organization.id} organization={organization} contextRevision={contextRevision} /></div></RegisteredSetting>;

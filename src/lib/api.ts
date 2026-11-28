@@ -950,6 +950,24 @@ export interface OrganizationPlan {
 }
 
 /** The desktop Organization > Billing page (PRO-596); every value comes from the server. */
+export interface ManagedComputeUsageSummary {
+  provider: "terminalx_managed";
+  plan: "free" | "pro" | "teams";
+  seats: number;
+  periodStart: number;
+  periodEnd: number;
+  runningHoursUsed: number;
+  runningHoursIncluded: number;
+  runningHoursRemaining: number;
+  stoppedDiskGiBHoursUsed: number;
+  stoppedDiskGiBHoursIncluded: number;
+  stoppedDiskGiBHoursRemaining: number;
+  activeWorkspaces: number;
+  concurrentLimit: number;
+  quotaExceeded: boolean;
+  computeSuspendedReason: string | null;
+}
+
 export interface OrganizationBilling {
   plan: "free" | "pro" | "teams";
   /** "organization" for a paid Teams plan, or a lapsed one its owner still manages; otherwise the person pays for themselves. */
@@ -960,6 +978,7 @@ export interface OrganizationBilling {
   /** Shown to the paying owner only. */
   payer: string | null;
   canManageBilling: boolean;
+  managedCompute?: ManagedComputeUsageSummary | null;
 }
 
 export interface OrganizationSummary {

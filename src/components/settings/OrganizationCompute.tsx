@@ -22,7 +22,8 @@ import {
   type LimitField,
   type LimitsText,
 } from "@/lib/organizationCompute";
-import { api } from "@/lib/api";
+import { api, type ManagedComputeUsageSummary } from "@/lib/api";
+import { ComputeQuotaBanner } from "@/components/cloud/ComputeQuotaBanner";
 import { cloudProviderDescriptor, cloudProviderIsPlatform, cloudProviderLabel as providerLabel, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 
 const inputClass = "h-7 rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
@@ -76,7 +77,7 @@ const shownProviders = (policy: ComputePolicy, described: ReturnType<typeof useC
 
 const formatTime = (timestamp: number | null | undefined) => (timestamp ? new Date(timestamp).toLocaleString() : "never");
 
-export function OrganizationCompute({ contextRevision }: { contextRevision: string }) {
+export function OrganizationCompute({ contextRevision, organizationId = null }: { contextRevision: string; organizationId?: string | null }) {
   const [view, setView] = useState<ComputePolicyView | null>(null);
   const [usage, setUsage] = useState<ComputeUsageReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -289,6 +290,11 @@ export function OrganizationCompute({ contextRevision }: { contextRevision: stri
           New workspaces are paused{policy.pausedReason ? `: ${policy.pausedReason}` : ""}. Existing workspaces keep running and billing.
         </p>
       )}
+      {(policy.computeSuspendedReason || usage?.managedCompute?.computeSuspendedReason) && (
+        <p className="mt-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-2xs text-destructive" role="alert" data-testid="compute-suspended-banner">
+          TerminalX compute is suspended for this organization: {policy.computeSuspendedReason || usage?.managedCompute?.computeSuspendedReason}
+        </p>
+      )}
 
       {alerts.length > 0 && (
         <ul aria-label="Compute alerts" className="mt-2 flex flex-col gap-1">
@@ -480,17 +486,54 @@ export function OrganizationCompute({ contextRevision }: { contextRevision: stri
       )}
 
       {canEdit && usageError && <p className="mt-2 text-xs text-destructive">{usageError}</p>}
-      {usage && <UsageReport usage={usage} />}
+      {usage && <UsageReport usage={usage} organizationId={organizationId} />}
       {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
     </div>
   );
 }
 
-function UsageReport({ usage }: { usage: ComputeUsageReport }) {
+function ManagedComputePanel({ summary, organizationId }: { summary: ManagedComputeUsageSummary; organizationId: string | null }) {
+  const runningShare = summary.runningHoursIncluded > 0 ? Math.min(100, Math.round((summary.runningHoursUsed / summary.runningHoursIncluded) * 100)) : 100;
+  return (
+    <div className="rounded-md border border-hairline bg-well p-2.5 text-2xs" aria-label="TerminalX compute Hour Pool" data-testid="managed-compute-usage">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-foreground">TerminalX compute</span>
+        <span className="rounded bg-add/15 px-1.5 py-0.5 text-2xs text-add">Managed · No cloud account needed</span>
+      </div>
+      <dl className="mt-1.5 grid grid-cols-[8.5rem_1fr] gap-x-2 gap-y-1">
+        <dt className="text-muted-foreground">Running hours</dt>
+        <dd className="tabular-nums">
+          {summary.runningHoursUsed} / {summary.runningHoursIncluded} h{" "}
+          <span className="text-faint">({summary.runningHoursRemaining} h remaining)</span>
+        </dd>
+        <dt className="text-muted-foreground">Stopped-disk storage</dt>
+        <dd className="tabular-nums">
+          {summary.stoppedDiskGiBHoursUsed} / {summary.stoppedDiskGiBHoursIncluded} GB-h{" "}
+          <span className="text-faint">({summary.stoppedDiskGiBHoursRemaining} GB-h remaining)</span>
+        </dd>
+        <dt className="text-muted-foreground">Concurrent workspaces</dt>
+        <dd className="tabular-nums">
+          {summary.activeWorkspaces} / {summary.concurrentLimit}
+        </dd>
+      </dl>
+      <div className="mt-2 h-1 overflow-hidden rounded-full bg-veil-strong" aria-hidden>
+        <div className={summary.quotaExceeded ? "h-full rounded-full bg-warning" : "h-full rounded-full bg-accent"} style={{ width: `${runningShare}%` }} />
+      </div>
+      {summary.quotaExceeded && (
+        <div className="mt-2">
+          <ComputeQuotaBanner organizationId={organizationId} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UsageReport({ usage, organizationId }: { usage: ComputeUsageReport; organizationId: string | null }) {
   return (
     <div className="mt-3 flex flex-col gap-2" aria-label="Provider usage">
       <div className="text-xs font-medium text-muted-foreground">Usage since {new Date(usage.period.start).toLocaleDateString()}</div>
-      {usage.providers.length === 0 && <p className="text-2xs text-muted-foreground">No cloud workspaces yet.</p>}
+      {usage.managedCompute && <ManagedComputePanel summary={usage.managedCompute} organizationId={organizationId} />}
+      {usage.providers.length === 0 && !usage.managedCompute && <p className="text-2xs text-muted-foreground">No cloud workspaces yet.</p>}
       {usage.providers.map((provider) => (
         <ProviderUsage key={provider.provider} usage={provider} />
       ))}

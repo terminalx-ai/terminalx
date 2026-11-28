@@ -58,7 +58,7 @@ impl CloudWorkspaceProviderId {
         let bytes = value.as_bytes();
         (1..=63).contains(&bytes.len())
             && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
-            && bytes.iter().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+            && bytes.iter().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
     }
 }
 
@@ -1095,6 +1095,28 @@ pub struct OrganizationBilling {
     next_charge: Option<BillingCharge>,
     payer: Option<String>,
     can_manage_billing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    managed_compute: Option<ManagedComputeBillingUsage>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManagedComputeBillingUsage {
+    provider: String,
+    plan: BillingPlan,
+    seats: u32,
+    period_start: u64,
+    period_end: u64,
+    running_hours_used: f64,
+    running_hours_included: f64,
+    running_hours_remaining: f64,
+    stopped_disk_gib_hours_used: f64,
+    stopped_disk_gib_hours_included: f64,
+    stopped_disk_gib_hours_remaining: f64,
+    active_workspaces: u32,
+    concurrent_limit: u32,
+    quota_exceeded: bool,
+    compute_suspended_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -5839,6 +5861,8 @@ fn known_error_code(code: &str) -> bool {
             | "machine0_invalid_response"
             | "machine0_unavailable"
             | "cloud_workspace_policy_denied"
+            | "COMPUTE_QUOTA_EXCEEDED"
+            | "compute_suspended"
             | "cloud_provisioning_paused"
             | "cloud_compute_policy_conflict"
             | "cloud_environment_changed"
@@ -7870,12 +7894,12 @@ mod tests {
         for name in SUPPORTED_PROVIDERS.split(',').skip(1) {
             assert!(serde_json::from_value::<CloudWorkspaceProviderId>(json!(name)).is_ok(), "{name}");
         }
-        for name in ["hetzner", "acme-cloud", "0x", &"a".repeat(63)] {
+        for name in ["hetzner", "acme-cloud", "terminalx_managed", "0x", &"a".repeat(63)] {
             let parsed: CloudWorkspaceProviderId = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(parsed.as_str(), name);
             assert_eq!(serde_json::to_value(&parsed).unwrap(), json!(name));
         }
-        for name in ["", "Box", "-leading", "a/b", "a b", "a_b", "é", &"a".repeat(64)] {
+        for name in ["", "Box", "-leading", "_leading", "a/b", "a b", "a.b", "é", &"a".repeat(64)] {
             assert!(serde_json::from_value::<CloudWorkspaceProviderId>(json!(name)).is_err(), "{name:?}");
         }
     }

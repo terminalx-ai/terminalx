@@ -8,7 +8,7 @@ import { bootSelfUi } from "@/lib/selfUi";
 import { SelfUiAccess } from "@/components/computer/SelfUiAccess";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { WorktreeCopyNotices } from "@/components/ui/WorktreeCopyNotices";
-import { onOpenOrganizationSettings, onOpenSettingRow, onStatsSettingsRequest } from "@/lib/settingsLinks";
+import { onOpenOrganizationSettings, onOpenSettingRow, onStatsSettingsRequest, type OrganizationSettingsRow } from "@/lib/settingsLinks";
 import { onOpenCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
 import { getAccount, useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -318,7 +318,7 @@ export function AppShell() {
   }, [canLeave]);
   // An organization's page (PRO-107): a message that names its Agent logins offers the way there, with the
   // organization it is about. The Organizations section opens that page, and the logins scroll themselves into view.
-  const openOrganizationsSettings = useCallback((row: "organizations.overview" | "organizations.agentLogins") => {
+  const openOrganizationsSettings = useCallback((row: OrganizationSettingsRow) => {
     if (!canLeave()) return;
     setSettingsTab(row);
     setSettingsOpen(true);

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ManagedComputeUsageSummary } from "@/lib/api";
 import { cloudProviderLabel } from "@/lib/cloudProviders";
 
 // Compute limits and provider usage for the account's active organization.
@@ -40,6 +41,8 @@ export interface ComputePolicy {
   pausedReason: string | null;
   pausedAt: number | null;
   pausedBy: string | null;
+  computeSuspendedReason?: string | null;
+  computeSuspendedAt?: number | null;
   updatedBy: string | null;
   updatedAt: number | null;
 }
@@ -170,6 +173,7 @@ export interface ComputeUsageReport {
   workspaces: ComputeWorkspaceUsage[];
   retained: ComputeRetainedResource[];
   alerts: ComputeAlert[];
+  managedCompute?: ManagedComputeUsageSummary | null;
   contextRevision: string;
 }
 
@@ -213,6 +217,10 @@ export function normalizePolicyView(value: unknown): ComputePolicyView {
       pausedReason: typeof policy.pausedReason === "string" ? policy.pausedReason : null,
       pausedAt: number(policy.pausedAt),
       pausedBy: typeof policy.pausedBy === "string" ? policy.pausedBy : null,
+      ...("computeSuspendedReason" in policy
+        ? { computeSuspendedReason: typeof policy.computeSuspendedReason === "string" ? policy.computeSuspendedReason : null }
+        : {}),
+      ...("computeSuspendedAt" in policy ? { computeSuspendedAt: number(policy.computeSuspendedAt) } : {}),
       updatedBy: typeof policy.updatedBy === "string" ? policy.updatedBy : null,
       updatedAt: number(policy.updatedAt),
     },
@@ -231,11 +239,35 @@ export function normalizePolicyView(value: unknown): ComputePolicyView {
   };
 }
 
+function normalizeManagedCompute(value: unknown): ManagedComputeUsageSummary | null {
+  if (!isObject(value) || value.provider !== "terminalx_managed") return null;
+  if (typeof value.runningHoursUsed !== "number" || typeof value.runningHoursIncluded !== "number") return null;
+  const plan = value.plan === "pro" || value.plan === "teams" ? value.plan : "free";
+  return {
+    provider: "terminalx_managed",
+    plan,
+    seats: typeof value.seats === "number" ? value.seats : 1,
+    periodStart: typeof value.periodStart === "number" ? value.periodStart : 0,
+    periodEnd: typeof value.periodEnd === "number" ? value.periodEnd : 0,
+    runningHoursUsed: value.runningHoursUsed,
+    runningHoursIncluded: value.runningHoursIncluded,
+    runningHoursRemaining: typeof value.runningHoursRemaining === "number" ? value.runningHoursRemaining : Math.max(0, value.runningHoursIncluded - value.runningHoursUsed),
+    stoppedDiskGiBHoursUsed: typeof value.stoppedDiskGiBHoursUsed === "number" ? value.stoppedDiskGiBHoursUsed : 0,
+    stoppedDiskGiBHoursIncluded: typeof value.stoppedDiskGiBHoursIncluded === "number" ? value.stoppedDiskGiBHoursIncluded : 0,
+    stoppedDiskGiBHoursRemaining: typeof value.stoppedDiskGiBHoursRemaining === "number" ? value.stoppedDiskGiBHoursRemaining : 0,
+    activeWorkspaces: typeof value.activeWorkspaces === "number" ? value.activeWorkspaces : 0,
+    concurrentLimit: typeof value.concurrentLimit === "number" ? value.concurrentLimit : 0,
+    quotaExceeded: value.quotaExceeded === true,
+    computeSuspendedReason: typeof value.computeSuspendedReason === "string" ? value.computeSuspendedReason : null,
+  };
+}
+
 export function normalizeUsageReport(value: unknown): ComputeUsageReport {
   if (!isObject(value) || !isObject(value.period) || typeof value.period.start !== "number") throw malformed();
   const providers = list<ComputeProviderUsage>(value.providers).filter(
     (provider) => isObject(provider) && isObject(provider.measured) && isObject(provider.estimate) && isObject(provider.providerReported),
   );
+  const managedCompute = normalizeManagedCompute(value.managedCompute);
   return {
     generatedAt: typeof value.generatedAt === "number" ? value.generatedAt : Date.now(),
     period: { start: value.period.start, end: typeof value.period.end === "number" ? value.period.end : Date.now() },
@@ -244,6 +276,7 @@ export function normalizeUsageReport(value: unknown): ComputeUsageReport {
     workspaces: list<ComputeWorkspaceUsage>(value.workspaces),
     retained: list<ComputeRetainedResource>(value.retained).filter(isObject),
     alerts: list<ComputeAlert>(value.alerts).filter(isObject),
+    ...(managedCompute ? { managedCompute } : {}),
     contextRevision: typeof value.contextRevision === "string" ? value.contextRevision : "",
   };
 }

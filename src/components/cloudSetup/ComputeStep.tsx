@@ -339,6 +339,11 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                     {current && <span className="size-2 rounded-full bg-accent" />}
                   </span>
                 </span>
+                {cloudProviderIsPlatform(item) && (
+                  <span className="inline-flex w-fit items-center rounded bg-add/15 px-1.5 py-0.5 text-2xs font-medium text-add" data-testid={`cloud-setup-managed-badge-${item.id}`}>
+                    Managed · No cloud account needed
+                  </span>
+                )}
                 {itemCopy && <span className="text-xs leading-[17px] text-muted-foreground">{itemCopy.description}</span>}
                 <span className="flex flex-wrap items-center gap-x-2 text-xs">
                   {itemCopy && <span className="text-faint">{itemCopy.billing}</span>}
