@@ -168,8 +168,17 @@ function create(): TabsBackend {
         case "rename_tab": {
           const { sessionId, tabId, title } = args as { sessionId: string; tabId: string; title: string | null };
           const renamed = find(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
-          // The reader's own title is the tab's name whatever runs in it.
-          if (renamed) Object.assign(renamed, { title, titlePinned: title != null });
+          // The reader's own title is the tab's name whatever runs in it; clearing it restores the generated title.
+          if (renamed) {
+            if (title != null) {
+              if (!renamed.titlePinned && renamed.title?.trim()) renamed.generatedTitle = renamed.title;
+              Object.assign(renamed, { title, titlePinned: true });
+            } else {
+              const generated = renamed.generatedTitle ?? null;
+              delete renamed.generatedTitle;
+              Object.assign(renamed, { title: generated, titlePinned: false });
+            }
+          }
           announceSession(sessionId);
           return null;
         }
@@ -204,6 +213,24 @@ function create(): TabsBackend {
           return backend.events[`${args.sessionId}/${args.tabId}`] ?? null;
         case "tab_link_for":
           return `terminalx://tab/${args.sessionId}/${args.tabId}`;
+        case "fork_tab": {
+          const { sessionId, tabId } = args as { sessionId: string; tabId: string };
+          const entry = find(sessionId)!;
+          const source = entry.tabs.find((candidate) => candidate.id === tabId)!;
+          const forked = tab(`fork-${++seq}`, 50 + seq, {
+            harness: source.harness,
+            title: source.title,
+            model: source.model,
+            permissionMode: source.permissionMode,
+            forkedFromTitle: source.title ?? entry.title,
+            forkedFromTabId: source.id,
+          });
+          const atIndex = entry.tabs.findIndex((candidate) => candidate.id === tabId);
+          entry.tabs.splice(atIndex + 1, 0, forked);
+          entry.activeTab = forked.id;
+          announceSession(sessionId);
+          return { session: structuredClone(entry), tabId: forked.id, note: null, turn: null };
+        }
         default:
           // Everything else a tab test may touch answers nothing: starting an agent's CLI, activating a page, a detach.
           return null;

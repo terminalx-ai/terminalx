@@ -1773,13 +1773,28 @@ pub(crate) fn reopen_tab_entry(session_id: &str, tab_id: &str) -> Result<TabEntr
 pub(crate) fn rename_tab_entry(session_id: &str, tab_id: &str, title: Option<String>) -> Result<()> {
     let title = title.map(|title| title.trim().to_string()).filter(|title| !title.is_empty());
     let reset = title.is_none();
+    let mut restored_generated: Option<String> = None;
     index::update_tab(session_id, tab_id, |tab| {
-        tab.follow.title_pinned = title.is_some();
-        tab.title = title;
+        if let Some(next) = title {
+            if !tab.follow.title_pinned {
+                if let Some(prev) = tab.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    tab.unknown.insert("generatedTitle".into(), serde_json::Value::String(prev.to_string()));
+                }
+            }
+            tab.follow.title_pinned = true;
+            tab.title = Some(next);
+        } else {
+            tab.follow.title_pinned = false;
+            restored_generated = tab
+                .unknown
+                .remove("generatedTitle")
+                .and_then(|value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+            tab.title = restored_generated.clone();
+        }
         Ok(())
     })
     .map_err(err)?;
-    if reset {
+    if reset && restored_generated.is_none() {
         let _ = store::conversation_titles::name_tab(session_id, tab_id);
     }
     Ok(())

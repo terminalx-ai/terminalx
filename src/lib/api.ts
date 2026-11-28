@@ -791,9 +791,12 @@ export const api = {
   /** Keep the worktree on disk but run the session in the project itself from now on. */
   relocateSession: (sessionId: string) => invoke<SessionEntry>("relocate_session", { sessionId }),
   forkSession: (sessionId: string, tabId: string) => invoke<SessionEntry>("fork_session", { sessionId, tabId }),
-  /** Fork the conversation as it stood at the end of the turn `endSeq` (PRO-379), into a tab beside it or a session of its own. */
+  /** Fork a tab into a new tab in the same workspace from its latest state, even mid-turn (PRO-236). */
+  forkTab: (sessionId: string, tabId: string) =>
+    invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_tab", { sessionId, tabId }),
+  /** Fork the conversation as it stood at the end of the turn `endSeq` (PRO-236, PRO-379), into a tab beside it or a session of its own. */
   forkTurn: (sessionId: string, tabId: string, endSeq: number, into: "tab" | "session") =>
-    invoke<{ session: SessionEntry; tabId: string; note: string | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
+    invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
 
   // harnesses
   listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),

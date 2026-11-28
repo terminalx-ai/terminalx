@@ -1177,3 +1177,146 @@ export function messageTime(ts?: string, locales?: string, timeZone?: string): {
     iso: date.toISOString(),
   };
 }
+
+export type TranscriptMarkdownMode = "concise" | "full";
+
+export interface SerializedTranscript {
+  markdown: string;
+  turnCount: number;
+  messageCount: number;
+}
+
+function serializeToolCallMarkdown(call: ToolCall): string {
+  const target = callTarget(call);
+  const heading = target ? `### Tool: ${call.name} (\`${target.split("\n")[0]}\`)` : `### Tool: ${call.name}`;
+  const parts = [heading];
+  if (call.input != null && typeof call.input === "object" && Object.keys(call.input as Record<string, unknown>).length > 0) {
+    parts.push(`\`\`\`json\n${JSON.stringify(call.input, null, 2)}\n\`\`\``);
+  } else if (typeof call.input === "string" && call.input.trim()) {
+    parts.push(`\`\`\`\n${call.input.trim()}\n\`\`\``);
+  }
+  if (call.edits?.length) {
+    const files = [...new Set(call.edits.map((edit) => edit.path).filter(Boolean))];
+    if (files.length) parts.push(`Edited: ${files.map((file) => `\`${file}\``).join(", ")}`);
+  }
+  if (call.result) {
+    const output = call.result.text.trim();
+    if (output) {
+      parts.push(call.result.isError ? `Error output:\n\`\`\`\n${output}\n\`\`\`` : `\`\`\`\n${output}\n\`\`\``);
+    } else if (call.result.isError) {
+      parts.push("Tool returned an error.");
+    }
+  }
+  return parts.join("\n\n");
+}
+
+function conciseReplyOf(turn: Turn): string {
+  const parts = turn.work.flatMap((item) =>
+    item.kind === "text" || item.kind === "message"
+      ? [item.kind === "message" ? `> ${item.text.trim().replace(/\n/g, "\n> ")}` : item.text.trim()]
+      : [],
+  );
+  if (turn.finalText?.trim() && parts.at(-1) !== turn.finalText.trim()) parts.push(turn.finalText.trim());
+  if (turn.detail?.trim()) parts.push(turn.detail.trim());
+  return parts.filter(Boolean).join("\n\n");
+}
+
+function fullTurnBlocks(turn: Turn, agent: string): { blocks: string[]; hasAgentOutput: boolean } {
+  const sections: string[] = [];
+  for (const item of turn.work) {
+    switch (item.kind) {
+      case "text":
+        if (item.text.trim()) sections.push(item.text.trim());
+        break;
+      case "reasoning":
+        if (item.text.trim()) {
+          sections.push(`> **Reasoning**\n> ${item.text.trim().replace(/\n/g, "\n> ")}`);
+        }
+        break;
+      case "tool":
+        sections.push(serializeToolCallMarkdown(item.call));
+        break;
+      case "tool_group":
+        for (const call of item.calls) sections.push(serializeToolCallMarkdown(call));
+        break;
+      case "message":
+        if (item.text.trim()) {
+          sections.push(`> **${item.author?.displayName ?? "You"} (mid-turn):** ${item.text.trim().replace(/\n/g, "\n> ")}`);
+        }
+        break;
+      case "shell": {
+        const lines: string[] = [];
+        if (item.command?.trim()) lines.push(`$ ${item.command.trim()}`);
+        if (item.stdout.trim()) lines.push(item.stdout.trim());
+        if (item.stderr.trim()) lines.push(item.stderr.trim());
+        if (lines.length) sections.push(`### Shell${item.exitCode != null ? ` (exit ${item.exitCode})` : ""}\n\n\`\`\`\n${lines.join("\n")}\n\`\`\``);
+        break;
+      }
+      case "compaction": {
+        const tokens = item.preTokens != null && item.postTokens != null ? ` (${item.preTokens} → ${item.postTokens} tokens)` : "";
+        sections.push(`*Context compacted${tokens}*`);
+        break;
+      }
+      case "subagent":
+        sections.push(`*Subagent: ${item.label ?? item.agentId}*`);
+        break;
+      case "error":
+        if (item.text.trim()) {
+          const detail = item.detail?.trim() ? `\n\n\`\`\`\n${item.detail.trim()}\n\`\`\`` : "";
+          sections.push(`> **Error:** ${item.text.trim()}${detail}`);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  if (turn.finalText?.trim() && sections.at(-1) !== turn.finalText.trim()) sections.push(turn.finalText.trim());
+  if (turn.detail?.trim() && !sections.some((section) => section.includes(turn.detail!.trim()))) {
+    sections.push(`\`\`\`\n${turn.detail.trim()}\n\`\`\``);
+  }
+  if (!sections.length) return { blocks: [], hasAgentOutput: false };
+  return { blocks: [`## ${agent}\n\n${sections.join("\n\n")}`], hasAgentOutput: true };
+}
+
+/**
+ * Serialise a conversation event log to Markdown for clipboard export (PRO-232).
+ * `concise` keeps prompts and assistant replies; `full` also includes reasoning,
+ * tool calls with inputs/outputs, shell runs, compactions, and errors.
+ */
+export function serializeTranscriptMarkdown(
+  events: AgentEvent[],
+  options: { mode: TranscriptMarkdownMode; agent: string; conversationId?: string | null },
+): SerializedTranscript {
+  const { turns } = buildTranscript(events, false, { conversationId: options.conversationId ?? null });
+  const blocks: string[] = [];
+  let turnCount = 0;
+  let messageCount = 0;
+
+  for (const turn of turns) {
+    const turnBlocks: string[] = [];
+    const prompt = turn.prompt?.text.trim();
+    if (prompt) {
+      turnBlocks.push(`## ${turn.prompt?.author?.displayName ?? "You"}\n\n${prompt}`);
+      messageCount++;
+    }
+    if (options.mode === "concise") {
+      const reply = conciseReplyOf(turn);
+      if (reply) {
+        turnBlocks.push(`## ${options.agent}\n\n${reply}`);
+        messageCount++;
+      }
+    } else {
+      const full = fullTurnBlocks(turn, options.agent);
+      if (full.hasAgentOutput) {
+        turnBlocks.push(...full.blocks);
+        messageCount++;
+      }
+    }
+    if (turnBlocks.length) {
+      blocks.push(...turnBlocks);
+      turnCount++;
+    }
+  }
+
+  return { markdown: blocks.join("\n\n"), turnCount, messageCount };
+}

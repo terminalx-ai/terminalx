@@ -1206,6 +1206,7 @@ pub fn run() {
             commands::search_text,
             commands::replace_text,
             commands::fork_session,
+            commands::fork_tab,
             commands::fork_turn,
             commands::dictation_available,
             commands::notification_permission,

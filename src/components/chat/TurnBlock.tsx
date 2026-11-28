@@ -5,9 +5,9 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Square, Unmute, Users, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Users, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { canReadAloud, readAloud, stopReading, useReadingAloud } from "@/lib/readAloud";
+import { ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
@@ -28,7 +28,7 @@ import { DisclosureScope, useDisclosure, useSearchSection } from "./disclosures"
 import { ChatMedia } from "./ChatMedia";
 import { MessageFiles } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
-import { classifyRecovery } from "@/lib/recovery";
+import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/lib/recovery";
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { BotMessageCard, botAuthored, HandoffNoteRow } from "@/components/bots/BotMessageCards";
@@ -89,6 +89,8 @@ interface TurnProps {
   onRetry?: (seq: number) => void;
   /** Take a failed turn's prompt to a new chat. */
   onRetryInNewChat?: (turn: Turn) => void;
+  /** Compact the conversation in place when a turn fails with a context-limit error (PRO-232). */
+  onCompact?: () => void;
   /**
    * Why an action this session cannot take here is off (#1289): shown as a
    * disabled control with that reason where the action would be, instead of
@@ -125,6 +127,7 @@ function TurnBody({
   workingSince,
   onRetry,
   onRetryInNewChat,
+  onCompact,
   forkUnavailable,
   resetUnavailable,
   secondOpinionUnavailable,
@@ -172,7 +175,7 @@ function TurnBody({
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
     <div className="transcript-turn group/turn flow-root pb-8" data-turn={turn.key}>
       {/* What TerminalX put in a bot's chat is a card on the left, never the reader's bubble (PRO-539, PRO-518). */}
-      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-4" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-4" onSendAgain={onSendAgain} />)}
+      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-4" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-4" onSendAgain={onSendAgain} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onSaveSnippet={onSaveSnippet} />)}
 
       {foldable ? (
         <div className="mb-3">
@@ -231,7 +234,7 @@ function TurnBody({
         </div>
       )}
 
-      {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} retryInNewChatUnavailable={retryInNewChatUnavailable} />}
+      {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} onCompact={onCompact} retryInNewChatUnavailable={retryInNewChatUnavailable} />}
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
@@ -287,37 +290,56 @@ function failureOf(turn: Turn): Failure | null {
  * A failed turn's error, once: what went wrong and when, then Retry (the same prompt, sent again) and Retry in a new
  * chat. Its time in view, in the tab in front, is told to the tab's recovery incidents (#815), as the error row was.
  */
-function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, retryInNewChatUnavailable }: { turn: Turn; failure: Failure; linkContext?: { sessionId: string; cwd: string }; onRetry?: (seq: number) => void; onRetryInNewChat?: (turn: Turn) => void; retryInNewChatUnavailable?: string }) {
+function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, onCompact, retryInNewChatUnavailable }: { turn: Turn; failure: Failure; linkContext?: { sessionId: string; cwd: string }; onRetry?: (seq: number) => void; onRetryInNewChat?: (turn: Turn) => void; onCompact?: () => void; retryInNewChatUnavailable?: string }) {
   const section = useSearchSection("failure");
   const reporter = useRecoveryReporter();
   const ref = useRef<HTMLDivElement>(null);
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(failure.text), eventSeq: failure.seq, inView });
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    setRetrying(false);
+  }, [failure.seq, turn.key]);
   const time = messageTime(turn.completed?.ts);
   const seq = turn.prompt?.seq;
-  const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => onRetry(seq) : undefined;
+  const contextLimit = isContextLimitError(failure.text, failure.detail);
+  const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => {
+    if (retrying) return;
+    setRetrying(true);
+    onRetry(seq);
+  } : undefined;
   const fresh = onRetryInNewChat && turn.prompt ? () => onRetryInNewChat(turn) : undefined;
   // Not offered here: the control stays, off, with why (#1289).
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
+  const hasActions = contextLimit ? !!(onCompact || fresh || freshOff || retry) : !!(retry || fresh || freshOff);
   return (
-    <div ref={ref} role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs" data-testid="turn-failure">
+    <div ref={ref} role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs" data-testid="turn-failure" data-context-limit={contextLimit || undefined}>
       <div className="flex items-start gap-2">
         <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0 flex-1 select-text text-foreground">
-          <div {...section} className="whitespace-pre-wrap font-medium"><LinkedText text={failure.text} context={linkContext} citations /></div>
-          {failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
+          <div {...section} className="whitespace-pre-wrap font-medium">
+            {contextLimit ? CONTEXT_LIMIT_MESSAGE : <LinkedText text={failure.text} context={linkContext} citations />}
+          </div>
+          {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
+          {!contextLimit && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
         </div>
         {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
       </div>
-      {(retry || fresh || freshOff) && (
+      {hasActions && (
         <div className="mt-2 flex flex-wrap items-center gap-2 pl-6">
-          {retry && <Button size="xs" variant="secondary" onClick={retry}><RotateCcw /> Retry</Button>}
-          {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
-          {freshOff && (
-            // A disabled button takes no hover, so the reason is on a wrapper that does.
-            <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-              <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
-            </span>
+          {contextLimit ? (
+            <ContextLimitActions onCompact={onCompact} onContinueInNewSession={fresh} continueUnavailable={freshOff} />
+          ) : (
+            <>
+              {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
+              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
+              {freshOff && (
+                // A disabled button takes no hover, so the reason is on a wrapper that does.
+                <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
+                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
+                </span>
+              )}
+            </>
           )}
         </div>
       )}
@@ -396,7 +418,6 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const speechKey = JSON.stringify([sessionId, tabId ?? null, turn.key]);
-  const reading = useReadingAloud(speechKey);
   useEffect(() => {
     if (!copied) return;
     const id = window.setTimeout(() => setCopied(false), 1500);
@@ -438,12 +459,7 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
         </button>
       )}
-      {text && canReadAloud() && (
-        <button type="button" aria-label={reading ? "Stop reading aloud" : "Read aloud"} title={reading ? "Stop reading aloud" : "Read aloud"} aria-pressed={reading}
-          onClick={() => (reading ? stopReading() : readAloud(speechKey, text))} className={cn(icon, !reading && hover, reading && "text-foreground")}>
-          {reading ? <Square className="size-3" /> : <Unmute className="size-3.5" />}
-        </button>
-      )}
+      {text && <ReadAloudButton speechKey={speechKey} text={text} className={icon} hoverClassName={hover} />}
       {settled && hasMenu && (
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
@@ -771,6 +787,8 @@ function ReaderMessage({
   className,
   onSendAgain,
   steered,
+  speechKey,
+  onSaveSnippet,
 }: {
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
   steered?: string;
@@ -779,11 +797,13 @@ function ReaderMessage({
   linkContext?: { sessionId: string; cwd: string };
   className: string;
   onSendAgain?: (seq: number) => void;
+  speechKey?: string;
+  onSaveSnippet?: (text: string) => void;
 }) {
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
   return (
-    <div className={cn(className, "group/msg relative flex", steered ? cn("flex-col", layout === "chat" ? "items-end" : "items-stretch") : layout === "chat" ? "justify-end" : "justify-stretch")} data-testid="reader-message">
+    <div className={cn(className, "group/msg relative flex flex-col", layout === "chat" ? "items-end" : "items-stretch")} data-testid="reader-message">
       {steered && (
         <p className="mb-1 flex items-center justify-end gap-1.5 text-2xs text-info" data-testid="steered-note">
           <Navigation aria-hidden className="size-[11px] shrink-0" />
@@ -860,6 +880,7 @@ function ReaderMessage({
         )}
         <BubbleTime ts={message.messageTs} />
       </div>
+      {speechKey && <PromptHoverActions text={message.text} speechKey={speechKey} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );
 }

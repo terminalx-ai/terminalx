@@ -15,6 +15,8 @@ export interface TabEntry {
   id: string;
   harness: string;
   title?: string | null;
+  /** The automatic title kept before the reader gave the tab their own name (PRO-289). */
+  generatedTitle?: string | null;
   /** The model the agent is running: what the next prompt runs on. */
   model: string;
   effort?: string | null;
@@ -31,6 +33,10 @@ export interface TabEntry {
   /** After a reset: the turn it went back to, and how many files "Also reset files" restored. */
   resetTurn?: number;
   resetFilesRestored?: number;
+  /** After a fork (PRO-236): the source tab's title, optional 1-based turn number, and tab id. */
+  forkedFromTitle?: string | null;
+  forkedFromTurn?: number | null;
+  forkedFromTabId?: string | null;
   /**
    * How the app reaches the agent. Absent is its CLI in the tab's terminal.
    * An experimental Codex connection has no terminal: opening the terminal

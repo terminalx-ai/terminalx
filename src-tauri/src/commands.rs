@@ -2927,15 +2927,36 @@ pub struct ForkedTurn {
     pub tab_id: String,
     /// Said beside the fork when it went differently from what was asked: files left as they were.
     pub note: Option<String>,
+    /// The 1-based turn number forked from, when forking from a specific turn (PRO-236).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<usize>,
+}
+
+/// Fork a tab into a new tab in the same workspace from its latest state, even
+/// mid-turn (PRO-236, Cmd+Opt+Enter).
+#[tauri::command]
+pub async fn fork_tab(app: AppHandle, session_id: String, tab_id: String) -> CmdResult<ForkedTurn> {
+    github_work(move || {
+        let (session, new_tab_id) = crate::session_fork::fork_into_tab_latest_contents(&session_id, &tab_id)?;
+        announce_session(&app, &session_id);
+        announce_tabs(&app);
+        Ok(ForkedTurn { session, tab_id: new_tab_id, note: None, turn: None })
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Fork a tab's conversation as it stood at the end of the turn `end_seq`
-/// (PRO-379): later turns stay with the source only.
+/// (PRO-236, PRO-379): later turns stay with the source only.
 #[tauri::command]
 pub async fn fork_turn(app: AppHandle, session_id: String, tab_id: String, end_seq: u64, into: ForkInto) -> CmdResult<ForkedTurn> {
     github_work(move || match into {
         ForkInto::Session => fork_into_session(&app, &session_id, &tab_id, Some(end_seq))
-            .map(|(session, note)| ForkedTurn { tab_id: session.active_tab.clone().unwrap_or_default(), session, note }),
+            .map(|(session, note)| {
+                let new_tab_id = session.active_tab.clone().unwrap_or_default();
+                let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
+                ForkedTurn { tab_id: new_tab_id, session, note, turn }
+            }),
         ForkInto::Tab => fork_into_tab(&app, &session_id, &tab_id, end_seq),
     })
     .await
@@ -2943,10 +2964,11 @@ pub async fn fork_turn(app: AppHandle, session_id: String, tab_id: String, end_s
 }
 
 fn fork_into_tab(app: &AppHandle, session_id: &str, tab_id: &str, end_seq: u64) -> Result<ForkedTurn, String> {
-    let (session, tab_id) = crate::session_fork::fork_into_tab_contents(session_id, tab_id, end_seq)?;
+    let (session, new_tab_id) = crate::session_fork::fork_into_tab_contents(session_id, tab_id, end_seq)?;
+    let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
     announce_session(app, session_id);
     announce_tabs(app);
-    Ok(ForkedTurn { session, tab_id, note: None })
+    Ok(ForkedTurn { session, tab_id: new_tab_id, note: None, turn })
 }
 
 /// Fork a tab into a new session; `at` cuts its conversation at a turn and

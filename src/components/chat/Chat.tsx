@@ -11,10 +11,12 @@ import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { RaccoonRunner, RaccoonScene } from "@/components/raccoon/Raccoon";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
 import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
-import { DisclosureMemory, SearchDisclosures, type Disclosures } from "./disclosures";
+import { DisclosureBulk, DisclosureMemory, SearchDisclosures, type DisclosureBulkState, type Disclosures } from "./disclosures";
 import { useChatFind } from "./ChatFind";
 import { usePrefs } from "@/lib/prefs";
+import { useShortcut } from "@/lib/hotkeys";
 import { PromptMap } from "./PromptMap";
+import { ReadingAloudBar } from "./ReadingAloudBar";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
 
@@ -120,6 +122,7 @@ export const Chat = memo(function Chat({
   onReset,
   onRetryInNewChat,
   onRetry,
+  onCompact,
   unavailable,
   agent,
   onGoalCommand,
@@ -185,6 +188,8 @@ export const Chat = memo(function Chat({
    * standing leaves the tab idle, and sending wakes the agent as the composer would.
    */
   onRetry?: (seq: number) => void;
+  /** Compact the conversation in place on a context-limit failure (PRO-232). */
+  onCompact?: () => void;
   /**
    * Why each turn action this session cannot take here is off (#1289): it is
    * shown disabled, with the reason, where it would have been offered.
@@ -225,6 +230,12 @@ export const Chat = memo(function Chat({
   /** The turns this render drew from, for working `tops` out again between renders. */
   const turnList = useRef(turns);
   const [disclosures] = useState<Disclosures>(() => new Map());
+  const [bulkDisclosures, setBulkDisclosures] = useState<DisclosureBulkState>({ open: false, version: 0 });
+  const toggleAllToolCalls = useCallback(() => {
+    disclosures.clear();
+    setBulkDisclosures((was) => ({ open: !was.open, version: was.version + 1 }));
+  }, [disclosures]);
+  useShortcut("session.expandAllToolCalls", toggleAllToolCalls, { enabled: takesKeys });
   /** An off-screen anchor. Search names its turn; ordinary links may need every turn drawn to locate it. */
   const [seeking, setSeeking] = useState<{ id: string; turnKey?: string } | null>(null);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -502,6 +513,7 @@ export const Chat = memo(function Chat({
       <div ref={scroller} data-chat-scroller className="min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]">
         <div ref={content} className="mx-auto w-full max-w-3xl px-6 pb-4 pt-5">
           <DisclosureMemory value={disclosures}>
+          <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>
           {!turns.length && !live && !sending && !pending && !firstMessage && loading && (
             // Loading is a label alone; the scene is for a conversation that really is empty.
@@ -545,6 +557,7 @@ export const Chat = memo(function Chat({
                 // A failed last turn can go again: its prompt, sent as a new message.
                 onRetry={isLast && !t.live && !sending ? onRetry : undefined}
                 onRetryInNewChat={isLast && !sending ? onRetryInNewChat : undefined}
+                onCompact={isLast && !sending ? onCompact : undefined}
                 forkUnavailable={unavailable?.fork}
                 resetUnavailable={!isLast && !live && !sending ? unavailable?.reset : undefined}
                 secondOpinionUnavailable={unavailable?.secondOpinion}
@@ -579,6 +592,7 @@ export const Chat = memo(function Chat({
           {/* Room to scroll the last of the transcript out from under the footer. Inside the content, so growing it re-pins. */}
           <div aria-hidden style={{ height: footerHeight }} />
           </SearchDisclosures>
+          </DisclosureBulk>
           </DisclosureMemory>
         </div>
       </div>
@@ -617,6 +631,7 @@ export const Chat = memo(function Chat({
           </Button>
         </div>
         <RaccoonRunner active={progressing} obstacle={!atBottom} />
+        <ReadingAloudBar sessionId={sessionId} tabId={tabId} />
         {footer}
       </div>
     </div>

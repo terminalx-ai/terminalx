@@ -413,6 +413,24 @@ export function hasOwnTitle(tab: PeerTab, layout: TabLayout): boolean {
 }
 
 /**
+ * The automatic title a tab goes back to when the reader clears their own name
+ * (PRO-289): the conversation's generated title or agent name for an agent tab,
+ * the shell's title for a terminal, the page title/host for a browser page.
+ */
+export function generatedPeerLabel(tab: PeerTab, harnessName: (id: string) => string | undefined): string {
+  if (tab.kind === "agent") {
+    if (tab.tab.titlePinned) {
+      const saved = tab.tab.generatedTitle?.trim();
+      if (saved) return saved;
+      return tabLabel({ ...tab.tab, title: null, titlePinned: false }, (id) => harnessName(id) || id, tab.paneAgent);
+    }
+    return tabLabel(tab.tab, (id) => harnessName(id) || id, tab.paneAgent);
+  }
+  if (tab.kind === "terminal") return tab.pane.title;
+  return tab.kind === "review" ? tab.editor.name : browserPageLabel(tab.page);
+}
+
+/**
  * The name a tab goes by wherever it is listed: the reader's own title when
  * they gave it one; else what it is called for what runs in it (`tabLabel`):
  * an agent tab's conversation title or its agent's name, a terminal's name,

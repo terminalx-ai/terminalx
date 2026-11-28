@@ -282,6 +282,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "shortcuts.session.tab8",
   "shortcuts.session.lastTab",
   "shortcuts.session.focusOtherPane",
+  "shortcuts.session.expandAllToolCalls",
+  "shortcuts.session.copyConciseTranscript",
   "shortcuts.session.moveTabToOtherPane",
   "shortcuts.session.moveTabLeft",
   "shortcuts.session.moveTabRight",
