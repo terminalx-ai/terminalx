@@ -45,6 +45,7 @@ pub(crate) fn git() -> Command {
             .env(format!("GIT_CONFIG_KEY_{given}"), "core.longpaths")
             .env(format!("GIT_CONFIG_VALUE_{given}"), "true");
     }
+    crate::github_pat::apply_to_git_env(&mut c);
     c
 }
 
@@ -225,10 +226,11 @@ pub(crate) fn fetch_admitted(cwd: &Path, branch: &str, timeout: std::time::Durat
     reject_dash_arg("branch", branch)?;
     let _request = crate::github_process::scope();
     let mut command = git();
+    crate::github_pat::apply_git_https_helper(&mut command, cwd);
     command.current_dir(cwd).args(["fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", "origin", branch]);
     let output = crate::github_process::git_verification_output(command, timeout)?;
     if !output.status.success() {
-        bail!("git fetch: {}", String::from_utf8_lossy(&output.stderr).trim());
+        bail!("git fetch: {}", crate::github_pat::redact(String::from_utf8_lossy(&output.stderr).trim()));
     }
     Ok(())
 }
@@ -2999,10 +3001,11 @@ pub fn pull(cwd: &Path) -> Result<String> {
 
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
     let mut command = git();
+    crate::github_pat::apply_git_https_helper(&mut command, cwd);
     command.current_dir(cwd).args(args);
     let out = crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket())?;
     if !out.status.success() {
-        bail!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
+        bail!("git {}: {}", args[0], crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

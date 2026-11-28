@@ -2829,9 +2829,9 @@ impl ControlService {
         let issues = match provider.as_str() {
             "github" => crate::issues::github_list(Path::new(&project.path), &filter),
             "linear" => {
-                let key = crate::store::settings::load()
-                    .linear_api_key
-                    .filter(|key| !key.trim().is_empty())
+                let key = crate::linear_oauth::active_auth_header()
+                    .ok()
+                    .flatten()
                     .ok_or_else(|| {
                         ControlError::new(
                             "integration_unavailable",
@@ -3018,7 +3018,7 @@ fn issue_for_session(project_path: &str, reference: &str, provider: Option<&str>
         }
     }
     let issue = if provider == "linear" {
-        let key = crate::store::settings::load().linear_api_key.filter(|key| !key.trim().is_empty()).ok_or_else(|| {
+        let key = crate::linear_oauth::active_auth_header().ok().flatten().ok_or_else(|| {
             ControlError::new("integration_unavailable", "Linear is not connected.", Some(LINEAR_INTEGRATION_RECOVERY.into()))
         })?;
         crate::issues::linear_details(&key, &id)

@@ -156,7 +156,7 @@
       "type": "object"
     },
     "linearApiKey": {
-      "description": "Connect a personal API key for Linear issues.",
+      "description": "Connect Linear with OAuth or a personal API key for Linear issues.",
       "type": [
         "string",
         "null"
@@ -501,6 +501,63 @@
             "boolean",
             "null"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "portForwarding": {
+      "additionalProperties": false,
+      "properties": {
+        "fixedMappings": {
+          "description": "Pin specific remote ports to fixed local ports on this computer every time they are forwarded.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "localPort": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "note": {
+                "type": "string"
+              },
+              "remotePort": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "remotePort",
+              "localPort"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "oneWorkspaceAtATime": {
+          "description": "Forwarding a cloud workspace’s ports stops forwarding for any other workspace after confirmation.",
+          "type": "boolean"
+        },
+        "rangeFrom": {
+          "description": "Inclusive local port range used when allocating ports or falling back from a busy port.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rangeTo": {
+          "description": "Inclusive local port range used when allocating ports or falling back from a busy port.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "strategy": {
+          "description": "Try the same port as the remote and fall back to the local range when busy, or always allocate from the range.",
+          "enum": [
+            "same",
+            "range"
+          ],
+          "type": "string"
         }
       },
       "type": "object"

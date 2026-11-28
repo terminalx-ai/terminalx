@@ -30,6 +30,7 @@ fn gh() -> Result<Command> {
     c.env("PATH", crate::binpath::login_path());
     c.env("GH_PROMPT_DISABLED", "1");
     c.env("NO_COLOR", "1");
+    crate::github_pat::apply_to_command(&mut c);
     Ok(c)
 }
 
@@ -49,9 +50,9 @@ fn output_admitted(command: Command, timeout: std::time::Duration, ticket: crate
 fn run(cwd: &Path, args: &[&str]) -> Result<String> {
     let mut command = gh()?;
     command.current_dir(cwd).args(args);
-    let out = output_within(command, GH_TIMEOUT).map_err(|e| anyhow!("gh {}: {e:#}", args.join(" ")))?;
+    let out = output_within(command, GH_TIMEOUT).map_err(|e| anyhow!("gh {}: {}", args.join(" "), crate::github_pat::redact(&format!("{e:#}"))))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim());
         bail!("{}", if err.is_empty() { format!("gh {} failed", args.join(" ")) } else { err });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -831,7 +832,7 @@ fn run_output(cwd: &Path, args: &[&str]) -> Result<GhOutput> {
     Ok(GhOutput {
         success: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        stderr: crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim()),
     })
 }
 
@@ -1720,7 +1721,7 @@ pub fn connection_status(cwd: Option<&Path>) -> ConnectionStatus {
 }
 
 fn connection_status_with(hostname: &str, command: impl Fn() -> Result<Command>) -> ConnectionStatus {
-    let status = |state, details| ConnectionStatus { state, details, hostname: hostname.into() };
+    let status = |state, details: Option<String>| ConnectionStatus { state, details: details.map(|d| crate::github_pat::redact(&d)), hostname: hostname.into() };
     if let Err(error) = validate_hostname(hostname) { return status("unavailable", Some(error.to_string())); }
     let Ok(mut check) = command() else { return status("missing", None); };
     // Scope gh's account selection before any probe. In particular, an

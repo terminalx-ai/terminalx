@@ -383,7 +383,10 @@ impl Target {
                 Ok(Target::Github { cwd: crate::issues::gh_dir(project_path), repo })
             }
             Provider::Linear => {
-                let key = crate::store::settings::load().linear_api_key.filter(|key| !key.trim().is_empty()).ok_or_else(|| IssueOpError::new(IssueOpErrorKind::NotSignedIn, Provider::Linear))?;
+                let key = crate::linear_oauth::active_auth_header()
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| IssueOpError::new(IssueOpErrorKind::NotSignedIn, Provider::Linear))?;
                 Ok(Target::Linear { key })
             }
         }

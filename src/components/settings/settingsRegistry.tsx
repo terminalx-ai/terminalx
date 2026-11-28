@@ -47,7 +47,7 @@ export const SETTINGS_SECTIONS = {
   mcp: { title: "MCP", group: "Agents & environment", entry: "mcp.servers", subtitle: "Servers your agents can call. TerminalX writes them into each agent’s own config and checks they answer." },
   localVms: { title: "Local VMs", group: "Agents & environment", entry: "localVms.tasks", subtitle: "Virtual machines an agent can use as its computer." },
   transcription: { title: "Transcription", group: "Agents & environment", entry: "transcription.model", subtitle: "Dictation: the model, your microphone and your words." },
-  integrations: { title: "Integrations", group: "Agents & environment", entry: "integrations.github", subtitle: "GitHub and Linear, for issues and pull requests." },
+  integrations: { title: "Connections", group: "Agents & environment", entry: "integrations.github", subtitle: "GitHub, Linear, and cloud workspace port forwarding." },
   git: { title: "Git", group: "Agents & environment", entry: "git.removeWorkspaceBehavior", subtitle: "Workspace removal and Git defaults." },
   projects: { title: "Project templates", group: "Projects & organizations", entry: "projects.templates", subtitle: "Starting points for new projects." },
   repositories: { title: "Projects", group: "Projects & organizations", entry: "repositories.rootPath", subtitle: "Where this project’s workspaces live and what runs in them." },
@@ -231,6 +231,18 @@ export const SETTINGS_ROWS = [
     description: "Sign in or out of the optional TerminalX account.",
     searchTerms: ["account", "terminalx", "account"], scope: "user",
     storage: { kind: "system", location: secretStore }, layout: "content",
+  }),
+  defineSetting({
+    id: "account.github", section: "account", title: "GitHub",
+    description: "Choose how TerminalX signs in to GitHub on this computer: GitHub CLI or a personal access token.",
+    searchTerms: ["account", "github", "pat", "token", "gh", "cli"], scope: "user",
+    storage: { kind: "system", location: `GitHub CLI or ${secretStore}` }, layout: "content",
+  }),
+  defineSetting({
+    id: "account.linear", section: "account", title: "Linear",
+    description: "Connect your Linear workspace with OAuth or a personal API key.",
+    searchTerms: ["account", "linear", "oauth", "issues", "token"], scope: "user",
+    storage: { kind: "service", location: `Linear OAuth tokens in ${secretStore}` }, layout: "content",
   }),
   defineSetting({
     id: "account.machineName", section: "account", title: `${ThisComputer}’s name`,
@@ -934,15 +946,39 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "integrations.github", section: "integrations", title: "GitHub",
-    description: "Issues and pull requests use the GitHub CLI login.",
-    searchTerms: ["integrations", "github"], scope: "user",
+    description: "Issues and pull requests use the GitHub CLI login or a personal access token.",
+    searchTerms: ["integrations", "connections", "github", "pat", "token"], scope: "user",
     storage: { kind: "system", location: "GitHub CLI credentials" }, layout: "content",
   }),
   defineSetting({
     id: "integrations.linear", section: "integrations", title: "Linear",
-    description: "Connect a personal API key for Linear issues.",
-    searchTerms: ["integrations", "linear"], scope: "user",
+    description: "Connect Linear with OAuth or a personal API key for Linear issues.",
+    searchTerms: ["integrations", "connections", "linear", "oauth"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#linearApiKey" }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.portForwardingOneAtATime", section: "integrations", title: "One workspace at a time",
+    description: "Forwarding a cloud workspace’s ports stops forwarding for any other workspace after confirmation.",
+    searchTerms: ["connections", "port", "forwarding", "one", "workspace", "time", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.oneWorkspaceAtATime" },
+  }),
+  defineSetting({
+    id: "integrations.portForwardingStrategy", section: "integrations", title: "Local port strategy",
+    description: "Try the same port as the remote and fall back to the local range when busy, or always allocate from the range.",
+    searchTerms: ["connections", "port", "forwarding", "strategy", "same", "range", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.strategy" },
+  }),
+  defineSetting({
+    id: "integrations.portForwardingRange", section: "integrations", title: "Local port range",
+    description: "Inclusive local port range used when allocating ports or falling back from a busy port.",
+    searchTerms: ["connections", "port", "forwarding", "range", "local", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.rangeFrom, portForwarding.rangeTo" },
+  }),
+  defineSetting({
+    id: "integrations.portForwardingFixedMappings", section: "integrations", title: "Fixed mappings",
+    description: "Pin specific remote ports to fixed local ports on this computer every time they are forwarded.",
+    searchTerms: ["connections", "port", "forwarding", "fixed", "mappings", "pin", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.fixedMappings" }, layout: "content",
   }),
   defineSetting({
     id: "prompts.actions", section: "prompts", title: "Action prompts",
@@ -1420,6 +1456,7 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
   // PRO-463: the row that left Settings for the usage view; the usage is a page of Settings now.
   "general.openUsage": "stats.activity",
   "appearance.openUsage": "stats.activity",
+  "connections": "integrations.github",
 };
 export function settingById(id: string): SettingRegistration | undefined { return byId.get(id) ?? (Object.hasOwn(MOVED_ROWS, id) ? byId.get(MOVED_ROWS[id]) : undefined); }
 export function settingsInSection(section: SettingsSection): readonly SettingRegistration[] { return SETTINGS_ROWS.filter((row) => row.section === section); }

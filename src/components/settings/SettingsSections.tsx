@@ -6,7 +6,7 @@ import { saveSidebarOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarOrderError } from "@/components/layout/SidebarSort";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, ChevronsUpDown, CircleAlert, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Sun } from "@/icons";
+import { Check, ChevronsUpDown, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Sun } from "@/icons";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { isMac, profile } from "@/lib/platform";
 import { getVersion } from "@tauri-apps/api/app";
@@ -22,8 +22,10 @@ import { CLOUD_CONTROL_HAS_SETTING, CLOUD_CONTROL_POLICY, CLOUD_CONTROL_SETTING,
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { repoFile } from "@/lib/repo";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
-import { api, errorMessage, issues, USAGE_REFRESH_MINUTES, type BrowserRuntimeStatus, type CliToolStatus, type LinearStatus, type SkillInstallStatus } from "@/lib/api";
-import { forgetIssueViewers } from "@/lib/issueViewer";
+import { api, errorMessage, gh, USAGE_REFRESH_MINUTES, type AccountGithubIdentity, type BrowserRuntimeStatus, type CliToolStatus, type SkillInstallStatus } from "@/lib/api";
+import { GitHubSignInSheet } from "./GitHubSignInSheet";
+import { LinearAccountRow } from "./LinearManageDialog";
+import { PortForwardingSettings } from "./PortForwardingSettings";
 import { ComputerUseRows } from "./ComputerUseSettings";
 import changelog from "../../../CHANGELOG.md?raw";
 import { setStatusSettings, useStatus } from "@/lib/status";
@@ -512,77 +514,71 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
   );
 }
 
-/** Trackers the issues view can read. Keys live in the app's own settings file. */
+/** Connections: GitHub, Linear OAuth/API key (PRO-161, PRO-260) and cloud port forwarding (PRO-189). */
 export function IntegrationsTab() {
   const { revision } = useSettingsFile();
-  const [linear, setLinear] = useState<LinearStatus | null>(null);
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    issues.linearStatus().then((value) => live && setLinear(value)).catch(() => live && setLinear({ connected: false }));
-    return () => { live = false; };
-  }, [revision]);
-  const save = async (value: string) => {
-    setBusy(true);
-    setError(null);
+  const account = useAccount().status;
+  const activeOrgId = account.state === "signed-in" ? account.identity?.organizationId ?? null : null;
+  const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
+  const [githubManageOpen, setGithubManageOpen] = useState(false);
+
+  const loadGithub = async (refresh = false) => {
     try {
-      const s = await issues.linearSetApiKey(value);
-      forgetIssueViewers("linear");
-      setLinear(s);
-      setKey("");
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
+      const next = await gh.accountIdentity(refresh);
+      if (next && typeof next === "object") setGithubIdentity(next);
+    } catch {
+      // Ignore in minimal test harnesses.
     }
   };
+
+  useEffect(() => {
+    void loadGithub(false);
+  }, [revision]);
+
   return (
-    <div className="flex flex-col gap-4">
-      <RegisteredSetting setting="integrations.github"><div>
-        <div className="text-sm font-medium">GitHub</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">Issues and pull requests go through the GitHub CLI, which holds its own login.</p>
-        <LocalGitHubConnection />
-      </div></RegisteredSetting>
-      <RegisteredSetting setting="integrations.linear"><div>
-        <div className="text-sm font-medium">Linear</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          A personal API key from Linear → Settings → Security &amp; access. It is stored in TerminalX's settings file, readable only by you, and sent only to api.linear.app.
-        </p>
-        <div className="mt-2 flex items-center gap-2 text-xs">
-          {linear?.connected ? (
-            <span className="flex items-center gap-1 text-add">
-              <Check className="size-3.5" /> Connected as {linear.viewer ?? "you"}
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-faint">
-              <CircleAlert className="size-3.5" /> Not connected
-            </span>
-          )}
-        </div>
-        <div className="mt-2 flex items-center gap-2">
-          <input
-            type="password"
-            aria-label="Linear API key"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && !busy && key.trim() && void save(key)}
-            placeholder={linear?.connected ? "Paste a new key to replace" : "lin_api_…"}
-            spellCheck={false}
-            className="h-8 min-w-0 flex-1 rounded-md bg-well px-2 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
-          />
-          <Button size="sm" variant="outline" disabled={busy || !key.trim()} onClick={() => void save(key)}>
-            {busy ? <Loader2 className="animate-spin" /> : null} Save
-          </Button>
-          {linear?.connected && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save("")}>
-              Disconnect
-            </Button>
-          )}
-        </div>
-        {error && <div className="mt-2 text-xs text-destructive">{error}</div>}
-      </div></RegisteredSetting>
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-col divide-y divide-hairline">
+        <div className="pb-1 text-xs font-medium uppercase tracking-wide text-faint">Accounts</div>
+        <RegisteredSetting setting="integrations.github">
+          <div className="py-3">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs font-medium">
+                  <span>GitHub</span>
+                  {githubIdentity?.login && (
+                    <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
+                      <Check className="size-3" /> {githubIdentity.login}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {githubIdentity?.login
+                    ? `Signed in as ${githubIdentity.login} via ${githubIdentity.source === "pat" ? "personal access token" : "GitHub CLI"}.`
+                    : "Issues and pull requests go through the GitHub CLI or a personal access token."}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" className="shrink-0" onClick={() => setGithubManageOpen(true)}>
+                Manage
+              </Button>
+            </div>
+            <LocalGitHubConnection />
+            <GitHubSignInSheet
+              open={githubManageOpen}
+              identity={githubIdentity}
+              activeOrganizationId={activeOrgId}
+              onClose={() => setGithubManageOpen(false)}
+              onIdentityChanged={() => loadGithub(true)}
+            />
+          </div>
+        </RegisteredSetting>
+        <RegisteredSetting setting="integrations.linear">
+          <div>
+            <LinearAccountRow variant="connections" revision={revision} />
+          </div>
+        </RegisteredSetting>
+      </div>
+
+      <PortForwardingSettings revision={revision} />
     </div>
   );
 }

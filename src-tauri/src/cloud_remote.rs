@@ -319,7 +319,15 @@ impl CloudRemote {
             let send = move |frame| made_for.as_ref().is_none_or(|identity| identity.allowed_by(account.current_scope().as_ref())) && sender.send(frame);
             // A machine's forwards wait through a dropped link and return
             // with it; a cloud workspace's end with the connection (PRO-355).
-            let ports = if matches!(supervisor, Handle::Machine(_)) { PortForwarder::for_machine(send) } else { PortForwarder::new(send) };
+            let is_machine = matches!(supervisor, Handle::Machine(_));
+            let ports = if is_machine { PortForwarder::for_machine(send) } else { PortForwarder::new(send) };
+            if !is_machine {
+                ports.set_policy_provider(|| {
+                    Some(crate::cloud_ports::PortForwardingPolicy::from_settings(
+                        &crate::store::settings::load().port_forwarding,
+                    ))
+                });
+            }
             let (app, id) = (app.clone(), connection_id.clone());
             ports.on_change(move |changed| {
                 let _ = app.emit(PORTS_EVENT, PortForwardsChanged::new(&id, changed));
@@ -415,6 +423,59 @@ impl CloudRemote {
             return Err("cloud_remote_identity_changed".into());
         }
         Ok(attached.ports.clone())
+    }
+
+    fn is_cloud_connection(&self, connection_id: &str) -> bool {
+        let connections = self.connections.lock().unwrap();
+        connections
+            .get(connection_id)
+            .is_some_and(|attached| !matches!(attached.supervisor, Handle::Machine(_)))
+    }
+
+    /// Cloud workspace connections currently holding at least one open forward (PRO-189).
+    pub fn active_forwarding_workspaces(&self, exclude_connection_id: Option<&str>) -> Vec<ActiveForwardWorkspace> {
+        let connections = self.connections.lock().unwrap();
+        let mut active = Vec::new();
+        for (id, attached) in connections.iter() {
+            if exclude_connection_id == Some(id.as_str()) {
+                continue;
+            }
+            if matches!(attached.supervisor, Handle::Machine(_)) {
+                continue;
+            }
+            let forwards = attached.ports.forwards();
+            let open_count = forwards
+                .iter()
+                .filter(|f| f.state == crate::cloud_ports::ForwardState::Open)
+                .count();
+            if open_count > 0 {
+                active.push(ActiveForwardWorkspace {
+                    connection_id: id.clone(),
+                    workspace_id: attached.workspace_id.clone(),
+                    forward_count: open_count,
+                });
+            }
+        }
+        active
+    }
+
+    /// Stop every open forward on other cloud workspaces when "One workspace at a time" is on.
+    pub fn stop_other_workspace_forwards(&self, keep_connection_id: &str) {
+        let others: Vec<PortForwarder> = {
+            let connections = self.connections.lock().unwrap();
+            connections
+                .iter()
+                .filter(|(id, attached)| {
+                    id.as_str() != keep_connection_id && !matches!(attached.supervisor, Handle::Machine(_))
+                })
+                .map(|(_, attached)| attached.ports.clone())
+                .collect()
+        };
+        for ports in others {
+            if !ports.forwards().is_empty() {
+                ports.stop_all_forwards();
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -701,16 +762,117 @@ pub async fn cloud_ssh_stream(
     Ok(())
 }
 
+/// A cloud workspace connection that currently has open local port forwards (PRO-189).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveForwardWorkspace {
+    pub connection_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    pub forward_count: usize,
+}
+
 /// Forward a port of the connection's workspace to this Mac's loopback
-/// (PRO-28), on a random free port unless `local_port` names one. Never
-/// wakes the workspace: `cloud_port_not_connected` when the connection is
-/// not live. `local_port` taken and not `exact`: a random one is used and
-/// the answer says `reassigned`. The forward closes when the connection
-/// stops being live or the active organization changes.
+/// (PRO-28, PRO-189), honoring Settings › Connections › Port forwarding
+/// strategy, local port range, fixed mappings, and one-workspace-at-a-time.
 #[tauri::command]
-pub async fn cloud_port_forward(remote: tauri::State<'_, Arc<CloudRemote>>, connection_id: String, port: u16, local_port: Option<u16>, exact: Option<bool>) -> Result<Forward, String> {
+pub async fn cloud_port_forward(
+    remote: tauri::State<'_, Arc<CloudRemote>>,
+    connection_id: String,
+    port: u16,
+    local_port: Option<u16>,
+    exact: Option<bool>,
+    replace_other_workspaces: Option<bool>,
+) -> Result<Forward, String> {
     let scope = remote.scope().map(|scope| scope.active_org_id);
-    remote.ports(&connection_id)?.forward(port, local_port, exact.unwrap_or(false), scope).await
+    let ports = remote.ports(&connection_id)?;
+    let is_cloud = remote.is_cloud_connection(&connection_id);
+    if is_cloud {
+        let pf = crate::store::settings::load().port_forwarding;
+        if pf.one_workspace_at_a_time {
+            let others = remote.active_forwarding_workspaces(Some(&connection_id));
+            if let Some(first) = others.first() {
+                if replace_other_workspaces == Some(true) {
+                    remote.stop_other_workspace_forwards(&connection_id);
+                } else {
+                    return Err(format!(
+                        "cloud_port_other_workspace_active:{}:{}",
+                        first.connection_id,
+                        first.workspace_id.as_deref().unwrap_or("")
+                    ));
+                }
+            }
+        }
+        let policy = crate::cloud_ports::PortForwardingPolicy::from_settings(&pf);
+        return ports
+            .forward_with_policy(port, local_port, exact.unwrap_or(false), scope, Some(&policy))
+            .await;
+    }
+    ports.forward(port, local_port, exact.unwrap_or(false), scope).await
+}
+
+#[tauri::command]
+pub async fn cloud_port_active_workspaces(
+    remote: tauri::State<'_, Arc<CloudRemote>>,
+    exclude_connection_id: Option<String>,
+) -> Result<Vec<ActiveForwardWorkspace>, String> {
+    Ok(remote.active_forwarding_workspaces(exclude_connection_id.as_deref()))
+}
+
+#[tauri::command]
+pub async fn cloud_port_stop_workspace(
+    remote: tauri::State<'_, Arc<CloudRemote>>,
+    connection_id: String,
+) -> Result<(), String> {
+    remote.ports(&connection_id)?.stop_all_forwards();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn port_forwarding_settings_get() -> Result<crate::store::settings::PortForwardingSettings, String> {
+    tauri::async_runtime::spawn_blocking(|| crate::store::settings::load().port_forwarding)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn port_forwarding_settings_set(
+    settings: crate::store::settings::PortForwardingSettings,
+) -> Result<crate::store::settings::PortForwardingSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !crate::store::settings::PORT_FORWARDING_STRATEGIES.contains(&settings.strategy.as_str()) {
+            return Err("Choose a valid port forwarding strategy.".to_string());
+        }
+        if settings.range_from == 0 || settings.range_to == 0 || settings.range_from > settings.range_to {
+            return Err("Enter a local port range from 1 to 65535 where the start is less than or equal to the end.".to_string());
+        }
+        let mut remotes = std::collections::HashSet::new();
+        let mut locals = std::collections::HashSet::new();
+        for mapping in &settings.fixed_mappings {
+            if mapping.remote_port == 0 || mapping.local_port == 0 {
+                return Err("Enter a port from 1 to 65535.".to_string());
+            }
+            if !remotes.insert(mapping.remote_port) {
+                return Err(format!("Remote port {} is already mapped.", mapping.remote_port));
+            }
+            if !locals.insert(mapping.local_port) {
+                return Err(format!("Local port {} is already mapped.", mapping.local_port));
+            }
+        }
+        let mut current = crate::store::settings::load();
+        current.port_forwarding = settings.clone();
+        crate::store::settings::save(&current).map_err(|e| e.to_string())?;
+        Ok(settings)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn port_forwarding_check_local_port(port: u16) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::cloud_ports::is_local_port_in_use(port))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
