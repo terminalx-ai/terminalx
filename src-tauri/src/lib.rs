@@ -761,6 +761,8 @@ pub fn run() {
             commands::account_update_display_name,
             commands::account_refresh_roles,
             commands::account_sign_in,
+            commands::account_sign_in_sso,
+            commands::account_cancel_sign_in,
             commands::account_paste_callback,
             commands::organization_console_open,
             commands::account_sign_out,

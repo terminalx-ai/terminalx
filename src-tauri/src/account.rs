@@ -77,6 +77,7 @@ pub(crate) fn dev_origin(debug_build: bool, name: &str, value: Option<&str>) -> 
     Some(url.origin().ascii_serialization())
 }
 const AUTHORIZE_PATH: &str = "/v1/desktop/auth/authorize";
+const SSO_START_PATH: &str = "/auth/sso/start";
 /// The account service redirects this to the organization's page in its web
 /// console (PRO-40), the way the sign-in page is handed to the console: the
 /// service owns the console's address, so the app never hard-codes one.
@@ -121,6 +122,10 @@ pub struct AccountStatus {
     identity: Option<AccountIdentity>,
     expires_at: Option<i64>,
     last_error: Option<String>,
+    /// Set when the server revoked the user's session because their membership
+    /// in an organization ended (PRO-126 / PRO-129).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_revoked_org: Option<String>,
     /// The saved session could not be read (a Keychain failure): `state` is
     /// signed-out because nothing could be loaded, not because anyone signed
     /// out. Nothing that belongs to the account may be removed on the
@@ -235,6 +240,19 @@ struct OrganizationTeamsPrice {
 #[serde(rename_all = "lowercase")]
 enum OrganizationPlanInterval { Month }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationSso {
+    pub enabled: bool,
+    #[serde(default)]
+    pub required: bool,
+    pub provider_name: String,
+    pub connection_id: String,
+    pub protocol: String,
+    #[serde(default)]
+    pub can_bypass: bool,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationSummary {
@@ -254,6 +272,8 @@ pub struct OrganizationSummary {
     pub computer_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<OrganizationPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sso: Option<OrganizationSso>,
 }
 
 /// What creating an organization did (PRO-16): the organization, and whether
@@ -296,6 +316,9 @@ pub struct AccountIdentity {
     /// The person's picture from the sign-in service, when it sends one: an
     /// `https:` image URL, shown in place of their initial.
     picture: Option<String>,
+    /// Authentication method used for the active session ("sso" or "firebase").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_method: Option<String>,
 }
 
 #[derive(Clone)]
@@ -386,6 +409,8 @@ struct CloudIdentity {
     /// The person's picture, as the sign-in service names it.
     #[serde(default, alias = "image", alias = "avatarUrl", alias = "picture", skip_serializing_if = "Option::is_none")]
     image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth_method: Option<String>,
     linked_at: i64,
 }
 
@@ -405,6 +430,8 @@ struct Organization {
     computer_color: Option<String>,
     #[serde(default, skip_serializing)]
     plan: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sso: Option<OrganizationSso>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -548,6 +575,7 @@ struct Inner {
     signing_in: bool,
     generation: u64,
     last_error: Option<String>,
+    access_revoked_org: Option<String>,
     /// The saved session could not be read at launch. Cleared by a sign-in
     /// or a sign-out, which are the person's own word on who is here.
     session_unreadable: bool,
@@ -621,6 +649,13 @@ enum CallbackAction {
 enum CloudError {
     #[error("account service returned HTTP {0}")]
     Http(u16),
+    #[error("access to organization ended")]
+    AccessRevoked(Option<String>),
+    #[error("organization requires single sign-on")]
+    SsoRequired {
+        organization_name: Option<String>,
+        provider_name: Option<String>,
+    },
     #[error("account service request failed")]
     Transport,
     #[error("account service returned an invalid session")]
@@ -648,6 +683,7 @@ impl AccountManager {
                 active_org_id: Some(context.organization_id),
                 active_org_name: Some("Test Organization".into()),
                 image_url: None,
+                auth_method: None,
                 linked_at: 1,
             },
             organizations: vec![],
@@ -666,7 +702,7 @@ impl AccountManager {
         let session = inner.session.as_mut().expect("signed in");
         session.organizations = organizations
             .iter()
-            .map(|id| Organization { org_id: (*id).into(), name: (*id).into(), role: "member".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None })
+            .map(|id| Organization { org_id: (*id).into(), name: (*id).into(), role: "member".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None })
             .collect();
         session.capabilities.flags.insert(MULTI_ORG_CAPABILITY.into(), multi_org);
     }
@@ -816,6 +852,21 @@ impl AccountManager {
                     // A relaunch that starts from the roles at sign-in is
                     // corrected by its first read: not an error to show.
                     (applied, generation, changed)
+                }
+                Err(CloudError::AccessRevoked(org)) => {
+                    let changed = {
+                        let mut inner = self.inner.lock().unwrap();
+                        if inner.generation != generation {
+                            false
+                        } else {
+                            let before = serde_json::to_value(snapshot(&inner)).ok();
+                            inner.set_session(None);
+                            inner.access_revoked_org = org.clone();
+                            inner.last_error = Some(access_revoked_message(org.as_deref()));
+                            serde_json::to_value(snapshot(&inner)).ok() != before
+                        }
+                    };
+                    (false, generation, changed)
                 }
                 Err(error) => {
                     // Not a sign-out and not an error to show: the roles shown are
@@ -1203,6 +1254,7 @@ impl AccountManager {
             });
             inner.signing_in = true;
             inner.last_error = None;
+            inner.access_revoked_org = None;
             generation
         };
 
@@ -1242,6 +1294,85 @@ impl AccountManager {
         Ok(status)
     }
 
+    pub fn begin_sso_sign_in(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        organization_id: &str,
+        connection_id: Option<&str>,
+    ) -> Result<AccountStatus> {
+        crate::data_privacy::require_network()?;
+        self.ensure_loaded();
+
+        let pending = PendingAuth {
+            generation: 0,
+            code_verifier: random_url_token(),
+            nonce: random_url_token(),
+            state: random_url_token(),
+            started_at: Instant::now(),
+        };
+        let links = DesktopLinks::for_identifier(&app.config().identifier);
+        let authorize_url = sso_authorize_url(&pending, links, organization_id, connection_id)?;
+        let generation = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.generation = inner.generation.wrapping_add(1);
+            let generation = inner.generation;
+            inner.pending = Some(PendingAuth {
+                generation,
+                ..pending
+            });
+            inner.signing_in = true;
+            inner.last_error = None;
+            inner.access_revoked_org = None;
+            generation
+        };
+
+        if let Err(error) = app.opener().open_url(authorize_url.as_str(), None::<&str>) {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.generation == generation {
+                inner.pending = None;
+                inner.signing_in = false;
+                inner.last_error = Some("The single sign-on page could not be opened.".into());
+            }
+            return Err(error).context("open the TerminalX SSO sign-in page");
+        }
+
+        let manager = self.clone();
+        let timeout_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(AUTH_TIMEOUT).await;
+            let expired = {
+                let mut inner = manager.inner.lock().unwrap();
+                let current = inner.pending.as_ref().map(|pending| pending.generation);
+                if current == Some(generation) {
+                    inner.pending = None;
+                    inner.signing_in = false;
+                    inner.last_error = Some("Single sign-on timed out. Try again.".into());
+                    true
+                } else {
+                    false
+                }
+            };
+            if expired {
+                manager.emit(&timeout_app);
+            }
+        });
+
+        let status = self.snapshot();
+        self.emit(app);
+        Ok(status)
+    }
+
+    pub fn cancel_sign_in(&self, app: &AppHandle) -> AccountStatus {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.pending = None;
+            inner.signing_in = false;
+        }
+        let status = self.snapshot();
+        self.emit(app);
+        status
+    }
+
     /// Return the removal generation as well as the UI status. A later sign-in
     /// may already own the account by the time the logout request finishes.
     pub fn sign_out(&self, app: &AppHandle) -> (AccountStatus, u64) {
@@ -1276,6 +1407,7 @@ impl AccountManager {
             inner.pending = None;
             inner.signing_in = false;
             inner.last_error = None;
+            inner.access_revoked_org = None;
             inner.session_unreadable = false;
             let session = inner.session.take();
             // Counted even with no session in memory: one that could not be
@@ -1368,9 +1500,29 @@ impl AccountManager {
             inner.last_error = Some("That sign-in link expired. Try again.".into());
             return CallbackAction::Failed;
         }
-        if url.query_pairs().any(|(key, _)| key == "error") {
+        if let Some(error_code) = url
+            .query_pairs()
+            .find_map(|(key, value)| (key == "error").then(|| value.into_owned()))
+        {
+            let description = url
+                .query_pairs()
+                .find_map(|(key, value)| (key == "error_description").then(|| value.into_owned()))
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            let provider = url
+                .query_pairs()
+                .find_map(|(key, value)| (key == "provider").then(|| value.into_owned()))
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
             inner.signing_in = false;
-            inner.last_error = Some("Sign-in was cancelled.".into());
+            inner.last_error = Some(match (provider, description) {
+                (Some(provider), Some(reason)) if !reason.starts_with(&provider) => {
+                    format!("{provider}: {reason}")
+                }
+                (_, Some(reason)) => reason,
+                (Some(provider), None) => format!("{provider} sign-in failed ({error_code})."),
+                (None, None) => "Sign-in was cancelled.".into(),
+            });
             return CallbackAction::Failed;
         }
         let code = url
@@ -1413,10 +1565,14 @@ impl AccountManager {
         match outcome {
             Ok(session) => {
                 inner.last_error = None;
+                inner.access_revoked_org = None;
                 inner.session_unreadable = false;
                 inner.set_session(Some(session));
             }
             Err(error) => {
+                if let CloudError::AccessRevoked(ref org) = error {
+                    inner.access_revoked_org = org.clone();
+                }
                 inner.last_error = Some(friendly_cloud_error(&error));
             }
         }
@@ -1445,7 +1601,20 @@ impl AccountManager {
                     refreshed.capabilities.phase2_readiness = current.capabilities.phase2_readiness.clone();
                 }
                 inner.last_error = None;
+                inner.access_revoked_org = None;
                 inner.set_session(Some(refreshed));
+            }
+            Err(CloudError::AccessRevoked(org)) => {
+                inner.set_session(None);
+                inner.access_revoked_org = org.clone();
+                inner.last_error = Some(access_revoked_message(org.as_deref()));
+            }
+            Err(CloudError::SsoRequired { organization_name, provider_name }) => {
+                inner.set_session(None);
+                inner.last_error = Some(friendly_cloud_error(&CloudError::SsoRequired {
+                    organization_name,
+                    provider_name,
+                }));
             }
             Err(CloudError::Http(400 | 401 | 403)) => {
                 inner.set_session(None);
@@ -1847,6 +2016,7 @@ fn snapshot(inner: &Inner) -> AccountStatus {
                 organization: session.cloud.active_org_name.clone(),
                 organization_id: session.cloud.active_org_id.clone(),
                 picture: session.cloud.image_url.as_deref().and_then(picture_url),
+                auth_method: session.cloud.auth_method.clone(),
             }),
             Some(session.expires_at),
         )
@@ -1860,6 +2030,7 @@ fn snapshot(inner: &Inner) -> AccountStatus {
         identity,
         expires_at,
         last_error: inner.last_error.clone(),
+        access_revoked_org: inner.access_revoked_org.clone(),
         session_unreadable: inner.session_unreadable && inner.session.is_none(),
         context: inner.session.as_ref().map(|session| {
             let scope = context_scope(&session.cloud.user_id, &session.cloud.cloud_profile_id, session.cloud.active_org_id.as_deref().unwrap_or_default());
@@ -1873,6 +2044,7 @@ fn snapshot(inner: &Inner) -> AccountStatus {
             } else {
                 None
             },
+            sso: org.sso.clone(),
         }).collect()).unwrap_or_default(),
         multi_org: inner.session.as_ref().is_some_and(multi_org),
         catalog_feed: inner.session.as_ref().is_some_and(catalog_feed),
@@ -1948,6 +2120,39 @@ fn authorize_url(pending: &PendingAuth, links: DesktopLinks) -> Result<Url> {
         .append_pair("local_profile_id", LOCAL_PROFILE_ID);
     if links == DesktopLinks::Dev {
         url.query_pairs_mut().append_pair("app", "dev");
+    }
+    Ok(url)
+}
+
+fn sso_authorize_url(
+    pending: &PendingAuth,
+    links: DesktopLinks,
+    organization_id: &str,
+    connection_id: Option<&str>,
+) -> Result<Url> {
+    let org_id = organization_id.trim();
+    if org_id.is_empty() || org_id.len() > 128 {
+        anyhow::bail!("invalid organization id");
+    }
+    let mut url = Url::parse(&format!("{}{SSO_START_PATH}", api_base_url()))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("orgId", org_id)
+            .append_pair("client_id", CLIENT_ID)
+            .append_pair("surface", "desktop")
+            .append_pair("redirect_uri", links.redirect_uri())
+            .append_pair("nonce", &pending.nonce)
+            .append_pair("state", &pending.state)
+            .append_pair("code_challenge", &code_challenge(&pending.code_verifier))
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("local_profile_id", LOCAL_PROFILE_ID);
+        if let Some(conn_id) = connection_id.map(str::trim).filter(|id| !id.is_empty()) {
+            pairs.append_pair("connectionId", conn_id);
+        }
+        if links == DesktopLinks::Dev {
+            pairs.append_pair("app", "dev");
+        }
     }
     Ok(url)
 }
@@ -2050,6 +2255,10 @@ fn request_json<T: DeserializeOwned>(
     let response = match request.send_json(body) {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
+            if matches!(status, 401 | 403) {
+                let text = read_bounded_body(response, 4096);
+                return Err(parse_cloud_error(status, text.as_deref()));
+            }
             discard_body(response);
             return Err(CloudError::Http(status));
         }
@@ -2144,8 +2353,58 @@ fn trimmed(value: Option<String>) -> Option<String> {
     })
 }
 
+fn read_bounded_body(response: ureq::Response, limit: u64) -> Option<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    let _ = response.into_reader().take(limit).read_to_string(&mut text);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudErrorBody {
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    organization_name: Option<String>,
+    #[serde(default)]
+    provider_name: Option<String>,
+}
+
+fn parse_cloud_error(status: u16, body: Option<&str>) -> CloudError {
+    if let Some(parsed) = body.and_then(|raw| serde_json::from_str::<CloudErrorBody>(raw).ok()) {
+        if status == 401 && parsed.error.as_deref() == Some("access_revoked") {
+            return CloudError::AccessRevoked(trimmed(parsed.organization_name));
+        }
+        if status == 403 && parsed.error.as_deref() == Some("SSO_REQUIRED") {
+            return CloudError::SsoRequired {
+                organization_name: trimmed(parsed.organization_name),
+                provider_name: trimmed(parsed.provider_name),
+            };
+        }
+    }
+    CloudError::Http(status)
+}
+
+fn access_revoked_message(org: Option<&str>) -> String {
+    match org.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("Your access to {name} ended."),
+        None => "Your access to this organization ended.".into(),
+    }
+}
+
 fn friendly_cloud_error(error: &CloudError) -> String {
     match error {
+        CloudError::AccessRevoked(org) => access_revoked_message(org.as_deref()),
+        CloudError::SsoRequired { organization_name, provider_name } => {
+            match (organization_name.as_deref(), provider_name.as_deref()) {
+                (Some(org), Some(provider)) => {
+                    format!("{org} requires single sign-on. Sign in with {provider}.")
+                }
+                (Some(org), None) => format!("{org} requires single sign-on."),
+                _ => "This organization requires single sign-on.".into(),
+            }
+        }
         CloudError::Http(400) => "That sign-in link was invalid or expired. Try again.".into(),
         CloudError::Http(401 | 403) => {
             "TerminalX could not authorize this account. Try signing in again.".into()
@@ -2205,6 +2464,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sso_authorize_url_includes_pkce_org_and_connection() {
+        let pending = PendingAuth {
+            generation: 1,
+            code_verifier: "verifier-123".into(),
+            nonce: "nonce-123".into(),
+            state: "state-123".into(),
+            started_at: Instant::now(),
+        };
+        let url = sso_authorize_url(&pending, DesktopLinks::Release, "org_acme", Some("conn_okta")).unwrap();
+        let params: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(url.path(), SSO_START_PATH);
+        assert_eq!(params.get("orgId").map(String::as_str), Some("org_acme"));
+        assert_eq!(params.get("connectionId").map(String::as_str), Some("conn_okta"));
+        assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
+        assert_eq!(params.get("state").map(String::as_str), Some("state-123"));
+        assert!(sso_authorize_url(&pending, DesktopLinks::Release, " ", None).is_err());
+    }
+
+    #[test]
+    fn claim_callback_preserves_sso_provider_error_description() {
+        let manager = AccountManager::default();
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.pending = Some(PendingAuth {
+                generation: 1,
+                code_verifier: "v".into(),
+                nonce: "n".into(),
+                state: "expected-state".into(),
+                started_at: Instant::now(),
+            });
+            inner.signing_in = true;
+        }
+        let callback = Url::parse(
+            "terminalx://auth/callback?state=expected-state&error=sso_provider_error&provider=Okta&error_description=User+is+not+assigned+in+Okta",
+        )
+        .unwrap();
+        assert!(matches!(manager.claim_callback(&callback), CallbackAction::Failed));
+        let status = manager.snapshot();
+        assert_eq!(status.last_error.as_deref(), Some("Okta: User is not assigned in Okta"));
+    }
+
+    #[test]
     fn organization_console_url_is_on_the_account_service_with_the_id_as_one_segment() {
         let url = organization_console_url("org_123").unwrap();
         assert_eq!(url.as_str(), format!("{}/v1/desktop/console/organizations/org_123", api_base_url()));
@@ -2218,7 +2519,7 @@ mod tests {
 
     #[test]
     fn a_created_organization_says_whether_it_was_selected() {
-        let organization = OrganizationSummary { id: "org-1".into(), name: "Team".into(), role: "owner".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None };
+        let organization = OrganizationSummary { id: "org-1".into(), name: "Team".into(), role: "owner".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None };
         let unselected = OrganizationCreated { organization: organization.clone(), selected: false };
         assert_eq!(
             serde_json::to_value(&unselected).unwrap(),
@@ -2909,7 +3210,7 @@ mod tests {
         let mut session = from.clone();
         session.access_token = "rotated-access".into();
         session.refresh_token = "rotated-refresh".into();
-        session.organizations = vec![Organization { org_id: "org-a".into(), name: "Acme".into(), role: role.into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None }];
+        session.organizations = vec![Organization { org_id: "org-a".into(), name: "Acme".into(), role: role.into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None }];
         session
     }
 
@@ -3250,5 +3551,101 @@ mod tests {
         assert_eq!(dev_api_base_url(true, Some("http://api.example")), None, "plain HTTP only on loopback");
         assert_eq!(dev_api_base_url(true, Some("https://api.example/v1")), None);
         assert_eq!(dev_api_base_url(true, None), None);
+    }
+
+    #[test]
+    fn parses_access_revoked_and_sso_required_cloud_errors() {
+        let revoked = parse_cloud_error(
+            401,
+            Some(r#"{"error":"access_revoked","reason":"member_removed","organizationName":"Acme Corp"}"#),
+        );
+        assert!(matches!(revoked, CloudError::AccessRevoked(Some(ref org)) if org == "Acme Corp"));
+        assert_eq!(friendly_cloud_error(&revoked), "Your access to Acme Corp ended.");
+
+        let sso = parse_cloud_error(
+            403,
+            Some(r#"{"error":"SSO_REQUIRED","organizationName":"Acme Corp","providerName":"Okta"}"#),
+        );
+        assert!(matches!(
+            sso,
+            CloudError::SsoRequired {
+                organization_name: Some(ref org),
+                provider_name: Some(ref provider)
+            } if org == "Acme Corp" && provider == "Okta"
+        ));
+        assert_eq!(
+            friendly_cloud_error(&sso),
+            "Acme Corp requires single sign-on. Sign in with Okta."
+        );
+    }
+
+    #[test]
+    fn refresh_access_revoked_signs_out_with_org_ended_notice() {
+        let session: DesktopSession = serde_json::from_value(json!({
+            "accessToken": "access-one",
+            "refreshToken": "refresh-one",
+            "expiresAt": 1_900_000_000_000_i64,
+            "cloud": {
+                "cloudProfileId": "profile-one",
+                "userId": "user-one",
+                "email": "member@acme.com",
+                "activeOrgId": "org-acme",
+                "activeOrgName": "Acme Corp",
+                "linkedAt": 1_700_000_000_000_i64
+            },
+            "organizations": [{ "orgId": "org-acme", "name": "Acme Corp", "role": "member" }],
+            "capabilities": { "flags": {}, "refreshedAt": 1_700_000_000_000_i64 }
+        }))
+        .unwrap();
+        let manager = AccountManager::default();
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.loaded = true;
+            inner.generation = 3;
+            inner.session = Some(session.clone());
+        }
+
+        assert!(manager.apply_refresh(3, &session, Err(CloudError::AccessRevoked(Some("Acme Corp".into())))));
+        let status = manager.snapshot();
+        assert!(matches!(status.state, AccountPhase::SignedOut));
+        assert_eq!(status.access_revoked_org.as_deref(), Some("Acme Corp"));
+        assert_eq!(status.last_error.as_deref(), Some("Your access to Acme Corp ended."));
+    }
+
+    #[test]
+    fn refresh_roles_access_revoked_signs_out_immediately() {
+        let session: DesktopSession = serde_json::from_value(json!({
+            "accessToken": "access-one",
+            "refreshToken": "refresh-one",
+            "expiresAt": 4_000_000_000_000_i64,
+            "cloud": {
+                "cloudProfileId": "profile-one",
+                "userId": "user-one",
+                "email": "member@acme.com",
+                "activeOrgId": "org-acme",
+                "activeOrgName": "Acme Corp",
+                "linkedAt": 1_700_000_000_000_i64
+            },
+            "organizations": [{ "orgId": "org-acme", "name": "Acme Corp", "role": "member" }],
+            "capabilities": { "flags": {}, "refreshedAt": 1_700_000_000_000_i64 }
+        }))
+        .unwrap();
+        let manager = AccountManager::default();
+        manager.configure(TEST_SERVICE).unwrap();
+        manager.use_secrets_for_test(Arc::new(MemorySecrets::default()));
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.loaded = true;
+            inner.generation = 4;
+            inner.session = Some(session);
+        }
+
+        assert!(!manager.refresh_roles_with(true, Instant::now(), |_| {
+            Err(CloudError::AccessRevoked(Some("Acme Corp".into())))
+        }));
+        let status = manager.snapshot();
+        assert!(matches!(status.state, AccountPhase::SignedOut));
+        assert_eq!(status.access_revoked_org.as_deref(), Some("Acme Corp"));
+        assert_eq!(status.last_error.as_deref(), Some("Your access to Acme Corp ended."));
     }
 }

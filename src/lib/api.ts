@@ -415,6 +415,9 @@ export const api = {
    */
   accountRefreshRoles: (force: boolean) => invoke<{ status: AccountStatus; fresh: boolean }>("account_refresh_roles", { force }),
   accountSignIn: () => invoke<AccountStatus>("account_sign_in"),
+  accountSignInSso: (organizationId: string, connectionId?: string | null) =>
+    invoke<AccountStatus>("account_sign_in_sso", { organizationId, connectionId: connectionId ?? null }),
+  accountCancelSignIn: () => invoke<AccountStatus>("account_cancel_sign_in"),
   accountPasteCallback: (link: string) => invoke<void>("account_paste_callback", { link }),
   /** Opens the organization's page in the web console, in the system browser. */
   organizationConsoleOpen: (organizationId: string) => invoke<void>("organization_console_open", { organizationId }),
@@ -990,6 +993,15 @@ export interface OrganizationBilling {
   managedCompute?: ManagedComputeUsageSummary | null;
 }
 
+export interface OrganizationSso {
+  enabled: boolean;
+  required: boolean;
+  providerName: string;
+  connectionId: string;
+  protocol: "saml" | "oidc" | string;
+  canBypass?: boolean;
+}
+
 export interface OrganizationSummary {
   id: string;
   name: string;
@@ -1002,6 +1014,7 @@ export interface OrganizationSummary {
   computerName?: string | null;
   computerColor?: string | null;
   plan?: OrganizationPlan;
+  sso?: OrganizationSso | null;
 }
 
 export interface AccountIdentity {
@@ -1012,6 +1025,8 @@ export interface AccountIdentity {
   organizationId?: string | null;
   /** The person's picture from the sign-in service, an https: URL; absent when it sends none. */
   picture?: string | null;
+  /** Authentication method used for the active session ("sso" or "firebase"). */
+  authMethod?: string | null;
 }
 
 /** PRO-241: the sidebar card's announcement. `link` is https or absent. */
@@ -1029,6 +1044,8 @@ export interface AccountStatus {
   identity: AccountIdentity | null;
   expiresAt: number | null;
   lastError: string | null;
+  /** Set when the server revoked the session after organization access ended (PRO-126 / PRO-129). */
+  accessRevokedOrg?: string | null;
   /** The saved session could not be read: signed-out because nothing loaded, not because anyone signed out. */
   sessionUnreadable?: boolean;
   /**

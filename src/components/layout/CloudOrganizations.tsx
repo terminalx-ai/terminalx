@@ -50,6 +50,7 @@ import { parseCloudWorkspaceKey, type CloudProject } from "@/types/target";
 import { AddRepositoryDialog, NewBlankProjectDialog } from "./cloud/AddCloudProject";
 import { ArchivedWorkspaces } from "./cloud/CloudProjectRows";
 import { ListSection } from "./SessionSidebar";
+import { SsoSignInModal } from "@/components/account/SsoSignInModal";
 
 /**
  * The cloud organizations under the local projects, drawn as the sidebar draws
@@ -78,6 +79,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
   const catalog = useCloudCatalog();
   const [dialog, setDialog] = useState<LifecycleRequest | null>(null);
   const [adding, setAdding] = useState<AddDialog | null>(null);
+  const [ssoOrg, setSsoOrg] = useState<OrganizationSummary | null>(null);
   // Live session lists follow the connections other surfaces open; a local mirror (PRO-25) too. Neither opens one.
   useEffect(() => bootCloudSessions(), []);
   useEffect(() => bootCloudMirrors(), []);
@@ -98,6 +100,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
           selectedOrganization={cloud.selectedOrganization}
           onLifecycle={setDialog}
           onAdd={(kind) => setAdding({ orgId: org.id, orgName: sectionName(org), kind })}
+          onOpenSso={setSsoOrg}
         />
       ))}
       {cloud.hidden.length > 0 && (
@@ -123,6 +126,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
       {dialog && <WorkspaceLifecycleDialog request={dialog} onClose={() => setDialog(null)} />}
       {adding?.kind === "repository" && <AddRepositoryDialog orgId={adding.orgId} orgName={adding.orgName} onClose={() => setAdding(null)} />}
       {adding?.kind === "blank" && <NewBlankProjectDialog orgId={adding.orgId} orgName={adding.orgName} onClose={() => setAdding(null)} />}
+      <SsoSignInModal organization={ssoOrg} onClose={() => setSsoOrg(null)} />
     </>
   );
 }
@@ -161,6 +165,7 @@ function OrganizationSection({
   selectedOrganization,
   onLifecycle,
   onAdd,
+  onOpenSso,
 }: {
   org: OrganizationSummary;
   isDefault: boolean;
@@ -172,6 +177,7 @@ function OrganizationSection({
   selectedOrganization: string | null;
   onLifecycle: (request: LifecycleRequest) => void;
   onAdd: (kind: AddDialog["kind"]) => void;
+  onOpenSso: (org: OrganizationSummary) => void;
 }) {
   const catalog = useCloudCatalog();
   const prefs = usePrefs();
@@ -312,6 +318,10 @@ function OrganizationSection({
                       role="menuitemradio"
                       aria-checked={choice.id === selectedOrganization}
                       onSelect={() => {
+                        if (choice.sso?.enabled && choice.sso.required && !choice.sso.canBypass && status.identity?.authMethod !== "sso") {
+                          onOpenSso(choice);
+                          return;
+                        }
                         if (switchingEnabled) {
                           switchOrganization(choice.id);
                           return;
@@ -339,8 +349,29 @@ function OrganizationSection({
     </>
   );
 
+  const ssoPending = org.sso?.enabled === true && status.identity?.authMethod !== "sso";
+  const ssoBlocked = ssoPending && org.sso?.required === true && org.sso?.canBypass !== true;
+
   const notes = (
     <>
+      {ssoPending && (
+        <div
+          className="flex min-w-0 items-center justify-between gap-2 px-2 py-1 text-2xs"
+          data-testid={ssoBlocked ? "cloud-org-sso-required" : "cloud-org-sso-available"}
+        >
+          <span className={cn("min-w-0 truncate", ssoBlocked ? "font-medium text-warning" : "text-muted-foreground")}>
+            {ssoBlocked ? "Requires single sign-on" : `SSO available (${org.sso?.providerName})`}
+          </span>
+          <button
+            type="button"
+            onClick={() => onOpenSso(org)}
+            className="shrink-0 rounded-sm font-medium text-accent underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            data-testid={`cloud-org-sso-btn-${org.id}`}
+          >
+            Sign in with SSO
+          </button>
+        </div>
+      )}
       {switchError && <p className="px-2 text-2xs text-destructive">{switchError}</p>}
       {/* Unread, the pins are not shown, and every project reads as unpinned: say so, rather than drop them silently. */}
       {live && pinsError && (
