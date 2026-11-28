@@ -4815,6 +4815,20 @@ pub async fn pr_merge_stack(
 }
 
 #[tauri::command]
+pub async fn graphite_state(cwd: String) -> CmdResult<crate::graphite::GraphiteState> {
+    tauri::async_runtime::spawn_blocking(move || crate::graphite::state(Path::new(&cwd)).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn graphite_sync(cwd: String) -> CmdResult<crate::graphite::GraphiteSyncResult> {
+    tauri::async_runtime::spawn_blocking(move || crate::graphite::sync(Path::new(&cwd)).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
 pub async fn pr_delete_branch(cwd: String, number: u64, url: Option<String>) -> CmdResult<()> {
     github_work(move || crate::github::delete_merged_branch(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
 }
@@ -7598,6 +7612,7 @@ pub async fn set_experimental_settings(
     opencode: Option<bool>,
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
+    graphite_stacks: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -7627,6 +7642,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = matrix_working_indicator {
         settings.experimental.matrix_working_indicator = on;
+    }
+    if let Some(on) = graphite_stacks {
+        settings.experimental.graphite_stacks = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched

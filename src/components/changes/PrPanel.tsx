@@ -3,7 +3,7 @@ import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch
 import type { PrConversation as Conversation } from "@terminalx/portable/workspaceGit";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
-import { api, fs, type GitHubConnectionStatus, type PrStack, type PullRequest, type PrAssociation, type StackItem } from "@/lib/api";
+import { api, fs, graphite, type GitHubConnectionStatus, type GraphiteState, type PrStack, type PullRequest, type PrAssociation, type StackItem } from "@/lib/api";
 import { openCheckLog, openPr, useEditors } from "@/lib/editors";
 import { showError } from "@/lib/errorToasts";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
@@ -37,6 +37,8 @@ import { noteSessionPrs } from "@/lib/reviewThreads";
 import { buildCreatePrPrompt, githubCompareUrl } from "@/lib/gitPrompts";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { openPrTargetLabel, prExternalUrl, type OpenPrTarget } from "@/lib/prUrl";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
+import { buildGraphitePrStack } from "@/lib/graphiteStack";
 import { showPanelTab } from "@/lib/panelTab";
 import { buildSyncStackPrompt, requestStackChangesScope } from "@/lib/stackScope";
 import { withActionPrompt } from "@/lib/sharedSetups";
@@ -190,6 +192,9 @@ export function PrPanel({
   const [working, setWorking] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [prStack, setPrStack] = useState<PrStack | null>(null);
+  const [graphiteState, setGraphiteState] = useState<GraphiteState | null>(null);
+  const experimentalSettings = useExperimentalSettings(!source.cloud);
+  const graphiteEnabled = !source.cloud && experimentalSettings?.graphiteStacks === true;
   /** Each PR's reviewers and open threads, as its conversation read them, for its header line. */
   const [summaries, setSummaries] = useState<Record<string, PrSummary>>({});
   /** The repository's pull request template, filled into a new PR's description (PRO-394, design 05.06). */
@@ -309,7 +314,22 @@ export function PrPanel({
     setBody("");
     setWorking(null);
     setPrStack(null);
+    setGraphiteState(null);
   }, [selection]);
+
+  // Read Graphite stack via `gt state` only when Settings → Experimental → Graphite stacks is on (PRO-259).
+  useEffect(() => {
+    if (!active || !graphiteEnabled || !cwd) {
+      setGraphiteState(null);
+      return;
+    }
+    let cancelled = false;
+    void graphite.state(cwd).then(
+      (next) => { if (!cancelled) setGraphiteState(next); },
+      () => { if (!cancelled) setGraphiteState(null); },
+    );
+    return () => { cancelled = true; };
+  }, [active, graphiteEnabled, cwd, tick]);
 
   // Detect stacked PRs from PR base chains when a primary PR is loaded (PRO-257).
   const primaryPrNumber = visibleRows.find((row) => row.current && row.pr)?.pr?.number ?? visibleRows[0]?.pr?.number ?? null;
@@ -617,31 +637,61 @@ export function PrPanel({
           (GitHub unreachable, say), it stands on its own here. */}
       {inline && cwd && !source.cloud && !visibleRows.some((row) => row.current && row.pr?.state === "MERGED") && <div className="px-3"><MergedWorkspaceStep cwd={cwd} /></div>}
       {loading && prs.length === 0 && !inline && <div className="px-3 py-3 text-xs text-faint">Loading…</div>}
-      {prStack && (
-        <PrStackCard
-          stack={prStack}
-          syncing={working === "sync-stack"}
-          onStackChanges={(baseBranch) => {
-            requestStackChangesScope(source.key, baseBranch);
-            showPanelTab("changes");
-          }}
-          onSyncStack={!agentTab.unavailable && currentBranch ? () => void act("sync-stack", async () => {
-            const prompt = buildSyncStackPrompt(prStack, currentBranch);
-            const sent = await agentTab.send(prompt);
-            return sent.queued ? "Sync stack prompt queued in the active agent tab." : "Asked agent to rebase and sync the stack.";
-          }, false) : undefined}
-          onOpenPr={(item: StackItem) => {
-            if (!source.cloud && cwd) {
-              openPr(sessionId ?? `checkout:${cwd}`, cwd, { url: item.url, number: item.number, head: item.head, scope: { kind: "local", cwd } });
-            } else {
-              void openPrExternally(item.url).catch((e) => showError("Open pull request", e));
-            }
-          }}
-          onOpenGraphite={prStack.stackUrl ? () => void openExternalWebUrl(prStack.stackUrl!).catch((e) => showError("Open in Graphite", e)) : undefined}
-          showSessionKept={!!workspace}
-          onArchiveAnyway={workspace?.onDelete}
-        />
+      {graphiteEnabled && graphiteState?.status === "missing_cli" && (
+        <section
+          data-testid="graphite-missing-cli"
+          aria-label="Graphite CLI required"
+          className="flex flex-col gap-1.5 border-b border-hairline bg-well/40 px-3 py-2.5 text-xs"
+        >
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-foreground">Graphite CLI (<span className="font-mono">gt</span>) not found</span>
+            <Button size="xs" variant="outline" className="ml-auto" onClick={() => setTick((t) => t + 1)}>Retry</Button>
+          </div>
+          <p className="text-muted-foreground">{graphiteState.instructions}</p>
+          <code className="rounded border border-hairline bg-background px-2 py-1 font-mono text-2xs text-foreground">
+            {graphiteState.installCommand}
+          </code>
+        </section>
       )}
+      {(() => {
+        const effectiveStack = graphiteEnabled && graphiteState?.status === "ready"
+          ? (buildGraphitePrStack(graphiteState.stack, prs, prStack) ?? prStack)
+          : prStack;
+        if (!effectiveStack) return null;
+        return (
+          <PrStackCard
+            stack={effectiveStack}
+            syncing={working === "sync-stack"}
+            onStackChanges={(baseBranch) => {
+              const stackBase = effectiveStack.source === "graphite" && graphiteState?.status === "ready"
+                ? graphiteState.stack.currentParent
+                : baseBranch;
+              requestStackChangesScope(source.key, stackBase);
+              showPanelTab("changes");
+            }}
+            onSyncStack={effectiveStack.source === "graphite" && cwd
+              ? () => void act("sync-stack", async () => {
+                  const res = await graphite.sync(cwd);
+                  return res.output || "Synced Graphite stack.";
+                }, true)
+              : !agentTab.unavailable && currentBranch ? () => void act("sync-stack", async () => {
+                  const prompt = buildSyncStackPrompt(effectiveStack, currentBranch);
+                  const sent = await agentTab.send(prompt);
+                  return sent.queued ? "Sync stack prompt queued in the active agent tab." : "Asked agent to rebase and sync the stack.";
+                }, false) : undefined}
+            onOpenPr={(item: StackItem) => {
+              if (!source.cloud && cwd && item.url) {
+                openPr(sessionId ?? `checkout:${cwd}`, cwd, { url: item.url, number: item.number, head: item.head, scope: { kind: "local", cwd } });
+              } else if (item.url) {
+                void openPrExternally(item.url).catch((e) => showError("Open pull request", e));
+              }
+            }}
+            onOpenGraphite={effectiveStack.stackUrl ? () => void openExternalWebUrl(effectiveStack.stackUrl!).catch((e) => showError("Open in Graphite", e)) : undefined}
+            showSessionKept={!!workspace}
+            onArchiveAnyway={workspace?.onDelete}
+          />
+        );
+      })()}
       {visibleRows.map((row) => {
         const pr = row.pr;
         const onUnlink = unlink(row);

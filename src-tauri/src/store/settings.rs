@@ -697,6 +697,10 @@ pub struct ExperimentalSettings {
     /// Matrix working indicator (PRO-172): animated status grid for working
     /// sessions in the sidebar and Overview, still under reduced motion.
     pub matrix_working_indicator: bool,
+    /// Graphite stacks (PRO-259): detect `gt` stacks in the active local workspace
+    /// and run `gt stack sync`. Cloud workspaces are unaffected. When off, TerminalX
+    /// never runs `gt`.
+    pub graphite_stacks: bool,
 }
 
 /// Local VM tasks run their guests on a Mac with Apple silicon, or on 64-bit

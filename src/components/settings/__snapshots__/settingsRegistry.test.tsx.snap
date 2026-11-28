@@ -86,6 +86,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "experimental.localVmTasks",
   "experimental.bots",
   "experimental.matrixWorkingIndicator",
+  "experimental.graphiteStacks",
   "experimental.intro",
   "orchestrator.requireApproval",
   "orchestrator.workersPerRun",

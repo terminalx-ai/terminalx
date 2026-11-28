@@ -480,6 +480,7 @@ fn pr_template_path(cwd: &Path) -> Option<&'static str> {
     .find(|candidate| cwd.join(candidate).is_file())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn create_pr_agent_prompt(
     cwd: &Path,
     branch: &str,

@@ -37,6 +37,7 @@ mod desktop_links;
 mod automations;
 mod bots;
 mod binpath;
+mod graphite;
 mod chat_link;
 mod cleanup;
 #[cfg(feature = "desktop")]
@@ -1253,6 +1254,8 @@ pub fn run() {
             commands::pr_set_auto_merge,
             commands::pr_stack,
             commands::pr_merge_stack,
+            commands::graphite_state,
+            commands::graphite_sync,
             commands::pr_delete_branch,
             commands::pr_ready,
             commands::pr_check_authority,

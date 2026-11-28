@@ -137,4 +137,18 @@ describe("PrStackCard (PRO-257)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Archive anyway" }));
     expect(onArchiveAnyway).toHaveBeenCalledTimes(1);
   });
+
+  it("renders Graphite badge and Open in Graphite button for Graphite stacks (PRO-259)", () => {
+    const onOpenGraphite = vi.fn();
+    render(
+      <PrStackCard
+        stack={threePrStack({ source: "graphite", stackUrl: "https://app.graphite.dev/github/pr/acme/app/779" })}
+        onOpenGraphite={onOpenGraphite}
+      />,
+    );
+
+    expect(screen.getByText("Graphite")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open in Graphite" }));
+    expect(onOpenGraphite).toHaveBeenCalledTimes(1);
+  });
 });

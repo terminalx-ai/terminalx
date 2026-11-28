@@ -3318,6 +3318,38 @@ export interface MergeStackResult {
   failed?: StackMergeFailure | null;
 }
 
+export interface GraphiteBranch {
+  name: string;
+  parent: string;
+  needsRestack: boolean;
+  isCurrent: boolean;
+  prNumber?: number | null;
+}
+
+export interface GraphiteStackInfo {
+  rootBase: string;
+  currentBranch: string;
+  currentParent: string;
+  branches: GraphiteBranch[];
+  stackUrl?: string | null;
+}
+
+export type GraphiteState =
+  | { status: "disabled" }
+  | { status: "missing_cli"; installCommand: string; instructions: string }
+  | { status: "not_stacked" }
+  | { status: "ready"; stack: GraphiteStackInfo };
+
+export interface GraphiteSyncResult {
+  ok: boolean;
+  output: string;
+}
+
+export const graphite = {
+  state: (cwd: string) => invoke<GraphiteState>("graphite_state", { cwd }),
+  sync: (cwd: string) => invoke<GraphiteSyncResult>("graphite_sync", { cwd }),
+};
+
 // ---- built-in browser pages
 /** One tab of the app-managed Chromium, as the page store describes it. */
 export interface BrowserPage {
@@ -3846,6 +3878,8 @@ export interface ExperimentalSettings {
   bots?: boolean;
   /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
   matrixWorkingIndicator?: boolean;
+  /** Detect gt stacks in the active local workspace and run gt stack sync (PRO-259). */
+  graphiteStacks?: boolean;
 }
 
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
@@ -3860,6 +3894,7 @@ export const experimental = {
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
+  setGraphiteStacks: (graphiteStacks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { graphiteStacks }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
