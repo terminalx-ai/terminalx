@@ -545,6 +545,17 @@ pub fn permission_ran(report: &str) -> Value {
 /// `PreToolUse`'s `permissionDecision`: this event carries a decision object,
 /// and it ignores exit code 2, so a denial has to be said in JSON.
 pub fn permission_decision(allow: bool, updated_input: Option<Value>, updated_permissions: Vec<Value>) -> Value {
+    permission_decision_with_message(allow, updated_input, updated_permissions, None)
+}
+
+/// Like [`permission_decision`], carrying custom feedback when rejecting (for
+/// example composer feedback on an `ExitPlanMode` plan card).
+pub fn permission_decision_with_message(
+    allow: bool,
+    updated_input: Option<Value>,
+    updated_permissions: Vec<Value>,
+    deny_message: Option<&str>,
+) -> Value {
     let decision = if allow {
         let mut d = json!({ "behavior": "allow" });
         if let Some(i) = updated_input {
@@ -555,7 +566,11 @@ pub fn permission_decision(allow: bool, updated_input: Option<Value>, updated_pe
         }
         d
     } else {
-        json!({ "behavior": "deny", "message": "The user declined this action." })
+        let message = deny_message
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("The user declined this action.");
+        json!({ "behavior": "deny", "message": message })
     };
     json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } })
 }
@@ -743,6 +758,13 @@ mod tests {
         assert_eq!(d["decision"]["behavior"], "allow");
         assert_eq!(d["decision"]["updatedInput"]["command"], "ls");
         assert_eq!(d["decision"]["updatedPermissions"][0]["type"], "addRules");
+
+        let feedback = permission_decision_with_message(false, None, vec![], Some("Add a rollback step"));
+        assert_eq!(feedback["hookSpecificOutput"]["decision"]["behavior"], "deny");
+        assert_eq!(feedback["hookSpecificOutput"]["decision"]["message"], "Add a rollback step");
+
+        let blank = permission_decision_with_message(false, None, vec![], Some("   "));
+        assert_eq!(blank["hookSpecificOutput"]["decision"]["message"], "The user declined this action.");
         let deny = permission_decision(false, None, vec![]);
         assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
         assert!(deny["hookSpecificOutput"]["decision"]["message"].is_string());

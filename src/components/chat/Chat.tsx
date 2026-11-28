@@ -7,6 +7,7 @@ import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock } from "./TurnBlock";
 import { PermissionCard, QuestionCard } from "./AskCards";
+import { PlanCard } from "./PlanCard";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { RaccoonRunner, RaccoonScene } from "@/components/raccoon/Raccoon";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
@@ -102,6 +103,10 @@ export const Chat = memo(function Chat({
   progressing = live,
   onAnswerPermission,
   onAnswerQuestions,
+  onCancelAsk,
+  onHandOffPlan,
+  onSavePlan,
+  onLeavePlanMode,
   answering,
   answerBlockedReason,
   askDetail = false,
@@ -141,8 +146,12 @@ export const Chat = memo(function Chat({
   cwd?: string;
   live: boolean;
   progressing?: boolean;
-  onAnswerPermission: (requestId: string, optionId: string) => void;
-  onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void;
+  onAnswerPermission: (requestId: string, optionId: string, message?: string) => void | Promise<void>;
+  onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void | Promise<void>;
+  onCancelAsk?: () => void;
+  onHandOffPlan?: (plan: string) => void;
+  onSavePlan?: (filename: string, content: string) => Promise<string | null>;
+  onLeavePlanMode?: () => void;
   answering: boolean;
   /** Set when this reader may not answer permission requests or questions (a shared workspace's viewer). */
   answerBlockedReason?: string | null;
@@ -582,10 +591,23 @@ export const Chat = memo(function Chat({
           )}
           {transcript.pendingAsks.map((ask) => (
             <div key={ask.requestId} className="mb-3">
-              {ask.kind === "permission" ? (
-                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => onAnswerPermission(ask.requestId, o)} />
+              {ask.kind === "permission" && ask.toolName === "ExitPlanMode" ? (
+                <PlanCard
+                  ask={ask}
+                  busy={answering}
+                  blockedReason={answerBlockedReason}
+                  meta={askMeta}
+                  takesKeys={takesKeys}
+                  linkContext={cwd ? { sessionId, cwd } : undefined}
+                  onAnswer={(o, msg) => onAnswerPermission(ask.requestId, o, msg)}
+                  onHandOff={onHandOffPlan}
+                  onSavePlan={onSavePlan}
+                  onLeavePlanMode={onLeavePlanMode}
+                />
+              ) : ask.kind === "permission" ? (
+                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => void onAnswerPermission(ask.requestId, o)} />
               ) : (
-                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
+                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} takesKeys={takesKeys} onCancel={onCancelAsk} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
               )}
             </div>
           ))}

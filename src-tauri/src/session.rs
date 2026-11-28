@@ -211,6 +211,8 @@ pub enum Decision {
     /// Run a replacement input whose guard enforces the approval's scope.
     Execute(Value),
     Deny,
+    /// Deny with explicit feedback for the agent (e.g. plan rejection feedback).
+    DenyWithMessage(String),
 }
 
 pub(crate) struct DecisionSender {
@@ -2124,15 +2126,16 @@ fn reply_for(kind: CliKind, event: &str, decision: Decision) -> HookReply {
         };
         return HookReply { output: Some(output), refused: None };
     }
-    let allow = !matches!(decision, Decision::Deny);
+    let allow = !matches!(decision, Decision::Deny | Decision::DenyWithMessage(_));
     let output = match (kind, event) {
         (CliKind::Claude, _) => {
-            let (input, perms) = match decision {
-                Decision::AllowWith(s) => (None, vec![s]),
-                Decision::Answers(v) => (Some(v), Vec::new()),
-                _ => (None, Vec::new()),
+            let (input, perms, deny_msg) = match decision {
+                Decision::AllowWith(s) => (None, vec![s], None),
+                Decision::Answers(v) => (Some(v), Vec::new(), None),
+                Decision::DenyWithMessage(msg) => (None, Vec::new(), Some(msg)),
+                _ => (None, Vec::new(), None),
             };
-            claude::pty::permission_decision(allow, input, perms)
+            claude::pty::permission_decision_with_message(allow, input, perms, deny_msg.as_deref())
         }
         (CliKind::Codex, "PreToolUse") => codex::pty::pre_tool_decision(allow),
         (CliKind::Codex, _) => codex::pty::permission_decision(allow),
@@ -6151,15 +6154,27 @@ impl SessionManager {
     }
 
     pub fn respond_permission(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, None)
+        self.respond_permission_with_message(session_id, tab_id, request_id, option_id, None)
+    }
+
+    pub fn respond_permission_with_message(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        request_id: &str,
+        option_id: &str,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, None)
     }
 
     pub(crate) fn respond_permission_from_phone(&self, session_id: &str, tab_id: &str, request_id: &str,
         option_id: &str, permit: &crate::local_runtime::mobile::WritePermit) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, Some(permit))
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, Some(permit))
     }
 
     fn respond_permission_with(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str,
+        message: Option<&str>,
         mobile: Option<&crate::local_runtime::mobile::WritePermit>) -> Result<()> {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
@@ -6206,8 +6221,14 @@ impl SessionManager {
         let (allow, label) = match &mut rt.engine {
             Engine::Cli(p) => {
                 let (decision, label) = match option_id {
-                    "deny" => (Decision::Deny, "Denied".to_string()),
-                    "allow" => (Decision::Allow, "Allowed".to_string()),
+                    "deny" => match message.map(str::trim).filter(|m| !m.is_empty()) {
+                        Some(msg) => (
+                            Decision::DenyWithMessage(msg.to_string()),
+                            if ask.tool_name == "ExitPlanMode" { "Requested changes".to_string() } else { "Denied".to_string() },
+                        ),
+                        None => (Decision::Deny, "Denied".to_string()),
+                    },
+                    "allow" => (Decision::Allow, if ask.tool_name == "ExitPlanMode" { "Approved plan".to_string() } else { "Allowed".to_string() }),
                     crate::harness::read_only::SESSION_OPTION => {
                         let input = crate::harness::read_only::session_input(&ask.tool_name, &ask.input, &session_command)
                             .ok_or_else(|| anyhow!("the command's session allowance has no valid directory scope"))?;
@@ -6216,11 +6237,21 @@ impl SessionManager {
                     s if s.starts_with("suggest:") => {
                         let i: usize = s[8..].parse().unwrap_or(usize::MAX);
                         let sugg = ask.suggestions.get(i).cloned().ok_or_else(|| anyhow!("unknown option"))?;
-                        (Decision::AllowWith(sugg), "Allowed always".to_string())
+                        let label = if sugg.get("type").and_then(|t| t.as_str()) == Some("setMode") {
+                            let mode = sugg.get("mode").and_then(|m| m.as_str()).unwrap_or_default();
+                            if ask.tool_name == "ExitPlanMode" {
+                                format!("Approved plan · {}", claude::mapper::mode_label(mode))
+                            } else {
+                                format!("Allowed · {}", claude::mapper::mode_label(mode))
+                            }
+                        } else {
+                            "Allowed always".to_string()
+                        };
+                        (Decision::AllowWith(sugg), label)
                     }
                     _ => bail!("unknown option"),
                 };
-                let allow = !matches!(decision, Decision::Deny);
+                let allow = !matches!(decision, Decision::Deny | Decision::DenyWithMessage(_));
                 let tx = p.decisions.remove(request_id).ok_or_else(|| anyhow!("the agent stopped waiting for that request"))?;
                 if let Some(permit) = mobile {
                     tx.queue(QueuedDecision { decision, mobile: Some(MobileDecision {
@@ -9701,6 +9732,8 @@ impl SessionManager {
                         })
                     } else { asked_because(kind, gate, &frame.payload, &p.mode, &tool_name) },
                     cwd: frame.payload["cwd"].as_str().filter(|s| !s.trim().is_empty()).map(String::from),
+                    agent_id: frame.payload["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+                    agent_type: frame.payload["agent_type"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
                     options: {
                         let mut options = claude::mapper::build_options(&suggestions);
                         if session_command.is_some() {

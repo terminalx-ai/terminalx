@@ -2667,8 +2667,10 @@ export const agent = {
   changeHeldQueue: (sessionId: string, tabId: string, change: import("@/lib/heldQueue").HeldQueueChange) =>
     invoke<SendOutcome>("change_held_queue", { sessionId, tabId, change }),
   listQueued: (sessionId: string, tabId: string) => invoke<QueuedMessage[]>("list_queued", { sessionId, tabId }),
-  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string) =>
-    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId }),
+  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string, message?: string) =>
+    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId, ...(message !== undefined ? { message } : {}) }),
+  subagentTranscript: (sessionId: string, tabId: string, callId: string, promptHint?: string) =>
+    invoke<SidechainTranscript>("read_subagent_transcript", { sessionId, tabId, callId, promptHint: promptHint ?? null }),
   answerQuestions: (sessionId: string, tabId: string, requestId: string, answers: Record<string, string>) =>
     invoke<void>("answer_questions", { sessionId, tabId, requestId, answers }),
   /** A question the agent's CLI drew in its own terminal (PRO-460): an option's index, or null for its Escape. */
@@ -2724,6 +2726,59 @@ export const files = {
   terminalQuoteStyle: () => invoke<"posix" | "powershell" | "cmd">("terminal_quote_style"),
   slashCommands: (cwd: string, harness: string) => invoke<SlashCommand[]>("list_slash_commands", { cwd, harness }),
 };
+
+export type McpServerState = "connected" | "error" | "needs_auth" | "pending" | "disabled";
+
+export interface McpServerInfo {
+  name: string;
+  state: McpServerState;
+  toolCount?: number;
+  target?: string;
+  transport?: string;
+  error?: string;
+}
+
+export interface McpStatusSnapshot {
+  harness: string;
+  cwd: string;
+  servers: McpServerInfo[];
+  checkedAt: string;
+  source: string;
+  probeError?: string;
+}
+
+export const mcp = {
+  status: (cwd: string, harness: string, refresh = false) =>
+    invoke<McpStatusSnapshot>("mcp_status", { cwd, harness, refresh }),
+};
+
+export type SidechainStep =
+  | {
+      kind: "tool_call";
+      callId: string;
+      name: string;
+      toolType: string;
+      title: string;
+      input: unknown;
+      output?: string;
+      isError: boolean;
+      ts?: string;
+    }
+  | { kind: "text"; text: string; ts?: string }
+  | { kind: "reasoning"; text: string; ts?: string };
+
+export interface SidechainTranscript {
+  available: boolean;
+  callId: string;
+  agentId?: string;
+  model?: string;
+  durationMs?: number;
+  toolCount: number;
+  steps: SidechainStep[];
+  finalAnswer?: string;
+  rawLines: string[];
+  unavailableReason?: string;
+}
 
 export const skills = {
   list: (projectPath?: string | null, refresh = false) =>

@@ -82,7 +82,7 @@ fn row_status_distinguishes_live_permission_question_and_plan_and_clears_after_a
         let mut rt = rig.rt.lock().unwrap();
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             request_id: tool.into(), tool_use_id: tool.into(), tool_name: tool.into(), input: json!({}),
-            title: None, description: None, reason: None, cwd: None, options: vec![],
+            title: None, description: None, reason: None, cwd: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
         assert_eq!(rt.status, TabStatus::Waiting);
         assert_eq!(row_status::activity(&rt), Some(expected));
@@ -1869,7 +1869,7 @@ fn a_silent_turn_waiting_for_approval_is_counted_separately() {
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             cwd: None,
             request_id: "r1".into(), tool_use_id: "call-2".into(), tool_name: "Bash".into(),
-            input: json!({ "command": "ls" }), title: None, description: None, reason: None, options: vec![],
+            input: json!({ "command": "ls" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
     }
     assert_eq!(rig.counts(), (0, 1));
@@ -2619,7 +2619,7 @@ fn a_pending_permission_still_waits_for_input_after_a_failed_command() {
     rig.append(&failed_command(CliKind::Claude, "call-1"));
     {
         let mut rt = rig.rt.lock().unwrap();
-        rig.manager.apply(&mut rt, Payload::PermissionRequested { cwd: None, request_id: "r1".into(), tool_use_id: "call-2".into(), tool_name: "Bash".into(), input: json!({ "command": "rm file" }), title: None, description: None, reason: None, options: vec![] }, None);
+        rig.manager.apply(&mut rt, Payload::PermissionRequested { cwd: None, request_id: "r1".into(), tool_use_id: "call-2".into(), tool_name: "Bash".into(), input: json!({ "command": "rm file" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![] }, None);
     }
     assert_eq!(rig.status(), TabStatus::Waiting);
     assert_eq!(rig.recovery(), None);
@@ -3009,7 +3009,7 @@ fn the_readers_enter_goes_only_where_a_nudge_would() {
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             cwd: None,
             request_id: "r1".into(), tool_use_id: "call-9".into(), tool_name: "Bash".into(),
-            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, options: vec![],
+            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
     }
     let asking = rig.manager.submit_waiting(SESSION, TAB, 6).unwrap_err().to_string();
@@ -3025,7 +3025,7 @@ fn no_enter_is_written_while_the_cli_is_asking_something_an_enter_would_answer()
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             cwd: None,
             request_id: "r1".into(), tool_use_id: "call-9".into(), tool_name: "Bash".into(),
-            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, options: vec![],
+            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
         assert!(!rt.pending.is_empty());
     }

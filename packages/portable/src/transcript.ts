@@ -60,7 +60,7 @@ export type WorkItem =
   | { kind: "compaction"; preTokens?: number; postTokens?: number; summary?: string; lifecycle?: CompactionOperation; uncertain?: boolean; key: string; seq: number }
   | { kind: "retry"; attempt: number; maxRetries: number; reason?: string; key: string; seq: number }
   | { kind: "subagent"; agentId: string; label?: string; done: boolean; key: string; seq: number }
-  | { kind: "decision"; label: string; allowed: boolean; automatic: boolean; key: string; seq: number }
+  | { kind: "decision"; label: string; allowed: boolean; automatic: boolean; toolName?: string; detail?: string; ts?: string; lapsed?: boolean; key: string; seq: number }
   /** Pictures a tool made (an image generator's output), shown even when the tool calls fold. */
   | { kind: "media"; paths: string[]; key: string; seq: number }
   /**
@@ -108,6 +108,10 @@ export interface PendingAsk {
   description?: string;
   /** Why the card is up, in TerminalX's words (#775). */
   reason?: string;
+  /** Sub-agent id from the hook payload (`agent_id`). */
+  agentId?: string;
+  /** Sub-agent type/name from the hook payload (`agent_type`). */
+  agentType?: string;
   cwd?: string;
   input?: unknown;
   options?: PermissionOption[];
@@ -710,6 +714,8 @@ export class TranscriptReducer {
           title: payload.title,
           description: payload.description,
           reason: payload.reason,
+          agentId: payload.agentId,
+          agentType: payload.agentType,
           cwd: payload.cwd,
           input: payload.input,
           options: payload.options,
@@ -721,15 +727,38 @@ export class TranscriptReducer {
         this.asks.set(payload.requestId, { requestId: payload.requestId, toolUseId: payload.toolUseId, seq: event.seq, kind: "questions", questions: payload.questions });
         this.asksVersion++;
         break;
-      case "permission_decided":
+      case "permission_decided": {
         if (this.decidedAsks.has(payload.requestId)) break;
         this.decidedAsks.add(payload.requestId);
+        const prev = this.asks.get(payload.requestId);
         if (this.asks.delete(payload.requestId)) this.asksVersion++;
-        if (this.current && !payload.automatic) {
-          this.current.work.push({ kind: "decision", label: payload.label, allowed: payload.allowed, automatic: payload.automatic, key: `d${event.seq}`, seq: event.seq });
+        const lapsed = /^lapsed$/i.test(payload.label.trim()) || /^expired\b/i.test(payload.label.trim());
+        if (this.current && (!payload.automatic || lapsed)) {
+          const prevInput = prev?.input && typeof prev.input === "object" ? (prev.input as Record<string, unknown>) : null;
+          const detail = prev?.kind === "permission"
+            ? (typeof prevInput?.command === "string" ? prevInput.command.split("\n")[0]
+              : typeof prevInput?.file_path === "string" ? prevInput.file_path
+              : typeof prevInput?.path === "string" ? prevInput.path
+              : typeof prevInput?.url === "string" ? prevInput.url
+              : typeof prevInput?.query === "string" ? prevInput.query
+              : prev.title)
+            : undefined;
+          this.current.work.push({
+            kind: "decision",
+            label: payload.label,
+            allowed: payload.allowed,
+            automatic: payload.automatic,
+            ...(prev?.toolName ? { toolName: prev.toolName } : {}),
+            ...(detail ? { detail } : {}),
+            ts: event.ts,
+            ...(lapsed ? { lapsed: true } : {}),
+            key: `d${event.seq}`,
+            seq: event.seq,
+          });
           this.touch(this.current);
         }
         break;
+      }
       case "permission_denied":
         break;
       case "subagent_started": {

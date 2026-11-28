@@ -318,7 +318,7 @@ export interface SessionBackend {
   interrupt(tabId: string): Promise<void>;
   /** The hard stop: the agent's process is ended, and the conversation resumes with the next message. */
   stop(tabId: string): Promise<void>;
-  respondPermission(tabId: string, requestId: string, optionId: string): Promise<void>;
+  respondPermission(tabId: string, requestId: string, optionId: string, message?: string): Promise<void>;
   answerQuestions(tabId: string, requestId: string, answers: Record<string, string>): Promise<void>;
   /**
    * Local only (PRO-460): answer a question the agent's CLI drew in its own
@@ -457,7 +457,7 @@ export function localSessionBackend(sessionId: string): SessionBackend {
     resendMessage: (tabId, seq) => agent.resendMessage(sessionId, tabId, seq),
     interrupt: (tabId) => agent.interrupt(sessionId, tabId).then(() => undefined),
     stop: (tabId) => agent.stop(sessionId, tabId),
-    respondPermission: (tabId, requestId, optionId) => agent.respondPermission(sessionId, tabId, requestId, optionId),
+    respondPermission: (tabId, requestId, optionId, message) => agent.respondPermission(sessionId, tabId, requestId, optionId, message),
     answerQuestions: (tabId, requestId, answers) => agent.answerQuestions(sessionId, tabId, requestId, answers),
     answerTerminalPrompt: (tabId, promptId, choice) => agent.answerTerminalPrompt(sessionId, tabId, promptId, choice),
     setModel: (tabId, model) => agent.setModel(sessionId, tabId, model),

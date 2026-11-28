@@ -677,6 +677,8 @@ impl OpenCode {
                     title: p["title"].as_str().map(String::from),
                     description: p["pattern"].as_str().map(String::from).or(patterns).map(|s| format!("Pattern: {s}")),
                     reason: None,
+                    agent_id: None,
+                    agent_type: None,
                     options: vec![
                         PermissionOption { id: "once".into(), label: "Allow once".into(), kind: PermissionOptionKind::AllowOnce },
                         PermissionOption { id: "always".into(), label: "Always allow".into(), kind: PermissionOptionKind::AllowAlways },

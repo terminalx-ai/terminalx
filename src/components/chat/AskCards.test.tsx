@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { PermissionCard, QuestionCard } from "./AskCards";
+import { AnsweredAskRow, PermissionCard, QuestionCard } from "./AskCards";
+import { PlanCard, ReadOnlyPlanCard, planFilename } from "./PlanCard";
+import { bindingText } from "@/lib/shortcuts";
 import { setPrefs } from "@/lib/prefs";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { PendingAsk } from "@/lib/transcript";
@@ -8,6 +10,7 @@ import { ToolCallRow } from "./ToolCallRow";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
+vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn().mockResolvedValue(undefined) }));
 afterEach(cleanup);
 
 it("opens a choice's link without selecting an answer and retains keyboard selection", () => {
@@ -68,18 +71,19 @@ it("ticks and unticks multi-select choices whose labels hold \", \" without dist
   expect(answer).toHaveBeenCalledWith({ "Which steps?": "Test, Publish, Build, sign, notarise" });
 });
 
-it("chooses equal option labels, and questions with equal text, independently (#703)", () => {
+it("chooses equal option labels, and questions with equal text, independently across tabs (#703, PRO-221)", () => {
   const answer = vi.fn();
   render(
     <QuestionCard
       ask={questionsAsk([
-        { question: "Keep the cache?", multiSelect: true, freeText: false, options: [{ label: "Yes", description: "On this machine" }, { label: "Yes", description: "Everywhere" }, { label: "No" }] },
-        { question: "Keep the cache?", multiSelect: false, freeText: false, options: [{ label: "Maybe" }, { label: "Later" }] },
-        { question: "Keep the cache?", multiSelect: false, freeText: false, options: [{ label: "Maybe" }, { label: "Later" }] },
+        { question: "Keep the cache?", header: "Cache A", multiSelect: true, freeText: false, options: [{ label: "Yes", description: "On this machine" }, { label: "Yes", description: "Everywhere" }, { label: "No" }] },
+        { question: "Keep the cache?", header: "Cache B", multiSelect: false, freeText: false, options: [{ label: "Maybe" }, { label: "Later" }] },
+        { question: "Keep the cache?", header: "Cache C", multiSelect: false, freeText: false, options: [{ label: "Maybe" }, { label: "Later" }] },
       ])}
       onAnswer={answer}
     />,
   );
+  // Tab 1: two "Yes" options stay independent
   fireEvent.click(screen.getAllByRole("button", { name: "Yes" })[1]);
   expect(pressed("Yes")).toEqual(["false", "true"]);
   fireEvent.click(screen.getAllByRole("button", { name: "Yes" })[0]);
@@ -87,10 +91,21 @@ it("chooses equal option labels, and questions with equal text, independently (#
   fireEvent.click(screen.getAllByRole("button", { name: "Yes" })[1]);
   expect(pressed("Yes")).toEqual(["true", "false"]);
 
-  fireEvent.click(screen.getAllByRole("button", { name: "Later" })[0]);
-  expect([pressed("Maybe"), pressed("Later")]).toEqual([["false", "false"], ["true", "false"]]);
-  fireEvent.click(screen.getAllByRole("button", { name: "Maybe" })[1]);
-  expect([pressed("Maybe"), pressed("Later")]).toEqual([["false", "true"], ["true", "false"]]);
+  // Tab 2: choose Later
+  fireEvent.click(screen.getByTestId("question-tab-1"));
+  fireEvent.click(screen.getByRole("button", { name: "Later" }));
+  expect(pressed("Maybe")).toEqual(["false"]);
+  expect(pressed("Later")).toEqual(["true"]);
+
+  // Tab 3: choose Maybe without disturbing Tab 2
+  fireEvent.click(screen.getByTestId("question-tab-2"));
+  fireEvent.click(screen.getByRole("button", { name: "Maybe" }));
+  expect(pressed("Maybe")).toEqual(["true"]);
+  expect(pressed("Later")).toEqual(["false"]);
+
+  // Returning to Tab 2 preserves its selection
+  fireEvent.click(screen.getByTestId("question-tab-1"));
+  expect(pressed("Later")).toEqual(["true"]);
 });
 
 // #775: in bypass mode a Claude card is Claude Code's own safety check asking. The card says so, and says the agent's description of the command is the agent's.
@@ -308,9 +323,9 @@ const threeWay: PendingAsk = { ...bypassAsk, reason: undefined, cwd: "/repos/tx-
 ] };
 const barLabels = () => [...document.querySelectorAll<HTMLButtonElement>("[data-ask-actions] button")].map((b) => b.textContent);
 
-it("ends the bar on the primary Allow, after Deny and the session allowance, and says the agent waits (PRO-382)", () => {
+it("ends the bar on the primary Allow, after Deny and the session allowance, and says the agent waits (PRO-382, PRO-221)", () => {
   render(<PermissionCard ask={threeWay} onAnswer={vi.fn()} takesKeys />);
-  expect(barLabels()).toEqual(["DenyEsc", "Allow for this session", "Allow⏎"]);
+  expect(barLabels()).toEqual(["Deny⌫", `Allow for this session${bindingText("mod+enter")}`, "Allow⏎"]);
   expect((document.activeElement as HTMLElement | null)?.hasAttribute("data-ask-card")).toBe(true);
   expect(screen.getByText("The agent waits until you decide.")).toBeTruthy();
 });
@@ -410,4 +425,199 @@ it("blocks editing and Enter-submitting QuestionCard while busy or blocked, and 
   expect(choice.disabled).toBe(true);
   fireEvent.submit(container.querySelector("form")!);
   expect(answer).not.toHaveBeenCalled();
+});
+
+it("answers PermissionCard via Backspace, Cmd+Enter, and Enter, and renders the sub-agent badge (PRO-221)", () => {
+  const answer = vi.fn();
+  render(
+    <PermissionCard
+      ask={{ ...threeWay, agentId: "sub-42", agentType: "code-reviewer" }}
+      onAnswer={answer}
+      takesKeys
+    />,
+  );
+  const badge = screen.getByTestId("permission-subagent-badge");
+  expect(badge.textContent).toContain("Subagent");
+  expect(badge.textContent).toContain("from code-reviewer");
+
+  // Backspace denies
+  fireEvent.keyDown(window, { key: "Backspace" });
+  expect(answer).toHaveBeenCalledWith("deny");
+  answer.mockClear();
+
+  // Cmd/Ctrl+Enter picks the second option (Allow for this session)
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+  expect(answer).toHaveBeenCalledWith("terminalx:allow_session");
+  answer.mockClear();
+
+  // Enter on focused card container picks primary Allow
+  const card = document.querySelector<HTMLElement>("[data-ask-card]")!;
+  card.focus();
+  fireEvent.keyDown(card, { key: "Enter" });
+  expect(answer).toHaveBeenCalledWith("allow");
+});
+
+it("renders collapsed answered and expired ask rows (PRO-221)", () => {
+  const { rerender } = render(
+    <AnsweredAskRow item={{ kind: "decision", label: "Allowed for this session", allowed: true, automatic: false, detail: "git status", key: "d1", seq: 1 }} />,
+  );
+  expect(screen.getByTestId("answered-ask").textContent).toContain("Allowed for this session");
+  expect(screen.getByTestId("answered-ask").textContent).toContain("git status");
+
+  rerender(
+    <AnsweredAskRow item={{ kind: "decision", label: "Lapsed", allowed: false, automatic: true, detail: "rm -rf build", key: "d2", seq: 2, lapsed: true }} />,
+  );
+  expect(screen.getByTestId("answered-ask").textContent).toContain("Expired · 10 min");
+});
+
+it("navigates QuestionCard tabs with Left/Right, picks 1–9, focuses Other on 0, masks secrets, cancels on ⇧⌘⌫, and retries send failures (PRO-221)", async () => {
+  let failOnce = true;
+  const answer = vi.fn(async () => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error("socket closed");
+    }
+  });
+  const cancel = vi.fn();
+  render(
+    <QuestionCard
+      ask={questionsAsk([
+        { question: "Which runtime?", header: "Runtime", multiSelect: false, freeText: true, options: [{ label: "Node 24" }, { label: "Bun" }] },
+        { question: "Enter your API token", header: "Secret", multiSelect: false, freeText: true, secret: true, options: [{ label: "Use env var" }] },
+      ])}
+      onAnswer={answer}
+      onCancel={cancel}
+      takesKeys
+    />,
+  );
+
+  // Number key 2 selects Bun
+  fireEvent.keyDown(window, { key: "2" });
+  expect(pressed("Bun")).toEqual(["true"]);
+
+  // Key 0 focuses the Other input
+  fireEvent.keyDown(window, { key: "0" });
+  const other = screen.getByLabelText("Custom answer for: Which runtime?") as HTMLInputElement;
+  expect(document.activeElement).toBe(other);
+  other.blur();
+
+  // ArrowRight switches to second question (secret)
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  const secretInput = screen.getByLabelText("Custom answer for: Enter your API token") as HTMLInputElement;
+  expect(secretInput.type).toBe("password");
+  fireEvent.change(secretInput, { target: { value: "tok_secret_123" } });
+  fireEvent.click(screen.getByTestId("secret-toggle"));
+  expect(secretInput.type).toBe("text");
+
+  // ArrowLeft switches back to first question
+  secretInput.blur();
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  expect(screen.getByText("Which runtime?")).toBeTruthy();
+
+  // Submit fails once, shows retry banner, and Retry resends the same answers
+  fireEvent.click(screen.getByRole("button", { name: /Answer/ }));
+  await waitFor(() => expect(screen.getByTestId("question-send-error")).toBeTruthy());
+  expect(screen.getByTestId("question-send-error").textContent).toContain("Couldn't send your answers. Try again.");
+
+  fireEvent.click(screen.getByTestId("question-retry"));
+  await waitFor(() => expect(answer).toHaveBeenCalledTimes(2));
+  expect(answer).toHaveBeenLastCalledWith({
+    "Which runtime?": "Bun",
+    "Enter your API token": "tok_secret_123",
+  });
+  await waitFor(() => expect(screen.queryByTestId("question-send-error")).toBeNull());
+
+  // ⇧⌘⌫ triggers Cancel agent
+  fireEvent.keyDown(window, { key: "Backspace", metaKey: true, shiftKey: true });
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it("renders PlanCard with markdown, Copy, mode-switch Approve, ⇧⌘↵ Approve, Hand off, and saves attachment (PRO-221)", async () => {
+  const answer = vi.fn();
+  const handOff = vi.fn();
+  const savePlan = vi.fn(async (name: string) => name);
+  const planAsk: PendingAsk = {
+    requestId: "plan-1",
+    toolUseId: "tu-plan",
+    seq: 5,
+    kind: "permission",
+    toolName: "ExitPlanMode",
+    input: { plan: "# Phone approvals\n\n- Add card\n- Add keyboard shortcuts" },
+    options: [
+      { id: "allow", label: "Allow", kind: "allow_once" },
+      { id: "suggest:0", label: "Allow and switch to Accept edits", kind: "switch_mode" },
+      { id: "deny", label: "Deny", kind: "deny" },
+    ],
+  };
+
+  expect(planFilename("# Phone approvals\n\nDetails")).toBe("plan-phone-approvals.md");
+  render(<PlanCard ask={planAsk} onAnswer={answer} onHandOff={handOff} onSavePlan={savePlan} takesKeys />);
+
+  expect(screen.getByTestId("plan-card-body").textContent).toContain("Phone approvals");
+  await waitFor(() => expect(savePlan).toHaveBeenCalledWith("plan-phone-approvals.md", "# Phone approvals\n\n- Add card\n- Add keyboard shortcuts"));
+  expect(screen.getByTestId("plan-saved-label").textContent).toContain("Saved as plan-phone-approvals.md · @-mention it later");
+
+  // Mode-switch button
+  fireEvent.click(screen.getByTestId("plan-approve-switch"));
+  expect(answer).toHaveBeenCalledWith("suggest:0");
+  answer.mockClear();
+
+  // Hand off to a new tab
+  fireEvent.click(screen.getByTestId("plan-handoff"));
+  expect(handOff).toHaveBeenCalledWith("# Phone approvals\n\n- Add card\n- Add keyboard shortcuts");
+
+  // ⇧⌘↵ approves primary
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true, shiftKey: true });
+  expect(answer).toHaveBeenCalledWith("allow");
+});
+
+it("renders empty-plan state with Ask again and Leave plan mode (PRO-221)", () => {
+  const answer = vi.fn();
+  const leave = vi.fn();
+  const emptyAsk: PendingAsk = {
+    requestId: "plan-empty",
+    toolUseId: "tu-empty",
+    seq: 6,
+    kind: "permission",
+    toolName: "ExitPlanMode",
+    input: { plan: "   " },
+    options: [
+      { id: "allow", label: "Allow", kind: "allow_once" },
+      { id: "deny", label: "Deny", kind: "deny" },
+    ],
+  };
+  render(<PlanCard ask={emptyAsk} onAnswer={answer} onLeavePlanMode={leave} />);
+  expect(screen.getByTestId("plan-card-empty").textContent).toContain("The plan came back empty");
+
+  fireEvent.click(screen.getByRole("button", { name: /Ask again/ }));
+  expect(answer).toHaveBeenCalledWith("deny", expect.stringContaining("empty"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Leave plan mode" }));
+  expect(leave).toHaveBeenCalledTimes(1);
+});
+
+it("renders Codex update_plan as a read-only plan card through ToolCallRow (PRO-221)", () => {
+  const { rerender } = render(
+    <ToolCallRow
+      call={{
+        callId: "up-1",
+        name: "update_plan",
+        toolType: "plan",
+        input: {
+          explanation: "Shipping in two steps",
+          plan: [
+            { step: "Add plan card", status: "completed" },
+            { step: "Wire keyboard shortcuts", status: "in_progress" },
+            { step: "Add tests", status: "pending" },
+          ],
+        },
+        seq: 10,
+      }}
+    />,
+  );
+  expect(screen.getByTestId("readonly-plan-card").textContent).toContain("Shipping in two steps");
+  expect(screen.getByTestId("readonly-plan-progress").textContent).toBe("1 of 3 done");
+
+  rerender(<ReadOnlyPlanCard input={{ plan: "## Direct markdown" }} label="Proposed plan" />);
+  expect(screen.getByTestId("readonly-plan-card").textContent).toContain("Direct markdown");
 });

@@ -405,7 +405,22 @@ impl Sessions {
     }
 
     pub fn respond_permission(&self, session: &str, tab: &str, request: &str, option: &str) -> Result<()> {
-        self.quick_tab("permission", session, tab, json!({"requestId":request,"optionId":option}))
+        self.respond_permission_with_message(session, tab, request, option, None)
+    }
+
+    pub fn respond_permission_with_message(
+        &self,
+        session: &str,
+        tab: &str,
+        request: &str,
+        option: &str,
+        message: Option<&str>,
+    ) -> Result<()> {
+        let mut params = json!({"requestId": request, "optionId": option});
+        if let Some(msg) = message {
+            params["message"] = json!(msg);
+        }
+        self.quick_tab("permission", session, tab, params)
     }
 
     pub fn answer_questions(&self, session: &str, tab: &str, request: &str, answers: HashMap<String, String>) -> Result<()> {

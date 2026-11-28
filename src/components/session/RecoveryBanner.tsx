@@ -3,6 +3,7 @@ import type { RecoveryKind } from "@/types/events";
 import { recoveryOffer } from "@/lib/recovery";
 import type { PendingAsk } from "@/lib/transcript";
 import { PermissionCard, QuestionCard } from "@/components/chat/AskCards";
+import { PlanCard } from "@/components/chat/PlanCard";
 import { Button } from "@/components/ui/button";
 import type { ModelInfo } from "@/lib/api";
 import { modelOptionText } from "@/lib/models";
@@ -42,8 +43,8 @@ export function RecoveryBanner({ placement = "top", kind, limit = null, waiting,
   askDetail?: boolean;
   models: ModelInfo[];
   onOpenModels?: () => void;
-  onPermission: (id: string, option: string) => void;
-  onQuestions: (id: string, answers: Record<string, string>) => void;
+  onPermission: (id: string, option: string, message?: string) => void | Promise<void>;
+  onQuestions: (id: string, answers: Record<string, string>) => void | Promise<void>;
   onRetry: (model?: string) => void;
   onStop: () => void;
   /** Continue in a new session, from a summary of this one. */
@@ -87,8 +88,10 @@ export function RecoveryBanner({ placement = "top", kind, limit = null, waiting,
       : "flex max-h-[50vh] shrink-0 flex-col gap-2 overflow-auto border-b border-hairline p-3"}>
       {asks.map((ask, i) => {
         const aside = i === asks.length - 1 ? stop : null;
-        return <div key={ask.requestId}>{ask.kind === "permission"
-          ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} aside={aside} onAnswer={option => onPermission(ask.requestId, option)} />
+        return <div key={ask.requestId}>{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
+          ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
+          : ask.kind === "permission"
+          ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} aside={aside} onAnswer={option => void onPermission(ask.requestId, option)} />
           : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>;
       })}
     </section>;
@@ -103,8 +106,10 @@ export function RecoveryBanner({ placement = "top", kind, limit = null, waiting,
     <p className="mt-1">{signInPending && kind === "signed_out" ? "Finish signing in in the terminal. After sign-in is verified, the interrupted turn will retry once." : offer.message}</p>
     {reset && <p className="mt-1 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}
     {accounts?.error && (kind === "usage_limit" || kind === "signed_out") && <p role="alert" className="mt-1 text-warning" data-testid="account-switch-error">{accounts.error}</p>}
-    {asks.map(ask => <div key={ask.requestId} className="mt-2">{ask.kind === "permission"
-      ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} onAnswer={option => onPermission(ask.requestId, option)} />
+    {asks.map(ask => <div key={ask.requestId} className="mt-2">{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
+      ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
+      : ask.kind === "permission"
+      ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} onAnswer={option => void onPermission(ask.requestId, option)} />
       : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>)}
     <div className="mt-2 flex flex-wrap gap-2">
       {(kind === "usage_limit" || kind === "signed_out") && accounts?.choices.map(account => (

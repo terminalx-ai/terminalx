@@ -3318,9 +3318,21 @@ pub async fn list_queued(state: State<'_, AppState>, session_id: String, tab_id:
 }
 
 #[tauri::command]
-pub async fn respond_permission(state: State<'_, AppState>, session_id: String, tab_id: String, request_id: String, option_id: String) -> CmdResult<()> {
+pub async fn respond_permission(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    request_id: String,
+    option_id: String,
+    message: Option<String>,
+) -> CmdResult<()> {
     let m = state.sessions().map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || m.respond_permission(&session_id, &tab_id, &request_id, &option_id).map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        m.respond_permission_with_message(&session_id, &tab_id, &request_id, &option_id, message.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -3547,6 +3559,44 @@ pub async fn list_slash_commands(cwd: String, harness: String) -> CmdResult<Vec<
         return Ok(Vec::new());
     }
     tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn mcp_status(cwd: String, harness: String, refresh: Option<bool>) -> CmdResult<crate::mcp::McpStatusSnapshot> {
+    let force = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || crate::mcp::status(Path::new(&cwd), &harness, force))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn read_subagent_transcript(
+    session_id: String,
+    tab_id: String,
+    call_id: String,
+    prompt_hint: Option<String>,
+) -> CmdResult<harness::claude::sidechain::SidechainTranscript> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(session) = store::index::get(&session_id).ok() else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        let Some(tab) = session.tabs.iter().find(|t| t.id == tab_id) else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        if tab.harness != "claude" {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        }
+        let Some(provider_id) = tab.provider_session_id.as_deref().filter(|s| !s.is_empty()) else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        let Some(projects) = harness::claude::transcript::projects_root() else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        let main = harness::claude::transcript::locate_in(&projects, &session.cwd, provider_id);
+        harness::claude::sidechain::read_sidechain_for_call(&main, &call_id, prompt_hint.as_deref())
+    })
+    .await
+    .map_err(err)
 }
 
 #[derive(Serialize)]
