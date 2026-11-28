@@ -244,6 +244,14 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
     let value = match method {
         "resetChat" => serde_json::to_value(manager.reset_chat(session, tab, serde_json::from_value(params.get("endSeq").context("endSeq is required (null for Undo)")?.clone())?, params["resetFiles"].as_bool().context("resetFiles is required")?, params["confirm"].as_str())?)?,
         "saveTerminalSelection" => json!(save_terminal_selection(session, tab, string(&params, "text")?)?),
+        "dumpTerminalOutput" => serde_json::to_value(manager.dump_terminal_output(
+            session,
+            tab,
+            string(&params, "paneId")?,
+            params["maxLines"].as_u64().map(|n| n as usize).unwrap_or(400),
+        )?)?,
+        "addDirectory" => serde_json::to_value(manager.add_tab_directory(session, tab, string(&params, "path")?)?)?,
+        "removeDirectory" => serde_json::to_value(manager.remove_tab_directory(session, tab, string(&params, "path")?)?)?,
         "resumeConversation" => { manager.resume_conversation(session, tab, string(&params, "harness")?, string(&params, "providerSessionId")?)?; Value::Null }
         "switchAccount" => json!(manager.switch_account(session, tab, string(&params, "account")?)?),
         // The person is typing in the tab's composer: it is not switched to another account meanwhile (#981).
@@ -297,7 +305,10 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         }
         "model" => { manager.set_model(session, tab, string(&params, "model")?)?; Value::Null }
         "mode" => { manager.set_permission_mode(session, tab, string(&params, "mode")?)?; Value::Null }
+        "cycleMode" => { manager.cycle_permission_mode(session, tab)?; Value::Null }
         "effort" => { manager.set_effort(session, tab, params["effort"].as_str())?; Value::Null }
+        "fastMode" => { manager.set_fast_mode(session, tab, params["enabled"].as_bool().context("enabled must be a boolean")?)?; Value::Null }
+        "dismissFastModeNotice" => { manager.dismiss_fast_mode_notice(session, tab)?; Value::Null }
         "setUnread" => { manager.set_tab_unread(session, tab, params["unread"].as_bool().context("unread must be a boolean")?)?; Value::Null }
         "markRead" => { manager.mark_read(session, tab)?; Value::Null }
         "handoff" => serde_json::to_value(manager.handoff(session, tab)?)?,
@@ -356,5 +367,27 @@ mod selection_tests {
         crate::store::index::save(&[]).unwrap();
         assert!(save_terminal_selection(&id, "agent", "output").is_err());
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saves_terminal_scrollback_attachment_and_handles_empty_output() {
+        let _home = crate::store::temp_home();
+        let id = uuid::Uuid::now_v7().to_string();
+        let entry: crate::store::index::SessionEntry = serde_json::from_value(json!({
+            "id": id, "projectPath": "/fixture", "cwd": "/fixture", "title": "scrollback",
+            "created": "now", "modified": "now", "tabs": [{ "id": "agent", "harness": "claude", "created": "now", "modified": "now" }],
+        })).unwrap();
+        crate::store::index::save(&[entry]).unwrap();
+
+        let empty = crate::session::save_terminal_scrollback_file(&id, "agent", "   \n").unwrap();
+        assert!(empty.empty);
+        assert!(empty.path.is_none());
+
+        let dump = crate::session::save_terminal_scrollback_file(&id, "agent", "line 1\nline 2\nline 3").unwrap();
+        assert!(!dump.empty);
+        assert_eq!(dump.line_count, 3);
+        let path = std::path::PathBuf::from(dump.path.unwrap());
+        assert!(path.starts_with(crate::store::attachments_dir(&id).unwrap()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "line 1\nline 2\nline 3");
     }
 }

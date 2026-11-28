@@ -93,6 +93,14 @@ export interface TabEntry {
   conversation?: string | null;
   /** The conversations the tab held before, oldest first. */
   history?: PastConversation[];
+  /** Extra directories linked to this tab via /add-dir or the @ menu (PRO-213). */
+  addedDirs?: string[];
+  /** Effective Claude Fast mode state confirmed by the CLI status line (PRO-216). */
+  fastMode?: boolean | null;
+  /** Requested Claude Fast mode awaiting CLI confirmation (PRO-216). */
+  requestedFastMode?: boolean | null;
+  /** Credit warning or refusal message from Claude's `/fast` command (PRO-216). */
+  fastModeNotice?: string | null;
 }
 
 export type TabFront = "agent" | "by_hand" | "terminal";

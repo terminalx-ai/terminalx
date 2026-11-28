@@ -10,6 +10,26 @@
     "agents": {
       "additionalProperties": false,
       "properties": {
+        "claudeOutputStyle": {
+          "description": "Passed to new Claude Code chats via --settings outputStyle.",
+          "enum": [
+            "default",
+            "proactive",
+            "concise",
+            "explanatory",
+            "learning"
+          ],
+          "type": "string"
+        },
+        "codexPersonality": {
+          "description": "Passed to new Codex chats via -c personality.",
+          "enum": [
+            "pragmatic",
+            "friendly",
+            "none"
+          ],
+          "type": "string"
+        },
         "executables": {
           "additionalProperties": {
             "type": "string"

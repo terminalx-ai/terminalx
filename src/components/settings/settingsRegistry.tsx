@@ -38,6 +38,7 @@ export const SETTINGS_SECTIONS = {
   // PRO-463, design 09.44: reference information, looked at now and then, so a page of Settings rather than a view of the main window.
   stats: { title: "Stats & usage", group: "Personal", entry: "stats.activity", subtitle: "TerminalX activity plus local Claude and Codex token analytics. Cloud histories are not scanned here." },
   agents: { title: "Agents", group: "Agents & environment", entry: "agents.setup", subtitle: `The agent CLIs TerminalX runs on ${thisComputer}, their sign-ins, and how they work while you wait. Each keeps its own login; local work needs no TerminalX account.` },
+  defaultModels: { title: "Default models", group: "Agents & environment", entry: "defaultModels.slots", subtitle: "Favourite model slots, Claude output style and Codex personality for new chats." },
   orchestrator: { title: "Orchestrator", group: "Agents & environment", entry: "orchestrator.requireApproval", subtitle: "How a lead session splits a goal across workers." },
   environment: { title: "Environment", group: "Agents & environment", entry: "environment.variables", subtitle: `Variables for new agent and shell tabs, kept in ${secretStoreShort}.` },
   localVms: { title: "Local VMs", group: "Agents & environment", entry: "localVms.tasks", subtitle: "Virtual machines an agent can use as its computer." },
@@ -299,6 +300,24 @@ export const SETTINGS_ROWS = [
     description: `Install, sign in to, and re-check local agents, and choose between an agent's subscription login and an API key kept in ${secretStoreShort}.`,
     searchTerms: ["agents", "installed", "sign in", "login", "api key", "keychain", "anthropic_api_key", "openai_api_key", "custom provider"], scope: "user",
     storage: { kind: "system", location: `Agent CLI installations and credentials; API keys in ${secretStoreThe}, $TERMINALX_HOME/agent-logins.json names which login each agent uses` }, layout: "content",
+  }),
+  defineSetting({
+    id: "defaultModels.slots", section: "defaultModels", title: "Favourite model slots",
+    description: "Five quick-switch slots bound to Ctrl+Cmd+1–5. Slot 1 starts new chats; drag slots to reorder.",
+    searchTerms: ["default models", "favourite", "favorite", "slots", "model", "effort", "fast", "shortcut"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#favouriteModelSlots" }, layout: "content",
+  }),
+  defineSetting({
+    id: "defaultModels.claudeOutputStyle", section: "defaultModels", title: "Claude output style",
+    description: "Passed to new Claude Code chats via --settings outputStyle.",
+    searchTerms: ["claude", "output style", "proactive", "concise", "explanatory", "learning", "default models"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.claudeOutputStyle" },
+  }),
+  defineSetting({
+    id: "defaultModels.codexPersonality", section: "defaultModels", title: "Codex personality",
+    description: "Passed to new Codex chats via -c personality.",
+    searchTerms: ["codex", "personality", "pragmatic", "friendly", "none", "default models"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.codexPersonality" },
   }),
   defineSetting({
     id: "appearance.theme", hideDescription: true, hideRowMenu: true, section: "appearance", title: "Theme",

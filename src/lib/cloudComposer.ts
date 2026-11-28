@@ -44,7 +44,7 @@ function parse(result: { commands?: unknown; restricted?: unknown }): ComposerCo
       name: command.name,
       description: typeof command.description === "string" ? command.description : "",
       argumentHint: typeof command.argumentHint === "string" ? command.argumentHint : undefined,
-      source: command.source === "plugin" || command.source === "user" ? command.source : "builtin",
+      source: command.source === "plugin" || command.source === "user" || command.source === "skill" ? command.source : "builtin",
     });
   }
   return { commands, note: result.restricted === true ? COMMANDS_RESTRICTED_NOTE : null };

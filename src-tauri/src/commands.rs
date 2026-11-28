@@ -3661,10 +3661,15 @@ pub fn invalidate_file_index(cwd: String) {
 
 #[tauri::command]
 pub async fn list_slash_commands(cwd: String, harness: String) -> CmdResult<Vec<harness::claude::commands::SlashCommand>> {
-    if harness != "claude" {
-        return Ok(Vec::new());
+    match harness.as_str() {
+        "claude" => tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err))
+            .await
+            .map_err(err)?,
+        "codex" => tauri::async_runtime::spawn_blocking(move || harness::codex::commands::list(Path::new(&cwd)).map_err(err))
+            .await
+            .map_err(err)?,
+        _ => Ok(Vec::new()),
     }
-    tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4339,6 +4344,81 @@ pub async fn pty_set_docked(state: State<'_, AppState>, id: String, docked: bool
 pub async fn save_terminal_selection(state: State<'_, AppState>, session_id: String, tab_id: String, text: String) -> CmdResult<String> {
     let sessions = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || sessions.save_terminal_selection(&session_id, &tab_id, &text)).await.map_err(err)?.map_err(err)
+}
+
+/// Dump a shell pane's recent vt100 scrollback to a private session attachment file (PRO-213).
+#[tauri::command]
+pub async fn dump_terminal_output(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    pane_id: String,
+    max_lines: Option<usize>,
+) -> CmdResult<crate::session::TerminalOutputDump> {
+    let sessions = state.sessions().map_err(err)?;
+    let max = max_lines.unwrap_or(400);
+    tauri::async_runtime::spawn_blocking(move || sessions.dump_terminal_output(&session_id, &tab_id, &pane_id, max))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Discover Claude Code sub-agents in `<cwd>/.claude/agents` and `~/.claude/agents` (PRO-213).
+#[tauri::command]
+pub async fn list_claude_subagents(cwd: String) -> CmdResult<Vec<harness::claude::subagents::ClaudeSubagent>> {
+    tauri::async_runtime::spawn_blocking(move || Ok(harness::claude::subagents::list(Path::new(&cwd))))
+        .await
+        .map_err(err)?
+}
+
+/// Link an extra directory to an agent tab (PRO-213).
+#[tauri::command]
+pub async fn add_tab_directory(state: State<'_, AppState>, session_id: String, tab_id: String, path: String) -> CmdResult<Vec<String>> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.add_tab_directory(&session_id, &tab_id, &path))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Remove a linked directory from an agent tab (PRO-213).
+#[tauri::command]
+pub async fn remove_tab_directory(state: State<'_, AppState>, session_id: String, tab_id: String, path: String) -> CmdResult<Vec<String>> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.remove_tab_directory(&session_id, &tab_id, &path))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Cycle permission mode live via Shift+Tab on Claude (restart fallback on Codex) (PRO-216).
+#[tauri::command]
+pub async fn cycle_tab_permission_mode(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.cycle_permission_mode(&session_id, &tab_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Toggle Claude Fast mode live via `/fast` (PRO-216).
+#[tauri::command]
+pub async fn set_tab_fast_mode(state: State<'_, AppState>, session_id: String, tab_id: String, enabled: bool) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.set_fast_mode(&session_id, &tab_id, enabled))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Dismiss a Fast mode credit/availability warning notice on a tab (PRO-216).
+#[tauri::command]
+pub async fn dismiss_tab_fast_mode_notice(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.dismiss_fast_mode_notice(&session_id, &tab_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -6757,6 +6837,42 @@ pub async fn set_read_only_commands(window: tauri::WebviewWindow, enabled: bool)
     tauri::async_runtime::spawn_blocking(move || {
         let mut settings = store::settings::load();
         settings.agents.read_only_commands = enabled;
+        store::settings::save(&settings).map_err(err)?;
+        Ok(settings.agents)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Default output style for new Claude Code chats (PRO-219).
+#[tauri::command]
+pub async fn set_claude_output_style(window: tauri::WebviewWindow, style: String) -> CmdResult<crate::store::settings::AgentSettings> {
+    require_main_window(&window)?;
+    let normalized = style.trim().to_ascii_lowercase();
+    if !store::settings::CLAUDE_OUTPUT_STYLES.contains(&normalized.as_str()) {
+        return Err(err(anyhow::anyhow!("unknown Claude output style: {style}")));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.agents.claude_output_style = normalized;
+        store::settings::save(&settings).map_err(err)?;
+        Ok(settings.agents)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Default personality for new Codex chats (PRO-219).
+#[tauri::command]
+pub async fn set_codex_personality(window: tauri::WebviewWindow, personality: String) -> CmdResult<crate::store::settings::AgentSettings> {
+    require_main_window(&window)?;
+    let normalized = personality.trim().to_ascii_lowercase();
+    if !store::settings::CODEX_PERSONALITIES.contains(&normalized.as_str()) {
+        return Err(err(anyhow::anyhow!("unknown Codex personality: {personality}")));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.agents.codex_personality = normalized;
         store::settings::save(&settings).map_err(err)?;
         Ok(settings.agents)
     })

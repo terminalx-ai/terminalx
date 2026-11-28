@@ -5114,10 +5114,12 @@ impl WorkspaceRpc {
         if let Some(commands) = self.commands_for_tests.lock().unwrap().clone() {
             return commands.ok_or_else(|| RpcError::new("unavailable", "the agent's command list could not be read"));
         }
-        if harness != "claude" {
-            return Ok(Vec::new());
-        }
-        crate::harness::claude::commands::list(cwd).map_err(|error| {
+        let result = match harness {
+            "claude" => crate::harness::claude::commands::list(cwd),
+            "codex" => crate::harness::codex::commands::list(cwd),
+            _ => return Ok(Vec::new()),
+        };
+        result.map_err(|error| {
             log::warn!("list slash commands: {error:#}");
             RpcError::new("unavailable", "the agent's command list could not be read").with_data(json!({ "reason": "commands-unavailable" }))
         })

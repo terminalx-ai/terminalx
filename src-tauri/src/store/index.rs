@@ -286,6 +286,65 @@ impl TabEntry {
         self.follow.front == Front::ByHand
     }
 
+    /// Extra directories linked to this tab via `/add-dir` or the `@` menu (PRO-213).
+    /// Persisted in `unknown["addedDirs"]` so existing tab serialization stays additive.
+    pub fn added_dirs(&self) -> Vec<String> {
+        self.unknown
+            .get("addedDirs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Persist the tab's linked directories (PRO-213).
+    pub fn set_added_dirs(&mut self, dirs: Vec<String>) {
+        if dirs.is_empty() {
+            self.unknown.remove("addedDirs");
+        } else {
+            self.unknown.insert("addedDirs".into(), serde_json::json!(dirs));
+        }
+    }
+
+    /// Effective Claude Fast mode state as last confirmed by the CLI status line (PRO-216).
+    pub fn fast_mode(&self) -> Option<bool> {
+        self.unknown.get("fastMode").and_then(|v| v.as_bool())
+    }
+
+    pub fn set_fast_mode(&mut self, enabled: Option<bool>) {
+        match enabled {
+            Some(v) => { self.unknown.insert("fastMode".into(), serde_json::json!(v)); }
+            None => { self.unknown.remove("fastMode"); }
+        }
+    }
+
+    /// Requested Claude Fast mode awaiting CLI confirmation (PRO-216).
+    pub fn requested_fast_mode(&self) -> Option<bool> {
+        self.unknown.get("requestedFastMode").and_then(|v| v.as_bool())
+    }
+
+    pub fn set_requested_fast_mode(&mut self, enabled: Option<bool>) {
+        match enabled {
+            Some(v) => { self.unknown.insert("requestedFastMode".into(), serde_json::json!(v)); }
+            None => { self.unknown.remove("requestedFastMode"); }
+        }
+    }
+
+    /// Credit warning or refusal notice reported by Claude's `/fast` command (PRO-216).
+    pub fn fast_mode_notice(&self) -> Option<String> {
+        self.unknown.get("fastModeNotice").and_then(|v| v.as_str()).map(String::from)
+    }
+
+    pub fn set_fast_mode_notice(&mut self, notice: Option<String>) {
+        match notice.filter(|s| !s.trim().is_empty()) {
+            Some(text) => { self.unknown.insert("fastModeNotice".into(), serde_json::json!(text)); }
+            None => { self.unknown.remove("fastModeNotice"); }
+        }
+    }
+
     /// The conversation the tab holds now, as a record to keep when it moves
     /// on to another.
     pub fn past(&self) -> PastConversation {

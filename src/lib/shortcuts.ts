@@ -188,7 +188,14 @@ const ACTIONS = [
   { id: "issues.comment", label: "Write a comment on the open issue", group: "Issues", keys: ["c"], scope: "context" },
   // Right Option is AltGr on many Windows and Linux layouts, so holding it to dictate is a macOS default only.
   { id: "composer.dictate", label: "Start or stop dictation", group: "Composer", keys: ["mod+shift+d"], macKeys: ["hold:AltRight", "mod+shift+d"], hold: true },
-  { id: "composer.aiEditor", label: "Open the AI Editor", group: "Composer", keys: ["mod+shift+e"], scope: "context" },
+  { id: "composer.aiEditor", label: "Open the AI Editor", group: "Composer", keys: ["mod+alt+e"], scope: "context" },
+  { id: "composer.togglePlanMode", label: "Toggle plan mode", group: "Composer", keys: ["shift+tab"], scope: "context" },
+  { id: "composer.toggleFastMode", label: "Toggle Fast mode", group: "Composer", keys: ["mod+shift+e"], scope: "context" },
+  { id: "composer.favouriteModel1", label: "Apply favourite model slot 1", group: "Composer", keys: ["mod+alt+shift+1"], macKeys: ["mod+ctrl+1"] },
+  { id: "composer.favouriteModel2", label: "Apply favourite model slot 2", group: "Composer", keys: ["mod+alt+shift+2"], macKeys: ["mod+ctrl+2"] },
+  { id: "composer.favouriteModel3", label: "Apply favourite model slot 3", group: "Composer", keys: ["mod+alt+shift+3"], macKeys: ["mod+ctrl+3"] },
+  { id: "composer.favouriteModel4", label: "Apply favourite model slot 4", group: "Composer", keys: ["mod+alt+shift+4"], macKeys: ["mod+ctrl+4"] },
+  { id: "composer.favouriteModel5", label: "Apply favourite model slot 5", group: "Composer", keys: ["mod+alt+shift+5"], macKeys: ["mod+ctrl+5"] },
   // Ctrl+Alt is AltGr on many Windows and Linux layouts, and ⌘⌥H hides the other apps on macOS, so neither carries Alt.
   { id: "composer.historySearch", label: "Search this chat's messages", group: "Composer", keys: ["mod+shift+g"], scope: "context" },
   { id: "composer.snippets", label: "Open prompt snippets", group: "Composer", keys: ["mod+;"], scope: "context" },

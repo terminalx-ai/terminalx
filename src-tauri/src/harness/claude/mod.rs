@@ -10,6 +10,7 @@ pub mod mapper;
 pub mod models;
 pub mod pty;
 pub mod sidechain;
+pub mod subagents;
 pub mod transcript;
 pub mod trust;
 

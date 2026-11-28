@@ -6,7 +6,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, MessageSquare, Shield, ShieldAlert, ShieldCheck, SlashSquare, Square, X } from "@/icons";
+import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FolderOpen, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -25,6 +25,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  MenuShortcut,
 } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
 import { cn } from "@/lib/cn";
@@ -39,10 +40,17 @@ import { TranscriptionInputSubmenu } from "./TranscriptionInputPicker";
 import { ModelSwitchConfirm, ModelSwitchNotice } from "./ModelSwitch";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { chooseMode } from "@/lib/dialogs";
-import { files as filesApi, type FileHit, type FileInput, type ImageInput, type SlashCommand } from "@/lib/api";
+import { files as filesApi, type ClaudeSubagent, type FileHit, type FileInput, type ImageInput, type SlashCommand, type TerminalOutputDump } from "@/lib/api";
+import type { TerminalPane } from "@/lib/terminal";
 import type { TabEntry } from "@/types/session";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
+import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
+import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
+import { LinkedDirsBar } from "./LinkedDirsBar";
+import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
+import { FavouriteModelsMenu } from "./FavouriteModelsMenu";
+import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
@@ -81,8 +89,6 @@ export function insertNewLine(el: HTMLTextAreaElement) {
 const MAX_HEIGHT = 240;
 const aiEditorOn = () => getPrefs().aiEditor;
 const richComposerOn = () => getPrefs().richComposer;
-/** A picker row that is a saved snippet, not an agent command: its id follows. */
-const SNIPPET = "snippet:";
 const NO_HISTORY: string[] = [];
 
 /**
@@ -136,6 +142,10 @@ export function Composer({
   onSetModel,
   onSetEffort,
   onSetMode,
+  onCycleMode,
+  onSetFastMode,
+  onDismissFastModeNotice,
+  onApplyFavouriteSlot,
   agentHandoff,
   hasConversation = false,
   contextUsed,
@@ -158,6 +168,8 @@ export function Composer({
   stopMode = "stop",
   autoFocus,
   onOpenCodexTab,
+  onAppSlashCommand,
+  mentionExtras,
   beforeSend,
   mcpStatus,
   aiEditor = null,
@@ -233,6 +245,14 @@ export function Composer({
   onSetModel: (id: string) => void;
   onSetEffort: (e: string | null) => void;
   onSetMode: (m: string) => void;
+  /** Cycle permission modes live via Shift+Tab on Claude PTY tabs (PRO-216). */
+  onCycleMode?: () => void;
+  /** Toggle Claude Fast mode live via `/fast` (PRO-216). */
+  onSetFastMode?: (enabled: boolean) => void;
+  /** Dismiss a Fast mode credit warning notice (PRO-216). */
+  onDismissFastModeNotice?: () => void;
+  /** Apply a favourite model slot from the model picker (PRO-219). */
+  onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /**
    * Hand the conversation off to another agent in a new tab. With `unavailable`
    * (a remote session that cannot take it yet, #1327) the item is shown off, with why.
@@ -282,6 +302,16 @@ export function Composer({
   autoFocus?: boolean;
   /** Opens a Codex tab beside this one: offered when a `/goal` is typed to an agent without goals (PRO-380). */
   onOpenCodexTab?: () => void;
+  /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
+  onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
+  /** Extra `@` menu sources and linked-directory controls for local agent tabs (PRO-213). */
+  mentionExtras?: {
+    shells: readonly TerminalPane[];
+    onDumpTerminal: (paneId: string) => Promise<TerminalOutputDump>;
+    onNewTerminal?: () => void;
+    onOpenLinkDirectory: () => void;
+    onRemoveDirectory: (dir: string) => void;
+  };
   /** Shown beside the send button: a bot's home chat says where else its replies go (PRO-481, design 23.04). */
   beforeSend?: ReactNode;
 }) {
@@ -306,6 +336,8 @@ export function Composer({
     [givenFiles?.key, cwd],
   );
   const [fileHits, setFileHits] = useState<FileHit[]>([]);
+  const [subagents, setSubagents] = useState<ClaudeSubagent[]>([]);
+  const [terminalMenuExpanded, setTerminalMenuExpanded] = useState(false);
   const [highlight, setHighlight] = useState<{ list: string | null; row: number }>({ list: null, row: 0 });
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   const sending = !!useComposerSend(sendScope).pending;
@@ -490,10 +522,26 @@ export function Composer({
     token.kind !== "pr" &&
     dismissedToken !== tokenKey &&
     (token.kind === "mention"
-      ? !!fileSource
+      ? (!!fileSource || !!mentionExtras)
       : token.kind === "snippet"
         ? snippets.length > 0
-        : commands.length > 0 || snippets.length > 0 || !!commandList.note);
+        : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList.note);
+
+  // Reset terminal output drill-down when the `@` token closes or changes.
+  useEffect(() => {
+    if (token?.kind !== "mention") setTerminalMenuExpanded(false);
+  }, [token?.kind, tokenKey]);
+
+  // Discover Claude sub-agents for the `@` menu on Claude tabs only (PRO-213).
+  useEffect(() => {
+    if (!mentionExtras || !cwd || tab.harness !== "claude") {
+      setSubagents([]);
+      return;
+    }
+    let cancelled = false;
+    filesApi.claudeSubagents(cwd).then((found) => !cancelled && setSubagents(found)).catch(() => !cancelled && setSubagents([]));
+    return () => { cancelled = true; };
+  }, [cwd, tab.harness, !!mentionExtras]);
 
   // File hits follow the query, lightly debounced.
   useEffect(() => {
@@ -515,7 +563,7 @@ export function Composer({
     if (!token) return [];
     if (token.kind === "snippet") {
       return matchSnippets(snippets, token.query).map((snippet) => ({
-        id: `${SNIPPET}${snippet.id}`,
+        id: `${SNIPPET_PREFIX}${snippet.id}`,
         label: `;${snippet.keyword}`,
         detail: snippet.body.split("\n")[0],
         hint: snippet.name !== snippet.keyword ? snippet.name : "Snippet",
@@ -523,17 +571,25 @@ export function Composer({
       }));
     }
     if (token.kind === "slash") {
-      const q = token.query.toLowerCase();
-      const saved = snippets
-        .filter((snippet) => snippet.keyword.includes(q) || snippet.name.toLowerCase().includes(q))
-        .map((snippet) => ({ id: `${SNIPPET}${snippet.id}`, label: `/${snippet.keyword}`, detail: snippet.body.split("\n")[0], hint: "Snippet", icon: <Bookmark className="size-3.5" /> }));
-      return [...saved, ...commands
-        .filter((c) => c.name.toLowerCase().includes(q))
-        .slice(0, 30)
-        .map((c) => ({ id: c.name, label: `/${c.name}`, detail: c.description, hint: c.argumentHint ?? (c.source !== "builtin" ? c.source : undefined), icon: <SlashSquare className="size-3.5" /> }))];
+      return buildSlashPickerItems({
+        harness: tab.harness,
+        query: token.query,
+        commands,
+        snippets,
+        includeAppCommands: !!onAppSlashCommand,
+        fastEnabled: tab.fastMode === true,
+      });
     }
-    return fileHits.map((h) => ({ id: h.path, label: h.name, detail: h.path, icon: <FileText className="size-3.5" /> }));
-  }, [token, commands, fileHits, snippets]);
+    return buildMentionPickerItems({
+      harness: tab.harness,
+      query: token.query,
+      shells: mentionExtras?.shells ?? [],
+      subagents,
+      fileHits,
+      terminalExpanded: terminalMenuExpanded,
+      includeExtras: !!mentionExtras,
+    });
+  }, [token, tab.harness, tab.fastMode, commands, fileHits, snippets, onAppSlashCommand, mentionExtras, subagents, terminalMenuExpanded]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -580,14 +636,55 @@ export function Composer({
   const complete = useCallback(
     (item: PickerItem) => {
       if (!token) return;
-      const snippet = (token.kind === "slash" || token.kind === "snippet") && item.id.startsWith(SNIPPET)
-        ? snippets.find((saved) => `${SNIPPET}${saved.id}` === item.id)
+      if (token.kind === "mention" && mentionExtras) {
+        const action = parseMentionItem(item.id);
+        if (action.kind === "expand-terminals") {
+          setTerminalMenuExpanded(true);
+          return;
+        }
+        if (action.kind === "add-dir") {
+          // Clear the typed `@...` token and open the Link a folder or session picker.
+          const before = draft.slice(0, token.start);
+          const after = draft.slice(caret);
+          placeInDraft(before + after, before.length);
+          mentionExtras.onOpenLinkDirectory();
+          return;
+        }
+        if (action.kind === "terminal") {
+          setTerminalMenuExpanded(false);
+          const start = token.start;
+          const end = caret;
+          void mentionExtras.onDumpTerminal(action.paneId).then(
+            (dump) => {
+              if (dump.empty || !dump.path) {
+                showError("No terminal output in this shell yet.", undefined, { title: "Nothing to attach", copy: false });
+                return;
+              }
+              const insertion = formatPathMention(dump.path);
+              const current = latestDraft.current;
+              const next = current.slice(0, start) + insertion + current.slice(end);
+              placeInDraft(next, start + insertion.length);
+            },
+            (err) => showError("Couldn't attach terminal output", err),
+          );
+          return;
+        }
+        if (action.kind === "subagent") {
+          const insertion = formatSubagentMention(action.name);
+          const before = draft.slice(0, token.start);
+          const after = draft.slice(caret);
+          placeInDraft(before + insertion + after, before.length + insertion.length);
+          return;
+        }
+      }
+      const snippet = (token.kind === "slash" || token.kind === "snippet") && item.id.startsWith(SNIPPET_PREFIX)
+        ? snippets.find((saved) => `${SNIPPET_PREFIX}${saved.id}` === item.id)
         : undefined;
       if (snippet) {
         insertSnippet(snippet, token.start, caret);
         return;
       }
-      const replacement = token.kind === "slash" ? `/${item.id} ` : `@${item.id} `;
+      const replacement = token.kind === "slash" ? `/${item.id} ` : formatPathMention(item.id);
       const before = draft.slice(0, token.start);
       const after = draft.slice(caret);
       const next = before + replacement + after;
@@ -602,7 +699,7 @@ export function Composer({
         }
       });
     },
-    [token, draft, caret, onDraftChange, snippets, insertSnippet],
+    [token, draft, caret, onDraftChange, snippets, insertSnippet, mentionExtras, placeInDraft],
   );
 
   const [reviewReceiptError, setReviewReceiptError] = useState<{ message: string; retry: () => Promise<void> } | null>(null);
@@ -614,7 +711,7 @@ export function Composer({
   const useRichEditor = richEditorOverride ?? richComposerPref;
   const commandNames = useMemo(() => new Set(commands.map((c) => c.name)), [commands]);
   const skillNames = useMemo(
-    () => new Set(commands.filter((c) => c.source === "user" || c.source === "plugin").map((c) => c.name)),
+    () => new Set(commands.filter((c) => c.source === "skill" || c.source === "user" || c.source === "plugin").map((c) => c.name)),
     [commands],
   );
   const [aiEditorOpen, setAiEditorOpen] = useState(false);
@@ -631,6 +728,17 @@ export function Composer({
   const send = useCallback(async (alternate = false, override?: string) => {
     const text = (override ?? draft).trim();
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching) return;
+    if (!sendable.length && onAppSlashCommand) {
+      const appCommand = parseAppSlashCommand(text);
+      if (appCommand) {
+        const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
+        if (handled) {
+          onDraftChange("");
+          ref.current?.focus({ preventScroll: true });
+          return;
+        }
+      }
+    }
     const goalProblem = goalCommandProblem(text, tab.harness, !!sendable.length, commands);
     if (goalProblem) {
       // Goals are Codex's (#256): a bare "/goal" says nothing to set, and another agent has none to set.
@@ -690,7 +798,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, sendable, attach, disabled, heldReason, prMention.attaching, onSend, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, dictation.prepareSend]);
+  }, [draft, sendable, attach, disabled, heldReason, prMention.attaching, onSend, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, onAppSlashCommand, dictation.prepareSend]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
@@ -719,12 +827,36 @@ export function Composer({
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        setDismissedToken(tokenKey);
+        if (terminalMenuExpanded) {
+          setTerminalMenuExpanded(false);
+        } else {
+          setDismissedToken(tokenKey);
+        }
         return;
       }
+    } else if (pickerOpen && e.key === "Escape") {
+      e.preventDefault();
+      if (terminalMenuExpanded) setTerminalMenuExpanded(false);
+      else setDismissedToken(tokenKey);
+      return;
+    }
+    if (e.key === "Backspace" && !draft && !sendable.length && mentionExtras && tab.addedDirs?.length) {
+      e.preventDefault();
+      mentionExtras.onRemoveDirectory(tab.addedDirs[tab.addedDirs.length - 1]);
+      return;
     }
     // An open menu owns the arrows (the pickers above, the model and permission menus); dictation owns the draft.
     if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !dictation.dictating && recall.onKeyDown(e)) return;
+    if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !modeLock && onCycleMode && matchesShortcut(e.nativeEvent, "composer.togglePlanMode")) {
+      e.preventDefault();
+      onCycleMode();
+      return;
+    }
+    if (!disabled && !modelLock && onSetFastMode && supportsFastMode(tab.harness, model?.id ?? tab.model) && matchesShortcut(e.nativeEvent, "composer.toggleFastMode")) {
+      e.preventDefault();
+      onSetFastMode(!(tab.fastMode === true));
+      return;
+    }
     if (showAiEditor && aiEditor && draft.trim() && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.aiEditor")) {
       e.preventDefault();
       setAiEditorOpen(true);
@@ -870,6 +1002,12 @@ export function Composer({
       )}
       {reviewReceiptError && <div role="alert" className="mb-2 text-xs text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
       {confirmModel && <ModelSwitchConfirm model={labelOf(confirmModel)} onCancel={() => setConfirmModel(null)} onConfirm={confirmSwitch} />}
+      <FastModeNoticeBar
+        notice={tab.fastModeNotice}
+        effective={tab.fastMode}
+        requested={tab.requestedFastMode}
+        onDismiss={onDismissFastModeNotice}
+      />
       <div
         className={cn(
           "relative rounded-2xl bg-composer p-2.5 shadow-surface hairline focus-within:ring-1 focus-within:ring-ring/40",
@@ -887,13 +1025,31 @@ export function Composer({
             highlighted={highlighted}
             onPick={complete}
             onHover={setHighlighted}
-            title={token?.kind === "slash" ? "Commands" : token?.kind === "snippet" ? "Snippets" : "Files"}
-            empty={token?.kind === "slash" ? "No matching command" : token?.kind === "snippet" ? `No snippets match ;${token.query}` : "No matching file"}
+            title={token?.kind === "slash" ? "Commands" : token?.kind === "snippet" ? "Snippets" : terminalMenuExpanded ? "Attach what a shell printed" : "Files"}
+            empty={token?.kind === "slash" ? "No matching command" : token?.kind === "snippet" ? `No snippets match ;${token.query}` : terminalMenuExpanded ? "No terminal output in this session yet" : "No matching file"}
             note={token?.kind === "slash" ? commandList.note : null}
+            footer={terminalMenuExpanded && items.length === 0 ? (
+              <div className="space-y-2 px-2 py-2 text-xs text-muted-foreground" data-testid="terminal-output-empty">
+                <div>No terminal output in this session yet.</div>
+                <div className="flex items-center gap-1.5">
+                  {mentionExtras?.onNewTerminal && (
+                    <Button size="xs" variant="outline" onMouseDown={(e) => { e.preventDefault(); setTerminalMenuExpanded(false); mentionExtras.onNewTerminal?.(); }}>
+                      New terminal
+                    </Button>
+                  )}
+                  <Button size="xs" variant="ghost" onMouseDown={(e) => { e.preventDefault(); setTerminalMenuExpanded(false); }}>
+                    Back
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           />
         )}
         {prMention.menu}
         <DropHint dragging={attach.dragging} mentionFiles={!attach.imagesOnly} />
+        {mentionExtras && tab.addedDirs && tab.addedDirs.length > 0 && (
+          <LinkedDirsBar dirs={tab.addedDirs} disabled={disabled} onRemove={mentionExtras.onRemoveDirectory} />
+        )}
         {!busy && !draft && handoffs && handoffs.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5 px-1" aria-label="Next steps">
             {handoffs.map((h) => (
@@ -965,7 +1121,7 @@ export function Composer({
             autoCapitalize={textProps.autoCapitalize}
             commandNames={commandNames}
             skillNames={skillNames}
-            linkedDirs={linkedDirs}
+            linkedDirs={linkedDirs ?? tab.addedDirs}
           />
         ) : (
           <textarea
@@ -1002,6 +1158,7 @@ export function Composer({
                 <span className="min-w-0 truncate text-foreground">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
+                {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
                 <ChevronDown className="size-3 text-faint" />
               </Button>
             </DropdownMenuTrigger>
@@ -1036,6 +1193,16 @@ export function Composer({
                 )
               ) : (
                 <>
+              {onApplyFavouriteSlot && (
+                <FavouriteModelsMenu
+                  currentHarness={tab.harness}
+                  currentModel={model?.id ?? tab.model}
+                  currentEffort={tab.effort ?? model?.defaultEffort ?? null}
+                  currentFast={tab.fastMode === true}
+                  disabled={!!modelLock}
+                  onApplySlot={onApplyFavouriteSlot}
+                />
+              )}
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-agent">
                   <span className="flex-1">Agent</span>
@@ -1127,6 +1294,17 @@ export function Composer({
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               ) : null}
+              {onSetFastMode && (
+                <FastModeMenuRow
+                  harness={tab.harness}
+                  modelId={model?.id ?? tab.model}
+                  modelLabel={modelName}
+                  effective={tab.fastMode}
+                  requested={tab.requestedFastMode}
+                  disabled={!!modelLock}
+                  onToggle={onSetFastMode}
+                />
+              )}
                 </>
               )}
             </DropdownMenuContent>
@@ -1135,6 +1313,7 @@ export function Composer({
           <PermissionChip
             onOpen={setModeMenuOpen}
             microphone={dictation.available === true}
+            planShortcut={onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined}
             permissions={{
               label: permissionLabel,
               tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
@@ -1352,7 +1531,7 @@ function PermissionIcon({ tone }: { tone: PermissionChoice["tone"] }) {
  * The permission mode as a chip beside the model (`Ask ⌄`): the mode in force
  * is always on screen, and its menu picks another.
  */
-function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: PermissionChoice; onOpen: (open: boolean) => void; microphone: boolean }) {
+function PermissionChip({ permissions: p, onOpen, microphone, planShortcut }: { permissions: PermissionChoice; onOpen: (open: boolean) => void; microphone: boolean; planShortcut?: string[] }) {
   // Opens on a click and an accessibility press too, like the model picker.
   const menu = useRowMenu({ onOpenChange: onOpen });
   const short = shortMode(p.picked) ?? p.label;
@@ -1384,9 +1563,12 @@ function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: P
           )}
           {PERMISSION_MODES.map((m) => (
             <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
-              <span>
-                {m.label}
-                {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
+              <span className="flex w-full items-center gap-1.5">
+                <span>
+                  {m.label}
+                  {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
+                </span>
+                {m.id === "plan" && planShortcut && planShortcut.length > 0 && <MenuShortcut keys={planShortcut} />}
               </span>
               <span className="text-2xs text-faint">{m.hint}</span>
             </DropdownMenuRadioItem>

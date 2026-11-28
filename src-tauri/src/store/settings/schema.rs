@@ -98,6 +98,8 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     one_of("orchestrator.workerMode", &super::WORKER_MODES),
     one_of("orchestrator.projects.*.workerMode", &super::WORKER_MODES),
     intervals("agents.idleStopMinutes", &super::IDLE_STOP_MINUTES),
+    one_of("agents.claudeOutputStyle", &super::CLAUDE_OUTPUT_STYLES),
+    one_of("agents.codexPersonality", &super::CODEX_PERSONALITIES),
     intervals("conversations.archiveIdleDays", &super::ARCHIVE_IDLE_DAYS),
     intervals("mergedCleanup.graceMinutes", &super::GRACE_MINUTES),
     intervals("statusBar.usageRefreshMinutes", &super::USAGE_REFRESH_MINUTES),

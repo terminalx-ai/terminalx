@@ -2679,8 +2679,14 @@ export const agent = {
   setModel: (sessionId: string, tabId: string, model: string) => invoke<void>("set_tab_model", { sessionId, tabId, model }),
   setPermissionMode: (sessionId: string, tabId: string, mode: string) =>
     invoke<void>("set_tab_permission_mode", { sessionId, tabId, mode }),
+  cyclePermissionMode: (sessionId: string, tabId: string) =>
+    invoke<void>("cycle_tab_permission_mode", { sessionId, tabId }),
   setEffort: (sessionId: string, tabId: string, effort: string | null) =>
     invoke<void>("set_tab_effort", { sessionId, tabId, effort }),
+  setFastMode: (sessionId: string, tabId: string, enabled: boolean) =>
+    invoke<void>("set_tab_fast_mode", { sessionId, tabId, enabled }),
+  dismissFastModeNotice: (sessionId: string, tabId: string) =>
+    invoke<void>("dismiss_tab_fast_mode_notice", { sessionId, tabId }),
   setUnread: (sessionId: string, tabId: string, unread: boolean) => invoke<void>("set_tab_unread", { sessionId, tabId, unread }),
   markRead: (sessionId: string, tabId: string) => invoke<void>("mark_tab_read", { sessionId, tabId }),
   listModels: (refresh?: boolean) => invoke<ModelInfo[]>("list_models", { refresh: refresh ?? false }),
@@ -2697,7 +2703,20 @@ export interface SlashCommand {
   name: string;
   description: string;
   argumentHint?: string;
-  source: "builtin" | "plugin" | "user";
+  source: "builtin" | "plugin" | "user" | "skill";
+}
+
+export interface ClaudeSubagent {
+  name: string;
+  description: string;
+  source: "project" | "user";
+  path: string;
+}
+
+export interface TerminalOutputDump {
+  path: string | null;
+  lineCount: number;
+  empty: boolean;
 }
 
 /** Every file the All files tree shows (hidden ones too, `.gitignore`d ones not), cut at `limit`. */
@@ -2725,6 +2744,13 @@ export const files = {
   /** How a path dropped on a terminal is quoted: as the shell its terminals run reads it. */
   terminalQuoteStyle: () => invoke<"posix" | "powershell" | "cmd">("terminal_quote_style"),
   slashCommands: (cwd: string, harness: string) => invoke<SlashCommand[]>("list_slash_commands", { cwd, harness }),
+  claudeSubagents: (cwd: string) => invoke<ClaudeSubagent[]>("list_claude_subagents", { cwd }),
+  dumpTerminalOutput: (sessionId: string, tabId: string, paneId: string, maxLines = 400) =>
+    invoke<TerminalOutputDump>("dump_terminal_output", { sessionId, tabId, paneId, maxLines }),
+  addTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("add_tab_directory", { sessionId, tabId, path }),
+  removeTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("remove_tab_directory", { sessionId, tabId, path }),
 };
 
 export type McpServerState = "connected" | "error" | "needs_auth" | "pending" | "disabled";
@@ -3360,11 +3386,15 @@ export interface WorkCloudSession {
   modified: string;
 }
 
-/** When an agent nobody is using is stopped (#696). */
+/** When an agent nobody is using is stopped (#696) and default model styles (PRO-219). */
 export interface AgentSettings {
   readOnlyCommands: boolean;
   /** Minutes an agent may sit idle before it is stopped; 0 is never. */
   idleStopMinutes: number;
+  /** Output style passed to new Claude Code chats via `--settings` `outputStyle` (PRO-219). */
+  claudeOutputStyle?: string;
+  /** Personality passed to Codex chats via `-c personality=...` (PRO-219). */
+  codexPersonality?: string;
 }
 
 /** The idle limits Settings → Agents offers, as the Rust side accepts them; 0 is never. */
@@ -3374,6 +3404,8 @@ export const agentSettings = {
   get: () => invoke<AgentSettings>("agent_settings"),
   setReadOnlyCommands: (enabled: boolean) => invoke<AgentSettings>("set_read_only_commands", { enabled }),
   setIdleStopMinutes: (minutes: number) => invoke<AgentSettings>("set_agent_idle_stop_minutes", { minutes }),
+  setClaudeOutputStyle: (style: string) => invoke<AgentSettings>("set_claude_output_style", { style }),
+  setCodexPersonality: (personality: string) => invoke<AgentSettings>("set_codex_personality", { personality }),
 };
 
 /** The program an agent runs as (PRO-157): the one chosen in Settings, else the PATH's. */

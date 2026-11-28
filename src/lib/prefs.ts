@@ -9,6 +9,7 @@ import { syncAppZoom, zoomFactorToPercent, zoomPercentToFactor } from "@/lib/app
 import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
+import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
 
 /**
@@ -127,6 +128,8 @@ export interface Prefs {
   lastAgent: string;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
+  /** Five favourite model slots (PRO-219): agent, model, effort and Claude Fast mode. */
+  favouriteModelSlots: (FavouriteModelSlot | null)[];
   /**
    * The permission mode new chats start in: the last one the reader picked,
    * and Ask every time on a profile where they never picked one.
@@ -270,6 +273,7 @@ const DEFAULTS: Prefs = {
   lastAgent: "claude",
   lastModel: {},
   lastEffort: {},
+  favouriteModelSlots: emptyFavouriteSlots(),
   lastMode: FIRST_RUN_PERMISSION_MODE,
   prActivityOrder: "newest",
   issueProvider: "github",
@@ -424,6 +428,7 @@ function load(legacyOnly = false): Prefs {
     prefs.fixErrorsInstructions = prefs.fixErrorsInstructions.slice(0, 8000);
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
+    prefs.favouriteModelSlots = normalizeFavouriteSlots(prefs.favouriteModelSlots);
     let migrated = false;
     // Older versions saved the whole object, including the TerminalX default,
     // without recording whether it was chosen. Migrate unmarked values once;
