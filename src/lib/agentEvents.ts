@@ -46,6 +46,8 @@ export interface TabLog {
   compactionContinuityKnown?: boolean;
   events: AgentEvent[];
   stream: StreamBlock[];
+  /** The newest live work or recovery clear. History reads leave it alone. */
+  lastProgressSeq?: number;
   status: TabStatus;
   version: number;
   /** Shared by every card for this tab; confirmed local answers outlive the answering component. */
@@ -214,10 +216,24 @@ function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
   }
 }
 
+/** Keep window-only failures in step with the runtime's progress signals. */
+function resumesWork(ev: AgentEvent): boolean {
+  const p = ev.payload;
+  switch (p.type) {
+    case "recovery": return !ev.subagent && p.kind === null;
+    case "context_compaction_lifecycle": return p.evidence.type === "item_started" || p.evidence.type === "item_completed";
+    case "turn_started": case "model_request_started": case "assistant_text": case "reasoning": case "delta":
+    case "tool_call_started": case "tool_call_completed": case "file_edits": case "subagent_started": case "subagent_completed":
+    case "context_compaction_started": case "context_compacted": return true;
+    default: return false;
+  }
+}
+
 export function applyEvent(ev: AgentEvent) {
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
   const p = ev.payload;
+  if (ev.seq > (log.lastProgressSeq ?? 0) && resumesWork(ev)) log.lastProgressSeq = ev.seq;
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const b = log.stream.find((s) => sameBlock(s.ref, p.block));
@@ -276,7 +292,7 @@ export function applyEvent(ev: AgentEvent) {
     log.eventsDirty = true;
     retirePreviews(log, p, true);
     if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
-    if (p.type === "recovery" && p.kind) setTabStatus(ev.sessionId, ev.tabId, "waiting");
+    // A late recovery belongs in history. The runtime may already have cleared it and resumed work.
     touch(k, true);
     return;
   }

@@ -304,6 +304,7 @@ describe("the chat / terminal switch on a local agent tab", () => {
   it("still shows a failed switch with the agent's recovery text, never a raw error and never as a cloud refusal (#644)", async () => {
     guard.strict = false;
     guard.local = () => null;
+    guard.handlers.load_tab_events = () => [];
     guard.handlers.tab_handoff = () => {
       throw new Error("raw backend failure: /Users/me/api/.secret");
     };
@@ -314,8 +315,11 @@ describe("the chat / terminal switch on a local agent tab", () => {
     upsertSession(local);
     selectSessionTab("local-2", { kind: "agent", id: "lt-2" });
     render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
-    fireEvent.click(await screen.findByRole("button", { name: "Show terminal view" }));
-    await waitFor(() => expect(within(screen.getByTestId("composer")).queryByRole("note")?.textContent).toBe("The agent encountered an error. Review the conversation before continuing."));
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    const showTerminal = await screen.findByRole("button", { name: "Show terminal view" });
+    expect(screen.queryByText(message)).toBeNull();
+    fireEvent.click(showTerminal);
+    expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByTestId("terminal-view-refused")).toBeNull();
     expect(screen.queryByText(/raw backend failure/)).toBeNull();
   });

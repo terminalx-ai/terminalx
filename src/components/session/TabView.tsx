@@ -192,8 +192,14 @@ export function TabView({
   const [busyRefused, setBusyRefused] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<{ endSeq: number | null; target?: ResetTarget } | null>(null);
   const [snippetPrompt, setSnippetPrompt] = useState<string | null>(null);
-  const [localError, setError] = useState<string | null>(null);
-  const error = localError ?? (sendState.error != null && !sendBusy ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
+  const progressSeq = local ? log.lastProgressSeq ?? 0 : 0;
+  const sentAfter = useCallback(() => Math.max(lastSeq(backend.logSessionId, tab.id),
+    local ? getTabLog(backend.logSessionId, tab.id).lastProgressSeq ?? 0 : 0), [backend.logSessionId, tab.id, local]);
+  const [localError, setLocalError] = useState<{ message: string; afterSeq: number } | null>(null);
+  const setError = useCallback((message: string | null, afterSeq = sentAfter()) => setLocalError(message ? { message, afterSeq } : null), [sentAfter]);
+  const error = (localError && localError.afterSeq >= progressSeq ? localError.message : null)
+    ?? (sendState.error != null && !sendBusy && (sendState.failedAfterSeq ?? 0) >= progressSeq
+      ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
   const views = useTabViews();
   // A cloud tab's terminal view (PRO-86) attaches to its CLI on the VM; it is
   // only there while the runtime serves it, else the tab shows its chat.
@@ -267,7 +273,7 @@ export function TabView({
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
-  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (error || (viewError && !viewRefusal) ? classifyRecovery(error ?? viewError!) : null);
+  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (error && tab.status !== "in_progress" ? classifyRecovery(error) : null);
   const loginTurn = useMemo(() => {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i];
@@ -387,8 +393,9 @@ export function TabView({
   );
   const warningUp = !!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length);
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
-  const notice = busyNotice ?? error;
-  const noticeShown = useExposure({ reporter, surface: "composer_notice", present: !!notice && !terminalMode, reason: busyNotice || !error ? null : classifyRecovery(error) });
+  const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
+  const notice = busyNotice ?? (recovery && actionError === RECOVERY_MESSAGES[recovery] ? null : actionError);
+  const noticeShown = useExposure({ reporter, surface: "composer_notice", present: !!notice && !terminalMode, reason: busyNotice || !notice ? null : classifyRecovery(notice) });
   // The warning the dialog was opened for, which Stop has taken down by the time it shows.
   const [continueFor, setContinueFor] = useState<RecoveryKind | null>(null);
   const dialogShown = useExposure({ reporter, surface: "dialog", present: continueOpen, reason: continueFor });
@@ -444,6 +451,7 @@ export function TabView({
       // message on screen as sent. The runtime notes when it received the
       // send and when the agent took it, beside these.
       const pressedAt = Date.now();
+      const afterSeq = sentAfter();
       let drawnAt: number | undefined;
       afterPaint(() => { drawnAt = Date.now(); });
       // A held follow-up's files (PRO-290) are stored now and held by reference, like a sent message's.
@@ -471,14 +479,15 @@ export function TabView({
       } catch (e) {
         // The composer keeps the message and says why (`busyNotice`); the running turn is not touched.
         if (local && requestRefusalNotice(e)) throw e;
-        setError(local ? safeError(e) : commandError(e));
-        if (!backend.changeHeldQueue || route === "now") backend.setTabStatus(tab.id, "waiting");
+        // Live progress (including a recovery clear) may beat the rejected IPC reply.
+        setError(local ? safeError(e) : commandError(e), afterSeq);
+        // The local runtime publishes Waiting with a recovery when the turn itself needs attention.
+        if (!local && (!backend.changeHeldQueue || route === "now")) backend.setTabStatus(tab.id, "waiting");
         throw e;
       }
     },
-    [backend, local, tab.id, tab.status, followUps],
+    [backend, local, tab.id, tab.status, followUps, sentAfter, setError],
   );
-  const sentAfter = useCallback(() => lastSeq(backend.logSessionId, tab.id), [backend.logSessionId, tab.id]);
   // The message being sent, until its own event is in the conversation: the
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
@@ -1160,7 +1169,7 @@ export function TabView({
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,
             settingsNoteWarning: settingsNotice === "ignored",
             canStop: !gate || gate.mayStop,
-            disabledReason: gate?.blocked ?? busyNotice ?? error ?? (viewError && local && !viewRefusal ? safeError(viewError) : null) ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason),
+            disabledReason: gate?.blocked ?? notice ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason),
             heldReason: backend.sendHeldReason ?? null,
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")

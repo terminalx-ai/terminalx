@@ -610,13 +610,17 @@ pub fn progress_of(payload: &Payload) -> Option<&'static str> {
     Some(match payload {
         Payload::AssistantText { .. } | Payload::Delta(Delta::TextDelta { .. }) => "text",
         Payload::Reasoning { .. } | Payload::Delta(Delta::ThinkingDelta { .. }) => "reasoning",
+        Payload::Delta(Delta::InputDelta { .. }) => "tool_input",
+        Payload::Delta(Delta::BlockStart { .. } | Delta::BlockStop { .. }) => "block",
         Payload::ToolCallStarted { .. } => "tool_started",
         Payload::ToolCallCompleted { .. } => "tool_completed",
         Payload::FileEdits { .. } => "file_edits",
         Payload::ModelRequestStarted => "model_request",
         Payload::TurnStarted { .. } => "turn_started",
         Payload::SubagentStarted { .. } | Payload::SubagentCompleted { .. } => "subagent",
-        Payload::ContextCompactionStarted | Payload::ContextCompactionLifecycle { .. } | Payload::ContextCompacted { .. } => "compaction",
+        Payload::ContextCompactionStarted | Payload::ContextCompacted { .. } => "compaction",
+        Payload::ContextCompactionLifecycle { evidence, .. } if matches!(evidence.observation,
+            crate::events::CompactionObservation::ItemStarted { .. } | crate::events::CompactionObservation::ItemCompleted { .. }) => "compaction",
         _ => return None,
     })
 }

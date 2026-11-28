@@ -3299,14 +3299,39 @@ impl SessionManager {
     /// tab, so a reload does not bring it back. Nothing happens to a
     /// recovery the watcher did not raise.
     fn stall_disproved(&self, rt: &mut TabRuntime) {
-        if rt.stalled_at.take().is_none() {
-            return;
+        if rt.stalled_at.is_some() {
+            self.clear_recovery_on_progress(rt, "stall_disproved");
         }
+    }
+
+    fn clear_recovery_on_progress(&self, rt: &mut TabRuntime, cause: &'static str) {
+        rt.stalled_at = None;
         if rt.turn_open && rt.pending.is_empty() {
             self.set_status(rt, TabStatus::InProgress);
         } else if rt.recovery.take().is_some() {
             // Still waiting, on an ask or on nothing: only the warning goes.
-            self.recovery_cleared(rt, "stall_disproved");
+            self.recovery_cleared(rt, cause);
+        }
+    }
+
+    fn agent_progress(&self, rt: &mut TabRuntime, payload: &Payload, main: bool) {
+        let Some(progress) = crate::recovery_log::progress_of(payload) else { return };
+        rt.incidents.progress(progress);
+        let main_reply = main && matches!(payload, Payload::AssistantText { .. } | Payload::Delta(Delta::TextDelta { .. }) | Payload::ToolCallStarted { .. });
+        // Only the main agent's reply confirms it received the prompt.
+        if main_reply || main && matches!(payload, Payload::ModelRequestStarted | Payload::Reasoning { .. }
+            | Payload::Delta(Delta::ThinkingDelta { .. }) | Payload::ToolCallCompleted { .. }) {
+            self.delivery_confirmed(rt);
+        }
+        let resumed = match rt.recovery {
+            // An in-flight tool can finish even while the provider refuses new work.
+            Some(RecoveryKind::UsageLimit | RecoveryKind::SignedOut) => main_reply,
+            Some(RecoveryKind::Failed | RecoveryKind::Timeout | RecoveryKind::Disconnected | RecoveryKind::Capacity | RecoveryKind::Tool) => true,
+            _ => false,
+        };
+        // A late result after a failed ending cannot reopen the turn.
+        if rt.turn_open && !rt.stopping && resumed {
+            self.clear_recovery_on_progress(rt, "progress");
         }
     }
 
@@ -3329,12 +3354,7 @@ impl SessionManager {
         }
         self.stall_disproved(rt);
         if rt.recovery == Some(RecoveryKind::DeliveryUnconfirmed) {
-            if rt.turn_open && rt.pending.is_empty() {
-                self.set_status(rt, TabStatus::InProgress);
-            } else {
-                rt.recovery = None;
-                self.recovery_cleared(rt, "delivery_confirmed");
-            }
+            self.clear_recovery_on_progress(rt, "delivery_confirmed");
         }
     }
 
@@ -9996,26 +10016,19 @@ impl SessionManager {
         if let (true, None, Payload::UsageUpdate(Usage { model: Some(model), .. })) = (unnamed_by_status, &subagent, &payload) {
             self.provider_settings(rt, Signal::Current { model: Some(model.clone()), effort: None });
         }
+        self.agent_progress(rt, &payload, subagent.is_none());
         if subagent.is_none() {
-            // Before anything below reads it: a warning this progress takes
-            // down is taken down by progress (#815).
-            if let Some(kind) = crate::recovery_log::progress_of(&payload) { rt.incidents.progress(kind); }
-            if matches!(&payload, Payload::ModelRequestStarted | Payload::Reasoning { .. } | Payload::Delta(Delta::ThinkingDelta { .. }) | Payload::ToolCallCompleted { .. }) {
-                self.delivery_confirmed(rt);
-            }
-            if matches!(&payload, Payload::AssistantText { .. } | Payload::Delta(Delta::TextDelta { .. }) | Payload::ToolCallStarted { .. }) {
-                self.delivery_confirmed(rt);
-                if rt.pending.is_empty() && rt.recovery.is_some() && rt.recovery != Some(RecoveryKind::PermissionExpired) {
-                    self.set_status(rt, TabStatus::InProgress);
-                }
-            }
             // The watcher's timeout is a guess that the turn is stuck, and a
             // turn that has ended is not. A failed ending raises its own
             // recovery just below.
             if payload.is_turn_boundary() && rt.stalled_at.take().is_some() && rt.recovery.take().is_some() {
                 self.recovery_cleared(rt, "turn_ended");
             }
-            if let Some(kind) = recovery::failure(&payload) {
+            // Both CLIs also report nonfatal errors while they keep working. An
+            // unclassified one stays in the transcript; an error ending or a stall
+            // supplies its own recovery if the turn really stops.
+            let nonfatal = rt.turn_open && matches!(&payload, Payload::Error { fatal: false, .. });
+            if let Some(kind) = recovery::failure(&payload).filter(|kind| !(nonfatal && *kind == RecoveryKind::Failed)) {
                 rt.signed_out_in_turn |= kind == RecoveryKind::SignedOut && rt.turn_open;
                 self.needs_recovery(rt, kind, crate::recovery_log::source_of(&payload));
             }

@@ -35,6 +35,8 @@ export interface ComposerSend {
 interface Snapshot {
   pending: ComposerSend | null;
   error: unknown;
+  /** Where the failed send began, including when its composer has since unmounted. */
+  failedAfterSeq?: number;
 }
 const EMPTY: Snapshot = { pending: null, error: null };
 const states = new Map<string, Snapshot>();
@@ -64,7 +66,7 @@ export function beginComposerSend(key: string, message: SendingMessage | null = 
   return operation;
 }
 export function finishComposerSend(key: string, operation: ComposerSend, error: unknown = null) {
-  if (states.get(key)?.pending === operation) publish(key, { pending: null, error });
+  if (states.get(key)?.pending === operation) publish(key, { pending: null, error, failedAfterSeq: operation.message?.afterSeq });
 }
 
 /** An explicit successful recovery supersedes the prior send failure. */

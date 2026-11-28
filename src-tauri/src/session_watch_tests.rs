@@ -2596,6 +2596,50 @@ fn a_turn_whose_last_tool_failed_and_then_completes_is_completed() {
     }
 }
 
+#[test]
+fn an_open_turn_recovers_on_its_next_tool_or_reasoning_event() {
+    for kind in [CliKind::Claude, CliKind::Codex] {
+        let rig = Rig::working(kind);
+        let error = Payload::Error { message: "request failed".into(), fatal: true, detail: None };
+        rig.manager.apply(&mut rig.rt.lock().unwrap(), error.clone(), None);
+        assert_eq!(rig.banner(), Some(RecoveryKind::Failed));
+        // Claude's Bash call and result are separate records. Codex records both
+        // in the completed CommandExecution item.
+        let (recording, id) = match kind {
+            CliKind::Claude => (include_str!("harness/claude/fixtures/manual_compact.jsonl"), "toolu_01BXosKC2nTwJrCZeceJvtnj"),
+            CliKind::Codex => (include_str!("harness/codex/fixtures/rollout.jsonl"), "exec-8ca17072-f1b8-478f-9b7e-0ad92dd95dd9"),
+        };
+        for record in recording.lines().filter(|record| record.contains(id)) {
+            rig.append(&format!("{record}\n"));
+        }
+        let events = rig.events();
+        assert!(events.iter().any(|e| matches!(&e.payload, Payload::ToolCallStarted { call_id, .. } if call_id == id)));
+        assert!(events.iter().any(|e| matches!(&e.payload, Payload::ToolCallCompleted { call_id, result } if call_id == id && !result.is_error)));
+        assert_eq!((rig.recovery(), rig.banner(), rig.status()), (None, None, TabStatus::InProgress));
+
+        let completed = Payload::ToolCallCompleted { call_id: "call-1".into(), result: ToolResult { exit_code: Some(0), ..Default::default() } };
+        let mut rt = rig.rt.lock().unwrap();
+        for progress in [completed.clone(), Payload::Reasoning { text: "Checking the output".into(), block: None }, Payload::ModelRequestStarted] {
+            rig.manager.apply(&mut rt, error.clone(), None);
+            assert_eq!(rt.recovery, Some(RecoveryKind::Failed));
+            rig.manager.apply(&mut rt, progress, None);
+            assert!(rt.turn_open);
+            assert_eq!((rt.recovery, rt.status), (None, TabStatus::InProgress), "{kind:?}");
+        }
+        rig.manager.apply(&mut rt, Payload::Error { message: "brief problem".into(), fatal: false, detail: None }, None);
+        assert_eq!(rt.recovery, None, "a repeated nonfatal report stays in the transcript");
+        rig.manager.apply(&mut rt, error, None);
+        rig.manager.apply(&mut rt, Payload::PermissionRequested { cwd: None, request_id: "ask".into(), tool_use_id: "call-2".into(),
+            tool_name: "Bash".into(), input: json!({}), title: None, description: None, reason: None, options: vec![] }, None);
+        let child = Some(SubagentRef { id: "child".into(), label: None });
+        rig.manager.apply(&mut rt, completed, child);
+        assert!(rt.pending.contains_key("ask"));
+        assert_eq!((rt.recovery, rt.status), (None, TabStatus::Waiting));
+        drop(rt);
+        assert_eq!(rig.banner(), None);
+    }
+}
+
 /// A turn that ends in an error is the reader's to look at, failed tools
 /// before it or not.
 fn a_turn_that_ends_in_an_error_asks_for_attention() {
@@ -2610,6 +2654,8 @@ fn a_turn_that_ends_in_an_error_asks_for_attention() {
         assert_eq!(rig.status(), TabStatus::Waiting, "{kind:?}");
         assert_eq!(rig.recovery(), Some(RecoveryKind::Failed));
         assert_eq!(rig.banner(), Some(RecoveryKind::Failed));
+        rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::ToolCallCompleted { call_id: "late".into(), result: ToolResult::default() }, None);
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Failed), "late output cannot reopen a failed turn");
     }
 }
 

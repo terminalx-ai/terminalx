@@ -188,10 +188,57 @@ describe("a send native Codex refuses while it works (#815)", () => {
     render(<Tab />);
     refuse = "network disconnected";
     send("Run the tests");
+    emit({ type: "recovery", kind: "disconnected" });
     await waitFor(() => expect(banner()).toBeTruthy());
     expect(status()).toBe("waiting");
     expect(field().value).toBe("Run the tests");
     await waitFor(() => expect(of("banner").map((r) => [r.phase, r.reason, r.placement])).toEqual([["shown", "disconnected", "composer"]]));
+  });
+
+  it.each(["chat", "terminal"])("takes a send error down in %s when the agent resumes", async (mode) => {
+    const view = render(<Tab />);
+    refuse = "agent error";
+    send("Check the remaining tasks");
+    emit({ type: "recovery", kind: "failed" });
+    await waitFor(() => expect(banner()).toBeTruthy());
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    mocks.views.views[tab()] = mode;
+    view.rerender(<Tab />);
+    expect(within(banner()!).getByText(message)).toBeTruthy();
+    emit({ type: "recovery", kind: null });
+    emit({ type: "reasoning", text: "Checking the remaining tasks." });
+    showStatus("in_progress");
+    await waitFor(() => expect(banner()).toBeNull());
+    expect(screen.queryByText(message)).toBeNull();
+    mocks.views.views[tab()] = "chat";
+    view.rerender(<Tab />);
+    expect(field().value).toBe("Check the remaining tasks");
+  });
+
+  it("clears a window-only send error on live progress even after switching away", async () => {
+    const view = render(<Tab />);
+    refuse = "agent error";
+    send("Check the remaining tasks");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(banner()).toBeNull();
+    expect(status()).toBe("in_progress");
+    view.unmount();
+    emit({ type: "model_request_started" });
+    render(<Tab />);
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    expect(banner()).toBeNull();
+    expect(field().value).toBe("Check the remaining tasks");
+  });
+
+  it("keeps Working when an earlier recovery arrives after its clear", () => {
+    render(<Tab />);
+    const late = event({ type: "recovery", kind: "failed" });
+    emit({ type: "recovery", kind: null });
+    act(() => applyEvent(late));
+    expect(status()).toBe("in_progress");
+    expect(banner()).toBeNull();
   });
 });
 
