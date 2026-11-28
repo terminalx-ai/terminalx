@@ -104,6 +104,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.hideSycophanticOpener",
   "general.restartWhenIdle",
   "general.longPasteAsAttachment",
+  "general.richComposer",
   "general.animations",
   "general.foldToolCalls",
   "general.turnChanges",

@@ -128,7 +128,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     const el = field?.current;
     if (!el) return;
     const remember = () => {
-      if (document.activeElement !== el) return;
+      if (document.activeElement !== el && !el.contains?.(document.activeElement)) return;
       mark.current = { value: el.value, start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length };
     };
     // The field only says this when the reader changed it themselves; a draft

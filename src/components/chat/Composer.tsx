@@ -6,7 +6,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, MessageSquare, Shield, ShieldAlert, ShieldCheck, SlashSquare, Square } from "@/icons";
+import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, MessageSquare, Shield, ShieldAlert, ShieldCheck, SlashSquare, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -50,6 +50,7 @@ import { ComposerHistorySearch } from "./ComposerHistorySearch";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
 import { composerPlaceholder } from "./composerPlaceholder";
 import { filterModels, ModelSearchInput, nextEffortChoice } from "./ModelPickerSearch";
+import { RichComposerEditor } from "./RichComposerEditor";
 import { SnippetPickerDialog } from "./SnippetPickerDialog";
 import { SnippetVariablesDialog } from "./SnippetVariablesDialog";
 import { snippetVariables } from "@/lib/snippetVariables";
@@ -68,13 +69,18 @@ export function insertNewLine(el: HTMLTextAreaElement) {
   const start = el.selectionStart ?? el.value.length;
   const end = el.selectionEnd ?? start;
   const next = el.value.slice(0, start) + "\n" + el.value.slice(end);
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, next);
-  el.dispatchEvent(new Event("input", { bubbles: true }));
+  if (el instanceof HTMLTextAreaElement) {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, next);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  } else {
+    (el as { value: string }).value = next;
+  }
   el.setSelectionRange(start + 1, start + 1);
 }
 // Matches the textarea's max-h-60: about ten lines before it scrolls.
 const MAX_HEIGHT = 240;
 const aiEditorOn = () => getPrefs().aiEditor;
+const richComposerOn = () => getPrefs().richComposer;
 /** A picker row that is a saved snippet, not an agent command: its id follows. */
 const SNIPPET = "snippet:";
 const NO_HISTORY: string[] = [];
@@ -160,6 +166,9 @@ export function Composer({
   waking = false,
   onLinkIssue,
   narrow: narrowOverride,
+  richEditor: richEditorOverride,
+  linkedDirs,
+  onRemoveLinkedDir,
 }: {
   attachmentDraft?: AttachmentDraft;
   /** Fixes, restyles or translates the draft. Null where this tab can't use it. */
@@ -176,6 +185,12 @@ export function Composer({
   onLinkIssue?: () => void;
   /** Optional width override to force the narrow-composer overflow menu (used by tests). */
   narrow?: boolean;
+  /** Optional feature-flag override for the rich inline-chip editor (PRO-205). */
+  richEditor?: boolean;
+  /** Directories linked to this session (/add-dir, PRO-205 screen 03.17). */
+  linkedDirs?: readonly string[];
+  /** Remove a linked directory chip (click × or Backspace on empty input). */
+  onRemoveLinkedDir?: (dir: string) => void;
   tab: TabEntry;
   /** Stable backend/tab identity; pending sends survive view replacement. */
   sendScope?: string;
@@ -352,7 +367,7 @@ export function Composer({
   // when the textarea is actually laid out.
   const fit = useCallback(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !(el instanceof HTMLTextAreaElement)) return;
     const previous = el.style.height;
     el.style.height = "0px";
     const content = el.scrollHeight;
@@ -368,7 +383,7 @@ export function Composer({
   // deferred a frame regardless, so take that frame explicitly.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !(el instanceof HTMLTextAreaElement)) return;
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
@@ -592,6 +607,13 @@ export function Composer({
   const [emptyGoal, setEmptyGoal] = useState(false);
   const goalMissing = emptyGoal && isEmptyGoal(draft);
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
+  const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
+  const useRichEditor = richEditorOverride ?? richComposerPref;
+  const commandNames = useMemo(() => new Set(commands.map((c) => c.name)), [commands]);
+  const skillNames = useMemo(
+    () => new Set(commands.filter((c) => c.source === "user" || c.source === "plugin").map((c) => c.name)),
+    [commands],
+  );
   const [aiEditorOpen, setAiEditorOpen] = useState(false);
   // What Apply replaced, for its one step of Undo while the draft is still what it wrote.
   const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string } | null>(null);
@@ -669,6 +691,12 @@ export function Composer({
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    // Screen 03.17: Backspace on an empty composer removes the last linked-directory chip.
+    if (e.key === "Backspace" && !draft && linkedDirs?.length && onRemoveLinkedDir) {
+      e.preventDefault();
+      onRemoveLinkedDir(linkedDirs[linkedDirs.length - 1]);
+      return;
+    }
     if (prMention.onKeyDown(e)) return;
     if (pickerOpen && items.length) {
       if (e.key === "ArrowDown") {
@@ -882,32 +910,83 @@ export function Composer({
           </div>
         )}
         <AttachmentChips attach={attach} />
+        {linkedDirs && linkedDirs.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1" data-testid="linked-dir-chips" aria-label="Linked folders">
+            {linkedDirs.map((dir) => (
+              <span
+                key={dir}
+                title={dir}
+                data-testid="linked-dir-chip"
+                className="inline-flex max-w-full items-center gap-1 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-xs text-info"
+              >
+                <FolderOpen aria-hidden className="size-3 shrink-0" />
+                <span className="truncate font-mono">Linked {dir}</span>
+                {onRemoveLinkedDir && (
+                  <button
+                    type="button"
+                    aria-label={`Remove linked folder ${dir}`}
+                    onClick={() => onRemoveLinkedDir(dir)}
+                    className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded hover:bg-info/20"
+                  >
+                    <X className="size-2.5" aria-hidden />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
         {attach.notice && (
           <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="attach-notice">
             {attach.notice}
           </div>
         )}
-        <textarea
-          ref={ref}
-          data-composer
-          aria-label="Message"
-          {...textProps}
-          value={draft}
-          onChange={(e) => {
-            onDraftChange(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
-            setDismissedToken(null);
-            if (emptyGoal && !isEmptyGoal(e.target.value)) setEmptyGoal(false);
-          }}
-          onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-          onKeyDown={onKeyDown}
-          disabled={disabled}
-          aria-invalid={goalMissing || undefined}
-          aria-describedby={goalMissing ? `${tab.id}-goal-missing` : undefined}
-          rows={1}
-          placeholder={placeholder}
-          className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
-        />
+        {useRichEditor ? (
+          <RichComposerEditor
+            ref={ref}
+            value={draft}
+            onChange={(next, pos) => {
+              onDraftChange(next);
+              setCaret(pos);
+              setDismissedToken(null);
+              if (emptyGoal && !isEmptyGoal(next)) setEmptyGoal(false);
+            }}
+            onSelectCaret={setCaret}
+            onKeyDown={onKeyDown}
+            onPaste={attach.dropZoneProps.onPaste}
+            placeholder={placeholder}
+            disabled={disabled}
+            ariaInvalid={goalMissing || undefined}
+            ariaDescribedBy={goalMissing ? `${tab.id}-goal-missing` : undefined}
+            spellCheck={textProps.spellCheck}
+            autoCorrect={textProps.autoCorrect}
+            autoCapitalize={textProps.autoCapitalize}
+            commandNames={commandNames}
+            skillNames={skillNames}
+            linkedDirs={linkedDirs}
+          />
+        ) : (
+          <textarea
+            ref={ref}
+            data-composer
+            aria-label="Message"
+            {...textProps}
+            value={draft}
+            onChange={(e) => {
+              onDraftChange(e.target.value);
+              setCaret(e.target.selectionStart ?? e.target.value.length);
+              setDismissedToken(null);
+              if (emptyGoal && !isEmptyGoal(e.target.value)) setEmptyGoal(false);
+            }}
+            onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+            onKeyDown={onKeyDown}
+            disabled={disabled}
+            aria-invalid={goalMissing || undefined}
+            aria-describedby={goalMissing ? `${tab.id}-goal-missing` : undefined}
+            rows={1}
+            placeholder={placeholder}
+            className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
+          />
+        )}
         {/* Too narrow for one row (a 760 px window with a bot's chat list open), the right-hand controls wrap to a
             second row instead of leaving the composer. The model picker counts as its 3rem least for that and grows
             back to its full label (`max-w-max`) whenever there is room, so a row that fits looks as it did. */}

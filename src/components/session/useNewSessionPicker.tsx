@@ -202,8 +202,9 @@ export function useNewSessionPicker({
     const pos = token.start + replacement.length;
     onCaret(pos);
     requestAnimationFrame(() => {
-      field.current?.focus({ preventScroll: true });
-      field.current?.setSelectionRange(pos, pos);
+      if (!field.current || field.current.value !== next) return;
+      field.current.focus({ preventScroll: true });
+      field.current.setSelectionRange(pos, pos);
     });
   };
 

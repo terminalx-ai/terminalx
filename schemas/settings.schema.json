@@ -669,6 +669,10 @@
           "description": "Install a downloaded update once no tab is working or holding a queued message.",
           "type": "boolean"
         },
+        "richComposer": {
+          "description": "Show file mentions, slash commands, skills and linked folders as inline chips in the composer. Off uses a plain text box.",
+          "type": "boolean"
+        },
         "secondOpinionButton": {
           "description": "Show a Second opinion button under each finished turn to ask another agent to review it. Off by default. You can also ask for a second opinion from the turn’s … menu.",
           "type": "boolean"

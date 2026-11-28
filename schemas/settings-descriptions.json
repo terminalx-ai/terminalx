@@ -73,6 +73,7 @@
   "preferences.organizationDisplay": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a workspace.",
   "preferences.promptMap": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
   "preferences.restartToUpdateWhenIdle": "Install a downloaded update once no tab is working or holding a queued message.",
+  "preferences.richComposer": "Show file mentions, slash commands, skills and linked folders as inline chips in the composer. Off uses a plain text box.",
   "preferences.secondOpinionButton": "Show a Second opinion button under each finished turn to ask another agent to review it. Off by default. You can also ask for a second opinion from the turn’s … menu.",
   "preferences.selectedOrganization": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a workspace.",
   "preferences.sendKey": "Choose whether Enter or Command-Enter sends a message in every composer.",

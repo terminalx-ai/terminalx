@@ -756,6 +756,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.longPasteAsAttachment" },
   }),
   defineSetting({
+    id: "general.richComposer", section: "general", title: "Rich composer with inline chips",
+    description: "Show file mentions, slash commands, skills and linked folders as inline chips in the composer. Off uses a plain text box.",
+    searchTerms: ["general", "composer", "rich", "chips", "mentions", "inline", "editor"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.richComposer" },
+  }),
+  defineSetting({
     id: "general.animations", section: "general", title: "Pixel raccoon",
     description: "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
     searchTerms: ["general", "pixel", "raccoon"], scope: "user",

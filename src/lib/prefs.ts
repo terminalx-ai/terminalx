@@ -112,6 +112,8 @@ export interface Prefs {
   autocorrect: boolean;
   /** Pasting plain text over 5,000 characters attaches it as a file with an `@path` mention (PRO-238). */
   longPasteAsAttachment: boolean;
+  /** Render the composer with inline atom chips for mentions, commands, skills and linked folders (PRO-205). */
+  richComposer: boolean;
   /** The composer's AI Editor button. A draft leaves only when the reader asks. */
   aiEditor: boolean;
   /**
@@ -260,6 +262,7 @@ const DEFAULTS: Prefs = {
   promptSnippets: [],
   autocorrect: false,
   longPasteAsAttachment: true,
+  richComposer: false,
   aiEditor: true,
   optionAsMeta: true,
   followUps: "now",
@@ -386,6 +389,7 @@ function load(legacyOnly = false): Prefs {
     }
     prefs.autocorrect = prefs.autocorrect === true;
     prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
+    prefs.richComposer = prefs.richComposer === true;
     prefs.aiEditor = prefs.aiEditor !== false;
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
