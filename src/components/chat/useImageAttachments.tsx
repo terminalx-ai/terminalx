@@ -396,12 +396,44 @@ export function useAttachments({
   }), [imagesOnly, offer, addCloudImages, readInput, imageEncoder]);
 
   const addInputs = useCallback((list: FileInput[], notes?: readonly (string | undefined)[]) => readInput(async () => {
-    if (imagesOnly) return addCloudImages([], list.map((file) => file.name));
-    await offer(list.map((file, index): Candidate => ({
-      name: file.name,
-      size: base64Bytes(file.data ?? ""),
-      read: async () => ({ file, ...(notes?.[index] ? { note: notes[index] } : {}) }),
-    })), "picked");
+    if (imagesOnly) {
+      const skipped: string[] = [];
+      const images: Omit<Attachment, "id">[] = [];
+      for (let index = 0; index < list.length; index++) {
+        const file = list[index];
+        const size = base64Bytes(file.data ?? "");
+        if (file.data && takenAsImage(file.mediaType, size)) {
+          images.push({
+            name: file.name,
+            size,
+            image: { mediaType: file.mediaType!, data: file.data, name: file.name },
+            previewUrl: `data:${file.mediaType};base64,${file.data}`,
+            ...(notes?.[index] ? { note: notes[index] } : {}),
+          });
+        } else {
+          skipped.push(file.name);
+        }
+      }
+      await addCloudImages(images, skipped);
+      return;
+    }
+    await offer(list.map((file, index): Candidate => {
+      const size = base64Bytes(file.data ?? "");
+      return {
+        name: file.name,
+        size,
+        read: async () => {
+          if (file.data && takenAsImage(file.mediaType, size)) {
+            return {
+              image: { mediaType: file.mediaType!, data: file.data, name: file.name },
+              previewUrl: `data:${file.mediaType};base64,${file.data}`,
+              ...(notes?.[index] ? { note: notes[index] } : {}),
+            };
+          }
+          return { file, ...(notes?.[index] ? { note: notes[index] } : {}) };
+        },
+      };
+    }), "picked");
   }), [imagesOnly, offer, addCloudImages, readInput]);
 
   const addPaths = useCallback(

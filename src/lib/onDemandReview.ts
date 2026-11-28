@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { agent } from "@/lib/api";
 import { setDraft } from "@/lib/drafts";
 import { defaultFavouriteSlot, type FavouriteAgent } from "@/lib/favouriteModels";
@@ -131,7 +132,7 @@ export async function startOnDemandReview({
 }): Promise<{ tabId: string; prompt: string }> {
   const prompt = buildReviewPrompt(context);
   const resolved = resolveReviewModel();
-  const permissionMode = getPrefs().lastMode || "ask";
+  const permissionMode = getPrefs().lastMode || FIRST_RUN_PERMISSION_MODE;
   const tab = await addTab(sessionId, resolved.agent, resolved.model, resolved.effort, permissionMode);
   if (editBeforeSending) {
     setDraft(tab.id, prompt);
