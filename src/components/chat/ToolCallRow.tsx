@@ -10,6 +10,7 @@ import { useDisclosure, useSearchRevealed, useSearchSection } from "./disclosure
 import { editLineCounts } from "@/lib/turnChanges";
 import { ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
 import { extractCodexPlan, extractPlanText, ReadOnlyPlanCard } from "./PlanCard";
+import { resolveToolRenderer, ToolErrorBoundary, type ToolCardProps } from "./tools/registry";
 
 export function iconFor(toolType: string) {
   switch (toolType) {
@@ -179,7 +180,48 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: ToolCall; cwd?: string; defaultOpen?: boolean; linkContext?: ChatLinkContext }) {
+export function ToolCallRow({
+  call,
+  cwd,
+  sessionId,
+  tabId,
+  defaultOpen,
+  linkContext,
+  todoUpdateCount,
+  loadSubagentTranscript,
+}: ToolCardProps) {
+  const comment = reviewComment(call);
+  if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
+  if (call.name === "update_plan" && extractCodexPlan(call.input)) {
+    return <ReadOnlyPlanCard input={call.input} label="Plan" linkContext={linkContext} />;
+  }
+  if (call.name === "ExitPlanMode" && extractPlanText(call.input).trim()) {
+    return <ReadOnlyPlanCard input={call.input} label="Proposed plan" linkContext={linkContext} />;
+  }
+
+  const Renderer = resolveToolRenderer(call);
+  if (Renderer) {
+    const fallback = <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} />;
+    return (
+      <ToolErrorBoundary callKey={call.callId} fallback={fallback}>
+        <Renderer
+          call={call}
+          cwd={cwd}
+          sessionId={sessionId}
+          tabId={tabId}
+          defaultOpen={defaultOpen}
+          linkContext={linkContext}
+          todoUpdateCount={todoUpdateCount}
+          loadSubagentTranscript={loadSubagentTranscript}
+        />
+      </ToolErrorBoundary>
+    );
+  }
+
+  return <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} />;
+}
+
+export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: ToolCall; cwd?: string; defaultOpen?: boolean; linkContext?: ChatLinkContext }) {
   const [open, setOpen] = useDisclosure(`call:${call.callId}`, defaultOpen ?? false);
   const outputSection = useSearchSection(`output:${call.callId}`);
   const commandSection = useSearchSection(`command:${call.callId}`);
@@ -191,7 +233,11 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
   const command = shell ? callTarget(call) ?? "" : "";
   const git = shell ? gitStep(command) : null;
   const Icon = git?.kind === "commit" ? GitCommitHorizontal : git?.kind === "push" ? ArrowUpFromLine : iconFor(call.toolType);
-  const hasBody = !!call.result?.text || !!call.edits?.length || (shell && !!command);
+  const rawInputJson =
+    call.toolType === "other" && !shell && !call.edits?.length && call.input && typeof call.input === "object" && Object.keys(call.input as Record<string, unknown>).length > 0
+      ? JSON.stringify(call.input, null, 2)
+      : null;
+  const hasBody = !!call.result?.text || !!call.edits?.length || (shell && !!command) || !!rawInputJson;
   // A finished commit names itself: "Committed ede0b4d Make slugify…", not the command that made it.
   const committed = git?.kind === "commit" && done && !failed && call.result ? commitLine(call.result.text) : null;
   const target = committed ?? targetOf(call, cwd);
@@ -208,15 +254,6 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
   // The agent's own safety check held this call for a person (#775): which one, and whether it was let past.
   const safetyCheck = call.result?.safetyCheck;
   const SafetyIcon = failed ? ShieldX : ShieldCheck;
-
-  const comment = reviewComment(call);
-  if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
-  if (call.name === "update_plan" && extractCodexPlan(call.input)) {
-    return <ReadOnlyPlanCard input={call.input} label="Plan" linkContext={linkContext} />;
-  }
-  if (call.name === "ExitPlanMode" && extractPlanText(call.input).trim()) {
-    return <ReadOnlyPlanCard input={call.input} label="Proposed plan" linkContext={linkContext} />;
-  }
 
   return (
     <div className="group/tool">
@@ -284,6 +321,17 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
               {call.result?.text ? <><br /><span {...outputSection} data-chat-search-tool><LinkedText text={call.result.text} context={linkContext} /></span></> : null}
             </pre>
           )}
+          {rawInputJson && (
+            <div className="mt-1 space-y-1">
+              <div className="flex items-center gap-2 text-2xs text-faint">
+                <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono uppercase">raw call</span>
+                <span>This tool has no card yet, so its input and output are shown as sent.</span>
+              </div>
+              <pre className="max-h-48 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+                {rawInputJson}
+              </pre>
+            </div>
+          )}
           {/* An edit's diff is its result: the tool's "ok" is only shown when the edit failed. */}
           {!shell && call.result?.text && (!call.edits?.length || failed) && (
             <pre
@@ -320,7 +368,7 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
   );
 }
 
-export function ToolGroupRow({ name, calls, cwd, linkContext }: { name: string; calls: ToolCall[]; cwd?: string; linkContext?: ChatLinkContext }) {
+export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }: { name: string; calls: ToolCall[]; cwd?: string; sessionId?: string; tabId?: string; linkContext?: ChatLinkContext }) {
   const [open, setOpen] = useDisclosure(`group:${calls[0].callId}`);
   const done = calls.every((c) => c.result || c.abandoned);
   const targets = groupTargets(calls);
@@ -360,7 +408,7 @@ export function ToolGroupRow({ name, calls, cwd, linkContext }: { name: string; 
       {open && (
         <div className="ml-3 border-l border-hairline pl-1">
           {calls.map((c) => (
-            <ToolCallRow key={c.callId} call={c} cwd={cwd} linkContext={linkContext} />
+            <ToolCallRow key={c.callId} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />
           ))}
         </div>
       )}

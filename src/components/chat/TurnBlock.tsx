@@ -162,11 +162,36 @@ function TurnBody({
     [onReset, onResetAt, turnIndex],
   );
   const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
+  // Collapse superseded TodoWrite calls in the same turn so the checklist updates in place (PRO-227).
+  const todoState = useMemo(() => {
+    const todoKeys: string[] = [];
+    for (const w of work) {
+      if (w.kind === "tool" && w.call.name === "TodoWrite") todoKeys.push(w.key);
+    }
+    return { count: todoKeys.length, latestKey: todoKeys.at(-1) ?? null };
+  }, [work]);
   const row = (w: WorkItem) => {
+    if (w.kind === "tool" && w.call.name === "TodoWrite" && todoState.latestKey && w.key !== todoState.latestKey) {
+      return null;
+    }
     const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
       ? { ...w, text: stripSycophanticOpener(w.text) }
       : w;
-    return <WorkRow key={w.key} item={item} cwd={cwd} linkContext={linkContext} onSendQueuedNow={onSendQueuedNow} onSendAgain={onSendAgain} agent={agent} webLinksOnly={webLinksOnly} />;
+    return (
+      <WorkRow
+        key={w.key}
+        item={item}
+        cwd={cwd}
+        sessionId={sessionId}
+        tabId={tabId}
+        todoUpdateCount={w.kind === "tool" && w.call.name === "TodoWrite" ? todoState.count : undefined}
+        linkContext={linkContext}
+        onSendQueuedNow={onSendQueuedNow}
+        onSendAgain={onSendAgain}
+        agent={agent}
+        webLinksOnly={webLinksOnly}
+      />
+    );
   };
 
   return (
@@ -526,7 +551,7 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false }: { item: WorkItem; cwd?: string; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
@@ -534,9 +559,9 @@ const WorkRow = memo(function WorkRow({ item, cwd, linkContext, onSendQueuedNow,
     case "reasoning":
       return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} />;
     case "tool":
-      return <ToolCallRow call={item.call} cwd={cwd} linkContext={linkContext} />;
+      return <ToolCallRow call={item.call} cwd={cwd} sessionId={sessionId} tabId={tabId} todoUpdateCount={todoUpdateCount} linkContext={linkContext} />;
     case "tool_group":
-      return <ToolGroupRow name={item.name} calls={item.calls} cwd={cwd} linkContext={linkContext} />;
+      return <ToolGroupRow name={item.name} calls={item.calls} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />;
     case "message":
       // Taken while the agent worked (#551): steering, said above the bubble (PRO-380, 03.12).
       if (botAuthored(item)) return <BotMessageCard message={item} className="my-3" />;

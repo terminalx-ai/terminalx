@@ -1081,6 +1081,7 @@ pub fn run() {
             commands::list_files,
             commands::list_slash_commands,
             commands::mcp_status,
+            commands::read_subagent_transcript,
             commands::read_image_file,
             drag_text::dropped_text,
             drag_text::terminal_quote_style,
