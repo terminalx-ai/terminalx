@@ -75,6 +75,7 @@ mod cloud_ports;
 mod cloud_remote;
 #[cfg(feature = "desktop")]
 mod editor_link;
+mod external_apps;
 #[cfg(feature = "desktop")]
 mod agent_local_login;
 #[cfg(feature = "desktop")]
@@ -916,6 +917,8 @@ pub fn run() {
             machines::connect::machines_remove,
             machines::connect::machines_rename,
             editor_link::cloud_open_in_editor,
+            external_apps::external_apps_list,
+            external_apps::external_apps_open,
             cloud_remote::cloud_remote_send,
             cloud_remote::cloud_remote_activate,
             cloud_remote::cloud_remote_detach,
@@ -1525,6 +1528,7 @@ pub fn run() {
             browser::ui::browser_runtime_status,
             browser::ui::browser_install_browser,
             browser::ui::browser_profiles,
+            browser::ui::browser_element_at,
             installation::cli_tool_status,
             installation::install_cli_tool,
             installation::cli_skill_status,

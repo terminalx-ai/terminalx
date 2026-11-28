@@ -41,6 +41,7 @@ import { sharedSetupsApi, useSharedSetupsOrg } from "@/lib/sharedSetups";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
+import { setReviewModel, useReviewModel } from "@/lib/onDemandReview";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -315,6 +316,15 @@ export function DefaultModelsSettings() {
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [claudeStyle, setClaudeStyle] = useState<ClaudeOutputStyle>("default");
   const [codexPersonality, setCodexPersonality] = useState<CodexPersonality>("pragmatic");
+  const reviewModel = useReviewModel();
+  const claudeChoices = claudeModels.length > 0 ? claudeModels : FALLBACK_MODELS.claude;
+  const codexChoices = codexModels.length > 0 ? codexModels : FALLBACK_MODELS.codex;
+  const activeReviewLabel = reviewModel
+    ? `${agentLabel(reviewModel.agent)} · ${
+        (reviewModel.agent === "claude" ? claudeChoices : codexChoices).find((m) => m.id === reviewModel.model)?.label ??
+        prettyModelId(reviewModel.model)
+      }`
+    : "Same as default";
 
   const shareable = toShareableSlots(slots);
   const hasShareableSlots = shareable.some(Boolean);
@@ -459,6 +469,84 @@ export function DefaultModelsSettings() {
       </RegisteredSetting>
 
       <div className="space-y-1">
+        <RegisteredSetting
+          setting="defaultModels.reviewModel"
+          control={
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="min-w-[12rem] justify-between gap-2" data-testid="review-model-trigger">
+                  <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    {reviewModel && <AgentMark id={reviewModel.agent} decorative className="size-3.5 shrink-0" />}
+                    <span className="truncate">{activeReviewLabel}</span>
+                  </span>
+                  <ChevronDown className="size-3.5 shrink-0 text-faint" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-[16rem]">
+                <DropdownMenuLabel>Review model</DropdownMenuLabel>
+                <DropdownMenuItem
+                  onSelect={() => setReviewModel(null)}
+                  data-testid="review-model-option-default"
+                  className="flex items-center gap-2 py-1.5"
+                >
+                  <span className="flex size-3.5 shrink-0 items-center justify-center">
+                    {!reviewModel && <Check className="size-3.5 text-accent" />}
+                  </span>
+                  <span className="text-xs text-foreground">Same as default</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Claude Code</DropdownMenuLabel>
+                {claudeChoices.map((model) => {
+                  const selected = reviewModel?.agent === "claude" && reviewModel.model === model.id;
+                  return (
+                    <DropdownMenuItem
+                      key={`claude:${model.id}`}
+                      onSelect={() =>
+                        setReviewModel({
+                          agent: "claude",
+                          model: model.id,
+                          effort: model.defaultEffort ?? model.efforts[0] ?? null,
+                        })
+                      }
+                      data-testid={`review-model-option-claude-${model.id}`}
+                      className="flex items-center gap-2 py-1.5"
+                    >
+                      <span className="flex size-3.5 shrink-0 items-center justify-center">
+                        {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="claude" decorative className="size-3" />}
+                      </span>
+                      <span className="text-xs text-foreground">{model.label}</span>
+                    </DropdownMenuItem>
+                  );
+                })}
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Codex</DropdownMenuLabel>
+                {codexChoices.map((model) => {
+                  const selected = reviewModel?.agent === "codex" && reviewModel.model === model.id;
+                  return (
+                    <DropdownMenuItem
+                      key={`codex:${model.id}`}
+                      onSelect={() =>
+                        setReviewModel({
+                          agent: "codex",
+                          model: model.id,
+                          effort: model.defaultEffort ?? model.efforts[0] ?? null,
+                        })
+                      }
+                      data-testid={`review-model-option-codex-${model.id}`}
+                      className="flex items-center gap-2 py-1.5"
+                    >
+                      <span className="flex size-3.5 shrink-0 items-center justify-center">
+                        {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="codex" decorative className="size-3" />}
+                      </span>
+                      <span className="text-xs text-foreground">{model.label}</span>
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          }
+        />
+
         <RegisteredSetting
           setting="defaultModels.claudeOutputStyle"
           control={

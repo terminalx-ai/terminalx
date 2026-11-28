@@ -314,7 +314,7 @@ export function ReviewCommentCard({ comment: c, workspace }: { comment: ReviewCo
   if (!review) return null;
   const name = c.author?.kind === "agent" ? c.author.name ?? "Reviewer agent" : c.author?.name ?? you;
   const others = review.unsent.length;
-  return <article className="mx-2 my-1.5 min-w-0 max-w-3xl rounded-lg border border-hairline bg-card font-sans text-xs whitespace-normal [overflow-wrap:anywhere]" aria-label={`Comment on ${reviewLocation(c)}`}>
+  return <article tabIndex={-1} data-review-comment={c.id} className="mx-2 my-1.5 min-w-0 max-w-3xl rounded-lg border border-hairline bg-card font-sans text-xs whitespace-normal outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]" aria-label={`Comment on ${reviewLocation(c)}`}>
     <div className="flex h-8 min-w-0 items-center gap-2 border-b border-hairline px-3">
       <Avatar name={name} tone={c.author?.kind === "agent" ? "info" : "accent"} />
       <span className="shrink-0 font-medium text-foreground">{name}</span>

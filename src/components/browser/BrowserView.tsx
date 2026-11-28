@@ -1,11 +1,13 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, Pause, Play, RotateCw } from "@/icons";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { BrowserPage } from "@/lib/api";
-import { navigateBrowserPage, sendPageInput, setScreencast, subscribeFrames, useBrowser, watchScreencast } from "@/lib/browser";
+import { lastFrame, navigateBrowserPage, sendPageInput, setScreencast, subscribeFrames, useBrowser, watchScreencast } from "@/lib/browser";
+import { sendBrowserNotesToComposer, type BrowserAnnotation } from "@/lib/browserAnnotations";
 import { insertText, isFocusEscapeKey, keyEvents, keyForPage, mouseEvent, nextClickCount, toPagePoint, viewportEvent, wheelEvent, wheelPixels, modifiersOf, type PageInputEvent } from "@/lib/browserInput";
+import { BrowserAnnotationOverlay } from "./BrowserAnnotationOverlay";
 
 const modifiersFrom = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => ({ altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey });
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -26,10 +28,14 @@ import type { SessionEntry } from "@/types/session";
  * `compact` is the side panel's: the toolbar keeps to icons and the footer
  * keeps to the title.
  */
-export function BrowserView({ page, active, compact }: { session: Pick<SessionEntry, "id">; page: BrowserPage; active: boolean; compact?: boolean }) {
+export function BrowserView({ session, page, active, compact }: { session: Pick<SessionEntry, "id">; page: BrowserPage; active: boolean; compact?: boolean }) {
   const browser = useBrowser();
   const cast = browser.screencast[page.id];
   const [paused, setPaused] = useState(false);
+  const [annotating, setAnnotating] = useState(false);
+  const [frozenSrc, setFrozenSrc] = useState("");
+  const [notes, setNotes] = useState<BrowserAnnotation[]>([]);
+  const [sendingNotes, setSendingNotes] = useState(false);
   const [draft, setDraft] = useState(page.url);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -108,7 +114,7 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
     if (!img || !size.width) return null;
     return toPagePoint(clientX, clientY, img.getBoundingClientRect(), size);
   };
-  const interactive = live && hasFrame && cast?.state === "live";
+  const interactive = live && hasFrame && cast?.state === "live" && !annotating;
 
   // The page is laid out at this view's size: on resize, and each time a stream starts (a new connection drops the last size).
   const streaming = live && cast?.state === "live";
@@ -140,6 +146,7 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
   const held = useRef<{ point: { x: number; y: number }; button: number; count: number } | null>(null);
   const lastPress = useRef<{ at: number; x: number; y: number; button: number; count: number } | null>(null);
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (annotating) return;
     setCaptureKeys(true);
     surfaceRef.current?.focus({ preventScroll: true });
     const point = pointAt(e.clientX, e.clientY);
@@ -191,6 +198,7 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
   }, []);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (annotating) return;
     if (isFocusEscapeKey(e)) {
       e.preventDefault();
       e.stopPropagation();
@@ -245,6 +253,39 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
 
   const status = cast?.state === "error" ? cast.message ?? "Preview failed." : paused ? "Preview paused." : cast?.state === "live" ? null : cast?.state === "ended" ? "Preview ended." : "Starting preview…";
 
+  const toggleAnnotate = () => {
+    if (annotating) {
+      setAnnotating(false);
+      return;
+    }
+    const frame = lastFrame(page.id);
+    const snapshot = imgRef.current?.src || (frame ? `data:image/jpeg;base64,${frame.data}` : "");
+    setFrozenSrc(snapshot);
+    setAnnotating(true);
+  };
+
+  const sendNotes = async () => {
+    if (!notes.length || sendingNotes) return;
+    setSendingNotes(true);
+    setError(null);
+    try {
+      await sendBrowserNotesToComposer({
+        sessionId: session.id,
+        pageUrl: page.url,
+        pageTitle: page.title,
+        imageSrc: frozenSrc,
+        annotations: notes,
+        fallbackSize: pageSize.current.width ? pageSize.current : undefined,
+      });
+      setNotes([]);
+      setAnnotating(false);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSendingNotes(false);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid={`browser-view-${page.id}`}>
       <form onSubmit={submit} className="flex items-center gap-1 border-b border-hairline px-2 py-1">
@@ -280,6 +321,21 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
             placeholder="Enter a URL"
           />
         </div>
+        <WithTooltip label="Annotate page and send notes to the agent">
+          <Button
+            type="button"
+            variant={annotating ? "secondary" : "ghost"}
+            size="xs"
+            aria-label="Notes"
+            aria-pressed={annotating}
+            onClick={toggleAnnotate}
+            data-testid="browser-notes-button"
+            className="h-7 shrink-0 gap-1 px-2 text-xs"
+          >
+            <MessageSquarePlus className="size-3.5" />
+            <span>Notes{notes.length > 0 ? ` ${notes.length}` : ""}</span>
+          </Button>
+        </WithTooltip>
         <WithTooltip label={paused ? "Resume preview" : "Pause preview"}>
           <Button type="button" variant="ghost" size="icon-sm" aria-label={paused ? "Resume preview" : "Pause preview"} aria-pressed={paused} onClick={() => setPaused((v) => !v)}>
             {paused ? <Play /> : <Pause />}
@@ -332,7 +388,7 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
           )}
           draggable={false}
         />
-        {status && (
+        {status && !annotating && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
             <Globe className="size-6 text-faint" aria-hidden />
             <span>{status}</span>
@@ -342,6 +398,20 @@ export function BrowserView({ page, active, compact }: { session: Pick<SessionEn
               </Button>
             )}
           </div>
+        )}
+        {annotating && (
+          <BrowserAnnotationOverlay
+            pageId={page.id}
+            pageUrl={page.url}
+            pageSize={pageSize.current}
+            frozenSrc={frozenSrc}
+            notes={notes}
+            onNotesChange={setNotes}
+            onSend={sendNotes}
+            onExit={() => setAnnotating(false)}
+            sending={sendingNotes}
+            compact={compact}
+          />
         )}
       </div>
       <div className="flex items-center gap-2 border-t border-hairline px-3 py-1 text-2xs text-muted-foreground">

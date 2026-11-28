@@ -16,6 +16,7 @@ import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
+import { requestUncommittedScope } from "@/lib/onDemandReview";
 import { openFile } from "@/lib/editors";
 import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -259,6 +260,11 @@ export const RightPanel = memo(function RightPanel({
     setFocusPr((n) => n + 1);
   });
   useShortcut("panel.files", () => setTab("files"));
+  useShortcut("git.uncommittedChanges", () => {
+    if (!isGit) return;
+    setTab("changes");
+    requestUncommittedScope();
+  });
 
   const [viewportTick, setViewportTick] = useState(0);
   const bounds = panelBounds();

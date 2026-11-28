@@ -22,7 +22,7 @@ import { getExperimentalSettings } from "@/lib/experimentalSettings";
 
 export { isMac };
 
-export type ShortcutGroup = "App" | "Navigation" | "Organizations" | "Session" | "Panel" | "Files" | "Issues" | "Composer";
+export type ShortcutGroup = "App" | "Navigation" | "Organizations" | "Session" | "Panel" | "Files" | "Review" | "Issues" | "Composer";
 
 export type NativeMenuSection = "app" | "file" | "view" | "go" | "help";
 
@@ -149,6 +149,8 @@ const STANDARD_ACTIONS = [
   { id: "git.fixChecks", label: "Fix checks", group: "Session", keys: [] },
   { id: "git.merge", label: "Merge pull request", group: "Session", keys: ["mod+shift+m"] },
   { id: "git.createPr", label: "Create pull request", group: "Session", keys: ["mod+shift+c"] },
+  // PRO-242 (design 05.03 / 09.16): jump straight to the Uncommitted changes scope in Changes.
+  { id: "git.uncommittedChanges", label: "Show uncommitted changes", group: "Session", keys: ["mod+alt+u"] },
   { id: "session.fixErrors", label: "Fix failing CI checks", group: "Session", keys: ["mod+shift+x"] },
   { id: "session.closeTab", label: "Close tab or file", group: "Session", keys: ["mod+w"], menu: { section: "file", order: 4, label: "Close Tab", target: "focused", separator: true } },
   { id: "session.nextTab", label: "Next tab", group: "Session", keys: ["mod+shift+]", "mod+tab"], macKeys: ["mod+shift+]", "ctrl+tab"] },
@@ -193,6 +195,16 @@ const STANDARD_ACTIONS = [
   { id: "files.copyContents", label: "Copy the open file's contents", group: "Files", keys: ["mod+alt+f"] },
   { id: "files.togglePreview", label: "Preview or source for a markdown file", group: "Files", keys: ["mod+shift+p"] },
   { id: "files.closeAll", label: "Close all open files", group: "Files", keys: ["mod+alt+w"] },
+  // PRO-242 (designs 05.04, 09.15, 09.16): on-demand review and diff navigation.
+  // ⇧⌘R is Automations; on macOS ⌥⌘R is free (session.runAction uses ⌘R), elsewhere Ctrl+Alt+Shift+R avoids Ctrl+Alt+R.
+  { id: "review.startReview", label: "Start review", group: "Review", keys: ["mod+alt+shift+r"], macKeys: ["mod+alt+r"] },
+  // Plain ↑/↓ belong to composer history globally; diffs accept both bare ↑/↓ when focused and these non-colliding chords.
+  { id: "review.previousFile", label: "Previous changed file", group: "Review", keys: ["alt+up"], scope: "context" },
+  { id: "review.nextFile", label: "Next changed file", group: "Review", keys: ["alt+down"], scope: "context" },
+  { id: "review.previousComment", label: "Previous comment", group: "Review", keys: ["mod+alt+k"], scope: "context" },
+  { id: "review.nextComment", label: "Next comment", group: "Review", keys: ["mod+alt+j"], scope: "context" },
+  // ⌃V on macOS (09.15); off macOS Ctrl+V is paste, so Ctrl+Alt+V avoids editing collisions.
+  { id: "review.toggleViewed", label: "Mark file as viewed", group: "Review", keys: ["mod+alt+v"], macKeys: ["ctrl+v"], scope: "context" },
   // Handled by the Issues view, while the focus is in it and not in a text field.
   { id: "issues.status", label: "Change the open issue's status", group: "Issues", keys: ["s", "mod+shift+s"], scope: "context" },
   { id: "issues.assignee", label: "Change the open issue's assignees", group: "Issues", keys: ["a"], scope: "context" },
@@ -234,7 +246,7 @@ export interface ShortcutAction extends ActionDef {
 // Static Settings search indexes these actions before native capabilities load.
 export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = STANDARD_ACTIONS;
 const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = ACTIONS;
-export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = ["App", "Navigation", "Organizations", "Session", "Panel", "Files", "Issues", "Composer"];
+export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = ["App", "Navigation", "Organizations", "Session", "Panel", "Files", "Review", "Issues", "Composer"];
 const BY_ID = new Map<string, ShortcutAction>(ALL_SHORTCUT_ACTIONS.map((action) => [action.id, action]));
 
 export function shortcutAction(id: ShortcutId): ShortcutAction {

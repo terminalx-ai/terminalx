@@ -1,7 +1,7 @@
 import { selectSessionTab } from "@/lib/terminal";
 import { ReviewCommentsProvider } from "@/components/changes/ReviewComments";
 import { useSessionSelector } from "@/lib/sessions";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, RefreshCw } from "@/icons";
 import { DiffPane } from "@/components/changes/DiffPane";
 import { DiffModeToggle, DiffViewOptionsMenu } from "@/components/changes/DiffOptions";
@@ -16,8 +16,13 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, Segmented } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
 import { diffFileKey, useDiffOptions } from "@/lib/diffOptions";
-import { editorLinkContext, fileKind, openFile, isMarkdown, setDiffMode, updateDiffRange, type DiffEditorEntry, type DiffMode, type FileEditorEntry } from "@/lib/editors";
+import { editorLinkContext, fileKind, openDiff, openFile, isMarkdown, setDiffMode, updateDiffRange, type DiffEditorEntry, type DiffMode, type FileEditorEntry } from "@/lib/editors";
 import { localGitSource } from "@/lib/gitSource";
+import { isEditable } from "@/lib/hotkeys";
+import { OpenInSplitButton } from "@/components/external/OpenInButton";
+import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
+import { focusAdjacentComment } from "@/lib/onDemandReview";
+import { bindingText, isMac, matchesShortcut } from "@/lib/shortcuts";
 import { changedSince, useFileSource } from "@/lib/workspaceFiles";
 import { useSessionThreads } from "@/components/changes/ReviewThreads";
 import { EditorPane } from "./EditorPane";
@@ -62,15 +67,18 @@ function DiffEditorContent({ entry, visible }: { entry: DiffEditorEntry; visible
   useEffect(() => { if (mode === "entire") setEntire(true); if (mode === "edit") setEditing(true); if (mode === "preview") setPreviewed(true); }, [mode]);
   const fileEntry: FileEditorEntry = { ...entry, kind, name: entry.rel.split("/").pop() ?? entry.rel, viewMode: "source" };
   // The file as this scope lists it: its +/− for the header and its identity for the Viewed mark.
+  const [scopeFiles, setScopeFiles] = useState<ChangedFile[]>([]);
   const [changedFile, setChangedFile] = useState<ChangedFile | null>(null);
+  const diffRootRef = useRef<HTMLDivElement>(null);
   const viewed = useViewedChanges(source.key);
+  const { defaultApp: defaultExternalApp } = useExternalApps();
   const [copied, setCopied] = useState<"done" | "failed" | null>(null);
   useEffect(() => {
-    if (!activated || !range) { setChangedFile(null); return; }
+    if (!activated || !range) { setScopeFiles([]); setChangedFile(null); return; }
     let cancelled = false;
     source.changesBetween(range.base, range.head, options.hideWhitespace)
-      .then((list) => { if (!cancelled) setChangedFile(list.find((file) => file.path === entry.rel) ?? null); })
-      .catch(() => { if (!cancelled) setChangedFile(null); });
+      .then((list) => { if (!cancelled) { setScopeFiles(list); setChangedFile(list.find((file) => file.path === entry.rel) ?? null); } })
+      .catch(() => { if (!cancelled) { setScopeFiles([]); setChangedFile(null); } });
     return () => { cancelled = true; };
   }, [activated, source, entry.rel, range?.base, range?.head, options.hideWhitespace]);
 
@@ -163,7 +171,67 @@ function DiffEditorContent({ entry, visible }: { entry: DiffEditorEntry; visible
   if (kind !== "text" || isMarkdown(entry.rel)) modes.push({ value: "preview", label: "Preview" });
   if (canEdit) modes.push({ value: "edit", label: "Edit" });
 
-  return <div className="flex h-full min-h-0 flex-col" data-testid="diff-editor">
+  const externalPath = `${entry.root}/${entry.rel}`;
+  const firstChangedLine = useMemo(() => {
+    if (!pair || pair.deleted || pair.before === TOO_LARGE || pair.after === TOO_LARGE) return 1;
+    const beforeLines = pair.before.split("\n");
+    const afterLines = pair.after.split("\n");
+    const limit = Math.max(beforeLines.length, afterLines.length);
+    for (let i = 0; i < limit; i++) {
+      if (beforeLines[i] !== afterLines[i]) return Math.min(i + 1, Math.max(1, afterLines.length));
+    }
+    return 1;
+  }, [pair]);
+  const openExternal = !pair?.deleted ? {
+    label: defaultExternalApp ? `Open in ${defaultExternalApp.name} at line ${firstChangedLine}` : `Open at line ${firstChangedLine}`,
+    shortcut: bindingText("mod+o"),
+    onSelect: () => { void openInDefaultExternalApp({ path: externalPath, line: firstChangedLine }); },
+  } : undefined;
+  const onDiffKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || isEditable(e.target)) return;
+    if (!pair?.deleted && (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === "KeyO") {
+      e.preventDefault();
+      e.stopPropagation();
+      void openInDefaultExternalApp({ path: externalPath, line: firstChangedLine });
+      return;
+    }
+    const inEditor = e.target instanceof Element && !!e.target.closest(".cm-content");
+    const stepFile = (delta: 1 | -1) => {
+      if (!scopeFiles.length || !range) return;
+      const idx = scopeFiles.findIndex((f) => f.path === entry.rel);
+      const nextIndex = idx < 0 ? 0 : Math.max(0, Math.min(scopeFiles.length - 1, idx + delta));
+      const next = scopeFiles[nextIndex];
+      if (!next || next.path === entry.rel) return;
+      openDiff(entry.sessionId, entry.root, next.path, scope === "all"
+        ? { scope: "all", range, oldPath: next.oldPath, target, uncommitted }
+        : { scope: "turn", range, oldPath: next.oldPath, turnLabel: entry.diff.turnLabel });
+    };
+    if (matchesShortcut(e.nativeEvent, "review.nextFile") || (!inEditor && e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFile(1);
+    } else if (matchesShortcut(e.nativeEvent, "review.previousFile") || (!inEditor && e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFile(-1);
+    } else if (matchesShortcut(e.nativeEvent, "review.nextComment")) {
+      if (focusAdjacentComment(diffRootRef.current, 1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.previousComment")) {
+      if (focusAdjacentComment(diffRootRef.current, -1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.toggleViewed") && changedFile?.blobHash) {
+      e.preventDefault();
+      e.stopPropagation();
+      viewed.set(changedFile, !viewed.status(changedFile).viewed);
+    }
+  };
+
+  return <div ref={diffRootRef} tabIndex={-1} onKeyDown={onDiffKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="diff-editor">
     {/* One row (design 05.04): the file, its +/−, the view, then copy, layout, options and Viewed. */}
     <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline px-3 text-xs scrollbar-none">
       <PathChip path={entry.rel} size={tooLarge ? pair?.size : undefined} />
@@ -172,7 +240,8 @@ function DiffEditorContent({ entry, visible }: { entry: DiffEditorEntry; visible
       {scope === "all" && <Button variant="ghost" size="icon-xs" aria-label="Refresh diff" title="Refresh diff" disabled={refreshing} onClick={() => void refresh()}><RefreshCw className={cn(refreshing && "animate-spin")} /></Button>}
       {copy && <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" title="Copy file contents" onClick={copy}>{copied === "done" ? <Check /> : <Copy />}</Button>}
       {mode === "diff" && !media && !binary && !tooLarge && <DiffModeToggle />}
-      <DiffViewOptionsMenu fileKey={diffFileKey(source.key, entry.rel)} onCopy={copy} onDiscard={canDiscard ? () => setDiscarding(true) : undefined} discardLabel={`Discard changes to ${entry.rel}`} />
+      {!pair?.deleted && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={entry.rel} />}
+      <DiffViewOptionsMenu fileKey={diffFileKey(source.key, entry.rel)} openExternal={openExternal} onCopy={copy} onDiscard={canDiscard ? () => setDiscarding(true) : undefined} discardLabel={`Discard changes to ${entry.rel}`} />
       {changedFile && viewedStatus && <Checkbox className="ml-auto pl-2" label={`Viewed ${entry.rel}`} checked={viewedStatus.viewed} disabled={!changedFile.blobHash}
         title={!changedFile.blobHash ? "Viewed marks require file identities from the workspace. Update its runtime and reconnect." : viewedStatus.changed ? "Changed since viewed" : undefined}
         onChange={(on) => viewed.set(changedFile, on)}>Viewed</Checkbox>}

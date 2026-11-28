@@ -14,13 +14,18 @@ import type { BranchInfo, ChangedFile, UnfinishedMerge } from "@/types/session";
 import { FileDiff } from "./FileDiff";
 import { useDiffOptions } from "@/lib/diffOptions";
 import { ReviewFileList } from "./ReviewFileList";
-import { ScopePicker, TargetPicker } from "./ScopePicker";
+import { ReviewMenu } from "./ReviewMenu";
+import { ScopePicker, TargetPicker, scopeName } from "./ScopePicker";
 import { EmptyState } from "./EmptyState";
 import { checkpointChoices, commitRange, readChangesChoice, saveChangesChoice, type ChangesChoice } from "@/lib/changesScope";
 import { MergeInProgress } from "./MergeInProgress";
 import { RepoPanel } from "./RepoPanel";
 import { showCompareSwitchFailed } from "@/lib/branchToasts";
-import { dismissErrorKey } from "@/lib/errorToasts";
+import { dismissErrorKey, showError } from "@/lib/errorToasts";
+import { isEditable, useShortcut } from "@/lib/hotkeys";
+import { focusAdjacentComment, onUncommittedScope, startOnDemandReview } from "@/lib/onDemandReview";
+import { matchesShortcut } from "@/lib/shortcuts";
+import { useViewedChanges } from "@/lib/viewedChanges";
 import { onThreadJump, onThreadJumpFallback, pendingThreadJump, setPendingThreadJump, threadCounts, threadFile, type ThreadView } from "@/lib/reviewThreads";
 import { useSessionThreads } from "./ReviewThreads";
 
@@ -256,6 +261,25 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   const currentBranch = branches.find((branch) => branch.current)?.name ?? null;
   const comparedWith = (choice.scope === "all" && result?.target) || choice.target;
   const showTurn = !workingTree && (live || !checkpoints.length);
+  const reviewContext = useMemo(
+    () => ({
+      scopeLabel: scopeName(choice, checkpoint, live),
+      scope: choice.scope,
+      base: result?.range.base ?? null,
+      head: result?.range.head ?? null,
+      target: comparedWith ?? null,
+      commit: choice.commit ?? null,
+      files: result?.files ?? [],
+    }),
+    [choice, checkpoint, live, result?.range.base, result?.range.head, comparedWith, result?.files],
+  );
+  useEffect(() => onUncommittedScope(() => {
+    if (latestChoice.current.scope !== "uncommitted") choose({ ...latestChoice.current, scope: "uncommitted" });
+  }), [source.key]);
+  useShortcut("review.startReview", () => {
+    if (!active || !sessionId || mergeOnly || reviewContext.files.length === 0) return false;
+    void startOnDemandReview({ sessionId, context: reviewContext }).catch((err) => showError("Couldn’t start review", err));
+  });
   const back = () => choose({ ...choice, scope: "all" });
   const backButton = <Button size="sm" variant="outline" className="border" onClick={back}><ArrowLeft /> Back to all changes</Button>;
   const commitSubject = choice.scope === "commit" && result?.target ? result.target.split(" · ").slice(1).join(" · ") : "";
@@ -280,6 +304,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
         {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
           branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
+        {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
       </div>
       {choice.scope === "all" && branchError && targetOpen && <p className="px-3 pt-1 text-xs text-muted-foreground">Branch suggestions unavailable: {branchError}</p>}
       {merge && <div className={cn("overflow-y-auto pb-2 scrollbar-thin", mergeOnly ? "min-h-0 flex-1" : "max-h-[55%] shrink-0 border-b border-hairline")}>
@@ -350,12 +375,52 @@ function ChangesBody({
 }) {
   const [discarding, setDiscarding] = useState<ChangedFile | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const viewed = useViewedChanges(source.key);
   const current = files.find((f) => f.path === selected) ?? null;
 
   const select = (path: string) => {
     const file = files.find((f) => f.path === path);
     if (onOpenDiff && file && range) onOpenDiff(file, range);
     else setSelected((s) => s === path ? null : path);
+  };
+  const onDiffKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || isEditable(e.target) || !files.length) return;
+    const inEditor = e.target instanceof Element && !!e.target.closest(".cm-content");
+    const stepFile = (delta: 1 | -1) => {
+      const idx = selected ? files.findIndex((f) => f.path === selected) : -1;
+      const nextIndex = idx < 0 ? (delta > 0 ? 0 : files.length - 1) : Math.max(0, Math.min(files.length - 1, idx + delta));
+      const next = files[nextIndex];
+      if (!next) return;
+      setSelected(next.path);
+      if (onOpenDiff && range) onOpenDiff(next, range);
+    };
+    if (matchesShortcut(e.nativeEvent, "review.nextFile") || (!inEditor && e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFile(1);
+    } else if (matchesShortcut(e.nativeEvent, "review.previousFile") || (!inEditor && e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFile(-1);
+    } else if (matchesShortcut(e.nativeEvent, "review.nextComment")) {
+      if (focusAdjacentComment(bodyRef.current, 1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.previousComment")) {
+      if (focusAdjacentComment(bodyRef.current, -1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.toggleViewed")) {
+      const target = current ?? files[0];
+      if (target?.blobHash) {
+        e.preventDefault();
+        e.stopPropagation();
+        viewed.set(target, !viewed.status(target).viewed);
+      }
+    }
   };
   // A thread's row in the Checks list opens its file here, or in its centre diff tab.
   useEffect(() => onThreadJump(source.key, (thread) => {
@@ -380,7 +445,7 @@ function ChangesBody({
   if (!files.length && !error) return empty;
 
   return (
-    <div className="animate-panel-content flex h-full min-h-0 flex-col">
+    <div ref={bodyRef} tabIndex={-1} onKeyDown={onDiffKeyDown} className="animate-panel-content flex h-full min-h-0 flex-col outline-none">
       <DiscardDialog source={source} file={discarding} base={range.base} onClose={() => setDiscarding(null)} onDiscarded={() => { setSelected(null); onChanged(); }} />
       {error && <div role="alert" className="mx-3 mb-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={onChanged}>Retry</Button></div>}
       <div className={cn("shrink-0 overflow-y-auto scrollbar-thin", current ? "max-h-[40%] border-b border-hairline" : "flex-1")}>

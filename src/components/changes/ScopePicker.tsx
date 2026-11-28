@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Popover } from "radix-ui";
 import { Check, ChevronDown, ChevronsUpDown, CircleDot, GitBranch, GitCommitHorizontal, History, Layers, MessageSquare } from "@/icons";
 import { cn } from "@/lib/cn";
+import { useShortcutKeycaps } from "@/lib/hotkeys";
+import { joinKeycaps } from "@/lib/shortcuts";
 import type { ChangesChoice, TurnCheckpoint } from "@/lib/changesScope";
 import type { GitSource } from "@/lib/gitSource";
 import type { BranchInfo, ChangedFile, CommitInfo } from "@/types/session";
@@ -46,8 +48,8 @@ function Heading({ children }: { children: React.ReactNode }) {
   return <div className="px-2.5 pb-1 pt-2 text-2xs uppercase tracking-[.08em] text-faint">{children}</div>;
 }
 
-/** One choice: icon, name, a second line, a check on the chosen one. */
-function Option({ icon, name, detail, chosen, onSelect, title, disabled }: { icon: React.ReactNode; name: React.ReactNode; detail?: React.ReactNode; chosen: boolean; onSelect: () => void; title?: string; disabled?: boolean }) {
+/** One choice: icon, name, a second line, optional shortcut, a check on the chosen one. */
+function Option({ icon, name, detail, shortcut, chosen, onSelect, title, disabled }: { icon: React.ReactNode; name: React.ReactNode; detail?: React.ReactNode; shortcut?: string; chosen: boolean; onSelect: () => void; title?: string; disabled?: boolean }) {
   return <button type="button" aria-current={chosen || undefined} title={title} disabled={disabled} onClick={onSelect}
     className={cn("flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
     <span aria-hidden className="mt-[2px] shrink-0 text-muted-foreground [&_svg]:size-3.5">{icon}</span>
@@ -55,6 +57,7 @@ function Option({ icon, name, detail, chosen, onSelect, title, disabled }: { ico
       <span className="block truncate">{name}</span>
       {detail && <span className="mt-0.5 block truncate text-xs leading-4 text-faint">{detail}</span>}
     </span>
+    {shortcut && <span aria-hidden className="mt-[2px] shrink-0 font-sans text-2xs text-faint">{shortcut}</span>}
     {chosen && <Check aria-hidden className="mt-[2px] size-3.5 shrink-0" />}
   </button>;
 }
@@ -93,6 +96,8 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
   const [turns, setTurns] = useState<Record<string, number>>({});
   const [commits, setCommits] = useState<CommitInfo[] | null>(null);
   const [commitsFailed, setCommitsFailed] = useState(false);
+  const keysOf = useShortcutKeycaps();
+  const uncommittedKeys = joinKeycaps(keysOf("git.uncommittedChanges"));
   const checkpoint = checkpoints.find((entry) => entry.id === choice.checkpoint);
   const latest = useRef({ checkpoints }); latest.current = { checkpoints };
   useEffect(() => {
@@ -142,7 +147,7 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
         <div className="my-1 border-t border-hairline" />
         <Option icon={<Layers />} name="All changes" chosen={choice.scope === "all"} onSelect={() => pick({ ...choice, scope: "all" })}
           detail={all ? <><Totals value={all} /> against {against}</> : `Against ${against}`} />
-        <Option icon={<CircleDot />} name="Uncommitted changes" chosen={choice.scope === "uncommitted"} onSelect={() => pick({ ...choice, scope: "uncommitted" })}
+        <Option icon={<CircleDot />} name="Uncommitted changes" shortcut={uncommittedKeys || undefined} chosen={choice.scope === "uncommitted"} onSelect={() => pick({ ...choice, scope: "uncommitted" })}
           detail={uncommitted ? `${files(uncommitted.count)} changed` : "Against the last commit"} />
         {(showTurn || checkpoints.length > 0 || (choice.scope === "checkpoint" && !checkpoint)) && <Heading>Turns in this session</Heading>}
         {showTurn && <Option icon={<MessageSquare />} name={live ? "This turn" : "Latest turn"} detail={live ? "In progress" : undefined}

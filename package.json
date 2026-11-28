@@ -65,6 +65,7 @@
     "test:webkit-session-menu": "node scripts/webkit/session-menu.mjs",
     "test:webkit-composer-controls": "node scripts/webkit/composer-controls.mjs",
     "test:webkit-attachment-preview": "node scripts/webkit/attachment-preview.mjs",
+    "test:webkit-browser-annotations": "node scripts/webkit/browser-annotations.mjs",
     "bench:orchestration": "node scripts/orchestration-bench/cli.mjs"
   },
   "dependencies": {

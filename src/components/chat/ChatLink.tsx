@@ -21,6 +21,7 @@ import { openFile } from "@/lib/editors";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import type { LocalPathInfo } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/menu";
 import { copyText } from "@/lib/clipboard";
 import { fileManager, isMac, revealInFileManager } from "@/lib/platform";
@@ -234,7 +235,10 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
                   <ContextMenuItem onSelect={() => openFile(context.sessionId, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined, context.cwd)}>Open internally</ContextMenuItem>
                 )}
                 {!isBlockedExternalPath(info.path) && (
-                  <ContextMenuItem onSelect={() => requestExternalOpen(info)}>Open with default application</ContextMenuItem>
+                  <>
+                    <OpenInContextSubmenu path={info.path} line={destination.line} col={destination.col} label="Open in" />
+                    <ContextMenuItem onSelect={() => requestExternalOpen(info)}>Open with default application</ContextMenuItem>
+                  </>
                 )}
                 <ContextMenuItem onSelect={() => run(() => revealChatLink(destination, context, info))}>{revealInFileManager}</ContextMenuItem>
               </>}

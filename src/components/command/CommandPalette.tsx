@@ -8,6 +8,7 @@ import { archiveWithUndo } from "@/lib/archiveNotices";
 import { branchStep, type BranchSnapshot } from "@/lib/branchStep";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { openExternalWebUrl } from "@/lib/externalUrl";
+import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
 import { copyShareLink } from "@/lib/localSharing";
 import { showPanelTab } from "@/lib/panelTab";
 import { isUnread } from "@/lib/dashboard";
@@ -236,6 +237,7 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
  * registry lists them, and the app's housekeeping (updates, help, About) ends it.
  */
 const SESSION_ACTIONS_FIRST = [
+  "command:session:open-in-default",
   "command:shortcut:session.fixErrors",
   "command:session:open-pr",
   "command:session:mark-ready",
@@ -492,6 +494,7 @@ export function CommandPalette({
   onCreated: (sessionId: string, tabId: string, text: string) => void;
 }) {
   const store = useSessionStore();
+  const { defaultApp: defaultExternalApp } = useExternalApps(open);
   const statusSettings = useStatusSelector((s) => s.settings);
   const theme = useTheme();
   const [query, setQuery] = useState("");
@@ -822,6 +825,19 @@ export function CommandPalette({
     const gatedSessionEntries: CommandEntry[] = [];
     if (hasLocalSession && sessionActionState) {
       const currentSession = selectedSession;
+      if (!currentSession.worktreeRemoved && defaultExternalApp) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:session:open-in-default",
+          group: "commands" as const,
+          primary: `Open in ${defaultExternalApp.name}`,
+          secondary: "",
+          recentAt: 42,
+          icon: ExternalLink,
+          session: true,
+          chord: "mod+o",
+          run: () => { void openInDefaultExternalApp({ path: currentSession.cwd }); },
+        }, ["open in", "editor", "ide", "terminal", defaultExternalApp.name, "external app"]));
+      }
       if (sessionActionState.showChanges) {
         gatedSessionEntries.push(indexPaletteItem({
           id: "command:shortcut:panel.changes",
