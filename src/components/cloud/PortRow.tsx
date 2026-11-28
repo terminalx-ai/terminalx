@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { Check, Copy, Loader2, Square, SquareArrowOutUpRight } from "@/icons";
+import { Check, Copy, Globe, Loader2, Square, SquareArrowOutUpRight } from "@/icons";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { forwardAddress } from "@/lib/portForwards";
-import type { CloudPortForward } from "@/lib/api";
+import type { CloudPortForward, CloudWorkspacePreviewLink } from "@/lib/api";
 
 /**
  * One port, as 14.10 and 14.11 draw it: a dot for where it stands, the port,
@@ -71,6 +71,12 @@ export function PortRow({
   onCopy,
   onStop,
   onForward,
+  previewLink,
+  canManagePreviews,
+  previewBusy,
+  onCreatePreviewLink,
+  onCopyPreviewLink,
+  onTurnOffPreviewLink,
 }: {
   row: PortRowModel;
   failure?: string;
@@ -85,6 +91,12 @@ export function PortRow({
   onCopy: (localPort: number) => void;
   onStop: (port: number) => void;
   onForward: (port: number) => void;
+  previewLink?: CloudWorkspacePreviewLink;
+  canManagePreviews?: boolean;
+  previewBusy?: boolean;
+  onCreatePreviewLink?: (port: number) => void;
+  onCopyPreviewLink?: (url: string) => void;
+  onTurnOffPreviewLink?: (port: number) => void;
 }) {
   const { port, label, state } = row;
   const dot = failure ? "bg-destructive" : state.kind === "open" ? "bg-add" : state.kind === "listening" ? "bg-faint" : "bg-warning";
@@ -152,6 +164,37 @@ export function PortRow({
           </TextAction>
         )}
       </div>
+      {(previewLink || (canManagePreviews && onCreatePreviewLink)) && (
+        <div
+          className="ml-4 mt-1 flex flex-wrap items-center gap-2 border-l border-hairline pl-2 text-xs"
+          data-testid="cloud-port-preview-link"
+        >
+          <Globe className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+          {previewLink ? (
+            <>
+              <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={previewLink.url} data-testid="cloud-port-preview-url">
+                {previewLink.url}
+              </span>
+              {onCopyPreviewLink && (
+                <TextAction busy={false} disabled={false} onClick={() => onCopyPreviewLink(previewLink.url)}>
+                  Copy link
+                </TextAction>
+              )}
+              {canManagePreviews && onTurnOffPreviewLink && (
+                <TextAction busy={previewBusy} disabled={previewBusy} onClick={() => onTurnOffPreviewLink(port)}>
+                  Turn off
+                </TextAction>
+              )}
+            </>
+          ) : (
+            onCreatePreviewLink && (
+              <TextAction busy={previewBusy} disabled={previewBusy} onClick={() => onCreatePreviewLink(port)}>
+                Create preview link
+              </TextAction>
+            )
+          )}
+        </div>
+      )}
       {failure && <p className="ml-4 border-l border-destructive/30 pl-2 text-xs text-destructive" role="alert">{failure}</p>}
     </div>
   );

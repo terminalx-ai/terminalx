@@ -48,6 +48,7 @@ mod cloud_wake;
 mod cloud_mirror;
 mod mirror_rules;
 mod cloud_bootstrap;
+pub(crate) mod preview_tunnel;
 pub(crate) mod cloud_browser;
 mod cloud_quiesce;
 mod cloud_resources;
@@ -859,6 +860,9 @@ pub fn run() {
             commands::cloud_workspace_shares_apply,
             commands::cloud_workspace_share_put,
             commands::cloud_workspace_share_revoke,
+            commands::cloud_workspace_preview_links,
+            commands::cloud_workspace_preview_link_create,
+            commands::cloud_workspace_preview_link_revoke,
             commands::cloud_schedules,
             commands::cloud_schedule,
             commands::cloud_schedule_estimate,

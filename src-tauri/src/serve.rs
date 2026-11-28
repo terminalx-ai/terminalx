@@ -441,6 +441,13 @@ fn run(options: Options) -> Result<()> {
     // An archive asks for a final checkpoint before compute stops.
     if let (Some((cloud, origin)), false) = (&cloud, options.self_test) {
         crate::cloud_quiesce::spawn(cloud.clone(), origin, agents);
+        // Hosted preview outbound tunnel (PRO-132): connects outbound to the
+        // preview ingress using the runtime credential; opens zero inbound ports.
+        let preview_cloud = cloud.clone();
+        let preview_origin = origin.clone();
+        tokio.spawn(async move {
+            crate::preview_tunnel::spawn(preview_cloud, &preview_origin);
+        });
     }
     let outcome = if options.self_test {
         self_test(&runtime, &tokio)

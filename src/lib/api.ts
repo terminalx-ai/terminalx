@@ -627,6 +627,15 @@ export const api = {
   /** Revoke a member's share; their connections to the workspace close. */
   cloudWorkspaceShareRevoke: (workspaceId: string, userId: string, orgId?: string | null) =>
     invoke<{ share: CloudWorkspaceShare }>("cloud_workspace_share_revoke", { workspaceId, userId, orgId: orgId ?? null }),
+  /** Active signed-in preview links for a cloud workspace (PRO-135). */
+  cloudWorkspacePreviewLinks: (workspaceId: string, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLinks>("cloud_workspace_preview_links", { workspaceId, orgId: orgId ?? null }),
+  /** Create or enable a signed-in preview link for a workspace port (PRO-135). */
+  cloudWorkspacePreviewLinkCreate: (workspaceId: string, port: number, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLink>("cloud_workspace_preview_link_create", { workspaceId, port, orgId: orgId ?? null }),
+  /** Turn off / revoke a signed-in preview link for a workspace port (PRO-135). */
+  cloudWorkspacePreviewLinkRevoke: (workspaceId: string, port: number, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLinkRevoked>("cloud_workspace_preview_link_revoke", { workspaceId, port, orgId: orgId ?? null }),
   /**
    * Who may see the workspace: `organization` so it can be shared, `private` to
    * hide it from everyone but its creator (the server revokes every share with
@@ -4482,3 +4491,25 @@ export const actions = {
   /** The session's runs, oldest first: one per action tab still open, running or exited. */
   states: (sessionId: string) => invoke<ActionRun[]>("action_states", { sessionId }),
 };
+
+/** One signed-in hosted preview link for a workspace port (PRO-135). */
+export interface CloudWorkspacePreviewLink {
+  id: string;
+  workspaceId: string;
+  organizationId: string;
+  port: number;
+  hostname: string;
+  url: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface CloudWorkspacePreviewLinks {
+  links: CloudWorkspacePreviewLink[];
+  canManage: boolean;
+}
+
+export interface CloudWorkspacePreviewLinkRevoked {
+  revoked: boolean;
+  port: number;
+}

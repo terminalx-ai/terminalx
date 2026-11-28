@@ -1914,6 +1914,39 @@ pub struct ShareViewer {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct CloudWorkspacePreviewLink {
+    pub id: String,
+    pub workspace_id: String,
+    pub organization_id: String,
+    pub port: u16,
+    pub hostname: String,
+    pub url: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudWorkspacePreviewLinks {
+    pub links: Vec<CloudWorkspacePreviewLink>,
+    pub can_manage: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CloudWorkspacePreviewLinkCreated {
+    pub link: CloudWorkspacePreviewLink,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudWorkspacePreviewLinkRevoked {
+    pub revoked: bool,
+    pub port: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct CloudWorkspaceShares {
     pub shares: Vec<CloudWorkspaceShare>,
     pub you: ShareViewer,
@@ -5186,6 +5219,75 @@ impl CloudWorkspaceService {
                 return Err(post_send_error(RequestRisk::Mutation));
             }
             Ok(result)
+        })
+    }
+
+    /// Active signed-in preview links for a cloud workspace (PRO-135).
+    pub fn preview_links(
+        &self,
+        org: Option<&str>,
+        workspace_id: &str,
+    ) -> Result<CloudWorkspacePreviewLinks, CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace_id) {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        self.run_share_in(org, None, RequestRisk::Read, |client, context| {
+            client.request(
+                context,
+                &["cloud-workspaces", workspace_id, "preview-links"],
+                None,
+                None,
+                None,
+                RequestRisk::Read,
+            )
+        })
+    }
+
+    /// Create or enable a signed-in preview link for a workspace port (PRO-135).
+    pub fn create_preview_link(
+        &self,
+        org: Option<&str>,
+        workspace_id: &str,
+        port: u16,
+    ) -> Result<CloudWorkspacePreviewLink, CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace_id) || port == 0 {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        self.run_share_in(org, None, RequestRisk::Mutation, |client, context| {
+            let result: CloudWorkspacePreviewLinkCreated = client.request_as(
+                "POST",
+                context,
+                &["cloud-workspaces", workspace_id, "preview-links"],
+                None,
+                Some(json!({ "port": port })),
+                None,
+                RequestRisk::Mutation,
+            )?;
+            Ok(result.link)
+        })
+    }
+
+    /// Turn off / revoke a signed-in preview link for a workspace port (PRO-135).
+    pub fn revoke_preview_link(
+        &self,
+        org: Option<&str>,
+        workspace_id: &str,
+        port: u16,
+    ) -> Result<CloudWorkspacePreviewLinkRevoked, CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace_id) || port == 0 {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        let port_str = port.to_string();
+        self.run_share_in(org, None, RequestRisk::Mutation, |client, context| {
+            client.request_as(
+                "DELETE",
+                context,
+                &["cloud-workspaces", workspace_id, "preview-links", &port_str],
+                None,
+                None,
+                None,
+                RequestRisk::Mutation,
+            )
         })
     }
 

@@ -6,7 +6,7 @@ import { Switch } from "@/components/ui/controls";
 import { Button } from "@/components/ui/button";
 import { AUTO_FORWARD_SKIPPED } from "@/lib/api";
 import { openSettingRow } from "@/lib/settingsLinks";
-import { FORWARDING_OFF, INVALID_PORT, SSH_PORT_RESERVED, PortInput, PortRows, PortsEmpty, PortsUnavailable, RangeExhaustedError, StopOtherWorkspaceDialog, usePorts, validPort, type PortsInputs, type PortsModel } from "./CloudPorts";
+import { FORWARDING_OFF, INVALID_PORT, PREVIEW_LINK_COPIED_TOAST, PREVIEW_LINK_EXPLANATORY_NOTE, SSH_PORT_RESERVED, PortInput, PortRows, PortsEmpty, PortsUnavailable, RangeExhaustedError, StopOtherWorkspaceDialog, usePorts, validPort, type PortsInputs, type PortsModel } from "./CloudPorts";
 import { PortSection } from "./PortRow";
 
 /** "32768–60999": the ports automatic forwarding leaves alone. */
@@ -65,6 +65,11 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
             {empty ? "No ports detected" : "Ports detected"}
           </PortSection>
           {props.forwardingError && <InlineError className="mx-3.5 mt-1">The forwarding switch could not be changed. Try again.</InlineError>}
+          {model.previewCopiedToast && (
+            <p className="mx-3.5 mt-1 rounded-md border border-hairline bg-raised px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
+              {PREVIEW_LINK_COPIED_TOAST}
+            </p>
+          )}
           {model.error && (
             <InlineError className="mx-3.5 mt-1">
               {model.rangeExhausted ? <RangeExhaustedError from={model.rangeExhausted.from} to={model.rangeExhausted.to} /> : model.error}
@@ -86,6 +91,11 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
         </>
       )}
       <div className="mt-1 flex flex-col gap-1.5 border-t border-hairline px-3.5 py-2.5 text-xs leading-4 text-faint">
+        {model.previewLinksEnabled && (
+          <div className="text-muted-foreground" data-testid="preview-links-note">
+            {PREVIEW_LINK_EXPLANATORY_NOTE}
+          </div>
+        )}
         <div>
           {forwardingOff
             ? FORWARDING_OFF

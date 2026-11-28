@@ -436,7 +436,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       {/* Only while shown: it reads the workspace's ports on a timer. */}
       {view.kind === "ports" && portsOffered && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <CloudPortsView workspaceKey={key} client={client} state={state} connectionId={connection.connectionId?.() ?? null} mayOpen={mayControl} active />
+          <CloudPortsView workspaceKey={key} cloudTarget={cloudTarget} client={client} state={state} connectionId={connection.connectionId?.() ?? null} mayOpen={mayControl} active />
         </div>
       )}
     </div>
