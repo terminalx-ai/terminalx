@@ -28,6 +28,8 @@
 
 /// A repository's own exclusions, at its root.
 pub const IGNORE_FILE: &str = ".terminalx-mirror-ignore";
+/// Git ignore file name honored alongside `.terminalx-mirror-ignore`.
+pub const GITIGNORE_FILE: &str = ".gitignore";
 
 /// Directories whose contents are credentials or keys.
 const SECRET_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".azure", ".gcloud", ".docker"];
@@ -218,6 +220,122 @@ pub fn inside(path: &str, directories: &std::collections::BTreeSet<String>) -> b
 /// Git's own metadata and the mirror's: never part of the file set.
 pub fn reserved(path: &str) -> bool {
     path.split('/').any(|part| fold(part) == ".git")
+}
+
+/// Operating system metadata, atomic temp files, and local `.cloud` conflict
+/// copies created by "Keep both" that should never be uploaded back to cloud.
+pub fn transient_local(path: &str) -> bool {
+    let Some(name) = path.rsplit('/').next() else { return false };
+    let folded = fold(name);
+    if folded == ".ds_store" || folded == "thumbs.db" || folded == "desktop.ini" {
+        return true;
+    }
+    if folded.ends_with(".cloud") && folded.len() > ".cloud".len() {
+        return true;
+    }
+    name.starts_with('.') && name.contains(".terminalx-")
+}
+
+/// Evaluates `.gitignore` and `.terminalx-mirror-ignore` files under a synced
+/// folder root (PRO-139). Symlinked ignore files and directories are refused so
+/// a planted link can never redirect rule loading outside the folder.
+#[derive(Debug, Default)]
+pub struct LocalIgnore {
+    root: std::path::PathBuf,
+    /// `(relative_dir_prefix, matcher)` sorted shallowest-first so nested rules
+    /// override parent ones in Git's standard order.
+    matchers: Vec<(String, ignore::gitignore::Gitignore)>,
+}
+
+impl LocalIgnore {
+    /// Load every real `.gitignore` and `.terminalx-mirror-ignore` file under `root`.
+    pub fn load(root: &std::path::Path) -> Self {
+        let mut matchers = Vec::new();
+        let mut frontier = vec![(root.to_path_buf(), String::new(), 0usize)];
+        while let Some((dir, prefix, depth)) = frontier.pop() {
+            if depth > 32 {
+                continue;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(&dir);
+            let mut has_rules = false;
+            for name in [GITIGNORE_FILE, IGNORE_FILE] {
+                let candidate = dir.join(name);
+                if std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_file()) {
+                    builder.add(&candidate);
+                    has_rules = true;
+                }
+            }
+            if has_rules {
+                if let Ok(matcher) = builder.build() {
+                    matchers.push((prefix.clone(), matcher));
+                }
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.filter_map(Result::ok) {
+                let Ok(kind) = entry.file_type() else { continue };
+                if kind.is_symlink() || !kind.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let next_prefix = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+                if reserved(&next_prefix) {
+                    continue;
+                }
+                frontier.push((entry.path(), next_prefix, depth + 1));
+            }
+        }
+        matchers.sort_by(|(a, _), (b, _)| a.matches('/').count().cmp(&b.matches('/').count()).then_with(|| a.cmp(b)));
+        Self { root: root.to_path_buf(), matchers }
+    }
+
+    /// True if `relative` (workspace-relative, `/`-separated) is ignored by
+    /// any applicable `.gitignore` or `.terminalx-mirror-ignore`.
+    pub fn is_ignored(&self, relative: &str, is_dir: bool) -> bool {
+        let relative = relative.trim_start_matches('/').trim_end_matches('/');
+        if relative.is_empty() {
+            return false;
+        }
+        let mut ignored = false;
+        for (prefix, matcher) in &self.matchers {
+            let scoped = if prefix.is_empty() {
+                relative
+            } else if let Some(rest) = relative.strip_prefix(prefix.as_str()).and_then(|rest| rest.strip_prefix('/')) {
+                rest
+            } else {
+                continue;
+            };
+            let full = if prefix.is_empty() {
+                self.root.join(scoped)
+            } else {
+                self.root.join(prefix).join(scoped)
+            };
+            let matched = matcher.matched_path_or_any_parents(&full, is_dir);
+            if matched.is_ignore() {
+                ignored = true;
+            } else if matched.is_whitelist() {
+                ignored = false;
+            }
+        }
+        ignored
+    }
+}
+
+/// Whether `relative` must never be uploaded from a local synced folder back
+/// to the cloud workspace.
+pub fn upload_forbidden(relative: &str, is_dir: bool, ignore: &LocalIgnore) -> bool {
+    reserved(relative)
+        || secret(relative)
+        || tool_config(relative)
+        || git_pointer(relative)
+        || transient_local(relative)
+        || ignore.is_ignored(relative, is_dir)
 }
 
 #[cfg(test)]
@@ -424,5 +542,32 @@ mod tests {
         assert!(reserved("sub/.GIT/hooks/pre-commit"));
         assert!(!reserved(".github/workflows/ci.yml"));
         assert!(!reserved(".gitignore"));
+    }
+
+    #[test]
+    fn local_ignore_honors_gitignore_and_mirror_ignore() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "node_modules/\n*.log\n!important.log\n").unwrap();
+        std::fs::write(dir.path().join(IGNORE_FILE), "scratch/\n*.tmp\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("packages/web")).unwrap();
+        std::fs::write(dir.path().join("packages/web/.gitignore"), "dist/\n").unwrap();
+
+        let ignore = LocalIgnore::load(dir.path());
+        assert!(ignore.is_ignored("node_modules/pkg/index.js", false));
+        assert!(ignore.is_ignored("node_modules", true));
+        assert!(ignore.is_ignored("debug.log", false));
+        assert!(!ignore.is_ignored("important.log", false));
+        assert!(ignore.is_ignored("scratch/notes.txt", false));
+        assert!(ignore.is_ignored("build/out.tmp", false));
+        assert!(ignore.is_ignored("packages/web/dist/bundle.js", false));
+        assert!(!ignore.is_ignored("packages/api/dist/bundle.js", false));
+        assert!(!ignore.is_ignored("src/main.rs", false));
+
+        assert!(upload_forbidden("node_modules/a.js", false, &ignore));
+        assert!(upload_forbidden("scratch/a.txt", false, &ignore));
+        assert!(upload_forbidden(".env", false, &ignore));
+        assert!(upload_forbidden(".claude/settings.json", false, &ignore));
+        assert!(upload_forbidden(".DS_Store", false, &ignore));
+        assert!(!upload_forbidden("src/main.rs", false, &ignore));
     }
 }

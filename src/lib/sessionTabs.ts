@@ -170,7 +170,12 @@ function terminalCreated(terminal: Pick<CloudTerminal, "createdAt" | "number">):
  * agent tab's own terminal is its terminal view, and a script's run is the
  * machine dock's, so neither is a tab of the row.
  */
-export function remoteTabs(session: SessionEntry, terminals: readonly CloudTerminal[], layout: TabLayout): PeerTab[] {
+export function remoteTabs(
+  session: SessionEntry,
+  terminals: readonly CloudTerminal[],
+  layout: TabLayout,
+  localPanes: readonly TerminalPane[] = [],
+): PeerTab[] {
   const pinned = new Set(layout.pinned);
   const peer = <T extends { kind: PeerTab["kind"]; id: string }>(tab: T) => {
     const key = tabKey(tab.kind, tab.id);
@@ -185,15 +190,24 @@ export function remoteTabs(session: SessionEntry, terminals: readonly CloudTermi
         const pane: TerminalPane = { id: terminal.id, sessionId: session.id, title: terminal.title, created, exited: terminal.exited || !!terminal.gone, exitCode: terminal.exitCode };
         return peer({ kind: "terminal", id: terminal.id, created, sessionId: session.id, pane, paneAgent: null });
       }),
+    ...localPanes
+      .filter((pane) => !pane.hidden)
+      .map((pane): PeerTab => peer({ kind: "terminal", id: pane.id, created: pane.created, sessionId: session.id, pane, paneAgent: null })),
   ];
   return sortByLayout(tabs, layout);
 }
 
 /** A remote session's row, from this viewer's saved layouts. */
-export function remoteRow(session: SessionEntry, terminals: readonly CloudTerminal[], saved: TabState, remote: RemoteTabs): TabRow {
+export function remoteRow(
+  session: SessionEntry,
+  terminals: readonly CloudTerminal[],
+  saved: TabState,
+  remote: RemoteTabs,
+  localPanes: readonly TerminalPane[] = [],
+): TabRow {
   const workspace = remoteLayoutKey(session.id);
   const layout = layoutOf(saved, workspace);
-  return { session, sessions: [session], workspace, layout, tabs: remoteTabs(session, terminals, layout), remote };
+  return { session, sessions: [session], workspace, layout, tabs: remoteTabs(session, terminals, layout, localPanes), remote };
 }
 
 /** Show a tab of `row`: through its runtime for a remote row, else as `openPeer` does. */

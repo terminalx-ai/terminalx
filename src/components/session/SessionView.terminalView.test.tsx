@@ -598,7 +598,8 @@ describe("a local session's row of tabs under the title bar", () => {
       fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
       fireEvent.pointerUp(plus, { button: 0, pointerType: "mouse" });
       fireEvent.click(plus);
-      expect(await screen.findByRole("menuitem", { name: /Terminal.*on the VM/ })).toBeTruthy();
+      expect(await screen.findByRole("menuitem", { name: /Cloud terminal.*on the VM/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /Local terminal.*synced folder/ })).toBeTruthy();
       expect(screen.getByTestId("cloud-local-only").textContent).toMatch(/Browser tabs and orchestration runs stay on this computer/);
       expect(screen.queryByRole("menuitem", { name: /Browser/ })).toBeNull();
     });

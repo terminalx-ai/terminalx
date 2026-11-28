@@ -1986,7 +1986,12 @@ describe("the session header's New tab menu", () => {
     mouseClick(plus());
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByText("New tab")).toBeTruthy();
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Claude Code", "Terminalon the VM", "Ports and previewsside panel"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
+      "Claude Code",
+      "Cloud terminalon the VM",
+      "Local terminalsynced folder",
+      "Ports and previewsside panel",
+    ]);
     expect(plus().getAttribute("aria-expanded")).toBe("true");
     // The tooltip around it must not mark the open menu's trigger closed.
     expect(plus().getAttribute("data-state")).toBe("open");
@@ -2230,11 +2235,11 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
       const menu = await asleep(role);
       // Terminals are a manager's: no wake is offered that would end in a refusal.
       expect(within(menu).queryByRole("menuitem", { name: /wakes the workspace/ })).toBeNull();
-      expect(within(menu).getByRole("menuitem", { name: /Terminal/ }).getAttribute("aria-disabled")).toBe("true");
+      expect(within(menu).getByRole("menuitem", { name: /Cloud terminal/ }).getAttribute("aria-disabled")).toBe("true");
       cleanup();
     }
     const menu = await asleep("manager");
-    expect(within(menu).getByRole("menuitem", { name: "Terminal on the VM: wakes the workspace" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Cloud terminal on the VM: wakes the workspace" })).toBeTruthy();
     expect(activate).not.toHaveBeenCalled();
   });
 });

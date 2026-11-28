@@ -8,6 +8,7 @@
   "updateChannel": "stable",
   "restartToUpdateWhenIdle": false,
   "sounds": true,
+  "syncFilesInNewCloudWorkspaces": false,
   "completionSound": "two-tone",
   "sendKey": "enter",
   "hideSycophanticOpener": false,

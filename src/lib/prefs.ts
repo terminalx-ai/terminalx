@@ -86,6 +86,8 @@ export interface Prefs {
   /** Install and relaunch a downloaded update once no tab is working or holding a queued message (PRO-147 / PRO-304). */
   restartToUpdateWhenIdle: boolean;
   sounds: boolean;
+  /** Automatically sync files for new cloud workspaces when opening a local terminal or running a local task (PRO-143). */
+  syncFilesInNewCloudWorkspaces: boolean;
   /** Completion tone played when a turn finishes (PRO-147). */
   completionSound: "none" | "soft-chime" | "two-tone" | "glass-tap" | "typewriter-bell" | "shutter-click" | "raccoon-chirp" | "bubble-pop" | "wood-block";
   /** Composer send key preference; kept in sync with composer.send / composer.newLine (PRO-147). */
@@ -299,6 +301,7 @@ const DEFAULTS: Prefs = {
   updateChannel: "stable",
   restartToUpdateWhenIdle: false,
   sounds: true,
+  syncFilesInNewCloudWorkspaces: false,
   completionSound: DEFAULT_COMPLETION_SOUND,
   sendKey: "enter",
   hideSycophanticOpener: false,
@@ -482,6 +485,7 @@ function load(legacyOnly = false): Prefs {
     prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
     prefs.hideSycophanticOpener = prefs.hideSycophanticOpener === true;
     prefs.restartToUpdateWhenIdle = prefs.restartToUpdateWhenIdle === true;
+    prefs.syncFilesInNewCloudWorkspaces = prefs.syncFilesInNewCloudWorkspaces === true;
     prefs.prActivityOrder = prefs.prActivityOrder === "oldest" ? "oldest" : "newest";
     prefs.diffMode = prefs.diffMode === "split" ? "split" : "unified";
     prefs.diffHideWhitespace = prefs.diffHideWhitespace === true;

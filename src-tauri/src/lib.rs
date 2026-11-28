@@ -46,6 +46,8 @@ mod cloud_activity;
 mod cloud_wake;
 #[cfg(feature = "desktop")]
 mod cloud_mirror;
+#[cfg(feature = "desktop")]
+mod cloud_sync;
 mod mirror_rules;
 mod cloud_bootstrap;
 pub(crate) mod preview_tunnel;
@@ -316,6 +318,7 @@ use tauri::{Emitter, Manager};
 pub struct AppState {
     pub account: Arc<account::AccountManager>,
     pub cloud_workspaces: Arc<cloud_workspaces::CloudWorkspaceService>,
+    pub cloud_sync: Arc<cloud_sync::SyncWatchers>,
     pub organization_members: Arc<organization_members::OrganizationMembersService>,
     pub organization_invites: Arc<organization_invites::OrganizationInvitesService>,
     pub organization_compute: Arc<organization_compute::OrganizationComputeService>,
@@ -476,6 +479,7 @@ pub fn run() {
     let state = AppState {
         account: account.clone(),
         cloud_workspaces,
+        cloud_sync: Arc::new(cloud_sync::SyncWatchers::new()),
         organization_members,
         organization_invites,
         organization_compute,
@@ -1251,6 +1255,17 @@ pub fn run() {
             commands::cloud_mirror_purge,
             commands::cloud_mirror_claim_owner,
             commands::cloud_mirror_note_unreadable,
+            commands::cloud_sync_watch_start,
+            commands::cloud_sync_watch_stop,
+            commands::cloud_sync_scan,
+            commands::cloud_sync_queue,
+            commands::cloud_sync_read_upload,
+            commands::cloud_sync_ack,
+            commands::cloud_mirror_set_writable,
+            commands::cloud_sync_conflicts,
+            commands::cloud_sync_record_conflict,
+            commands::cloud_sync_read_conflict_local,
+            commands::cloud_sync_resolve_conflict,
             commands::git_push,
             commands::branch_step_refresh,
             commands::branch_step_account,

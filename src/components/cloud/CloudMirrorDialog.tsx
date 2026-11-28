@@ -1,20 +1,27 @@
 import { useEffect, useState } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { FolderSync } from "@/icons";
+import { FolderSync, RotateCcw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/menu";
 import type { CloudMirrorDivergence } from "@/lib/api";
-import { loadCloudMirror, resolveCloudMirror, setCloudMirrorEnabled, useCloudMirror, type CloudMirrorState } from "@/lib/cloudMirror";
+import {
+  loadCloudMirror,
+  resolveCloudMirror,
+  restartCloudMirrorSync,
+  setCloudMirrorEnabled,
+  syncCloudMirrorNow,
+  useCloudMirror,
+  type CloudMirrorState,
+} from "@/lib/cloudMirror";
 import { cn } from "@/lib/cn";
 import { isMac } from "@/lib/platform";
+import { CloudSyncConflictView } from "./CloudSyncConflictView";
 
 /**
- * The local mirror of a cloud workspace (PRO-25, docs/CLOUD-MIRROR.md): the
- * opt-in, what it is doing, its last successful revision, and the one place
- * a divergence is resolved. Everything here says "files": nothing in it may
- * suggest that commands run on this computer or that the workspace is backed
- * up.
+ * Local file sync for a cloud workspace (PRO-25, PRO-139, docs/CLOUD-MIRROR.md):
+ * opt-in sync, live status, last successful revision, viewer one-way indicator,
+ * failure retry, and divergence resolution.
  */
 
 export type MirrorRequest = { orgId: string; workspaceId: string; workspaceName: string };
@@ -42,19 +49,24 @@ function megabytes(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** One line for where the mirror stands. Used by the dialog and the header chip. */
+/** One line for where file sync stands. Used by the dialog and the header chip. */
 export function mirrorSummary(state: CloudMirrorState): string {
   switch (state.phase) {
     case "off":
       return "Off";
     case "paused":
-      return "Paused: the workspace is not connected";
+      return state.pendingUploads > 0
+        ? `Paused · ${state.pendingUploads} local ${state.pendingUploads === 1 ? "edit" : "edits"} queued for reconnect`
+        : "Paused: the workspace is not connected";
     case "queued":
-      return "Waiting to sync";
+      return "Preparing to sync files…";
     case "syncing":
+      if (!state.revision && (!state.progress || state.progress.files === 0)) return "Preparing to sync files…";
       return state.progress ? `Copying files: ${state.progress.files} of ${state.progress.totalFiles}` : "Copying files";
     case "synced":
-      return "Files synced";
+      return state.mode === "two-way" ? "Sync to this Mac · In sync" : "File changes synced to this Mac";
+    case "conflicts":
+      return "Sync to this Mac paused for these files · everything else is in sync";
     case "failed":
       return "Sync failed";
     case "diverged":
@@ -89,7 +101,10 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
   const [exportedTo, setExportedTo] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [resolvingConflicts, setResolvingConflicts] = useState(false);
   const on = state.phase !== "off";
+  const viewOnly = on && state.mode === "one-way";
+  const hasConflicts = (state.conflicts?.length ?? 0) > 0;
 
   // Reads this computer's record only: it connects to nothing.
   useEffect(() => {
@@ -112,31 +127,73 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
         <DialogHeader className="pr-6">
           <DialogTitle className="truncate">Local mirror · {request.workspaceName}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            A copy of the workspace's files on this computer, for local tools to read. It goes one way, from the workspace to here. Commands, agents and terminals still run in the
-            cloud workspace, and this is not a backup. The files come from the workspace as they are: treat them like a download. No file in the copy is marked executable{isMac ? ", and macOS asks before opening one" : ""}. An editor or build tool opened on the folder may still build or index it, which runs the workspace's code on this computer. The folder cannot be
-            opened as a project or used by an agent here. The copy is removed from this computer if you lose access to the workspace, sign out, or the workspace is deleted; files you
-            edited in it are kept aside.
+            Sync this cloud workspace&apos;s files to a folder on this computer so you can work with local tools. When you have write access, local saves sync back to the cloud workspace;
+            gitignored paths and secrets stay out. Viewers receive a one-way copy only. This is not a backup. The files come from the workspace as they are: treat them like a
+            download{isMac ? ", and macOS asks before opening one" : ""}. An editor or build tool opened on the folder may still build or index it, which runs the workspace&apos;s code on
+            this computer. The folder cannot be opened as a project or used by an agent here. The copy is removed from this computer if you lose access to the workspace, sign out, or the
+            workspace is deleted; files you edited in it are kept aside.
           </DialogDescription>
         </DialogHeader>
 
         <div className="-mr-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 text-xs">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
-              className={cn("size-1.5 shrink-0 rounded-full", state.phase === "synced" ? "bg-add" : state.phase === "failed" || state.phase === "diverged" ? "bg-warning" : "bg-faint")}
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                state.phase === "synced" ? "bg-add" : state.phase === "failed" || state.phase === "diverged" || state.phase === "conflicts" ? "bg-warning" : "bg-faint",
+              )}
               aria-hidden
             />
             <span role="status" data-testid="cloud-mirror-state">
               {mirrorSummary(state)}
             </span>
+            {viewOnly && (
+              <span
+                className="rounded-full bg-well px-2 py-0.5 text-2xs text-muted-foreground hairline"
+                data-testid="cloud-mirror-view-only"
+              >
+                One-way (view only)
+              </span>
+            )}
           </div>
 
-          {state.phase === "failed" && state.error && (
-            <p className="text-xs text-destructive" role="alert">
-              {state.error}
+          {hasConflicts && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-well/40 px-3 py-2 hairline" data-testid="cloud-mirror-conflicts-banner">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {state.conflicts.length === 1 ? "1 file changed in both places" : `${state.conflicts.length} files changed in both places`}
+                </p>
+                <p className="text-2xs text-muted-foreground">Sync to this Mac paused for these files · everything else is in sync</p>
+              </div>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setResolvingConflicts(true)}>
+                Resolve conflicts
+              </Button>
+            </div>
+          )}
+
+          {state.phase === "synced" && (
+            <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-synced-note">
+              {state.mode === "two-way" ? "File changes synced to this Mac and back to the cloud workspace." : "File changes synced to this Mac."}
             </p>
           )}
+
+          {state.phase === "failed" && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg bg-well/40 px-3 py-2 hairline" data-testid="cloud-mirror-failed">
+              {state.error && (
+                <p className="min-w-0 flex-1 text-xs text-destructive" role="alert">
+                  {state.error}
+                </p>
+              )}
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => syncCloudMirrorNow({ orgId, workspaceId }))}>
+                Retry
+              </Button>
+            </div>
+          )}
           {state.phase === "paused" && (
-            <p className="text-xs text-muted-foreground">The mirror updates while the workspace is open and connected. It never starts a stopped workspace.</p>
+            <p className="text-xs text-muted-foreground">
+              The mirror updates while the workspace is open and connected. It never starts a stopped workspace.
+              {state.pendingUploads > 0 ? " Local edits made offline will upload automatically when the workspace reconnects." : ""}
+            </p>
           )}
 
           {on && (
@@ -149,7 +206,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                     {revision.repositories.map((repository) => (
                       <span key={repository.repo} className="block text-muted-foreground">
                         {repository.repo === "." ? "" : `${repository.repo}: `}
-                        {repository.branch ?? "detached"} at {repository.head?.slice(0, 7) ?? "no commit"}, with the workspace's uncommitted files
+                        {repository.branch ?? "detached"} at {repository.head?.slice(0, 7) ?? "no commit"}, with the workspace&apos;s uncommitted files
                       </span>
                     ))}
                   </>
@@ -189,7 +246,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                   disabled={busy}
                   onClick={() => run(async () => setExportedTo(await resolveCloudMirror({ orgId, workspaceId }, "export")))}
                 >
-                  Keep a copy, then use the workspace's files
+                  Keep a copy, then use the workspace&apos;s files
                 </Button>
                 {confirmDiscard ? (
                   <div className="flex w-full flex-wrap items-center gap-2 rounded-md bg-well/40 px-2.5 py-2 text-xs" data-testid="cloud-mirror-discard-confirm">
@@ -262,6 +319,11 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
               Show folder
             </Button>
           )}
+          {on && (
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => run(() => restartCloudMirrorSync({ orgId, workspaceId }))}>
+              <RotateCcw className="size-3.5" aria-hidden /> Restart sync
+            </Button>
+          )}
           {on && !removing && (
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => setRemoving(true)}>
               Remove local copy…
@@ -278,26 +340,48 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
         </DialogFooter>
       </DialogContent>
+      {resolvingConflicts && hasConflicts && (
+        <CloudSyncConflictView
+          orgId={orgId}
+          workspaceId={workspaceId}
+          conflicts={state.conflicts}
+          onClose={() => setResolvingConflicts(false)}
+        />
+      )}
     </Dialog>
   );
 }
 
-const CHIP: Record<CloudMirrorState["phase"], string> = {
-  off: "",
-  paused: "Mirror paused",
-  queued: "Mirror waiting",
-  syncing: "Mirroring files",
-  synced: "Files mirrored",
-  failed: "Mirror failed",
-  diverged: "Mirror: local changes",
-  unsupported: "Mirror unavailable",
-};
+function chipLabel(state: CloudMirrorState): string {
+  switch (state.phase) {
+    case "off":
+      return "";
+    case "paused":
+      return state.pendingUploads > 0 ? `Sync paused (${state.pendingUploads} queued)` : "Mirror paused";
+    case "queued":
+      return "Preparing to sync files…";
+    case "syncing":
+      return !state.revision && (!state.progress || state.progress.files === 0) ? "Preparing to sync files…" : "Syncing files";
+    case "synced":
+      return state.mode === "two-way" ? "Sync to this Mac · In sync" : "One-way (view only)";
+    case "conflicts": {
+      const count = state.conflicts?.length ?? 0;
+      return count === 1 ? "1 sync conflict" : `${count} sync conflicts`;
+    }
+    case "failed":
+      return "Sync failed";
+    case "diverged":
+      return "Mirror: local changes";
+    case "unsupported":
+      return "Mirror unavailable";
+  }
+}
 
-/** The header's note that a mirror exists and where it stands. Hidden while the mirror is off. */
+/** The header's note that file sync exists and where it stands. Hidden while sync is off. */
 export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string; workspaceId: string; onOpen: () => void }) {
   const state = useCloudMirror(orgId, workspaceId);
   if (state.phase === "off") return null;
-  const attention = state.phase === "failed" || state.phase === "diverged";
+  const attention = state.phase === "failed" || state.phase === "diverged" || state.phase === "conflicts";
   return (
     <button
       type="button"
@@ -307,12 +391,11 @@ export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string;
         attention ? "text-warning" : "text-muted-foreground hover:text-foreground",
       )}
       data-testid="cloud-mirror-chip"
-      // Files only: never a claim that anything runs here or that the workspace is backed up.
-      title={`Local mirror: ${mirrorSummary(state)}. A copy of files only; commands still run in the cloud workspace, and it is not a backup.`}
+      title={`Local mirror: ${mirrorSummary(state)}. File changes synced to this Mac; it is not a backup.`}
       aria-label={`Local mirror: ${mirrorSummary(state)}`}
     >
       <FolderSync className="size-3" aria-hidden />
-      {CHIP[state.phase]}
+      {chipLabel(state)}
     </button>
   );
 }

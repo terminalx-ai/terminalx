@@ -257,6 +257,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "localStorage", location: "raccoon.prefs#defaultNewTab" },
   }),
   defineSetting({
+    id: "advanced.syncFilesInNewCloudWorkspaces", section: "advanced", title: "Sync files in new cloud workspaces",
+    description: "Start syncing files to this computer when opening a local terminal or running a local task in a new cloud workspace. Gitignored files and secrets stay out.",
+    searchTerms: ["advanced", "cloud", "sync", "mirror", "files", "local terminal", "gitignore"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.syncFilesInNewCloudWorkspaces" },
+  }),
+  defineSetting({
     id: "about.version", section: "about", title: "About TerminalX",
     description: "Installed version and third-party notices.",
     searchTerms: ["about", "about", "terminalx"], scope: "user",

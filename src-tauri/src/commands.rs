@@ -9007,6 +9007,179 @@ pub async fn cloud_mirror_claim_owner(account: String, legacy_email: Option<Stri
     tauri::async_runtime::spawn_blocking(move || crate::cloud_mirror::claim_owner(&store::root().map_err(err)?, &account, legacy_email.as_deref()).map_err(err)).await.map_err(err)?
 }
 
+/// Start watching a writable synced cloud workspace folder for local edits (PRO-139).
+#[tauri::command]
+pub async fn cloud_sync_watch_start(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    organization_id: String,
+    workspace_id: String,
+) -> CmdResult<()> {
+    let watchers = state.cloud_sync.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Emitter as _;
+        let home = store::root().map_err(err)?;
+        let emit_app = app.clone();
+        watchers
+            .start(
+                home,
+                &organization_id,
+                &workspace_id,
+                None,
+                Some(std::sync::Arc::new(move |event| {
+                    let _ = emit_app.emit("cloud_sync_queue_changed", &event);
+                })),
+            )
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Stop watching a synced cloud workspace folder.
+#[tauri::command]
+pub async fn cloud_sync_watch_stop(state: State<'_, AppState>, organization_id: String, workspace_id: String) -> CmdResult<()> {
+    state.cloud_sync.stop(&organization_id, &workspace_id);
+    Ok(())
+}
+
+/// Scan local edits into the persistent upload queue and return ready operations.
+#[tauri::command]
+pub async fn cloud_sync_scan(organization_id: String, workspace_id: String) -> CmdResult<Vec<crate::cloud_sync::SyncOp>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::scan_local_into_queue(&mirror).map_err(err)?;
+        crate::cloud_sync::list_queue(&mirror).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// List ready operations currently queued for upload.
+#[tauri::command]
+pub async fn cloud_sync_queue(organization_id: String, workspace_id: String) -> CmdResult<Vec<crate::cloud_sync::SyncOp>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::list_queue(&mirror).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Read one local file's payload for upload, enforcing ignore and safety rules.
+#[tauri::command]
+pub async fn cloud_sync_read_upload(organization_id: String, workspace_id: String, relative: String) -> CmdResult<crate::cloud_sync::UploadPayload> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::read_upload_payload(&mirror, &relative).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Mark a queued upload operation complete and update local ownership metadata.
+#[tauri::command]
+pub async fn cloud_sync_ack(
+    organization_id: String,
+    workspace_id: String,
+    op: crate::cloud_sync::SyncOp,
+    etag: Option<String>,
+    version: Option<String>,
+    size: Option<u64>,
+) -> CmdResult<usize> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::ack_op(&mirror, &op, etag.as_deref(), version.as_deref(), size).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Mark an opt-in synced folder writable so two-way sync and executable project scripts are active (PRO-143).
+#[tauri::command]
+pub async fn cloud_mirror_set_writable(organization_id: String, workspace_id: String, writable: bool) -> CmdResult<crate::cloud_mirror::Status> {
+    tauri::async_runtime::spawn_blocking(move || cloud_mirror(&organization_id, &workspace_id)?.set_writable(writable).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+/// List paused per-file sync conflicts for a workspace (PRO-143).
+#[tauri::command]
+pub async fn cloud_sync_conflicts(organization_id: String, workspace_id: String) -> CmdResult<Vec<crate::cloud_mirror::SyncConflict>> {
+    tauri::async_runtime::spawn_blocking(move || cloud_mirror(&organization_id, &workspace_id)?.conflicts().map_err(err))
+        .await
+        .map_err(err)?
+}
+
+/// Record a sync conflict (for example from an `expectedEtag` refusal on upload).
+#[tauri::command]
+pub async fn cloud_sync_record_conflict(
+    organization_id: String,
+    workspace_id: String,
+    relative: String,
+    kind: crate::cloud_mirror::ConflictKind,
+    cloud_etag: Option<String>,
+    cloud_version: Option<String>,
+) -> CmdResult<Vec<crate::cloud_mirror::SyncConflict>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cloud_mirror(&organization_id, &workspace_id)?
+            .record_conflict(&relative, kind, cloud_etag.as_deref(), cloud_version.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Read the local version of a conflicted file for the conflict diff view.
+#[tauri::command]
+pub async fn cloud_sync_read_conflict_local(organization_id: String, workspace_id: String, relative: String) -> CmdResult<crate::cloud_mirror::LocalConflictFile> {
+    tauri::async_runtime::spawn_blocking(move || cloud_mirror(&organization_id, &workspace_id)?.read_local_conflict_file(&relative).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+/// Apply the user's resolution choice (`keep-local`, `keep-cloud`, `keep-both`) for one conflicted file.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn cloud_sync_resolve_conflict(
+    organization_id: String,
+    workspace_id: String,
+    relative: String,
+    choice: crate::cloud_mirror::ConflictChoice,
+    cloud_data_b64: Option<String>,
+    cloud_etag: Option<String>,
+    cloud_version: Option<String>,
+    uploaded_etag: Option<String>,
+    uploaded_version: Option<String>,
+    size: Option<u64>,
+    deleted: bool,
+    executable: bool,
+) -> CmdResult<crate::cloud_mirror::ConflictResolved> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine as _;
+        let cloud_bytes = match cloud_data_b64 {
+            Some(encoded) => Some(base64::engine::general_purpose::STANDARD.decode(encoded.as_bytes()).map_err(err)?),
+            None => None,
+        };
+        cloud_mirror(&organization_id, &workspace_id)?
+            .resolve_conflict(
+                &relative,
+                choice,
+                cloud_bytes.as_deref(),
+                cloud_etag.as_deref(),
+                cloud_version.as_deref(),
+                uploaded_etag.as_deref(),
+                uploaded_version.as_deref(),
+                size,
+                deleted,
+                executable,
+            )
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Selected-task operations run off the window thread. The adapter owns the
 /// immutable environment binding and never falls back to local tools.
 #[tauri::command]

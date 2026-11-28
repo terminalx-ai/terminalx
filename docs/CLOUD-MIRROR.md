@@ -1,12 +1,15 @@
-# Local mirror of a cloud workspace (PRO-25)
+# Local mirror and two-way sync of a cloud workspace (PRO-25, PRO-139, PRO-143)
 
-An optional, one-way copy of a cloud workspace's files on this computer, so
-local tools (an editor, a search tool, a diff viewer) can read them. It is
-off until a person turns it on for a workspace, on that device.
+An optional local copy of a cloud workspace's files on this computer, so local
+tools (an editor, a search tool, a diff viewer, or a local terminal) can work
+with them. It is off until a person turns it on for a workspace, on that
+device, or opts in via `Settings › Advanced › Sync files in new cloud workspaces`.
 
-It is a copy of files and nothing else. Commands, agents and terminals still
-run in the cloud workspace. It is not a backup: it holds only the files
-listed below, and only as of the last successful sync.
+When the signed-in user has write/manage rights on the workspace, edits saved
+locally sync back to the cloud workspace (two-way sync, PRO-139). Viewers
+without write/manage rights remain strictly one-way (`One-way (view only)`).
+This is not a backup: it holds only the files listed below, and gitignored
+files and secrets stay out.
 
 ## Status
 
@@ -14,8 +17,9 @@ listed below, and only as of the last successful sync.
 | --- | --- | --- |
 | The file set: `mirror/1`, `mirror.manifest` | `src-tauri/src/remote/mirror.rs`, `src-tauri/src/mirror_rules.rs` | built |
 | Reading the manifest on the client | `packages/portable/src/workspaceMirror.ts` | built |
-| Writing the mirror: staging, verify, publish, divergence, discard and export | `src-tauri/src/cloud_mirror.rs`, the `cloud_mirror_*` commands | built |
-| The sync loop, the opt-in, states and labels in the UI | `src/lib/cloudMirror.ts`, `src/components/cloud/CloudMirrorDialog.tsx` | built |
+| Writing the mirror, per-file conflict resolution, and opt-in script policy | `src-tauri/src/cloud_mirror.rs`, the `cloud_mirror_*` commands | built |
+| Local watcher, ignore matcher, echo suppression, and offline upload queue | `src-tauri/src/cloud_sync.rs`, `src-tauri/src/mirror_rules.rs`, the `cloud_sync_*` commands | built |
+| Two-way sync loop, conflict resolution view, and local terminal menu | `src/lib/cloudMirror.ts`, `src/components/cloud/CloudMirrorDialog.tsx`, `src/components/cloud/CloudSyncConflictView.tsx`, `src/components/cloud/CloudWorkspaceView.tsx` | built |
 
 ## The workspace is not trusted
 
@@ -38,7 +42,13 @@ default:
 1. Anything that looks like a Git folder is refused.
 2. Tool configuration that runs by itself is skipped, and shown to the
    person as not mirrored.
-3. The executable bit is never written.
+3. In read-only mirrors (`writable = false`), the executable bit is never
+   written (`0644` and macOS quarantine). In explicit opt-in user-owned
+   writable synced workspaces (`writable = true`, PRO-143), the executable bit
+   (`0755`) is preserved only for text scripts with a `#!` shebang so local
+   terminals can run project scripts; non-script binaries and ordinary files
+   remain `0644` and quarantined. Symlink escapes, secrets, Git directories,
+   and sensitive tool-configuration protections remain strictly enforced.
 4. Every mirrored file carries the macOS quarantine flag.
 5. A mirror can never be a project or an agent's folder.
 6. The mirror is deleted when access is revoked, at sign-out, and when the
@@ -103,12 +113,25 @@ what stands between those and an agent.
 
 ## Direction
 
-Cloud to local, only.
+Two-way when the signed-in user has write/manage rights (`authority = manage`
+and manager role); strictly one-way (`One-way (view only)`) for viewers.
 
-- Nothing is ever uploaded from the mirror. There is no code path that sends
-  mirror content to the workspace.
-- A local edit is never overwritten silently either: see Conflicts.
-- Two-way sync is a separate piece of work and is not started.
+- A debounced local watcher (`src-tauri/src/cloud_sync.rs`) tracks edits,
+  creates, renames, deletes, and new folders in `files/` and persists them to
+  `upload-queue.json`.
+- `.gitignore`, `.terminalx-mirror-ignore`, secrets, tool configuration, Git
+  metadata, and symlinks are never uploaded.
+- Cloud-to-local writes record echo-suppression entries and compare content
+  hashes against `mirror.json` so cloud updates never loop back.
+- Edits made while disconnected queue in `upload-queue.json` and flush
+  automatically on reconnect via `fs.writePart` / `fs.write` with
+  `expectedEtag`, `fs.rename`, `fs.delete`, and `fs.mkdir`.
+- When a file changes in both places (or is deleted in the cloud while edited
+  locally), sync pauses only for that conflicted file while all other files
+  continue syncing (`Sync to this Mac paused for these files · everything else
+  is in sync`). The Conflict Resolution view lets the user choose `Keep local`,
+  `Keep cloud`, or `Keep both` (writing the cloud copy next to local as
+  `.cloud`), or defer with `Later`.
 
 ## What is mirrored
 

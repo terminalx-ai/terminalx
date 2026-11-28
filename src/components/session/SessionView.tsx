@@ -642,7 +642,7 @@ export const SessionView = memo(function SessionView({
   const ed = useEditors();
   const terminals = useTerminals();
   // A shell an agent was started in is that agent's tab (#437), drawn by its tab view and not as a shell beside it.
-  const shellPanes = local ? terminals.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden && !session.tabs.some((tab) => tab.pane === pane.id)) : [];
+  const shellPanes = terminals.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden && !session.tabs.some((tab) => tab.pane === pane.id));
   const cloudTerminals = cloud?.terminals ?? [];
   const browserState = useBrowser();
   const browserPages = local ? pagesFor(browserState.pages, session.cwd) : [];
@@ -660,7 +660,11 @@ export const SessionView = memo(function SessionView({
   const restored = !cloud && !compact ? savedPanes.flatMap((pane) => candidates.filter((tab) => tabKey(tab.kind, tab.id) === pane.active))[0] : undefined;
   const requested = followedSelection(session, terminals.selected[session.id] ?? restored);
   // A machine's terminals are in the side panel's dock, never a tab of the main area.
-  const terminalIds = local ? shellPanes.map((pane) => pane.id) : machine ? [] : cloudTerminals.map((terminal) => terminal.id);
+  const terminalIds = local
+    ? shellPanes.map((pane) => pane.id)
+    : machine
+      ? []
+      : [...cloudTerminals.map((terminal) => terminal.id), ...shellPanes.map((pane) => pane.id)];
   // A cloud session's active tab is the runtime's, shared by everyone in it: it moves to a new tab
   // when anyone adds one. It decides what this view opens on, once: from then the view stays on
   // the tab it shows until this person picks another (or that tab closes), so a tab someone else

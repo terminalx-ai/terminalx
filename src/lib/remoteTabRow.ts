@@ -4,7 +4,7 @@ import { terminalViewOf } from "@/lib/sessionBackend";
 import { remoteRow, type RemoteTabs, type TabRow } from "@/lib/sessionTabs";
 import { saveTabLayout, settleLayout, useTabState } from "@/lib/tabLayouts";
 import { toggleTabView } from "@/lib/tabViews";
-import { selectSessionTab } from "@/lib/terminal";
+import { selectSessionTab, useTerminals } from "@/lib/terminal";
 import type { SessionEntry } from "@/types/session";
 
 /**
@@ -18,10 +18,15 @@ import type { SessionEntry } from "@/types/session";
  */
 export function useRemoteTabRow(session: SessionEntry, cloud: CloudSessionModel | undefined, enabled: boolean): TabRow | null {
   const saved = useTabState();
+  const terminalState = useTerminals();
   const latest = useRef<TabRow | null>(null);
   const backend = cloud?.backend;
   const terminals = cloud?.terminals;
   const closeTab = cloud?.closeTab;
+  const localPanes = useMemo(
+    () => (enabled ? terminalState.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden) : []),
+    [enabled, terminalState.panes, session.id],
+  );
   const row = useMemo(() => {
     if (!enabled || !backend || !terminals || !closeTab) return null;
     const place = { remote: true, toTerminal: backend.toTerminal };
@@ -31,8 +36,8 @@ export function useRemoteTabRow(session: SessionEntry, cloud: CloudSessionModel 
       current: () => latest.current!,
       terminalView: (tab) => (terminalViewOf(backend, tab).available ? () => void toggleTabView(session, tab, place) : null),
     };
-    return remoteRow(session, terminals, saved, remote);
-  }, [enabled, backend, terminals, closeTab, session, saved]);
+    return remoteRow(session, terminals, saved, remote, localPanes);
+  }, [enabled, backend, terminals, closeTab, session, saved, localPanes]);
   latest.current = row;
   // A tab closed elsewhere (by someone else in the workspace, or ended by the runtime) leaves this viewer's
   // layout once the runtime's lists are known in full; while either may be partial, nothing is taken out.
