@@ -151,6 +151,8 @@ describe("RepositoryGitPage (PRO-181 & PRO-202)", () => {
     fireEvent.click(screen.getByLabelText("Custom"));
     const customInput = screen.getByLabelText("Custom branch prefix");
     fireEvent.change(customInput, { target: { value: "tx/" } });
+    // Live preview updates immediately while typing, before blur or Enter saves.
+    expect(screen.getByTestId("next-branch-preview").textContent).toBe("Next branch: tx/fix-flaky-relay-test");
     fireEvent.blur(customInput);
     await waitFor(() => expect(mocks.write).toHaveBeenCalledWith("/repos/terminalx", "repositoryLocal", "branchPrefix", "tx/"));
     await waitFor(() => expect(screen.getByTestId("next-branch-preview").textContent).toBe("Next branch: tx/fix-flaky-relay-test"));

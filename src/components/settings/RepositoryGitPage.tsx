@@ -187,6 +187,8 @@ export function RepositoryGitPage({ project }: { project: Project }) {
     }
   };
 
+  const previewPrefix = prefixChoice === "custom" ? customPrefix.trim() : currentPrefix;
+
   const selectedRemote = project.repositorySettings?.remote?.trim() ?? "";
   const effectiveRemote = selectedRemote || remotes[0] || "origin";
   const selectedBase = project.repositorySettings?.defaultBaseBranch?.trim() ?? "";
@@ -307,7 +309,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
             ))}
           </div>
           <p className="font-mono text-xs text-faint" aria-live="polite" data-testid="next-branch-preview">
-            Next branch: {currentPrefix}{SAMPLE_BRANCH_SLUG}
+            Next branch: {previewPrefix}{SAMPLE_BRANCH_SLUG}
           </p>
           {prefixEntry?.locked ? (
             <p className="text-xs text-muted-foreground">Locked by managed configuration.</p>

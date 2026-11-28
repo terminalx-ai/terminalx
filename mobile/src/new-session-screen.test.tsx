@@ -19,6 +19,16 @@ vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => mocks.app }));
 vi.mock("@mobile/cloud/CloudProvider", () => ({ useCloudCatalog: () => null, useCatalogSnapshot: () => ({ organizations: [], loading: false, error: null, refreshedAt: null, saved: false, titles: {}, deletesOrganizations: false }) }));
 vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: {}, name: "Den", setName: vi.fn() }), THEMES: ["Den"], themePalette: () => ({ page: "#000", accent: "#fff" }) }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.1", ios: { buildNumber: "2" } } } }));
+vi.mock("lucide-react-native", () => new Proxy({}, {
+  get: (_target, name) => (
+    name === "then" || typeof name === "symbol"
+      ? undefined
+      : name === "__esModule"
+        ? true
+        : (props: { color?: string }) => <span data-lucide={String(name)} data-color={props?.color ?? ""} />
+  ),
+  has: (_target, name) => name !== "then",
+}));
 vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]), useRouter: () => ({ push: mocks.push, replace: mocks.replace, navigate: mocks.navigate, dismissTo: vi.fn() }) }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `draft-${++mocks.uuids}` }));
 vi.mock("@mobile/notifications/local", () => ({ localNotificationsEnabled: async () => false, enableLocalNotifications: vi.fn(), disableLocalNotifications: vi.fn() }));
@@ -30,6 +40,7 @@ vi.mock("react-native", () => {
     useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
     AppState: { currentState: "active" },
     View: Box, Text: Box, KeyboardAvoidingView: Box, RefreshControl: () => null, Platform: { OS: "ios" }, Alert: { alert: vi.fn() }, useColorScheme: () => "dark",
+    Image: ({ source, accessibilityLabel }: any) => <img src={source?.uri} alt={accessibilityLabel ?? ""} />,
     Modal: ({ visible, children }: any) => visible ? <div>{children}</div> : null,
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityState }: any) => <button disabled={disabled} aria-label={accessibilityLabel} aria-pressed={accessibilityState?.selected} onClick={onPress}>{typeof children === "function" ? children({ pressed: false }) : children}</button>,
@@ -152,6 +163,33 @@ describe("starting a session from the phone", () => {
     mocks.app.api.newSessionOptions.mockResolvedValue(null);
     await render(<NewSessionScreen />);
     expect(container.textContent).toContain("Update TerminalX on this computer");
+  });
+
+  it("renders project icons, emoji, GitHub avatars, uploaded logos, and color tint on project rows (PRO-185)", async () => {
+    mocks.app.api.newSessionOptions.mockResolvedValue({
+      ...options,
+      projects: [
+        { id: "p-logo", name: "branded", git: true, lastUsed: true, logoDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+        { id: "p-emoji", name: "notes", git: false, lastUsed: false, icon: { kind: "emoji", value: "🦝" } },
+        { id: "p-gh", name: "octo", git: true, lastUsed: false, icon: { kind: "github", owner: "procyonlabs" } },
+        { id: "p-lucide", name: "engine", git: true, lastUsed: false, icon: { kind: "icon", id: "rocket" }, color: "#e11d48" },
+      ],
+    });
+    await render(<NewSessionScreen />);
+
+    const logoRow = button("branded")!;
+    expect(logoRow.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+
+    const emojiRow = button("notes")!;
+    expect(emojiRow.textContent).toContain("🦝");
+
+    const ghRow = button("octo")!;
+    expect(ghRow.querySelector("img")?.getAttribute("src")).toBe("https://github.com/procyonlabs.png?size=64");
+
+    const lucideRow = button("engine")!;
+    const glyph = lucideRow.querySelector("[data-lucide='Rocket']");
+    expect(glyph).not.toBeNull();
+    expect(glyph?.getAttribute("data-color")).toBe("#e11d48");
   });
 
   it("no longer puts New session on the sessions screen: it is the tab bar's", async () => {

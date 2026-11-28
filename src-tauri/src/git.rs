@@ -1756,27 +1756,55 @@ const WORKTREE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// Refresh only the default remote-tracking ref, independent of configured
 /// fetch refspecs. Never update a local branch or the project's checkout.
 fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::time::Duration) -> (bool, Option<String>) {
+    if requested.is_some_and(|r| !r.is_empty()) {
+        return (false, None);
+    }
     let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
-    let remote_name = repo_settings
+    let default_remote = repo_settings
         .remote
         .as_deref()
         .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
         .unwrap_or("origin");
-    if requested.is_some_and(|r| !r.is_empty()) || !run_ok(project, &["remote", "get-url", "--", remote_name]) {
-        return (false, None);
-    }
-    let configured_branch = repo_settings
+    let (fetch_remote, configured_branch) = match repo_settings
         .default_base_branch
         .as_deref()
         .filter(|b| !b.is_empty())
-        .map(|b| b.strip_prefix(&format!("{remote_name}/")).unwrap_or(b).to_string());
+    {
+        Some(configured) => {
+            if let Some(branch) = configured
+                .strip_prefix(&format!("{default_remote}/"))
+                .filter(|b| !b.is_empty())
+            {
+                (default_remote.to_string(), Some(branch.to_string()))
+            } else {
+                // When `default_base_branch` names `<other>/<branch>` for another configured
+                // remote (e.g., `upstream/develop` while `remote` is unset / `origin`), fetch
+                // `<branch>` from `<other>` into `refs/remotes/<other>/<branch>`.
+                let mut remotes = list_remotes(project).unwrap_or_default();
+                remotes.sort_by_key(|r| std::cmp::Reverse(r.len()));
+                if let Some((other_remote, branch)) = remotes.into_iter().find_map(|r| {
+                    reject_dash_arg("remote", &r).ok()?;
+                    let stripped = configured.strip_prefix(&format!("{r}/"))?;
+                    if stripped.is_empty() { None } else { Some((r, stripped.to_string())) }
+                }) {
+                    (other_remote, Some(branch))
+                } else {
+                    (default_remote.to_string(), Some(configured.to_string()))
+                }
+            }
+        }
+        None => (default_remote.to_string(), None),
+    };
+    if !run_ok(project, &["remote", "get-url", "--", &fetch_remote]) {
+        return (false, None);
+    }
     let target_branch = configured_branch.or_else(|| default_branch(project));
     let result = match target_branch.filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
         Some(branch) => run_within(
             project,
             &[
                 "-c", "credential.interactive=false", "fetch", "--no-tags", "--no-recurse-submodules",
-                "--no-write-fetch-head", "--refmap=", "--end-of-options", remote_name, &format!("+refs/heads/{branch}:refs/remotes/{remote_name}/{branch}"),
+                "--no-write-fetch-head", "--refmap=", "--end-of-options", &fetch_remote, &format!("+refs/heads/{branch}:refs/remotes/{fetch_remote}/{branch}"),
             ],
             timeout,
             &|| false,
@@ -1792,7 +1820,7 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
                 RunError::Failed(message) => message,
                 RunError::Spawn(error) => error.to_string(),
             };
-            (false, Some(format!("Could not fetch {remote_name}'s default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
+            (false, Some(format!("Could not fetch {fetch_remote}'s default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
         }
     }
 }
@@ -4053,6 +4081,68 @@ mod tests {
         let wt_head = run(Path::new(&created.path), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
         assert_eq!(wt_head, develop_sha);
         assert!(Path::new(&created.path).join("develop.txt").is_file());
+    }
+
+    #[test]
+    fn fetch_worktree_base_uses_remote_prefixed_default_base_branch_when_remote_is_unset() {
+        let _home = crate::store::temp_home();
+        let origin_bare = tempfile::tempdir().unwrap();
+        let upstream_bare = tempfile::tempdir().unwrap();
+        run(origin_bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+        run(upstream_bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+
+        let dir = repo();
+        let p = dir.path();
+        run(p, &["remote", "add", "origin", origin_bare.path().to_str().unwrap()]).unwrap();
+        run(p, &["remote", "add", "upstream", upstream_bare.path().to_str().unwrap()]).unwrap();
+        run(p, &["push", "origin", "main"]).unwrap();
+        run(p, &["push", "upstream", "main"]).unwrap();
+
+        // Advance `develop` on `upstream` only, then delete local `develop` so `origin` does not have it.
+        run(p, &["checkout", "-b", "develop"]).unwrap();
+        std::fs::write(p.join("upstream-dev.txt"), "initial\n").unwrap();
+        run(p, &["add", "upstream-dev.txt"]).unwrap();
+        run(p, &["commit", "-m", "initial develop"]).unwrap();
+        run(p, &["push", "upstream", "develop"]).unwrap();
+        run(p, &["fetch", "upstream"]).unwrap();
+        // Push one more commit to upstream/develop from a second clone so local `refs/remotes/upstream/develop` is stale.
+        let other = tempfile::tempdir().unwrap();
+        run(other.path(), &["clone", "-b", "develop", upstream_bare.path().to_str().unwrap(), "."]).unwrap();
+        run(other.path(), &["config", "user.email", "test@example.com"]).unwrap();
+        run(other.path(), &["config", "user.name", "Test"]).unwrap();
+        std::fs::write(other.path().join("upstream-dev.txt"), "latest\n").unwrap();
+        run(other.path(), &["add", "upstream-dev.txt"]).unwrap();
+        run(other.path(), &["commit", "-m", "latest develop"]).unwrap();
+        let latest_sha = run(other.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(other.path(), &["push", "origin", "develop"]).unwrap();
+
+        run(p, &["checkout", "main"]).unwrap();
+        run(p, &["branch", "-D", "develop"]).unwrap();
+
+        let project = crate::store::projects::add(p.to_str().unwrap()).unwrap();
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    default_base_branch: Some("upstream/develop".into()),
+                    remote: None,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let created = create_worktree(p, "from-upstream-develop", None).unwrap();
+        let base_info = created.worktree_base.as_ref().expect("worktree_base");
+        assert!(base_info.fetched, "expected fetch from upstream to succeed, got warning: {:?}", base_info.warning);
+        assert_eq!(base_info.warning, None);
+        assert_eq!(base_info.from.as_deref(), Some("upstream/develop"));
+        assert_eq!(base_info.commit, latest_sha);
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&created.path).join("upstream-dev.txt")).unwrap(),
+            "latest\n"
+        );
     }
 
     fn log_and_commit() {
