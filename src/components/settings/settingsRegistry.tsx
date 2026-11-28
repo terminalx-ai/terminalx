@@ -191,6 +191,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "action", location: "TerminalX Support" },
   }),
   defineSetting({
+    id: "about.help", section: "about", title: "Help",
+    description: "Open documentation, send feedback, or inspect local startup diagnostics.",
+    searchTerms: ["about", "help", "documentation", "docs", "feedback", "diagnostics"], scope: "user",
+    storage: { kind: "action", location: "Documentation, issue tracker and local diagnostics" }, layout: "content",
+  }),
+  defineSetting({
     id: "about.changelog", section: "about", title: "Changelog",
     description: "Changes in each version of TerminalX.",
     searchTerms: ["about", "changelog"], scope: "user",

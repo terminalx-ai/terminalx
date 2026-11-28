@@ -11,7 +11,6 @@ import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { isMac, profile } from "@/lib/platform";
 import { getVersion } from "@tauri-apps/api/app";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { checkForUpdate, installUpdate, useUpdate } from "@/lib/updates";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { LocalGitHubConnection } from "@/components/changes/GitRecovery";
@@ -38,6 +37,7 @@ import { QuickChatSettings } from "./FloatingWindowSettings";
 import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
 import { GeneralBehaviorRows, GeneralLowerBehaviorRows } from "./GeneralBehaviorSettings";
+import { AboutHelpSection, AboutUpdatesSection } from "./AboutUpdateSection";
 
 export function GeneralTab() {
   const prefs = usePrefs();
@@ -569,13 +569,10 @@ export function IntegrationsTab() {
 }
 
 export function AboutTab() {
-  const prefs = usePrefs();
   const [version, setVersion] = useState("");
-  const { state } = useUpdate();
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion("dev"));
   }, []);
-  const checkNow = () => void checkForUpdate();
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -595,40 +592,11 @@ export function AboutTab() {
         </p>
       </div></RegisteredSetting>
 
-      <RegisteredSetting setting="about.updates"
-        control={
-          <Segmented
-            aria-label="Update channel"
-            value={prefs.updateChannel}
-            onChange={(v) => setPrefs({ updateChannel: v })}
-            options={[
-              { value: "stable", label: "Stable" },
-              { value: "beta", label: "Beta" },
-            ]}
-          />
-        }
-      />
-      <RegisteredSetting setting="about.checkUpdates"><div className="flex items-center gap-2">
-        <Button size="sm" variant="outline" onClick={checkNow} disabled={state.kind === "checking" || state.kind === "installing"}>
-          {state.kind === "checking" ? <Loader2 className="animate-spin" /> : <RefreshCw />} Check for updates
-        </Button>
-        {state.kind === "none" && <span className="text-xs text-muted-foreground">You have the latest version.</span>}
-        {state.kind === "error" && <span className="text-xs text-destructive">{state.message}</span>}
-        {state.kind === "available" && (
-          <>
-            <span className="text-xs text-foreground">Version {state.update.version} is available.</span>
-            <Button size="sm" onClick={() => void installUpdate()}>
-              Install and relaunch
-            </Button>
-          </>
-        )}
-        {state.kind === "choosing" && (
-          <span className="text-xs text-foreground">Version {state.update.version} would stop work in progress: choose when to update in the card below.</span>
-        )}
-        {state.kind === "installing" && <span className="text-xs text-muted-foreground">Installing… {state.pct}%</span>}
-      </div></RegisteredSetting>
+      <AboutUpdatesSection version={version} />
 
       <RegisteredSetting setting="about.supportReport" control={<Button variant="outline" size="sm" onClick={openSupportReport}>Prepare report</Button>} />
+
+      <AboutHelpSection />
 
       <div>
         <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">What's new</div>

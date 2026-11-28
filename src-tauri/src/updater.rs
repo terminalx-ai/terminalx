@@ -1,7 +1,9 @@
 //! The app updater is a native network operation. Its plugin transport does
 //! not use our HTTP agent, so admission spans the entire bounded transfer.
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use serde::Serialize;
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 struct Found { id: String, update: tauri_plugin_updater::Update, privacy: crate::data_privacy::Ticket }
@@ -104,12 +106,22 @@ pub async fn app_update_download(window: tauri::WebviewWindow, id: String, progr
         DOWNLOADED.lock().unwrap().take();
         let finished = progress.clone();
         let mut began = false;
-        let bytes = crate::data_privacy::transfer(&found.privacy, async {
+        let bytes = match crate::data_privacy::transfer(&found.privacy, async {
             Ok(found.update.download(|chunk_length, content_length| {
                 if !began { let _ = progress.send(DownloadEvent::Started { content_length }); began = true; }
                 let _ = progress.send(DownloadEvent::Progress { chunk_length });
             }, || { let _ = finished.send(DownloadEvent::Finished); }).await?)
-        }).await?;
+        }).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                // Keep the found update available so "Try again" can restart the download (PRO-304).
+                let mut slot = FOUND.lock().unwrap();
+                if slot.is_none() {
+                    *slot = Some(found);
+                }
+                return Err(error);
+            }
+        };
         *DOWNLOADED.lock().unwrap() = Some((found, bytes));
         Ok::<_, anyhow::Error>(())
     }.await;
@@ -130,10 +142,36 @@ pub async fn app_update_apply(window: tauri::WebviewWindow, id: String) -> Resul
         // A transfer that activation drained is discarded, never installed
         // or revived after privacy is turned back off.
         let _privacy = found.privacy.enter()?;
-        found.update.install(bytes)?;
+        if let Err(error) = found.update.install(bytes) {
+            // Keep the update record so "Try again" can retry the download/install (PRO-304).
+            let mut slot = FOUND.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(found);
+            }
+            return Err(error.into());
+        }
         Ok::<_, anyhow::Error>(())
     }.await;
     result.map_err(|error| format!("{error:#}"))
+}
+
+/// Resolve the installed `.app` bundle (on macOS) or executable path to reveal in the file manager.
+pub(crate) fn app_bundle_for_reveal(exe: &Path) -> PathBuf {
+    for ancestor in exe.ancestors() {
+        if ancestor.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")) {
+            return ancestor.to_path_buf();
+        }
+    }
+    exe.to_path_buf()
+}
+
+/// Reveal the running TerminalX app bundle in Finder / the system file manager (PRO-304).
+#[tauri::command]
+pub fn reveal_app_in_finder(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::commands::require_main_window(&window)?;
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let target = app_bundle_for_reveal(&exe);
+    app.opener().reveal_item_in_dir(target).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -170,5 +208,18 @@ mod tests {
         assert_ne!(stable, beta);
         assert!(super::feed_endpoint("nightly").is_err());
         assert!(super::feed_endpoint("").is_err());
+    }
+
+    #[test]
+    fn app_bundle_for_reveal_walks_up_to_macos_app_bundle() {
+        use std::path::Path;
+        assert_eq!(
+            super::app_bundle_for_reveal(Path::new("/Applications/TerminalX.app/Contents/MacOS/TerminalX")),
+            Path::new("/Applications/TerminalX.app")
+        );
+        assert_eq!(
+            super::app_bundle_for_reveal(Path::new("/usr/local/bin/terminalx")),
+            Path::new("/usr/local/bin/terminalx")
+        );
     }
 }

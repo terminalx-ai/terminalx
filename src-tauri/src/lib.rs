@@ -686,6 +686,7 @@ pub fn run() {
             updater::app_update_check,
             updater::app_update_download,
             updater::app_update_apply,
+            updater::reveal_app_in_finder,
             commands::repository_files_preview,
             commands::repository_folders,
             commands::account_status,
@@ -1522,6 +1523,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
         "app_update_check"
             | "app_update_download"
             | "app_update_apply"
+            | "reveal_app_in_finder"
             | "local_runtime_restart"
             | "local_runtime_restart_for_window"
             | "local_runtime_replace"

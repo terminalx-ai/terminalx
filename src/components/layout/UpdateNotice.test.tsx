@@ -204,4 +204,57 @@ describe("the runtime the update comes with (#766)", () => {
     expect(runtime.planUpdate).not.toHaveBeenCalled();
     expect(updater.relaunch).not.toHaveBeenCalled();
   });
+
+  it("restarts automatically when idle is enabled only after working and queued tabs finish (PRO-304)", async () => {
+    vi.resetModules();
+    const prefs = await import("@/lib/prefs");
+    const sessions = await import("@/lib/sessions");
+    const idleUpdate = await import("@/lib/idleUpdate");
+    const updates = await import("@/lib/updates");
+
+    prefs.setPrefs({ restartToUpdateWhenIdle: true });
+    sessions.upsertSession({
+      id: "s-idle",
+      kind: "quick",
+      projectPath: "/p",
+      cwd: "/p",
+      worktreeRemoved: false,
+      title: "Active work",
+      created: "x",
+      modified: "x",
+      archived: false,
+      pinned: false,
+      activeTab: "t-idle",
+      tabs: [{ id: "t-idle", harness: "claude", model: "", permissionMode: "default", status: "in_progress", created: "x", modified: "x" }],
+    });
+    updater.check.mockResolvedValue({ version: "9.9.9", downloadAndInstall: updater.install });
+
+    await act(() => updates.checkForUpdate({ quiet: true }));
+    expect(updater.install).not.toHaveBeenCalled();
+
+    // Still blocked while a queued message is held.
+    idleUpdate.noteTabHeldCount("t-idle", 1);
+    sessions.upsertSession({
+      id: "s-idle",
+      kind: "quick",
+      projectPath: "/p",
+      cwd: "/p",
+      worktreeRemoved: false,
+      title: "Active work",
+      created: "x",
+      modified: "x",
+      archived: false,
+      pinned: false,
+      activeTab: "t-idle",
+      tabs: [{ id: "t-idle", harness: "claude", model: "", permissionMode: "default", status: "completed", created: "x", modified: "x" }],
+    });
+    expect(updater.install).not.toHaveBeenCalled();
+
+    // Once idle (no working tab and no queued message), install and relaunch fire.
+    await act(async () => {
+      idleUpdate.noteTabHeldCount("t-idle", 0);
+    });
+    await vi.waitFor(() => expect(updater.relaunch).toHaveBeenCalledOnce());
+    expect(updater.install).toHaveBeenCalledOnce();
+  });
 });
