@@ -4,7 +4,8 @@ import { Hash, Loader2, PlugZap } from "@/icons";
 import type { ListedPort, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Switch } from "@/components/ui/controls";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { api, type CloudPortForward, type CloudPortSettings } from "@/lib/api";
+import { api, type CloudPortForward, type CloudPortSettings, type CloudWorkspacePreviewLink } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { openSettingRow } from "@/lib/settingsLinks";
 import {
@@ -38,6 +39,25 @@ export const SAME_PORT_LABEL = `Same port number on ${thisComputer}`;
 export const FORWARDING_OFF = "Port forwarding is off for this workspace. Looking here never starts it.";
 export const INVALID_PORT = "Enter a port from 1 to 65535.";
 export const SSH_PORT_RESERVED = "Port 22 is kept for SSH.";
+export const PREVIEW_LINK_COPIED_TOAST = "Preview link copied";
+export const PREVIEW_LINK_EXPLANATORY_NOTE =
+  "Only people who can see this workspace open it, after signing in to TerminalX. Never public; turning it off ends it within seconds, and unsharing someone ends their access.";
+
+function resolveCloudWorkspaceTarget(
+  workspaceKey: string,
+  explicit?: { workspaceId: string; organizationId?: string | null } | null,
+): { workspaceId: string; organizationId: string | null } | null {
+  if (explicit?.workspaceId) {
+    return { workspaceId: explicit.workspaceId, organizationId: explicit.organizationId ?? null };
+  }
+  if (workspaceKey.startsWith("cloud:")) {
+    const parts = workspaceKey.split(":");
+    if (parts.length >= 3 && parts[1] && parts[2]) {
+      return { organizationId: parts[1], workspaceId: parts[2] };
+    }
+  }
+  return null;
+}
 
 export function validPort(value: string): boolean {
   return /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
@@ -194,6 +214,8 @@ export function resetPortsMemory() {
 export interface PortsInputs {
   /** Names the workspace or machine: what is remembered is kept per workspace. */
   workspaceKey: string;
+  /** Cloud workspace identity for hosted preview links (PRO-135). */
+  cloudTarget?: { workspaceId: string; organizationId?: string | null } | null;
   client: WorkspaceRpcClient | null;
   state: WorkspaceConnectionState;
   /** The native connection the forwards belong to. */
@@ -246,6 +268,15 @@ export interface PortsModel {
   copy: (localPort: number, port: number) => void;
   open: (localPort: number) => void;
   setSettings: (settings: Partial<CloudPortSettings>) => void;
+  /** Hosted signed-in preview links (PRO-135), available for cloud workspaces only. */
+  previewLinksEnabled: boolean;
+  previewLinks: ReadonlyMap<number, CloudWorkspacePreviewLink>;
+  canManagePreviews: boolean;
+  previewBusy: number | null;
+  previewCopiedToast: boolean;
+  createPreviewLink: (port: number) => Promise<void>;
+  copyPreviewLink: (url: string) => Promise<void>;
+  turnOffPreviewLink: (port: number) => Promise<void>;
 }
 
 /**
@@ -254,10 +285,12 @@ export interface PortsModel {
  * is a listener on this Mac's loopback over the encrypted connection: there
  * is no public address. Nothing here starts a stopped workspace.
  */
-export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, active, phase2 = false }: PortsInputs): PortsModel {
+export function usePorts({ workspaceKey, cloudTarget, client, state, connectionId, mayOpen, active, phase2 = false }: PortsInputs): PortsModel {
   const connected = state.state === "connected";
   // On a paired machine the views name it and speak from its own state.
   const machine = useMachinePlace();
+  const resolvedCloudTarget = machine ? null : resolveCloudWorkspaceTarget(workspaceKey, cloudTarget);
+  const previewLinksEnabled = !!resolvedCloudTarget && !machine;
   const where = machine ? `on ${machine.name}` : "in the workspace";
   const supported = connected && state.capabilities.includes("ports/1");
   const usable = supported && mayOpen && !!connectionId && !!client;
@@ -276,13 +309,40 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
   const [copied, setCopied] = useState<number | null>(null);
   // Ask for the remote port's own number on this Mac, and refuse if taken.
   const [sameNumber, setSameNumber] = useState(false);
+  const [previewLinks, setPreviewLinks] = useState<ReadonlyMap<number, CloudWorkspacePreviewLink>>(() => new Map());
+  const [canManagePreviews, setCanManagePreviews] = useState(mayOpen);
+  const [previewBusy, setPreviewBusy] = useState<number | null>(null);
+  const [previewCopiedToast, setPreviewCopiedToast] = useState(false);
+  const toastTimer = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      window.clearTimeout(toastTimer.current);
     };
   }, []);
+
+  // Load active hosted preview links for cloud workspaces (PRO-135).
+  const targetWorkspaceId = resolvedCloudTarget?.workspaceId ?? null;
+  const targetOrgId = resolvedCloudTarget?.organizationId ?? null;
+  useEffect(() => {
+    if (!active || !targetWorkspaceId || typeof api.cloudWorkspacePreviewLinks !== "function") return;
+    let cancelled = false;
+    void api
+      .cloudWorkspacePreviewLinks(targetWorkspaceId, targetOrgId)
+      .then((result) => {
+        if (cancelled) return;
+        setPreviewLinks(new Map(result.links.map((link) => [link.port, link])));
+        setCanManagePreviews(result.canManage);
+      })
+      .catch(() => {
+        if (!cancelled) setCanManagePreviews(mayOpen);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, targetWorkspaceId, targetOrgId, mayOpen]);
 
   // What is open now against what was seen open: a forward that went without a Stop here has expired.
   useEffect(() => {
@@ -411,6 +471,61 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
     void setPortSettings(connectionId, change).catch(() => mounted.current && setError("The forwarding switch could not be changed. Try again."));
   };
 
+  const createPreviewLink = async (port: number) => {
+    if (!targetWorkspaceId) return;
+    setPreviewBusy(port);
+    setError(null);
+    try {
+      const link = await api.cloudWorkspacePreviewLinkCreate(targetWorkspaceId, port, targetOrgId);
+      if (mounted.current) {
+        setPreviewLinks((previous) => {
+          const next = new Map(previous);
+          next.set(link.port, link);
+          return next;
+        });
+      }
+    } catch {
+      if (mounted.current) setError(`Could not create preview link for port ${port}.`);
+    } finally {
+      if (mounted.current) setPreviewBusy(null);
+    }
+  };
+
+  const copyPreviewLink = async (url: string) => {
+    try {
+      await copyText(url);
+      if (mounted.current) {
+        setPreviewCopiedToast(true);
+        window.clearTimeout(toastTimer.current);
+        toastTimer.current = window.setTimeout(() => {
+          if (mounted.current) setPreviewCopiedToast(false);
+        }, 3_000);
+      }
+    } catch {
+      if (mounted.current) setError("Could not copy preview link.");
+    }
+  };
+
+  const turnOffPreviewLink = async (port: number) => {
+    if (!targetWorkspaceId) return;
+    setPreviewBusy(port);
+    setError(null);
+    try {
+      await api.cloudWorkspacePreviewLinkRevoke(targetWorkspaceId, port, targetOrgId);
+      if (mounted.current) {
+        setPreviewLinks((previous) => {
+          const next = new Map(previous);
+          next.delete(port);
+          return next;
+        });
+      }
+    } catch {
+      if (mounted.current) setError(`Could not turn off preview link for port ${port}.`);
+    } finally {
+      if (mounted.current) setPreviewBusy(null);
+    }
+  };
+
   // The rows: what is forwarded or waiting, then what expired, then what only listens.
   const listed = new Map((listening ?? []).map((entry) => [entry.port, entry]));
   const label = (port: number) => processLabel(listed.get(port)?.process ?? processes.get(port));
@@ -458,6 +573,14 @@ export function usePorts({ workspaceKey, client, state, connectionId, mayOpen, a
     copy,
     open,
     setSettings,
+    previewLinksEnabled,
+    previewLinks,
+    canManagePreviews,
+    previewBusy,
+    previewCopiedToast,
+    createPreviewLink,
+    copyPreviewLink,
+    turnOffPreviewLink,
   };
 }
 
@@ -522,6 +645,12 @@ export function PortRows({ model, rows, forwardingOff = false }: { model: PortsM
           onCopy={(localPort) => model.copy(localPort, row.port)}
           onStop={model.stop}
           onForward={(port) => void model.forward(port, { row: true })}
+          previewLink={model.previewLinksEnabled ? model.previewLinks.get(row.port) : undefined}
+          canManagePreviews={model.previewLinksEnabled ? model.canManagePreviews : false}
+          previewBusy={model.previewBusy === row.port}
+          onCreatePreviewLink={model.previewLinksEnabled ? (port) => void model.createPreviewLink(port) : undefined}
+          onCopyPreviewLink={model.previewLinksEnabled ? (url) => void model.copyPreviewLink(url) : undefined}
+          onTurnOffPreviewLink={model.previewLinksEnabled ? (port) => void model.turnOffPreviewLink(port) : undefined}
         />
       ))}
     </>
@@ -660,6 +789,11 @@ export function CloudPortsView(props: PortsInputs) {
     <div className="flex min-h-0 flex-1 flex-col overflow-auto" data-testid="cloud-ports">
       {header}
       {!model.connected && unavailable}
+      {model.previewCopiedToast && (
+        <p className="mx-3.5 mt-2 rounded-md border border-hairline bg-raised px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
+          {PREVIEW_LINK_COPIED_TOAST}
+        </p>
+      )}
       {model.error && (
         <p className="px-3.5 pt-2 text-xs text-destructive" role="alert">
           {model.rangeExhausted ? <RangeExhaustedError from={model.rangeExhausted.from} to={model.rangeExhausted.to} /> : model.error}
@@ -680,6 +814,11 @@ export function CloudPortsView(props: PortsInputs) {
       )}
       {model.connected && !anyRows && <PortsEmpty model={model} />}
       {model.connected && <PortInput model={model} className="mx-3.5 mt-2" />}
+      {model.previewLinksEnabled && (
+        <p className="mx-3.5 mt-3 text-xs leading-4 text-muted-foreground" data-testid="preview-links-note">
+          {PREVIEW_LINK_EXPLANATORY_NOTE}
+        </p>
+      )}
       <p className="mx-3.5 mt-3 mb-3 text-xs leading-4 text-faint">
         A forward opens {machine ? `a port of ${machine.name}` : "a workspace port"} at <span className="font-mono">127.0.0.1</span> on {thisComputer}, over your encrypted connection to {machine ? machine.name : "the workspace"}; it has no public address. While a forward is open, other programs on {thisComputer} can reach it, and it shares cookies with anything else on 127.0.0.1.
       </p>

@@ -500,3 +500,80 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     expect(portErrorMessage("something_new", 3000)).toBe("The port could not be forwarded. Try again.");
   });
 });
+
+describe("signed-in preview links per port (PRO-135)", () => {
+  const cloudKey = "cloud:org-1:ws-preview-1";
+  const expectedNote =
+    "Only people who can see this workspace open it, after signing in to TerminalX. Never public; turning it off ends it within seconds, and unsharing someone ends their access.";
+
+  function installPreviewMocks(initialCanManage = true, initialLinks: { port: number; url: string; hostname: string }[] = []) {
+    let links = initialLinks.map((entry, idx) => ({
+      id: `preview_${idx + 1}`,
+      workspaceId: "ws-preview-1",
+      organizationId: "org-1",
+      port: entry.port,
+      hostname: entry.hostname,
+      url: entry.url,
+      createdBy: "user-1",
+      createdAt: "2026-11-28T00:00:00.000Z",
+    }));
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "cloud_workspace_preview_links") {
+        return { links, canManage: initialCanManage };
+      }
+      if (command === "cloud_workspace_preview_link_create") {
+        const port = Number(args.port);
+        const created = {
+          id: `preview_${port}`,
+          workspaceId: String(args.workspaceId),
+          organizationId: String(args.orgId ?? "org-1"),
+          port,
+          hostname: `${port}-wwsprev1-acme.preview.terminalx.ai`,
+          url: `https://${port}-wwsprev1-acme.preview.terminalx.ai`,
+          createdBy: "user-1",
+          createdAt: "2026-11-28T00:00:00.000Z",
+        };
+        links = [...links.filter((item) => item.port !== port), created];
+        return created;
+      }
+      if (command === "cloud_workspace_preview_link_revoke") {
+        const port = Number(args.port);
+        links = links.filter((item) => item.port !== port);
+        return { revoked: true, port };
+      }
+      return base(command, args);
+    });
+  }
+
+  it("lets drivers and managers create, copy (with toast), and turn off a preview link in CloudPortsView", async () => {
+    installPreviewMocks(true);
+    const { client } = setup();
+    draw(<CloudPortsView workspaceKey={cloudKey} client={client} state={live} connectionId="cloud-1" mayOpen active />);
+
+    await waitFor(() => expect(within(row(3000)).getByRole("button", { name: "Create preview link" })).toBeTruthy());
+    expect(screen.getByTestId("preview-links-note").textContent).toBe(expectedNote);
+
+    fireEvent.click(within(row(3000)).getByRole("button", { name: "Create preview link" }));
+    await waitFor(() => expect(within(row(3000)).getByTestId("cloud-port-preview-url").textContent).toBe("https://3000-wwsprev1-acme.preview.terminalx.ai"));
+
+    fireEvent.click(within(row(3000)).getByRole("button", { name: "Copy link" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("copy_text", { text: "https://3000-wwsprev1-acme.preview.terminalx.ai" }));
+    expect(screen.getByTestId("preview-link-copied-toast").textContent).toBe("Preview link copied");
+
+    fireEvent.click(within(row(3000)).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("cloud_workspace_preview_link_revoke", { workspaceId: "ws-preview-1", port: 3000, orgId: "org-1" }));
+    await waitFor(() => expect(within(row(3000)).getByRole("button", { name: "Create preview link" })).toBeTruthy());
+  });
+
+  it("shows preview link controls and explanatory note in PortsPopover and hides management actions for viewers", async () => {
+    installPreviewMocks(false, [{ port: 3000, hostname: "3000-wwsprev1-acme.preview.terminalx.ai", url: "https://3000-wwsprev1-acme.preview.terminalx.ai" }]);
+    const { client } = setup();
+    draw(<PortsPopover workspaceKey={cloudKey} client={client} state={live} connectionId="cloud-1" mayOpen active phase2 />);
+
+    await waitFor(() => expect(within(row(3000)).getByRole("button", { name: "Copy link" })).toBeTruthy());
+    expect(screen.getByTestId("preview-links-note").textContent).toBe(expectedNote);
+    expect(within(row(3000)).queryByRole("button", { name: "Turn off" })).toBeNull();
+    expect(within(row(5432)).queryByRole("button", { name: "Create preview link" })).toBeNull();
+  });
+});

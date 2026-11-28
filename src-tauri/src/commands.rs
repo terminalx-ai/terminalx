@@ -2083,6 +2083,35 @@ pub async fn cloud_workspace_share_revoke(
         .share_revoke(org_id.as_deref(), &workspace_id, &user_id))
 }
 
+#[tauri::command]
+pub async fn cloud_workspace_preview_links(
+    workspace_id: String,
+    state: tauri::State<'_, crate::AppState>,
+    org_id: Option<String>,
+) -> Result<crate::cloud_workspaces::CloudWorkspacePreviewLinks, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.preview_links(org_id.as_deref(), &workspace_id))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_preview_link_create(
+    workspace_id: String,
+    port: u16,
+    state: tauri::State<'_, crate::AppState>,
+    org_id: Option<String>,
+) -> Result<crate::cloud_workspaces::CloudWorkspacePreviewLink, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.create_preview_link(org_id.as_deref(), &workspace_id, port))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_preview_link_revoke(
+    workspace_id: String,
+    port: u16,
+    state: tauri::State<'_, crate::AppState>,
+    org_id: Option<String>,
+) -> Result<crate::cloud_workspaces::CloudWorkspacePreviewLinkRevoked, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.revoke_preview_link(org_id.as_deref(), &workspace_id, port))
+}
+
 /// The organization's scheduled cloud tasks, or one workspace's (PRO-37).
 #[tauri::command]
 pub async fn cloud_schedules(

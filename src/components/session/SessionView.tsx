@@ -207,7 +207,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
   const ports = cloud.ports.offered
     ? (active: boolean) => (
         <Suspense fallback={null}>
-          <CloudPortsView workspaceKey={cloud.workspaceKey} client={cloud.client} state={cloud.ports.state} connectionId={cloud.ports.connectionId} mayOpen active={active} />
+          <CloudPortsView workspaceKey={cloud.workspaceKey} cloudTarget={cloud.machine ? null : { workspaceId: cloud.workspaceId, organizationId: cloud.orgId }} client={cloud.client} state={cloud.ports.state} connectionId={cloud.ports.connectionId} mayOpen active={active} />
         </Suspense>
       )
     : null;
@@ -1052,6 +1052,7 @@ export const SessionView = memo(function SessionView({
               <PortForwardChip
                 key={`ports:${cloud.workspaceKey}`}
                 workspaceKey={cloud.workspaceKey}
+                cloudTarget={cloud.machine ? null : { workspaceId: cloud.workspaceId, organizationId: cloud.orgId }}
                 client={cloud.client}
                 state={cloud.ports.state}
                 connectionId={cloud.ports.connectionId}
