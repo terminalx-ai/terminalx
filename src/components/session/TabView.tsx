@@ -1,4 +1,5 @@
 import { localCommands } from "@/lib/localCommands";
+import { buildCreatePrPrompt } from "@/lib/gitPrompts";
 import { useSharedPromptsFor, withActionPrompt } from "@/lib/sharedSetups";
 import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
@@ -129,7 +130,14 @@ export function handoffsFor(t: Transcript, changed: boolean, deleteWorkspace?: (
     last?.completed?.status === "ok" && changed && t.turns.length >= HANDOFF_AFTER_PROMPTS
       ? [
           { label: "Commit", prompt: "Commit the current changes with a clear, conventional message. Do not push." },
-          ...(github ? [{ label: "Create PR", prompt: withActionPrompt("Push this branch and open a pull request with a title and a short description of the changes.", "createPr", target) }] : []),
+          ...(github ? [{
+            label: "Create PR",
+            prompt: withActionPrompt(
+              buildCreatePrPrompt({ extraInstructions: getPrefs().createPrInstructions }),
+              "createPr",
+              target,
+            ),
+          }] : []),
           { label: "Run it", prompt: "Run the project's dev server or test suite in the background and report the first errors, if any." },
         ]
       : [];

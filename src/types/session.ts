@@ -550,6 +550,8 @@ export interface WorkStatus {
   behind: number;
   defaultBranch: string | null;
   aheadOfBase: number | null;
+  /** Commits on the base branch that this branch does not have yet (PRO-253). */
+  behindBase?: number | null;
   head: string | null;
   /** A merge, rebase, cherry-pick, revert or bisect left in progress. */
   operation?: string | null;

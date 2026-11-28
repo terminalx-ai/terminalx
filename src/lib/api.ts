@@ -3162,6 +3162,8 @@ export const git = {
   commit: (cwd: string, message: string, paths?: string[]) => invoke<string>("git_commit", { cwd, message, paths: paths ?? null }),
   push: (cwd: string) => invoke<string>("git_push", { cwd }),
   pull: (cwd: string) => invoke<string>("git_pull", { cwd }),
+  remoteUrl: (cwd: string) => invoke<string | null>("git_remote_url", { cwd }),
+  pullRebase: (cwd: string) => invoke<boolean>("git_pull_rebase", { cwd }),
   discard: (cwd: string, path: string, base: string | null = null, oldPath: string | null = null) => invoke<void>("git_discard", { cwd, path, base, oldPath }),
   checkout: (cwd: string, name: string, create: boolean) => invoke<void>("git_checkout", { cwd, name, create }),
   /** On a detached HEAD, make a branch at the commit it is on, named from `name`, and check it out (PRO-295); returns the branch. */

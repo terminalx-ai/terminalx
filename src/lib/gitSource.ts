@@ -55,6 +55,8 @@ export interface GitSource {
   commitForPush?(message: string, branch: string, head: string): Promise<string>;
   push(branch?: string, head?: string): Promise<string | null>;
   pull(): Promise<string | null>;
+  remoteUrl?(): Promise<string | null>;
+  pullRebase?(): Promise<boolean>;
   fetch?(): Promise<string | null>;
   /** Local only: discarding in a cloud workspace is left to its terminal. */
   discard?(path: string, base?: string | null, oldPath?: string | null): Promise<void>;
@@ -128,6 +130,8 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
     commit: (message) => git.commit(cwd, message).then(() => null),
     push: () => git.push(cwd).then(() => null),
     pull: () => git.pull(cwd).then(() => null),
+    remoteUrl: () => git.remoteUrl(cwd),
+    pullRebase: () => git.pullRebase(cwd),
     discard: (path, base, oldPath) => git.discard(cwd, path, base, oldPath),
     unfinishedMerge: () => git.unfinishedMerge(cwd),
     commitMerge: (merge) => git.commitMerge(cwd, merge.head, merge.mergeHead).then(() => undefined),

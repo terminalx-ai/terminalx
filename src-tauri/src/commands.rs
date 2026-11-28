@@ -4429,6 +4429,16 @@ pub async fn git_pull(cwd: String) -> CmdResult<String> {
 }
 
 #[tauri::command]
+pub async fn git_remote_url(cwd: String) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || git::remote_url(Path::new(&cwd))).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn git_pull_rebase(cwd: String) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || git::pull_rebase_configured(Path::new(&cwd))).await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn git_discard(cwd: String, path: String, base: Option<String>, old_path: Option<String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || crate::checkpoints::discard(&cwd, &path, base.as_deref(), old_path.as_deref()).map_err(err)).await.map_err(err)?
 }

@@ -179,6 +179,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#removeWorkspaceBehavior" },
   }),
   defineSetting({
+    id: "git.createPrInstructions", section: "git", title: "Create PR instructions",
+    description: "Extra instructions appended when the agent writes a pull request title and description.",
+    searchTerms: ["git", "pr", "pull request", "create pr", "instructions", "prompt", "template"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.createPrInstructions" }, layout: "content",
+  }),
+  defineSetting({
     id: "advanced.claudeExecutable", section: "advanced", title: "Claude Code executable",
     description: "Leave empty to use the one on your PATH. TerminalX checks it with --version.",
     searchTerms: ["advanced", "claude", "executable", "binary", "path", "use system claude code"], scope: "user",

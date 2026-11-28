@@ -116,6 +116,8 @@ export interface Prefs {
   resetFiles: boolean;
   /** Appended to the prompt that sends failed CI logs to an agent. */
   fixErrorsInstructions: string;
+  /** Extra instructions appended to agent Create PR prompts (PRO-253). */
+  createPrInstructions: string;
   /** Prompts saved from a turn's menu (PRO-379), offered by name under / in the composer. */
   promptSnippets: PromptSnippet[];
   /** Favourite model slots (PRO-154): five places, slot 1 the default for new chats. */
@@ -287,6 +289,7 @@ const DEFAULTS: Prefs = {
   promptMap: true,
   resetFiles: false,
   fixErrorsInstructions: "",
+  createPrInstructions: "",
   promptSnippets: [],
   favouriteSlots: [],
   actionPrompts: {},

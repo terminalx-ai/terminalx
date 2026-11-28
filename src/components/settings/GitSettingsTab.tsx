@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "@/lib/api";
 import { configuration, type Configuration, type ConfigurationLayer } from "@/lib/configuration";
+import { setPrefs, usePrefs } from "@/lib/prefs";
 import {
   normalizeRemoveWorkspaceBehavior,
   REMOVE_WORKSPACE_OPTIONS,
@@ -56,6 +57,7 @@ export function GitSettingsTab() {
     };
   }, []);
 
+  const prefs = usePrefs();
   const entry = resolved?.values.removeWorkspaceBehavior;
   const value: RemoveWorkspaceBehavior = normalizeRemoveWorkspaceBehavior(entry?.value);
   const locked = loading || saving || !!entry?.locked;
@@ -93,6 +95,21 @@ export function GitSettingsTab() {
         }
       />
       {entry?.locked && <p className="mt-1 text-xs text-muted-foreground">Locked by managed configuration.</p>}
+      <RegisteredSetting setting="git.createPrInstructions">
+        <section className="flex flex-col gap-2 border-b border-hairline py-4">
+          <label htmlFor="git-create-pr-instructions" className="text-xs font-medium">Create PR instructions</label>
+          <p className="-mt-1 text-xs text-muted-foreground">Extra instructions appended when the agent writes a pull request title and description.</p>
+          <textarea
+            id="git-create-pr-instructions"
+            aria-label="Create PR instructions"
+            rows={3}
+            value={prefs.createPrInstructions}
+            onChange={(event) => setPrefs({ createPrInstructions: event.target.value })}
+            placeholder="e.g. Link the Linear issue and list exact test commands run."
+            className="min-h-20 rounded-md border border-border bg-well px-2.5 py-2 text-xs text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+          />
+        </section>
+      </RegisteredSetting>
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
     </div>
   );

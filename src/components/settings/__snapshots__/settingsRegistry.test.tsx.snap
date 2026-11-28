@@ -8,6 +8,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "about.restartWhenIdle",
   "advanced.worktreeDir",
   "git.removeWorkspaceBehavior",
+  "git.createPrInstructions",
   "advanced.claudeExecutable",
   "advanced.codexExecutable",
   "about.version",

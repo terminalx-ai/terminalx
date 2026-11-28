@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Loader2, Maximize2, MessageSquare, RefreshCw, Unplug, Users, X } from "@/icons";
+import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Loader2, Maximize2, MessageSquare, RefreshCw, Sparkles, Unplug, Users, X } from "@/icons";
 import type { PrConversation as Conversation } from "@terminalx/portable/workspaceGit";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
@@ -34,6 +34,10 @@ import { MergeMenu, type MergeChoices } from "./MergeMenu";
 import { MergedWorkspaceStep } from "./MergedWorkspaceStep";
 import { ReviewThreads } from "./ReviewThreads";
 import { noteSessionPrs } from "@/lib/reviewThreads";
+import { buildCreatePrPrompt, githubCompareUrl } from "@/lib/gitPrompts";
+import { getPrefs } from "@/lib/prefs";
+import { withActionPrompt } from "@/lib/sharedSetups";
+import { useAgentTab } from "./useAgentTab";
 
 type WorkspaceCleanup = {
   projectPath: string;
@@ -185,6 +189,7 @@ export function PrPanel({
   // What each conversation read said that the panel shows outside it: the merge menu's methods, who approved.
   const [conversations, setConversations] = useState<Record<string, Conversation>>({});
   const cleanup = useMergedCleanup();
+  const agentTab = useAgentTab(sessionId);
   const store = useSessionStore();
   const project = store.projects.find((entry) => entry.path === store.sessions.find((entry) => entry.id === sessionId)?.projectPath);
   const shortcutMethod = project ? pipelineSettings(project).mergeMethod : null;
@@ -675,6 +680,33 @@ export function PrPanel({
           canCreate={!!canCreate && source.canWrite}
           working={working === "create"}
           disabled={!!working || !fresh || !!currentOpen}
+          onCreateWithAgent={!agentTab.unavailable && canCreate ? (asDraft) => void act("create", async () => {
+            const prompt = withActionPrompt(
+              buildCreatePrPrompt({
+                branch: currentBranch,
+                base: base ?? status.defaultBranch,
+                draft: asDraft,
+                title: title.trim() || null,
+                body: body.trim() && body !== template?.text ? body : null,
+                templatePath: template?.path ?? null,
+                extraInstructions: getPrefs().createPrInstructions,
+              }),
+              "createPr",
+              sessionId ?? null,
+            );
+            const result = await agentTab.send(prompt);
+            return result.queued ? "Create PR prompt queued in the active agent tab." : "Asked agent to create the pull request.";
+          }, false) : undefined}
+          onCreateManually={source.remoteUrl ? () => void (async () => {
+            try {
+              const remoteUrl = await source.remoteUrl!();
+              const compare = githubCompareUrl(remoteUrl, base ?? status.defaultBranch, currentBranch);
+              if (!compare) throw new Error("Could not build a GitHub compare URL from this repository's remote.");
+              await openExternalWebUrl(compare);
+            } catch (e) {
+              showError("Create PR manually", e);
+            }
+          })() : undefined}
           onCreate={() => void act("create", async () => {
             const request = { title: title.trim(), body, base: base ?? status.defaultBranch ?? null, draft, sessionId, branch: currentBranch };
             if (!status.upstream || status.ahead > 0) {
@@ -899,11 +931,13 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
  * template when it has one), the branch against its base, and where checks
  * will show. Creating pushes unpushed commits first.
  */
-function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, title, body, template, onTitle, onBody, draft, onDraft, canCreate, working, disabled, onCreate }: {
+function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, title, body, template, onTitle, onBody, draft, onDraft, canCreate, working, disabled, onCreate, onCreateWithAgent, onCreateManually }: {
   head: string; base: string; bases: string[]; onBase: (base: string) => void; onOpenBases: () => void;
   ahead: number; pushed: boolean; title: string; body: string; template: string | null;
   onTitle: (title: string) => void; onBody: (body: string) => void; draft: boolean; onDraft: (draft: boolean) => void;
   canCreate: boolean; working: boolean; disabled: boolean; onCreate: () => void; cwd?: string;
+  onCreateWithAgent?: (draft: boolean) => void;
+  onCreateManually?: () => void;
 }) {
   // While this draft can push and create itself, the branch's Push step below is left to it (PRO-394).
   // Here, not in PrPanel: the panel returns early for GitHub setup, so a hook there would change its hook count.
@@ -923,12 +957,12 @@ function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, t
       {canCreate && <>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           Title
-          <input value={title} onChange={(event) => onTitle(event.target.value)} placeholder="What this pull request does" disabled={disabled}
+          <input value={title} onChange={(event) => onTitle(event.target.value)} placeholder={onCreateWithAgent ? "Left empty, the agent writes one under 80 characters" : "What this pull request does"} disabled={disabled}
             className="h-8 rounded-md border border-border bg-transparent px-2.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring" />
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           <span className="flex items-center gap-2">Description{template && <span className="ml-auto truncate font-mono text-faint" title={template}>{template}</span>}</span>
-          <textarea value={body} onChange={(event) => onBody(event.target.value)} rows={8} placeholder="Description (Markdown)" disabled={disabled}
+          <textarea value={body} onChange={(event) => onBody(event.target.value)} rows={8} placeholder={onCreateWithAgent ? "Anything you type here is used as-is" : "Description (Markdown)"} disabled={disabled}
             className="min-h-32 rounded-md border border-border bg-card px-2.5 py-2 font-mono text-xs leading-[18px] text-foreground outline-none placeholder:text-faint focus:border-ring" />
         </label>
       </>}
@@ -952,11 +986,21 @@ function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, t
         </div>
       </div>
       {canCreate && (
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" size="sm" variant="accent" disabled={disabled || !title.trim()}>
             {working ? <Loader2 className="animate-spin" /> : <GitPullRequest />}{pushed ? "Create pull request" : "Push and create pull request"}
           </Button>
+          {onCreateWithAgent && (
+            <Button type="button" size="sm" variant="secondary" disabled={disabled} onClick={() => onCreateWithAgent(draft)}>
+              <Sparkles />{draft ? "Create draft PR with agent" : "Create PR with agent"}
+            </Button>
+          )}
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={draft} onChange={(event) => onDraft(event.target.checked)} /> Draft</label>
+          {onCreateManually && (
+            <button type="button" className="ml-auto text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={onCreateManually}>
+              Create PR manually
+            </button>
+          )}
         </div>
       )}
       <p className="flex items-center gap-2 text-xs text-faint"><ListChecks className="size-3.5 shrink-0" aria-hidden />Checks show up here once the PR is open.</p>

@@ -27,6 +27,7 @@
   "turnChanges": true,
   "secondOpinionButton": false,
   "writeCommitMessagesWithAgent": false,
+  "createPrInstructions": "",
   "promptMap": true,
   "autocorrect": false,
   "longPasteAsAttachment": true,

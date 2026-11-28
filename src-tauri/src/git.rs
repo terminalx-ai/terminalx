@@ -1462,6 +1462,9 @@ pub struct WorkStatus {
     pub default_branch: Option<String>,
     /// Commits on this branch that `origin/<default>` doesn't have.
     pub ahead_of_base: Option<u32>,
+    /// Commits on `origin/<default>` (or local default) that this branch doesn't have (PRO-253).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_base: Option<u32>,
     pub head: Option<String>,
     /// A merge, rebase, cherry-pick, revert or bisect left in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1656,18 +1659,22 @@ pub(crate) fn work_status_detailed(cwd: &Path) -> Result<(WorkStatus, WorkStatus
         (None, 0, 0)
     };
 
-    let ahead_of_base = if v2.head.is_none() {
-        None
+    let (ahead_of_base, behind_base) = if v2.head.is_none() {
+        (None, None)
     } else {
-        default.as_ref().filter(|d| reject_dash_arg("branch", d).is_ok()).and_then(|d| {
+        default.as_ref().filter(|d| reject_dash_arg("branch", d).is_ok()).map(|d| {
             if !default_has_origin && v2.branch.as_deref() == Some(d.as_str()) {
-                return Some(0);
+                return (Some(0), Some(0));
             }
             let base = if default_has_origin { format!("origin/{d}") } else { d.clone() };
-            run(cwd, &["rev-list", "--count", "--end-of-options", &format!("{base}..HEAD"), "--"])
+            match run(cwd, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("{base}...HEAD"), "--"])
                 .ok()
-                .and_then(|s| s.trim().parse().ok())
-        })
+                .and_then(|s| parse_upstream_counts(&s))
+            {
+                Some((behind_b, ahead_b)) => (Some(ahead_b), Some(behind_b)),
+                None => (None, None),
+            }
+        }).unwrap_or((None, None))
     };
 
     let status = WorkStatus {
@@ -1679,6 +1686,7 @@ pub(crate) fn work_status_detailed(cwd: &Path) -> Result<(WorkStatus, WorkStatus
         behind,
         default_branch: default,
         ahead_of_base,
+        behind_base,
         head: v2.head,
         operation,
         conflicted: v2.conflicted,
@@ -2995,6 +3003,22 @@ pub fn pull(cwd: &Path) -> Result<String> {
         }
     }
     run(cwd, &["pull", "--ff-only"])
+}
+
+/// Whether `branch.<current>.rebase` or `pull.rebase` asks Git to rebase
+/// instead of merge when pulling (PRO-253).
+pub fn pull_rebase_configured(cwd: &Path) -> bool {
+    let branch_key = current_branch(cwd).map(|b| format!("branch.{b}.rebase"));
+    let raw = branch_key
+        .as_deref()
+        .and_then(|key| run(cwd, &["config", "--get", key]).ok())
+        .or_else(|| run(cwd, &["config", "--get", "pull.rebase"]).ok());
+    raw.as_deref().is_some_and(|val| {
+        matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "true" | "merges" | "interactive" | "preserve" | "1" | "yes" | "on"
+        )
+    })
 }
 
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {

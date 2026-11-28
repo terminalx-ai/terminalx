@@ -1213,6 +1213,8 @@ pub fn run() {
             commands::gh_login_start,
             commands::gh_create_repository,
             commands::git_pull,
+            commands::git_remote_url,
+            commands::git_pull_rebase,
             commands::git_discard,
             commands::turn_checkpoint,
             commands::keep_turn,
