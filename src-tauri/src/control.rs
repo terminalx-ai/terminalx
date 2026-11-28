@@ -543,6 +543,15 @@ impl ControlService {
 
     /// [`Self::execute`] once who sent the command has been settled.
     fn execute_gated(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        // Local-first Artifacts (PRO-245): `terminalx artifact publish <file> [--title]`
+        // without team-specific flags (--org/--template/--new-version/--note) publishes
+        // directly into `$TERMINALX_HOME/artifacts/<session>/` on any owner.
+        if command == "artifacts.publish" && !crate::artifacts::is_team_publish(&params) {
+            return crate::artifacts::publish_control(&self.manager, self.sink.as_ref(), params);
+        }
+        if command == "artifacts.list" {
+            return crate::artifacts::list_control(params);
+        }
         if let Some(lifetime) = &self.local_lifetime {
             if command == crate::serve_cli::consent::WINDOW_REGISTER {
                 // S-37: Unconditionally block scoped agent tabs, unreadable peers,
@@ -3781,6 +3790,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "mcp.update_progress",
     "mcp.open_browser_tab",
     "mcp.ask_user_question",
+    "artifacts.list",
     "issues.list",
     "issues.view",
     "pipelines.list",
@@ -4337,7 +4347,13 @@ impl Caller {
             if self.bot.is_some() && BOT_SELF_SERVICE_COMMANDS.contains(&command) {
                 return Ok(());
             }
-            // Allow `review.comment` only when scoped to the caller's own session/tab.
+            // Allow `review.comment` and local `artifacts.publish` scoped to the caller's own session/tab.
+            if command == "artifacts.publish" && !crate::artifacts::is_team_publish(params) {
+                let target_session = params["caller"]["session"].as_str();
+                if target_session.is_none_or(|s| s == cap.session_id) {
+                    return Ok(());
+                }
+            }
             if command == "review.comment" && !is_verifier {
                 let target_session = params["sessionId"].as_str().or(params["session"].as_str());
                 let target_tab = params["tabId"].as_str().or(params["tab"].as_str());

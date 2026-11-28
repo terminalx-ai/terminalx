@@ -15,6 +15,7 @@ import {
   terminalxMcpToolName,
   WorkspaceDiffCard,
 } from "./TerminalxMcpCards";
+import { ArtifactPublishedCard } from "./ArtifactPublishedCard";
 
 const REGISTRY = new Map<string, ToolCardRenderer>();
 
@@ -111,5 +112,7 @@ registerToolRenderer(["mcp__terminalx__terminal_output", "terminal_output"], Ter
 registerToolRenderer(["mcp__terminalx__diff_comments", "diff_comments"], DiffCommentsCard);
 registerToolRenderer(["mcp__terminalx__open_browser_tab", "open_browser_tab"], OpenBrowserTabCard);
 registerToolRenderer(["mcp__terminalx__ask_user_question", "ask_user_question"], AskUserQuestionCard);
+// Local artifact publish chat card (PRO-245).
+registerToolRenderer("terminalx.artifact.publish", ArtifactPublishedCard);
 
 export type { ToolCardProps, ToolCardRenderer };

@@ -143,6 +143,9 @@ mod floating;
 mod media;
 mod media_types;
 mod attachments;
+pub mod artifacts;
+#[cfg(feature = "desktop")]
+mod artifacts_commands;
 mod branch_overview;
 #[cfg(feature = "desktop")]
 mod branch_step;
@@ -1175,6 +1178,13 @@ pub fn run() {
             commands::list_files,
             commands::list_slash_commands,
             commands::mcp_status,
+            artifacts_commands::local_artifacts_list,
+            artifacts_commands::local_artifact_content,
+            artifacts_commands::local_artifact_publish_file,
+            artifacts_commands::local_artifact_publish_bytes,
+            artifacts_commands::local_artifact_delete,
+            artifacts_commands::local_artifact_open_in_browser,
+            artifacts_commands::local_artifact_reveal_file,
             commands::read_subagent_transcript,
             commands::read_image_file,
             drag_text::dropped_text,

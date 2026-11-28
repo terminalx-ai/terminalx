@@ -25,6 +25,7 @@ import { onPanelTab, rememberPanelTab, rememberedPanelTab, takePanelTab, type Pa
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
 import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
+import { LocalArtifactsTab } from "@/components/artifacts/LocalArtifactsTab";
 import { useAccount } from "@/lib/account";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { teamArtifactOrg } from "@/lib/teamArtifacts";
@@ -195,9 +196,11 @@ export const RightPanel = memo(function RightPanel({
   const { status: account } = useAccount();
   const privacy = useDataPrivacy();
   const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
+  const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
+  const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
   const tab: PanelTab =
     selectedTab === "artifacts"
-      ? artifactsOrg
+      ? hasArtifactsTab
         ? "artifacts"
         : fallback
       : selectedTab === "ports"
@@ -338,7 +341,7 @@ export const RightPanel = memo(function RightPanel({
       />
       <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline px-2">
         <div role="tablist" aria-label="Panel views" className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none">
-          {TABS.filter((t) => (t.id === "artifacts" ? !!artifactsOrg : t.id === "ports" ? !!ports : t.id === "computer" ? computer : t.id === "browser" ? browser && !!sessionId : isGit || t.id === "files")).map((t) => (
+          {TABS.filter((t) => (t.id === "artifacts" ? hasArtifactsTab : t.id === "ports" ? !!ports : t.id === "computer" ? computer : t.id === "browser" ? browser && !!sessionId : isGit || t.id === "files")).map((t) => (
             <WithTooltip key={t.id} label={t.id === "branch" && checksMark === "failed" ? "Checks · failing" : t.label} shortcut={t.shortcut}>
               <button
                 type="button"
@@ -455,8 +458,11 @@ export const RightPanel = memo(function RightPanel({
             </div>
           </>
         )}
-        {/* Only while shown: it reads the organization's templates on a timer. */}
-        {artifactsOrg && tab === "artifacts" && <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />}
+        {/* Local session artifacts (PRO-245) or organization templates when no local session. */}
+        {tab === "artifacts" && hasLocalArtifacts && sessionId && (
+          <LocalArtifactsTab key={`${sessionId}:${refreshTick}`} sessionId={sessionId} cwd={cwd} tabId={mentionTabId ?? null} active />
+        )}
+        {tab === "artifacts" && !hasLocalArtifacts && artifactsOrg && <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />}
         {/* Only while shown: it reads the workspace's ports on a timer. */}
         {ports && tab === "ports" && (
           <div className="flex h-full flex-col" data-testid="panel-ports">
