@@ -3,8 +3,9 @@ import { useSyncExternalStore } from "react";
 import { check, type Update } from "@/lib/nativeUpdater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { errorMessage, localRuntime, type LocalRuntimeWorkItem } from "@/lib/api";
-import { getPrefs } from "@/lib/prefs";
+import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { isWindows } from "@/lib/platform";
+import { isAppIdleForUpdate, subscribeIdleActivity } from "@/lib/idleUpdate";
 
 /**
  * The app's own update, shared by every place that shows it: the sidebar's
@@ -90,6 +91,7 @@ export async function checkForUpdate({ quiet = false }: { quiet?: boolean } = {}
     const update = await check({ headers: { "X-Raccoon-Channel": getPrefs().updateChannel } });
     if (!admitted(generation)) return state;
     emit(update?.version ? { kind: "available", update } : { kind: "none" });
+    if (update?.version) void maybeInstallWhenIdle();
   } catch (error) {
     if (!admitted(generation)) return state;
     emit(quiet ? before : { kind: "error", message: errorMessage(error) });
@@ -199,6 +201,49 @@ export function useUpdate(): { state: UpdateState; noticeDismissed: boolean } {
   );
   return { state: current.state, noticeDismissed: current.state.kind === "available" && current.dismissed === current.state.update.version };
 }
+
+let idleInstallPending = false;
+
+/**
+ * When "Restart to update when idle" is on (PRO-147 / PRO-304), install an
+ * available update automatically once no tab is working or holding a queued
+ * message, and the local runtime confirms nothing is in flight.
+ */
+export async function maybeInstallWhenIdle(): Promise<boolean> {
+  if (idleInstallPending || privacyEnabled()) return false;
+  if (!getPrefs().restartToUpdateWhenIdle) return false;
+  if (state.kind !== "available") return false;
+  if (!isAppIdleForUpdate()) return false;
+  const generation = privacyGeneration;
+  const update = state.update;
+  idleInstallPending = true;
+  try {
+    const reading = await localRuntime.work().catch((error: unknown) => {
+      console.warn(`TerminalX update: ${errorMessage(error)}`);
+      return null;
+    });
+    if (!admitted(generation) || state.kind !== "available" || state.update !== update) return false;
+    if (!getPrefs().restartToUpdateWhenIdle || !isAppIdleForUpdate()) return false;
+    if (reading && reading.work.length > 0) return false;
+    emit({ kind: "installing", version: update.version, pct: 0 });
+    await install(update, reading && { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation);
+    return true;
+  } finally {
+    idleInstallPending = false;
+  }
+}
+
+subscribePrefs(() => {
+  if (getPrefs().restartToUpdateWhenIdle && state.kind === "available") {
+    void maybeInstallWhenIdle();
+  }
+});
+
+subscribeIdleActivity(() => {
+  if (getPrefs().restartToUpdateWhenIdle && state.kind === "available") {
+    void maybeInstallWhenIdle();
+  }
+});
 
 let started = false;
 

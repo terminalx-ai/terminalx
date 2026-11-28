@@ -4481,6 +4481,30 @@ pub async fn notification_permission() -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(|| crate::notification_permission::permission().to_string()).await.map_err(err)
 }
 
+/// Whether TerminalX desktop notifications are enabled (`settings.json#notifications`, PRO-147).
+#[tauri::command]
+pub fn get_notifications_enabled() -> bool {
+    crate::store::settings::load().notifications
+}
+
+/// Persist `settings.json#notifications` and broadcast the new value to every window (PRO-147).
+#[tauri::command]
+pub async fn set_notifications_enabled(app: AppHandle, window: tauri::WebviewWindow, enabled: bool) -> CmdResult<bool> {
+    require_main_window(&window)?;
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = crate::store::settings::load();
+        settings.notifications = enabled;
+        crate::store::settings::save(&settings)?;
+        Ok::<bool, anyhow::Error>(settings.notifications)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    let _ = app.emit("notifications_setting_changed", saved);
+    let _ = app.emit("settings_file_changed", ());
+    Ok(saved)
+}
+
 // ------------------------------------------------------------------ dictation
 
 #[tauri::command]

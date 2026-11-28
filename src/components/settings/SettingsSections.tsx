@@ -37,6 +37,7 @@ import { openStartupDiagnostics } from "@/lib/startupDiagnostics";
 import { QuickChatSettings } from "./FloatingWindowSettings";
 import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
+import { GeneralBehaviorRows, GeneralLowerBehaviorRows } from "./GeneralBehaviorSettings";
 
 export function GeneralTab() {
   const prefs = usePrefs();
@@ -111,12 +112,11 @@ export function GeneralTab() {
       <LayeredConfiguration />
       <ComputerUseRows />
       <BrowserRuntimeRow />
-      <RegisteredSetting setting="general.sounds"
-        control={<Switch checked={prefs.sounds} onCheckedChange={(v) => setPrefs({ sounds: v })} />}
-      />
+      <GeneralBehaviorRows />
       <RegisteredSetting setting="general.animations"
         control={<Switch checked={prefs.animations} onCheckedChange={(v) => setPrefs({ animations: v })} />}
       />
+      <GeneralLowerBehaviorRows />
       <RegisteredSetting setting="general.foldToolCalls"
         control={<Switch checked={prefs.foldToolCalls} onCheckedChange={(v) => setPrefs({ foldToolCalls: v })} />}
       />

@@ -17,6 +17,7 @@ import { MessageTime } from "./MessageTime";
 import { dividerLabel } from "@/lib/turnDivider";
 import { messageTime } from "@terminalx/portable/transcript";
 import { Markdown } from "./Markdown";
+import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
 import { ShellBlock } from "./ShellBlock";
@@ -159,7 +160,13 @@ function TurnBody({
     () => (onReset ?? (onResetAt && turnIndex != null ? (endSeq: number) => onResetAt(endSeq, turnIndex) : undefined)),
     [onReset, onResetAt, turnIndex],
   );
-  const row = (w: WorkItem) => <WorkRow key={w.key} item={w} cwd={cwd} linkContext={linkContext} onSendQueuedNow={onSendQueuedNow} onSendAgain={onSendAgain} agent={agent} webLinksOnly={webLinksOnly} />;
+  const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
+  const row = (w: WorkItem) => {
+    const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
+      ? { ...w, text: stripSycophanticOpener(w.text) }
+      : w;
+    return <WorkRow key={w.key} item={item} cwd={cwd} linkContext={linkContext} onSendQueuedNow={onSendQueuedNow} onSendAgain={onSendAgain} agent={agent} webLinksOnly={webLinksOnly} />;
+  };
 
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
@@ -210,9 +217,12 @@ function TurnBody({
           <span className="min-w-0 truncate font-mono text-[12px] text-muted-foreground"><LinkedText text={previewFromPartialJson(streamingTool.partialJson)} context={linkContext} /></span>
         </div>
       )}
-      {streamText.map((s) => (
-        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3"><Markdown text={s.text} streaming linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>
-      ))}
+      {streamText.map((s, index) => {
+        const text = prefs.hideSycophanticOpener && index === 0 && firstTextKey === null
+          ? stripSycophanticOpener(s.text)
+          : s.text;
+        return <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3"><Markdown text={text} streaming linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>;
+      })}
 
       {working && !streamText.length && !streamThinking.length && !streamingTool && (
         <div role="status" className="mb-3 flex items-center gap-2 -mx-1.5 px-1.5 text-[13px] text-warning" data-testid="working-line">

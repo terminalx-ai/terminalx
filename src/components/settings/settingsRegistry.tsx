@@ -5,6 +5,8 @@ import { SETTING_ROW_CLASS, type SettingRow } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
 import { SHORTCUT_ACTIONS } from "@/lib/shortcuts";
 import { setPrefs } from "@/lib/prefs";
+import { setDesktopNotifications } from "@/lib/desktopNotifications";
+import { DEFAULT_COMPLETION_SOUND } from "@/lib/completionSounds";
 import { SettingRowActions } from "./SettingRowActions";
 import { userFileKeys } from "@/lib/settingSources";
 import { UserFileRowAccessory } from "./SettingSources";
@@ -151,6 +153,12 @@ export const SETTINGS_ROWS = [
     description: "Beta gets builds earlier. Either way nothing installs without your say-so.",
     searchTerms: ["about", "updates"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.updateChannel" },
+  }),
+  defineSetting({
+    id: "about.restartWhenIdle", section: "about", title: "Restart to update when idle",
+    description: "Install a downloaded update once no tab is working or holding a queued message.",
+    searchTerms: ["about", "updates", "restart", "idle", "auto update", "relaunch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.restartToUpdateWhenIdle" },
   }),
   defineSetting({
     id: "advanced.claudeExecutable", section: "advanced", title: "Claude Code executable",
@@ -599,12 +607,44 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "~/.local/bin/terminalx, ~/.local/bin/tnx" },
   }),
   defineSetting({
-    id: "general.sounds", section: "general", title: "Sounds",
+    id: "general.sendKey", section: "general", title: "Send key",
+    description: "Choose whether Enter or Command-Enter sends a message in every composer.",
+    searchTerms: ["general", "send", "key", "enter", "newline", "composer", "shortcut"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sendKey" },
+  }),
+  defineSetting({
+    id: "general.followUps", section: "general", title: "Follow-ups while the agent works",
+    description: "Choose whether follow-ups queue until the turn ends or steer the agent immediately.",
+    searchTerms: ["general", "follow-ups", "queue", "steer", "hold", "composer"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#followUps" },
+  }),
+  defineSetting({
+    id: "general.notifications", section: "general", title: "Desktop notifications",
+    description: "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
+    searchTerms: ["general", "desktop", "notifications", "banners", "alerts"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#notifications" },
+    // Linkable (design 09.04/09.33): local desktop notification switch; reversible with the same switch.
+    linkable: { enable: async () => { await setDesktopNotifications(true); } },
+  }),
+  defineSetting({
+    id: "general.sounds", section: "general", title: "Completion sound",
     description: "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
-    searchTerms: ["general", "sounds"], scope: "user",
+    searchTerms: ["general", "sounds", "completion", "sound", "chime", "tone", "audio", "bell"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sounds" },
     // Linkable: an in-app tone on this Mac; off again with the same switch.
-    linkable: { enable: async () => setPrefs({ sounds: true }) },
+    linkable: { enable: async () => setPrefs({ sounds: true, completionSound: DEFAULT_COMPLETION_SOUND }) },
+  }),
+  defineSetting({
+    id: "general.hideSycophanticOpener", section: "general", title: "Hide “You’re absolutely right”",
+    description: "Hide the stock “You’re absolutely right!” opener at the start of agent replies.",
+    searchTerms: ["general", "hide", "absolutely", "right", "opener", "sycophancy", "replies"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.hideSycophanticOpener" },
+  }),
+  defineSetting({
+    id: "general.restartWhenIdle", section: "general", title: "Restart to update when idle",
+    description: "Install a downloaded update once no tab is working or holding a queued message.",
+    searchTerms: ["general", "restart", "update", "idle", "auto", "relaunch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.restartToUpdateWhenIdle" },
   }),
   defineSetting({
     id: "general.animations", section: "general", title: "Pixel raccoon",

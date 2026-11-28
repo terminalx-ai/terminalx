@@ -1,0 +1,66 @@
+import { getSessions, subscribeSessions } from "@/lib/sessions";
+import type { SessionEntry } from "@/types/session";
+
+/**
+ * Tracks whether any tab is currently holding queued follow-up messages so
+ * "Restart to update when idle" (PRO-147 / PRO-304) never fires while a tab
+ * is working or holding a queued message.
+ */
+const heldCounts = new Map<string, number>();
+const listeners = new Set<() => void>();
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+
+export function noteTabHeldCount(tabKey: string, count: number): void {
+  const normalized = Math.max(0, Math.floor(count));
+  const previous = heldCounts.get(tabKey) ?? 0;
+  if (normalized === 0) {
+    if (!heldCounts.has(tabKey)) return;
+    heldCounts.delete(tabKey);
+  } else {
+    if (previous === normalized) return;
+    heldCounts.set(tabKey, normalized);
+  }
+  notify();
+}
+
+export function clearTabHeldCounts(): void {
+  if (!heldCounts.size) return;
+  heldCounts.clear();
+  notify();
+}
+
+export function totalHeldMessageCount(): number {
+  let total = 0;
+  for (const count of heldCounts.values()) total += count;
+  return total;
+}
+
+export function hasWorkingTabs(sessions: readonly SessionEntry[] = getSessions().sessions): boolean {
+  for (const session of sessions) {
+    if (session.archived) continue;
+    for (const tab of session.tabs) {
+      if (tab.status === "in_progress") return true;
+    }
+    if (session.rowStatus?.tabs.some((tab) => tab.status === "in_progress" || tab.activity === "setting_up")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True only when no tab is working and no tab holds a queued follow-up message. */
+export function isAppIdleForUpdate(sessions: readonly SessionEntry[] = getSessions().sessions): boolean {
+  return !hasWorkingTabs(sessions) && totalHeldMessageCount() === 0;
+}
+
+export function subscribeIdleActivity(listener: () => void): () => void {
+  listeners.add(listener);
+  const unsubSessions = subscribeSessions(listener);
+  return () => {
+    listeners.delete(listener);
+    unsubSessions();
+  };
+}

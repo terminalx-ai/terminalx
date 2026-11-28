@@ -1262,6 +1262,8 @@ pub fn run() {
             store::settings::file::update_user_preferences,
             store::settings::file::create_settings_file,
             store::settings::file::reset_user_setting,
+            commands::get_notifications_enabled,
+            commands::set_notifications_enabled,
             commands::set_experimental_settings,
             commands::orchestrator_settings,
             commands::set_orchestrator_settings,
@@ -1536,6 +1538,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "update_user_preferences"
             | "create_settings_file"
             | "reset_user_setting"
+            | "set_notifications_enabled"
             | "environment_save"
             | "environment_delete"
             | "agent_login_save_key"

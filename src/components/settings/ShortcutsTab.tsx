@@ -159,7 +159,11 @@ function ShortcutRow({
   return (
     <RegisteredSetting setting={`shortcuts.${action.id}`}><li ref={row} className="flex flex-col px-3 text-[13px]" data-shortcut={action.id}>
       <div className="flex min-h-[35px] min-w-0 items-center gap-3 py-1">
-        <span className="min-w-0 flex-1">{action.label}{action.id === "composer.dictate" && <DictationOffNote />}</span>
+        <span className="min-w-0 flex-1">
+          {action.label}
+          {action.id === "composer.send" && <span className="ml-2 text-xs text-muted-foreground">Follows Send key in General</span>}
+          {action.id === "composer.dictate" && <DictationOffNote />}
+        </span>
         <span className="flex shrink-0 items-center gap-1">
           {action.fixed ? (
             <>

@@ -210,6 +210,7 @@
       "type": "object"
     },
     "notifications": {
+      "description": "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
       "type": "boolean"
     },
     "orchestrator": {
@@ -487,6 +488,20 @@
           ],
           "type": "string"
         },
+        "completionSound": {
+          "enum": [
+            "none",
+            "soft-chime",
+            "two-tone",
+            "glass-tap",
+            "typewriter-bell",
+            "shutter-click",
+            "raccoon-chirp",
+            "bubble-pop",
+            "wood-block"
+          ],
+          "type": "string"
+        },
         "foldToolCalls": {
           "description": "Once an agent has answered, the tool calls it made fold under one line; opened, they read in the order it made them. On by default. Off keeps every step in view.",
           "type": "boolean"
@@ -506,6 +521,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "hideSycophanticOpener": {
+          "description": "Hide the stock “You’re absolutely right!” opener at the start of agent replies.",
+          "type": "boolean"
         },
         "linkActions": {
           "description": "Show both browser destinations in the link action menu.",
@@ -549,6 +568,10 @@
           "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
           "type": "boolean"
         },
+        "restartToUpdateWhenIdle": {
+          "description": "Install a downloaded update once no tab is working or holding a queued message.",
+          "type": "boolean"
+        },
         "secondOpinionButton": {
           "description": "Show a Second opinion button under each finished turn to ask another agent to review it. Off by default. You can also ask for a second opinion from the turn’s … menu.",
           "type": "boolean"
@@ -559,6 +582,14 @@
             "string",
             "null"
           ]
+        },
+        "sendKey": {
+          "description": "Choose whether Enter or Command-Enter sends a message in every composer.",
+          "enum": [
+            "enter",
+            "mod+enter"
+          ],
+          "type": "string"
         },
         "shortcuts": {
           "additionalProperties": {

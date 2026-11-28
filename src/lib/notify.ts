@@ -19,6 +19,8 @@ import type { DutyReportEvent } from "@/types/botDuties";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import { noticesDeferred, subscribeNoticeDeferral } from "./noticeDeferral";
 import { isMac } from "./shortcuts";
+import { completionSoundNotes, resolveCompletionSound, type CompletionSoundId, type ToneNote } from "@/lib/completionSounds";
+import { bootDesktopNotifications, desktopNotificationsEnabled } from "@/lib/desktopNotifications";
 import { clearNotificationsOff, notificationsOffHidden, showNotificationsOff } from "@/components/ui/NotificationsOffCard";
 
 /**
@@ -213,9 +215,9 @@ if (typeof window !== "undefined") {
   });
 }
 
-/** Whether a banner is this window's to send: nobody is looking, and this is the main window. */
+/** Whether a banner is this window's to send: nobody is looking, desktop notifications are enabled, and this is the main window. */
 function sendsBanner(): boolean {
-  return !looking() && !presenceElsewhere()?.focused && appWindow() === "main";
+  return desktopNotificationsEnabled() && !looking() && !presenceElsewhere()?.focused && appWindow() === "main";
 }
 
 // ---- sounds, synthesised so there is nothing to ship
@@ -228,7 +230,7 @@ function closeAudio(current: NonNullable<typeof audio>) {
   audio = null;
   void current.ctx.close().catch(() => {});
 }
-function tone(notes: { f: number; at: number; len: number }[], gain = 0.06) {
+function tone(notes: ToneNote[], gain = 0.06) {
   let current: typeof audio = null;
   try {
     current = audio ??= { ctx: new AudioContext(), pending: 0 };
@@ -239,10 +241,11 @@ function tone(notes: { f: number; at: number; len: number }[], gain = 0.06) {
     for (const n of notes) {
       const o = ctx.createOscillator();
       const g = ctx.createGain();
-      o.type = "sine";
+      o.type = n.type ?? "sine";
       o.frequency.value = n.f;
+      const peak = n.gain ?? gain;
       g.gain.setValueAtTime(0, t0 + n.at);
-      g.gain.linearRampToValueAtTime(gain, t0 + n.at + 0.01);
+      g.gain.linearRampToValueAtTime(peak, t0 + n.at + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + n.at + n.len);
       o.connect(g).connect(ctx.destination);
       // Count all scheduled notes, including overlapping chimes and their tails.
@@ -261,11 +264,23 @@ function tone(notes: { f: number; at: number; len: number }[], gain = 0.06) {
   }
 }
 
+/** Play a specific bundled completion sound through WebAudio (used by Settings → General → Test and at turn end). */
+export function playCompletionSound(id: CompletionSoundId) {
+  const recipe = completionSoundNotes(id);
+  if (!recipe) return;
+  tone(recipe.notes, recipe.gain);
+}
+
 export function playSound(kind: AttentionKind) {
-  if (!getPrefs().sounds) return;
-  if (kind === "done") tone([{ f: 1046.5, at: 0, len: 0.18 }, { f: 1318.5, at: 0.12, len: 0.28 }]);
-  else if (kind === "waiting") tone([{ f: 880, at: 0, len: 0.16 }, { f: 880, at: 0.22, len: 0.24 }]);
-  else tone([{ f: 440, at: 0, len: 0.3 }, { f: 349.2, at: 0.2, len: 0.4 }]);
+  const prefs = getPrefs();
+  if (!prefs.sounds) return;
+  if (kind === "done") {
+    playCompletionSound(resolveCompletionSound(prefs));
+  } else if (kind === "waiting") {
+    tone([{ f: 880, at: 0, len: 0.16 }, { f: 880, at: 0.22, len: 0.24 }]);
+  } else {
+    tone([{ f: 440, at: 0, len: 0.3 }, { f: 349.2, at: 0.2, len: 0.4 }]);
+  }
 }
 
 // ---- desktop banners
@@ -302,7 +317,7 @@ async function notificationsBlocked(): Promise<boolean> {
 
 /** A session needs the reader: if macOS blocks the banner, the card says so and names it. Main window, macOS only. */
 function noteNeedsReader(sessionId: string, sessionTitle: string) {
-  if (!isMac || appWindow() !== "main" || notificationsOffHidden()) return;
+  if (!desktopNotificationsEnabled() || !isMac || appWindow() !== "main" || notificationsOffHidden()) return;
   void notificationsBlocked().then((off) => {
     if (off && !notificationsOffHidden()) showNotificationsOff({ sessionId, sessionTitle });
   });
@@ -607,6 +622,7 @@ export function startNotifications() {
   });
   subscribeFloating(publishPresence);
   // Each window hears each switch and decides for itself, as for a status change.
+  void bootDesktopNotifications().catch(() => {});
   void Promise.resolve().then(() => listen<AccountSwitchNotice>("account_switch", ({ payload }) => noteAccountSwitch(payload))).catch(() => {});
   void Promise.resolve().then(() => listen<DutyReportEvent>("bot_duty_report", ({ payload }) => noteDutyReport(payload))).catch(() => {});
   // Cloud and machine sessions and the badge are the main window's: the floating window shows none of them.

@@ -1358,4 +1358,20 @@ mod tests {
             Some(b"lin_api_legacy_key".as_slice())
         );
     }
+
+    #[test]
+    fn notifications_flag_defaults_on_and_persists_through_settings_file() {
+        let _home = crate::store::temp_home();
+        assert!(load().notifications, "desktop notifications default on");
+
+        let mut settings = load();
+        settings.notifications = false;
+        save(&settings).unwrap();
+        assert!(!load().notifications, "turning desktop notifications off persists immediately");
+
+        let mut reenabled = load();
+        reenabled.notifications = true;
+        save(&reenabled).unwrap();
+        assert!(load().notifications, "turning desktop notifications back on persists immediately");
+    }
 }
