@@ -15,7 +15,7 @@ export interface ReviewModelChoice {
 
 export interface ReviewPromptContext {
   scopeLabel: string;
-  scope: "all" | "uncommitted" | "turn" | "checkpoint" | "commit" | "history";
+  scope: "all" | "stack" | "uncommitted" | "turn" | "checkpoint" | "commit" | "history";
   base?: string | null;
   head?: string | null;
   target?: string | null;
@@ -71,7 +71,7 @@ export function buildReviewPrompt(context: ReviewPromptContext): string {
   const { scopeLabel, scope, base, head, target, commit, files, customInstructions } = context;
   const count = files.length;
   const scopeLine =
-    scope === "all" && target
+    (scope === "all" || scope === "stack") && target
       ? `${scopeLabel} against ${target}`
       : scope === "commit" && commit
         ? `${scopeLabel} (${commit.slice(0, 7)})`

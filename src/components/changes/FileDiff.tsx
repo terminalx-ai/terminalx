@@ -117,9 +117,9 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
   }, [source, path, oldPath, base, head, kind, retry, text]);
 
   const textView = pair?.kind === "text" && (kind !== "svg" || raw);
-  const { defaultApp: defaultExternalApp } = useExternalApps();
   const localRoot = !source.cloud && source.key.startsWith("local:") ? source.key.slice(6) : null;
   const externalPath = localRoot ? `${localRoot}/${path}` : null;
+  const { defaultApp: defaultExternalApp } = useExternalApps(Boolean(externalPath));
   const firstChangedLine = (() => {
     if (pair?.kind !== "text") return 1;
     const beforeLines = pair.before.split("\n");
