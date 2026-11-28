@@ -124,7 +124,36 @@ where
 }
 
 pub fn list(cwd: &Path) -> Result<Vec<SlashCommand>> {
-    list_with(cache(), cwd, CACHE_TTL, MAX_CACHED_CWDS, probe)
+    let mut commands = list_with(cache(), cwd, CACHE_TTL, MAX_CACHED_CWDS, probe)?;
+    if let Ok(skills) = crate::skills::discover(cwd.to_str(), false) {
+        merge_skills(&mut commands, &skills);
+    }
+    Ok(commands)
+}
+
+/// Tag Claude commands that correspond to discovered skills as `source = "skill"`
+/// and include any discovered Claude skill not already returned by `initialize` (PRO-211).
+pub fn merge_skills(commands: &mut Vec<SlashCommand>, skills: &[crate::skills::DiscoveredSkill]) {
+    let mut existing_names: std::collections::HashSet<String> = commands.iter().map(|c| c.name.clone()).collect();
+    for skill in skills {
+        if !skill.agents.iter().any(|agent| agent == "claude") {
+            continue;
+        }
+        if WITHHELD.contains(&skill.name.as_str()) {
+            continue;
+        }
+        if let Some(cmd) = commands.iter_mut().find(|c| c.name == skill.name) {
+            cmd.source = "skill".to_string();
+        } else if existing_names.insert(skill.name.clone()) {
+            commands.push(SlashCommand {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                argument_hint: None,
+                source: "skill".to_string(),
+            });
+        }
+    }
+    commands.sort_by(|a, b| a.name.cmp(&b.name));
 }
 
 pub fn parse_commands(reply: &Value) -> Vec<SlashCommand> {
@@ -225,5 +254,60 @@ mod tests {
         })
         .unwrap();
         assert_eq!(re_probed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn merges_claude_skills_as_skill_source_without_duplicating_or_leaking_codex_only() {
+        use crate::skills::{DiscoveredSkill, SkillSource};
+        let mut commands = vec![
+            SlashCommand { name: "review".into(), description: "Review PR".into(), argument_hint: None, source: "builtin".into() },
+            SlashCommand { name: "tdd".into(), description: "TDD".into(), argument_hint: None, source: "user".into() },
+        ];
+        let skills = vec![
+            DiscoveredSkill {
+                name: "tdd".into(),
+                description: "Test-driven development".into(),
+                dir_path: "/skills/tdd".into(),
+                skill_file_path: "/skills/tdd/SKILL.md".into(),
+                source: SkillSource::Personal,
+                source_label: "~/.claude/skills".into(),
+                roots: vec!["~/.claude/skills".into()],
+                agents: vec!["claude".into()],
+                install_id: None,
+                updated_at: "2026-11-01T00:00:00Z".into(),
+                has_executables: false,
+            },
+            DiscoveredSkill {
+                name: "audit".into(),
+                description: "Security audit".into(),
+                dir_path: "/skills/audit".into(),
+                skill_file_path: "/skills/audit/SKILL.md".into(),
+                source: SkillSource::Repo,
+                source_label: ".claude/skills".into(),
+                roots: vec![".claude/skills".into()],
+                agents: vec!["claude".into(), "codex".into()],
+                install_id: None,
+                updated_at: "2026-11-01T00:00:00Z".into(),
+                has_executables: false,
+            },
+            DiscoveredSkill {
+                name: "codex-only".into(),
+                description: "Codex only".into(),
+                dir_path: "/skills/codex-only".into(),
+                skill_file_path: "/skills/codex-only/SKILL.md".into(),
+                source: SkillSource::Personal,
+                source_label: "~/.codex/skills".into(),
+                roots: vec!["~/.codex/skills".into()],
+                agents: vec!["codex".into()],
+                install_id: None,
+                updated_at: "2026-11-01T00:00:00Z".into(),
+                has_executables: false,
+            },
+        ];
+        merge_skills(&mut commands, &skills);
+        assert_eq!(commands.iter().find(|c| c.name == "tdd").unwrap().source, "skill");
+        assert_eq!(commands.iter().find(|c| c.name == "audit").unwrap().source, "skill");
+        assert_eq!(commands.iter().find(|c| c.name == "review").unwrap().source, "builtin");
+        assert!(commands.iter().all(|c| c.name != "codex-only"));
     }
 }

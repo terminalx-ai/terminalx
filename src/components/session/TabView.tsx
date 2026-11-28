@@ -17,7 +17,7 @@ import { clearComposerSendError, composerSendScope, hasArrived, useComposerSend 
 import { getDraft, setDraft, useDraft } from "@/lib/drafts";
 import { showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
-import { hasEscapeOverlay, useShortcut } from "@/lib/hotkeys";
+import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { changeRange, useChanges } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffActions, type SessionBackend } from "@/lib/sessionBackend";
@@ -32,6 +32,8 @@ import { Chat } from "@/components/chat/Chat";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
+import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
+import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -48,7 +50,7 @@ import { cn } from "@/lib/cn";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
-import { useSessionStore } from "@/lib/sessions";
+import { addTab, useSessionStore } from "@/lib/sessions";
 import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import type { RecoveryKind } from "@/types/events";
@@ -60,7 +62,7 @@ import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import type { ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
-import { modeLabel, modelLabel, useModels } from "@/lib/models";
+import { MODE_SET_IN_TERMINAL, modeLabel, modelLabel, useModels } from "@/lib/models";
 import { openAgentHandoff, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import { usePickerModels, useRuntimeModels } from "@/lib/cloudModels";
@@ -227,6 +229,11 @@ export function TabView({
   const recoveryLock = useRef(false);
   const [stopped, setStopped] = useState(false);
   const [continueOpen, setContinueOpen] = useState(false);
+  const [terminalCommand, setTerminalCommand] = useState<string | null>(null);
+  const keysOf = useShortcutKeycaps();
+  useEffect(() => {
+    if (!terminalMode) setTerminalCommand(null);
+  }, [terminalMode]);
   const { models, refresh: refreshPickerModels } = usePickerModels(useModels(tab.harness), !local, backend.modelClient, tab.harness);
   // The tab's log holds every conversation it has held; the chat is one of them.
   const conversation = viewing ? (viewing.id ?? null) : (tab.conversation ?? null);
@@ -473,6 +480,12 @@ export function TabView({
         if (local && seq != null) {
           afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
         }
+        // Interactive CLI commands (/mcp, /agents, /hooks, /memory, /permissions, /plugins) open a TUI screen (PRO-211).
+        const interactiveCmd = local && ptyFirst && !images.length && !files?.length ? terminalViewSlashCommand(text) : null;
+        if (interactiveCmd) {
+          setTerminalCommand(interactiveCmd);
+          void enterTerminalView(session, tab);
+        }
       } catch (e) {
         // The composer keeps the message and says why (`busyNotice`); the running turn is not touched.
         if (local && requestRefusalNotice(e)) throw e;
@@ -481,8 +494,42 @@ export function TabView({
         throw e;
       }
     },
-    [backend, local, tab.id, tab.status, followUps],
+    [backend, local, ptyFirst, session, tab, followUps],
   );
+
+  // TerminalX app slash commands (/clear, /restart, /plan, /compact, /fast, /add-dir) (PRO-211).
+  const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, _args: string): Promise<boolean> => {
+    if (blockedRef.current || !local) return false;
+    if (command === "clear") {
+      const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
+      try {
+        await addTab(session.id, tab.harness, tab.model, tab.effort ?? null, mode);
+      } catch (e) {
+        setError(safeError(e));
+      }
+      return true;
+    }
+    if (command === "restart") {
+      if (byHand) return false;
+      try {
+        await backend.stop(tab.id);
+        await startTabAgent(session, tab);
+      } catch (e) {
+        setError(safeError(e));
+      }
+      return true;
+    }
+    if (command === "plan") {
+      if (gate && !gate.mayConfigure) return true;
+      try {
+        await backend.setPermissionMode(tab.id, "plan");
+      } catch (e) {
+        setError(safeError(e));
+      }
+      return true;
+    }
+    return false;
+  }, [backend, byHand, gate, local, session, tab]);
   const sentAfter = useCallback(() => lastSeq(backend.logSessionId, tab.id), [backend.logSessionId, tab.id]);
   // The message being sent, until its own event is in the conversation: the
   // runtime's broadcast of it can come before its answer to the send.
@@ -1170,6 +1217,7 @@ export function TabView({
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
+            onAppSlashCommand: local ? handleAppSlashCommand : undefined,
           }}
         />
         </>
@@ -1189,6 +1237,25 @@ export function TabView({
       <span className="sr-only" data-testid="terminal-view-title">{terminalTab ? "Terminal" : `Terminal view · ${TAB_STATUS_LABEL[tab.status]}`}</span>
       {terminalTab && error && (
         <div role="alert" className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground">{error}</div>
+      )}
+      {terminalCommand && !terminalTab && !pane?.exited && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-veil/60 px-3 py-1.5 text-xs text-muted-foreground" data-testid="terminal-command-bar">
+          <span className="min-w-0 truncate">
+            Running <span className="font-mono text-foreground">/{terminalCommand}</span> in terminal view
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            className="ml-auto gap-1.5"
+            onClick={() => {
+              setTerminalCommand(null);
+              void leaveTerminalView(session, tab);
+            }}
+          >
+            <MessageSquare /> Back to chat
+            <KbdGroup keys={keysOf("session.toggleTerminalView")} />
+          </Button>
+        </div>
       )}
       {pane?.exited && (
         <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">

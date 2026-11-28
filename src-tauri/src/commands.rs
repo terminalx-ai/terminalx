@@ -3521,10 +3521,15 @@ pub fn invalidate_file_index(cwd: String) {
 
 #[tauri::command]
 pub async fn list_slash_commands(cwd: String, harness: String) -> CmdResult<Vec<harness::claude::commands::SlashCommand>> {
-    if harness != "claude" {
-        return Ok(Vec::new());
+    match harness.as_str() {
+        "claude" => tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err))
+            .await
+            .map_err(err)?,
+        "codex" => tauri::async_runtime::spawn_blocking(move || harness::codex::commands::list(Path::new(&cwd)).map_err(err))
+            .await
+            .map_err(err)?,
+        _ => Ok(Vec::new()),
     }
-    tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err)).await.map_err(err)?
 }
 
 #[derive(Serialize)]

@@ -6,7 +6,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, MessageSquare, Shield, ShieldAlert, ShieldCheck, SlashSquare, Square } from "@/icons";
+import { ArrowUp, AtSign, ChevronDown, CircleAlert, FileText, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -43,6 +43,7 @@ import { files as filesApi, type FileHit, type FileInput, type ImageInput, type 
 import type { TabEntry } from "@/types/session";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
+import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
@@ -71,8 +72,6 @@ export function insertNewLine(el: HTMLTextAreaElement) {
 const MAX_HEIGHT = 240;
 const savedSnippets = () => getPrefs().promptSnippets;
 const aiEditorOn = () => getPrefs().aiEditor;
-/** A picker row that is a saved snippet, not an agent command: its id follows. */
-const SNIPPET = "snippet:";
 const NO_HISTORY: string[] = [];
 
 /**
@@ -148,6 +147,7 @@ export function Composer({
   stopMode = "stop",
   autoFocus,
   onOpenCodexTab,
+  onAppSlashCommand,
   beforeSend,
   aiEditor = null,
   aiEditorUnavailable = null,
@@ -245,6 +245,8 @@ export function Composer({
   autoFocus?: boolean;
   /** Opens a Codex tab beside this one: offered when a `/goal` is typed to an agent without goals (PRO-380). */
   onOpenCodexTab?: () => void;
+  /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
+  onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
   /** Shown beside the send button: a bot's home chat says where else its replies go (PRO-481, design 23.04). */
   beforeSend?: ReactNode;
 }) {
@@ -415,7 +417,7 @@ export function Composer({
   const prMention = usePrMention(!disabled && dismissedToken !== tokenKey ? prSource : null, draft, caret, onDraftChange, ref, setCaret, { onAttachFile: (file) => void attach.addInputs([file]) });
   // Prompts kept from a turn's menu (PRO-379), offered beside the agent's commands.
   const snippets = useSyncExternalStore(subscribePrefs, savedSnippets, savedSnippets);
-  const pickerOpen = !!token && token.kind !== "pr" && dismissedToken !== tokenKey && (token.kind === "mention" ? !!fileSource : commands.length > 0 || snippets.length > 0 || !!commandList.note);
+  const pickerOpen = !!token && token.kind !== "pr" && dismissedToken !== tokenKey && (token.kind === "mention" ? !!fileSource : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList.note);
 
   // File hits follow the query, lightly debounced.
   useEffect(() => {
@@ -436,17 +438,16 @@ export function Composer({
   const items: PickerItem[] = useMemo(() => {
     if (!token) return [];
     if (token.kind === "slash") {
-      const q = token.query.toLowerCase();
-      const saved = snippets
-        .filter((snippet) => snippet.name.includes(q))
-        .map((snippet) => ({ id: `${SNIPPET}${snippet.id}`, label: `/${snippet.name}`, detail: snippet.text.split("\n")[0], hint: "Snippet", icon: <Bookmark className="size-3.5" /> }));
-      return [...saved, ...commands
-        .filter((c) => c.name.toLowerCase().includes(q))
-        .slice(0, 30)
-        .map((c) => ({ id: c.name, label: `/${c.name}`, detail: c.description, hint: c.argumentHint ?? (c.source !== "builtin" ? c.source : undefined), icon: <SlashSquare className="size-3.5" /> }))];
+      return buildSlashPickerItems({
+        harness: tab.harness,
+        query: token.query,
+        commands,
+        snippets,
+        includeAppCommands: !!onAppSlashCommand,
+      });
     }
     return fileHits.map((h) => ({ id: h.path, label: h.name, detail: h.path, icon: <FileText className="size-3.5" /> }));
-  }, [token, commands, fileHits, snippets]);
+  }, [token, tab.harness, commands, fileHits, snippets, onAppSlashCommand]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -480,7 +481,7 @@ export function Composer({
   const complete = useCallback(
     (item: PickerItem) => {
       if (!token) return;
-      const snippet = token.kind === "slash" && item.id.startsWith(SNIPPET) ? snippets.find((saved) => `${SNIPPET}${saved.id}` === item.id) : undefined;
+      const snippet = token.kind === "slash" && item.id.startsWith(SNIPPET_PREFIX) ? snippets.find((saved) => `${SNIPPET_PREFIX}${saved.id}` === item.id) : undefined;
       if (snippet && snippetVariables(snippet.text).length) {
         setFilling({ text: snippet.text, start: token.start, end: caret });
         return;
@@ -521,6 +522,17 @@ export function Composer({
   const send = useCallback(async (alternate = false, override?: string) => {
     const text = (override ?? draft).trim();
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching) return;
+    if (!sendable.length && onAppSlashCommand) {
+      const appCommand = parseAppSlashCommand(text);
+      if (appCommand) {
+        const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
+        if (handled) {
+          onDraftChange("");
+          ref.current?.focus({ preventScroll: true });
+          return;
+        }
+      }
+    }
     const goalProblem = goalCommandProblem(text, tab.harness, !!sendable.length, commands);
     if (goalProblem) {
       // Goals are Codex's (#256): a bare "/goal" says nothing to set, and another agent has none to set.
@@ -580,7 +592,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, sendable, attach, disabled, heldReason, prMention.attaching, onSend, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, dictation.prepareSend]);
+  }, [draft, sendable, attach, disabled, heldReason, prMention.attaching, onSend, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, onAppSlashCommand, dictation.prepareSend]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;

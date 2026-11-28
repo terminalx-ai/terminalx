@@ -2692,7 +2692,7 @@ export interface SlashCommand {
   name: string;
   description: string;
   argumentHint?: string;
-  source: "builtin" | "plugin" | "user";
+  source: "builtin" | "plugin" | "user" | "skill";
 }
 
 /** Every file the All files tree shows (hidden ones too, `.gitignore`d ones not), cut at `limit`. */
