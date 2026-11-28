@@ -39,7 +39,8 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
 import { TerminalPromptCard } from "@/components/chat/AskCards";
 import { terminalPromptError } from "@/lib/terminalPrompt";
-import { History, MessageSquare, Play, X } from "@/icons";
+import { GitFork, History, MessageSquare, Play, X } from "@/icons";
+import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -1000,8 +1001,8 @@ export function TabView({
   const handleFork = useCallback((endSeq: number, into: "tab" | "session") => {
     if (!turnActions) return;
     void turnActions.fork(tab.id, endSeq, into).then(
-      (forked) => { if (forked.note) showError(forked.note, undefined, { title: into === "tab" ? "Forked to a new tab" : "Forked to a new session" }); },
-      (e) => showError("Couldn't fork the conversation", e),
+      (forked) => showForkSuccess(into, forked.turn, forked.note),
+      showForkError,
     );
   }, [turnActions, tab.id]);
   const onDraftChange = useCallback((v: string) => {
@@ -1335,6 +1336,10 @@ export function TabView({
     {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-hairline px-4 py-2 text-xs text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>
+    </div>}
+    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center gap-2 border-b border-hairline px-4 py-2 text-xs text-muted-foreground">
+      <GitFork className="size-3.5 shrink-0" aria-hidden />
+      <span className="min-w-0 truncate">{forkNotice(tab)}</span>
     </div>}
     {snippetPrompt !== null && <SaveSnippetDialog prompt={snippetPrompt} onClose={() => setSnippetPrompt(null)} />}
     {remoteHandoff && (

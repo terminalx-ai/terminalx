@@ -12,7 +12,8 @@ import { usePickerModels } from "@/lib/cloudModels";
 import { getPrefs } from "@/lib/prefs";
 import { openBrowserTab } from "@/lib/browser";
 import { isShellPeer, paneRow, peerLabel, sessionOfPeer, useTabRow } from "@/lib/sessionTabs";
-import { addTab, forkSession, getSessionStore, useSessionStore } from "@/lib/sessions";
+import { addTab, forkTab, getSessionStore, useSessionStore } from "@/lib/sessions";
+import { showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { closeRowTabTelling, closeTabTelling, copyTabTranscript, openAgentTabTelling } from "@/components/session/TabMenu";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
@@ -188,7 +189,12 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
   useShortcut("session.newBrowserTab", useCallback(() => void openLocalTab(now.current.row.session, "browser"), []), { enabled: newTabs });
   useShortcut("session.forkTab", useCallback(() => {
     const active = shown();
-    if (active?.kind === "agent" && !isShellPeer(active)) void forkSession(sessionOfPeer(now.current.row.session.id, active), active.id).catch((error) => showError("Couldn’t fork the conversation", error));
+    if (active?.kind === "agent" && !isShellPeer(active)) {
+      void forkTab(sessionOfPeer(now.current.row.session.id, active), active.id).then(
+        (forked) => showForkSuccess("tab", forked.turn, forked.note),
+        showForkError,
+      );
+    }
   }, []));
   useShortcut("session.copyConciseTranscript", useCallback(() => {
     const active = shown();

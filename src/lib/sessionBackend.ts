@@ -175,12 +175,14 @@ export interface HandoffActions {
   context(tabId: string): Promise<ContinuationContext>;
 }
 
-/** A fork made (PRO-379): the session it is in, by its selection key, and its tab. */
+/** A fork made (PRO-236, PRO-379): the session it is in, by its selection key, and its tab. */
 export interface ForkedTab {
   key: string;
   tabId: string;
   /** Said beside the fork when its files are not the turn's. */
   note: string | null;
+  /** The 1-based turn number forked from, when available. */
+  turn?: number | null;
 }
 
 /**
@@ -485,7 +487,7 @@ function localTurnActions(sessionId: string): TurnActions {
     },
     fork: async (tabId, endSeq, into) => {
       const forked = await forkTurn(sessionId, tabId, endSeq, into);
-      return { key: forked.session.id, tabId: forked.tabId, note: forked.note ?? null };
+      return { key: forked.session.id, tabId: forked.tabId, note: forked.note ?? null, turn: forked.turn ?? null };
     },
   };
 }

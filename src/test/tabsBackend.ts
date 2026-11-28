@@ -213,6 +213,24 @@ function create(): TabsBackend {
           return backend.events[`${args.sessionId}/${args.tabId}`] ?? null;
         case "tab_link_for":
           return `terminalx://tab/${args.sessionId}/${args.tabId}`;
+        case "fork_tab": {
+          const { sessionId, tabId } = args as { sessionId: string; tabId: string };
+          const entry = find(sessionId)!;
+          const source = entry.tabs.find((candidate) => candidate.id === tabId)!;
+          const forked = tab(`fork-${++seq}`, 50 + seq, {
+            harness: source.harness,
+            title: source.title,
+            model: source.model,
+            permissionMode: source.permissionMode,
+            forkedFromTitle: source.title ?? entry.title,
+            forkedFromTabId: source.id,
+          });
+          const atIndex = entry.tabs.findIndex((candidate) => candidate.id === tabId);
+          entry.tabs.splice(atIndex + 1, 0, forked);
+          entry.activeTab = forked.id;
+          announceSession(sessionId);
+          return { session: structuredClone(entry), tabId: forked.id, note: null, turn: null };
+        }
         default:
           // Everything else a tab test may touch answers nothing: starting an agent's CLI, activating a page, a detach.
           return null;

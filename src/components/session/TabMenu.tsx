@@ -54,7 +54,8 @@ import { serializeTranscriptMarkdown, type TranscriptMarkdownMode } from "@/lib/
 import { openSessionShare } from "@/lib/localSharing";
 import { getPrefs } from "@/lib/prefs";
 import { isQuickChat } from "@/lib/quickChats";
-import { archiveSession, forkSession, getSessionStore, openSkills, removeTab, selectSession, useSessionStore } from "@/lib/sessions";
+import { archiveSession, forkSession, forkTab, getSessionStore, openSkills, removeTab, selectSession, useSessionStore } from "@/lib/sessions";
+import { showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { useTabRow, activatePeer, closePeer, hasOwnTitle, isShellPeer, peerAgent, peerIsLive, peerLabel, peerShell, peerStatus, sessionOfPeer, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { BULK_CLOSE_LABEL, canMoveTab, closeRemoteTab, canReopenTab, canRestartAgent, duplicateTab, moveTabBy, newTab, moveTabToPane, otherPane, planBulkClose, renamePeer, reopenClosedTab, restartTab, setTabMuted, setTabPinned, type BulkClose, type NewTabKind, type TabMove } from "@/lib/tabActions";
 import { tabPaneId, tabViewIn } from "@/lib/tabFront";
@@ -463,8 +464,16 @@ export function TabMenuItems({
         </ContextMenuItem>
       ) : null}
       {agentTab ? (
-        <ContextMenuItem disabled={off} onSelect={() => void forkSession(session.id, tab.id).catch(failed("forking the conversation"))}>
-          <GitFork /> Fork conversation to new session
+        <ContextMenuItem
+          disabled={off}
+          onSelect={() =>
+            void forkTab(session.id, tab.id).then(
+              (forked) => showForkSuccess("tab", forked.turn, forked.note),
+              showForkError,
+            )
+          }
+        >
+          <GitFork /> Fork to new tab
           {shortcut("session.forkTab")}
         </ContextMenuItem>
       ) : null}
@@ -509,6 +518,19 @@ export function TabMenuItems({
           {tab.kind !== "review" && <ContextMenuItem disabled={off} onSelect={() => void duplicateTab(row, tab).catch(failed("duplicating the tab"))}>
             <CopyPlus /> Duplicate tab
           </ContextMenuItem>}
+          {agentTab ? (
+            <ContextMenuItem
+              disabled={off}
+              onSelect={() =>
+                void forkSession(session.id, tab.id).then(
+                  () => showForkSuccess("session"),
+                  showForkError,
+                )
+              }
+            >
+              <GitFork /> Fork conversation to new session
+            </ContextMenuItem>
+          ) : null}
           {agentTab && counterpart ? (
             <ContextMenuItem disabled={off} onSelect={() => openAgentHandoff(session, agentTab, counterpart.id)}>
               <AgentMark id={counterpart.id} decorative /> Hand off to {counterpart.name}

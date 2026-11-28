@@ -935,7 +935,16 @@ export async function forkSession(id: string, tabId: string) {
   return s;
 }
 
-/** Fork at a turn (PRO-379) and open the fork; the result's `note` says what went differently, such as files left as they were. */
+/** Fork a tab into a new tab in the same workspace from its latest state, even mid-turn (PRO-236). */
+export async function forkTab(id: string, tabId: string) {
+  const forked = await api.forkTab(id, tabId);
+  upsertSession(forked.session);
+  selectSession(forked.session.id);
+  setSelectedAgent(forked.session.id, forked.tabId);
+  return forked;
+}
+
+/** Fork at a turn (PRO-236, PRO-379) and open the fork; the result's `note` says what went differently, such as files left as they were. */
 export async function forkTurn(id: string, tabId: string, endSeq: number, into: "tab" | "session") {
   const forked = await api.forkTurn(id, tabId, endSeq, into);
   upsertSession(forked.session);

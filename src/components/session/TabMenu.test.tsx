@@ -191,13 +191,14 @@ describe("a tab's right-click menu", () => {
       "Mute notifications for this tab",
       "Move to the right pane",
       "Switch to terminal view",
-      "Fork conversation to new session",
+      "Fork to new tab",
       "Copy concise transcript",
       "Copy full transcript",
       "Copy link to this tab",
       "Restart agent",
       "More",
       "Duplicate tab",
+      "Fork conversation to new session",
       "Hand off to Codex",
       "Open in floating window",
       "Copy",
@@ -325,6 +326,9 @@ describe("a tab's right-click menu", () => {
     expect(backend.calls.find((call) => call.command === "fork_session")?.args).toEqual({ sessionId: "a", tabId: "a2" });
     // The open tab was never touched.
     expect(getTerminalState().selected.a).toEqual({ kind: "agent", id: "a1" });
+
+    await choose("Fork to new tab");
+    expect(backend.calls.find((call) => call.command === "fork_tab")?.args).toEqual({ sessionId: "a", tabId: "a2" });
   });
 
   it.each([
