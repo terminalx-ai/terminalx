@@ -1016,6 +1016,8 @@ export interface AccountStatus {
   identity: AccountIdentity | null;
   expiresAt: number | null;
   lastError: string | null;
+  /** Set when the server revoked the session after organization access ended (PRO-126 / PRO-129). */
+  accessRevokedOrg?: string | null;
   /** The saved session could not be read: signed-out because nothing loaded, not because anyone signed out. */
   sessionUnreadable?: boolean;
   /**

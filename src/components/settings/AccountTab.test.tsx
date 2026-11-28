@@ -160,6 +160,22 @@ it("keeps the draft and disables retry when the server lacks the endpoint", asyn
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(true);
 });
 
+it("shows a clear access-ended notice when removed from an organization (PRO-126)", () => {
+  status = {
+    state: "signed-out",
+    identity: null,
+    expiresAt: null,
+    lastError: "Your access to Acme Corp ended.",
+    accessRevokedOrg: "Acme Corp",
+    organizations: [],
+  };
+  publish();
+  render(<AccountTab />);
+  const notice = screen.getByTestId("account-access-revoked");
+  expect(notice.textContent).toContain("Your access to Acme Corp ended");
+  expect(notice.textContent).toContain("signed out immediately");
+});
+
 it("reports a completed save after the account changes without applying it to the new account", async () => {
   let finishSave!: (status: AccountStatus) => void;
   function Notices() {

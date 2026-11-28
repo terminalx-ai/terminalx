@@ -281,8 +281,26 @@ export function AccountTab() {
   }
 
   const signingIn = status.state === "signing-in";
+  const revokedOrg = status.accessRevokedOrg?.trim() || null;
+  const accessRevokedTitle = revokedOrg
+    ? `Your access to ${revokedOrg} ended`
+    : status.lastError?.startsWith("Your access to ")
+      ? status.lastError.replace(/\.$/, "")
+      : null;
   return (
     <RegisteredSetting setting="account.identity"><div className="flex flex-col gap-4">
+      {accessRevokedTitle && (
+        <div
+          role="alert"
+          data-testid="account-access-revoked"
+          className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+        >
+          <p className="font-medium text-foreground">{accessRevokedTitle}</p>
+          <p className="mt-1 leading-relaxed text-muted-foreground">
+            Your cloud session was signed out immediately. Local sessions on {thisComputer} are unaffected. Sign in again with another account or contact an organization administrator.
+          </p>
+        </div>
+      )}
       <div>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
           Sign in through TerminalX to find and pair your devices; every local workspace and agent continues to work without an account.
@@ -295,7 +313,7 @@ export function AccountTab() {
       )}
       {/* The dev app asks for the link in a dialog as sign-in starts; a built app shows the field as a fallback. */}
       {signingIn && !import.meta.env.DEV && <PasteSignInLink />}
-      {status.lastError && <p className="text-xs text-destructive">{status.lastError}</p>}
+      {status.lastError && !accessRevokedTitle && <p className="text-xs text-destructive">{status.lastError}</p>}
       <div>
         <Button size="sm" disabled={account.busy} onClick={() => void signIn()}>
           {account.busy ? <Loader2 className="animate-spin" /> : null} {signingIn ? "Open sign-in again" : "Sign in"}

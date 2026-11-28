@@ -49,25 +49,38 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
     forgetAgentLoginsRequest();
     onOpenOrganization?.(id);
   };
-  const settingsButton = (org: (typeof memberships)[number]) => (
-    <>
-      {org.sso?.enabled && !signedInViaSso && (
-        <Button size="xs" variant={org.sso.required ? "default" : "outline"} onClick={() => setSsoOrg(org)} data-testid={`org-sso-sign-in-${org.id}`}>
-          Sign in with SSO
+  const ssoBlocked = (org: (typeof memberships)[number]) =>
+    Boolean(org.sso?.enabled && org.sso.required && !org.sso.canBypass && !signedInViaSso);
+  const settingsButton = (org: (typeof memberships)[number]) => {
+    const blocked = ssoBlocked(org);
+    return (
+      <>
+        {blocked && (
+          <span
+            className="rounded-md bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning"
+            data-testid={`org-requires-sso-${org.id}`}
+          >
+            Requires single sign-on
+          </span>
+        )}
+        {org.sso?.enabled && !signedInViaSso && (
+          <Button size="xs" variant={blocked ? "default" : "outline"} onClick={() => setSsoOrg(org)} data-testid={`org-sso-sign-in-${org.id}`}>
+            Sign in with SSO
+          </Button>
+        )}
+        {/* A setup left with "Finish later" resumes at the same step (PRO-370). */}
+        {unfinished.has(org.id) && (
+          <Button size="xs" aria-label={`Finish setting up ${organizationName(org)}`} onClick={() => openCloudSetup({ kind: "resume", organizationId: org.id })}>
+            Finish setting up
+          </Button>
+        )}
+        {/* Its own pages, opened in the menu: agent logins and the organization's other settings (PRO-107, PRO-464). */}
+        <Button size="xs" variant="outline" aria-label={`Settings for ${organizationName(org)}`} onClick={() => (blocked ? setSsoOrg(org) : openPage(org.id))}>
+          Settings
         </Button>
-      )}
-      {/* A setup left with "Finish later" resumes at the same step (PRO-370). */}
-      {unfinished.has(org.id) && (
-        <Button size="xs" aria-label={`Finish setting up ${organizationName(org)}`} onClick={() => openCloudSetup({ kind: "resume", organizationId: org.id })}>
-          Finish setting up
-        </Button>
-      )}
-      {/* Its own pages, opened in the menu: agent logins and the organization's other settings (PRO-107, PRO-464). */}
-      <Button size="xs" variant="outline" aria-label={`Settings for ${organizationName(org)}`} onClick={() => openPage(org.id)}>
-        Settings
-      </Button>
-    </>
-  );
+      </>
+    );
+  };
   return (
     <div className="flex flex-col">
       {/* Invitations addressed to the person lead the page (PRO-175, 12.20). */}

@@ -122,6 +122,10 @@ pub struct AccountStatus {
     identity: Option<AccountIdentity>,
     expires_at: Option<i64>,
     last_error: Option<String>,
+    /// Set when the server revoked the user's session because their membership
+    /// in an organization ended (PRO-126 / PRO-129).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_revoked_org: Option<String>,
     /// The saved session could not be read (a Keychain failure): `state` is
     /// signed-out because nothing could be loaded, not because anyone signed
     /// out. Nothing that belongs to the account may be removed on the
@@ -571,6 +575,7 @@ struct Inner {
     signing_in: bool,
     generation: u64,
     last_error: Option<String>,
+    access_revoked_org: Option<String>,
     /// The saved session could not be read at launch. Cleared by a sign-in
     /// or a sign-out, which are the person's own word on who is here.
     session_unreadable: bool,
@@ -644,6 +649,13 @@ enum CallbackAction {
 enum CloudError {
     #[error("account service returned HTTP {0}")]
     Http(u16),
+    #[error("access to organization ended")]
+    AccessRevoked(Option<String>),
+    #[error("organization requires single sign-on")]
+    SsoRequired {
+        organization_name: Option<String>,
+        provider_name: Option<String>,
+    },
     #[error("account service request failed")]
     Transport,
     #[error("account service returned an invalid session")]
@@ -840,6 +852,21 @@ impl AccountManager {
                     // A relaunch that starts from the roles at sign-in is
                     // corrected by its first read: not an error to show.
                     (applied, generation, changed)
+                }
+                Err(CloudError::AccessRevoked(org)) => {
+                    let changed = {
+                        let mut inner = self.inner.lock().unwrap();
+                        if inner.generation != generation {
+                            false
+                        } else {
+                            let before = serde_json::to_value(snapshot(&inner)).ok();
+                            inner.set_session(None);
+                            inner.access_revoked_org = org.clone();
+                            inner.last_error = Some(access_revoked_message(org.as_deref()));
+                            serde_json::to_value(snapshot(&inner)).ok() != before
+                        }
+                    };
+                    (false, generation, changed)
                 }
                 Err(error) => {
                     // Not a sign-out and not an error to show: the roles shown are
@@ -1227,6 +1254,7 @@ impl AccountManager {
             });
             inner.signing_in = true;
             inner.last_error = None;
+            inner.access_revoked_org = None;
             generation
         };
 
@@ -1294,6 +1322,7 @@ impl AccountManager {
             });
             inner.signing_in = true;
             inner.last_error = None;
+            inner.access_revoked_org = None;
             generation
         };
 
@@ -1378,6 +1407,7 @@ impl AccountManager {
             inner.pending = None;
             inner.signing_in = false;
             inner.last_error = None;
+            inner.access_revoked_org = None;
             inner.session_unreadable = false;
             let session = inner.session.take();
             // Counted even with no session in memory: one that could not be
@@ -1535,10 +1565,14 @@ impl AccountManager {
         match outcome {
             Ok(session) => {
                 inner.last_error = None;
+                inner.access_revoked_org = None;
                 inner.session_unreadable = false;
                 inner.set_session(Some(session));
             }
             Err(error) => {
+                if let CloudError::AccessRevoked(ref org) = error {
+                    inner.access_revoked_org = org.clone();
+                }
                 inner.last_error = Some(friendly_cloud_error(&error));
             }
         }
@@ -1567,7 +1601,20 @@ impl AccountManager {
                     refreshed.capabilities.phase2_readiness = current.capabilities.phase2_readiness.clone();
                 }
                 inner.last_error = None;
+                inner.access_revoked_org = None;
                 inner.set_session(Some(refreshed));
+            }
+            Err(CloudError::AccessRevoked(org)) => {
+                inner.set_session(None);
+                inner.access_revoked_org = org.clone();
+                inner.last_error = Some(access_revoked_message(org.as_deref()));
+            }
+            Err(CloudError::SsoRequired { organization_name, provider_name }) => {
+                inner.set_session(None);
+                inner.last_error = Some(friendly_cloud_error(&CloudError::SsoRequired {
+                    organization_name,
+                    provider_name,
+                }));
             }
             Err(CloudError::Http(400 | 401 | 403)) => {
                 inner.set_session(None);
@@ -1983,6 +2030,7 @@ fn snapshot(inner: &Inner) -> AccountStatus {
         identity,
         expires_at,
         last_error: inner.last_error.clone(),
+        access_revoked_org: inner.access_revoked_org.clone(),
         session_unreadable: inner.session_unreadable && inner.session.is_none(),
         context: inner.session.as_ref().map(|session| {
             let scope = context_scope(&session.cloud.user_id, &session.cloud.cloud_profile_id, session.cloud.active_org_id.as_deref().unwrap_or_default());
@@ -2207,6 +2255,10 @@ fn request_json<T: DeserializeOwned>(
     let response = match request.send_json(body) {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
+            if matches!(status, 401 | 403) {
+                let text = read_bounded_body(response, 4096);
+                return Err(parse_cloud_error(status, text.as_deref()));
+            }
             discard_body(response);
             return Err(CloudError::Http(status));
         }
@@ -2301,8 +2353,58 @@ fn trimmed(value: Option<String>) -> Option<String> {
     })
 }
 
+fn read_bounded_body(response: ureq::Response, limit: u64) -> Option<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    let _ = response.into_reader().take(limit).read_to_string(&mut text);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudErrorBody {
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    organization_name: Option<String>,
+    #[serde(default)]
+    provider_name: Option<String>,
+}
+
+fn parse_cloud_error(status: u16, body: Option<&str>) -> CloudError {
+    if let Some(parsed) = body.and_then(|raw| serde_json::from_str::<CloudErrorBody>(raw).ok()) {
+        if status == 401 && parsed.error.as_deref() == Some("access_revoked") {
+            return CloudError::AccessRevoked(trimmed(parsed.organization_name));
+        }
+        if status == 403 && parsed.error.as_deref() == Some("SSO_REQUIRED") {
+            return CloudError::SsoRequired {
+                organization_name: trimmed(parsed.organization_name),
+                provider_name: trimmed(parsed.provider_name),
+            };
+        }
+    }
+    CloudError::Http(status)
+}
+
+fn access_revoked_message(org: Option<&str>) -> String {
+    match org.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("Your access to {name} ended."),
+        None => "Your access to this organization ended.".into(),
+    }
+}
+
 fn friendly_cloud_error(error: &CloudError) -> String {
     match error {
+        CloudError::AccessRevoked(org) => access_revoked_message(org.as_deref()),
+        CloudError::SsoRequired { organization_name, provider_name } => {
+            match (organization_name.as_deref(), provider_name.as_deref()) {
+                (Some(org), Some(provider)) => {
+                    format!("{org} requires single sign-on. Sign in with {provider}.")
+                }
+                (Some(org), None) => format!("{org} requires single sign-on."),
+                _ => "This organization requires single sign-on.".into(),
+            }
+        }
         CloudError::Http(400) => "That sign-in link was invalid or expired. Try again.".into(),
         CloudError::Http(401 | 403) => {
             "TerminalX could not authorize this account. Try signing in again.".into()
@@ -3449,5 +3551,101 @@ mod tests {
         assert_eq!(dev_api_base_url(true, Some("http://api.example")), None, "plain HTTP only on loopback");
         assert_eq!(dev_api_base_url(true, Some("https://api.example/v1")), None);
         assert_eq!(dev_api_base_url(true, None), None);
+    }
+
+    #[test]
+    fn parses_access_revoked_and_sso_required_cloud_errors() {
+        let revoked = parse_cloud_error(
+            401,
+            Some(r#"{"error":"access_revoked","reason":"member_removed","organizationName":"Acme Corp"}"#),
+        );
+        assert!(matches!(revoked, CloudError::AccessRevoked(Some(ref org)) if org == "Acme Corp"));
+        assert_eq!(friendly_cloud_error(&revoked), "Your access to Acme Corp ended.");
+
+        let sso = parse_cloud_error(
+            403,
+            Some(r#"{"error":"SSO_REQUIRED","organizationName":"Acme Corp","providerName":"Okta"}"#),
+        );
+        assert!(matches!(
+            sso,
+            CloudError::SsoRequired {
+                organization_name: Some(ref org),
+                provider_name: Some(ref provider)
+            } if org == "Acme Corp" && provider == "Okta"
+        ));
+        assert_eq!(
+            friendly_cloud_error(&sso),
+            "Acme Corp requires single sign-on. Sign in with Okta."
+        );
+    }
+
+    #[test]
+    fn refresh_access_revoked_signs_out_with_org_ended_notice() {
+        let session: DesktopSession = serde_json::from_value(json!({
+            "accessToken": "access-one",
+            "refreshToken": "refresh-one",
+            "expiresAt": 1_900_000_000_000_i64,
+            "cloud": {
+                "cloudProfileId": "profile-one",
+                "userId": "user-one",
+                "email": "member@acme.com",
+                "activeOrgId": "org-acme",
+                "activeOrgName": "Acme Corp",
+                "linkedAt": 1_700_000_000_000_i64
+            },
+            "organizations": [{ "orgId": "org-acme", "name": "Acme Corp", "role": "member" }],
+            "capabilities": { "flags": {}, "refreshedAt": 1_700_000_000_000_i64 }
+        }))
+        .unwrap();
+        let manager = AccountManager::default();
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.loaded = true;
+            inner.generation = 3;
+            inner.session = Some(session.clone());
+        }
+
+        assert!(manager.apply_refresh(3, &session, Err(CloudError::AccessRevoked(Some("Acme Corp".into())))));
+        let status = manager.snapshot();
+        assert!(matches!(status.state, AccountPhase::SignedOut));
+        assert_eq!(status.access_revoked_org.as_deref(), Some("Acme Corp"));
+        assert_eq!(status.last_error.as_deref(), Some("Your access to Acme Corp ended."));
+    }
+
+    #[test]
+    fn refresh_roles_access_revoked_signs_out_immediately() {
+        let session: DesktopSession = serde_json::from_value(json!({
+            "accessToken": "access-one",
+            "refreshToken": "refresh-one",
+            "expiresAt": 4_000_000_000_000_i64,
+            "cloud": {
+                "cloudProfileId": "profile-one",
+                "userId": "user-one",
+                "email": "member@acme.com",
+                "activeOrgId": "org-acme",
+                "activeOrgName": "Acme Corp",
+                "linkedAt": 1_700_000_000_000_i64
+            },
+            "organizations": [{ "orgId": "org-acme", "name": "Acme Corp", "role": "member" }],
+            "capabilities": { "flags": {}, "refreshedAt": 1_700_000_000_000_i64 }
+        }))
+        .unwrap();
+        let manager = AccountManager::default();
+        manager.configure(TEST_SERVICE).unwrap();
+        manager.use_secrets_for_test(Arc::new(MemorySecrets::default()));
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.loaded = true;
+            inner.generation = 4;
+            inner.session = Some(session);
+        }
+
+        assert!(!manager.refresh_roles_with(true, Instant::now(), |_| {
+            Err(CloudError::AccessRevoked(Some("Acme Corp".into())))
+        }));
+        let status = manager.snapshot();
+        assert!(matches!(status.state, AccountPhase::SignedOut));
+        assert_eq!(status.access_revoked_org.as_deref(), Some("Acme Corp"));
+        assert_eq!(status.last_error.as_deref(), Some("Your access to Acme Corp ended."));
     }
 }
