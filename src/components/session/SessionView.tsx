@@ -80,6 +80,8 @@ import { SessionCost } from "./SessionCost";
 import { RunMenu, RunRestartOffer, offersRunMenu } from "./RunMenu";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { AppMenu } from "@/components/layout/AppMenu";
+import { NavigationButtons } from "@/components/layout/NavigationButtons";
+import { ZenModeBar } from "@/components/layout/ZenModeHint";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { registerProjectSearch } from "@/lib/projectSearch";
 import type { FileSource } from "@/lib/workspaceFiles";
@@ -572,6 +574,7 @@ export const SessionView = memo(function SessionView({
   // The window's right column an open piece of the run is shown in, beside the title bar (PRO-383).
   const [pieceColumn, setPieceColumn] = useState<HTMLDivElement | null>(null);
   const prefs = usePrefs();
+  const zenMode = !compact && prefs.zenMode;
   const store = useSessionStore();
   // A cloud workspace session's tabs in the strip and panes (#1325): the runtime's agent tabs and shells, laid out per
   // viewer on this computer. A machine session keeps its own strip and terminal dock (21.08), the floating window its
@@ -579,8 +582,8 @@ export const SessionView = memo(function SessionView({
   const remotePanes = !!cloud && !machine && !compact && !cloud.locked;
   const remoteTabRow = useRemoteTabRow(session, cloud, remotePanes);
   // The session's tabs as a row under the title bar: a local or cloud workspace session's, unless the reader turned
-  // the row off (the floating window says for itself whether it has one).
-  const stripRow = ((local && !cloud) || remotePanes) && (chrome ? !!chrome.tabStrip : prefs.tabStrip);
+  // the row off or entered Zen mode (the floating window says for itself whether it has one).
+  const stripRow = !zenMode && ((local && !cloud) || remotePanes) && (chrome ? !!chrome.tabStrip : prefs.tabStrip);
   // A tab's panel is named by the tab that shows it: the row's while there is one, else the sidebar's row.
   const labelledBy = stripRow ? stripTabId : tabNodeId;
   // What the chat's Delete workspace acts on; a cloud session's is its runtime's.
@@ -790,6 +793,9 @@ export const SessionView = memo(function SessionView({
       {/* "Port N forwarded to 127.0.0.1:N" for each forward that opened unasked (14.10). */}
       {cloud?.ports.offered && <PortToasts connectionId={cloud.ports.connectionId} where={machine ? `on ${machine.name}` : `in ${cloud.workspaceName}`} />}
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-conversation-column>
+        {zenMode ? (
+          <ZenModeBar />
+        ) : (
         <header
           data-tauri-drag-region="deep"
           className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline pl-2"
@@ -803,6 +809,7 @@ export const SessionView = memo(function SessionView({
               </Button>
             </WithTooltip>
           )}
+          {!compact && <NavigationButtons />}
           {compact ? (
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm" data-testid="session-compact-leading">{chrome?.leading}</div>
           ) : (
@@ -1073,6 +1080,7 @@ export const SessionView = memo(function SessionView({
           </div>
           <WindowControls />
         </header>
+        )}
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
         {runShown && (
@@ -1237,9 +1245,9 @@ export const SessionView = memo(function SessionView({
       {/* The Run view's open piece, full height beside the title bar (18.01–18.04); empty, it takes no room. */}
       {runShown && <div ref={setPieceColumn} data-testid="run-piece-column" className="flex h-full min-h-0 shrink-0 empty:hidden" />}
 
-      <PanelPresence side="right" open={!compact && prefs.panelOpen}>
-      {!compact && prefs.panelOpen && cloud && <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} />}
-      {!compact && prefs.panelOpen && !cloud &&
+      <PanelPresence side="right" open={!compact && !zenMode && prefs.panelOpen}>
+      {!compact && !zenMode && prefs.panelOpen && cloud && <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} />}
+      {!compact && !zenMode && prefs.panelOpen && !cloud &&
         (panelTab ? (
           <PanelHost session={session} tab={panelTab} checkFix={checkFix} />
         ) : (

@@ -94,6 +94,10 @@ import { stepAttentionSession, stepVisibleSession } from "@/lib/sessionNavigatio
 import { WindowControls } from "./WindowControls";
 import { AppMenu } from "./AppMenu";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
+import { NavigationButtons } from "./NavigationButtons";
+import { ZenModeBar } from "./ZenModeHint";
+import { bootNavigationHistory, recordSettingsClosed, recordSettingsNavigation, registerSettingsNavigation } from "@/lib/navigationHistory";
+import { useNavigationShortcuts } from "@/lib/useNavigationShortcuts";
 import { isMac } from "@/lib/platform";
 
 const StatusBar = lazy(() => import("@/components/layout/StatusBar").then((module) => ({ default: module.StatusBar })));
@@ -108,6 +112,7 @@ const AutomationsView = lazy(() => import("@/components/automations/AutomationsV
 const BotsView = lazy(() => import("@/components/bots/BotsView").then((module) => ({ default: module.BotsView })));
 const BotView = lazy(() => import("@/components/bots/BotView").then((module) => ({ default: module.BotView })));
 const CommandPalette = lazy(() => import("@/components/command/CommandPalette").then((module) => ({ default: module.CommandPalette })));
+const ShortcutCheatSheet = lazy(() => import("@/components/shortcuts/ShortcutCheatSheet").then((module) => ({ default: module.ShortcutCheatSheet })));
 const SessionView = lazy(() => import("@/components/session/SessionView").then((module) => ({ default: module.SessionView })));
 const MachineSessionHost = lazy(() => import("@/components/machines/MachineSessionHost").then((module) => ({ default: module.MachineSessionHost })));
 const CloudSessionHost = lazy(() => import("@/components/session/CloudSessionHost").then((module) => ({ default: module.CloudSessionHost })));
@@ -165,6 +170,7 @@ export function AppShell() {
   // Every request for Settings, so asking again with it open still lands on the section asked for.
   const [settingsRequest, setSettingsRequest] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   // A menu/palette selection navigates away from Settings just like the sidebar.
   useEffect(() => { if (canLeave()) setSettingsOpen(false); }, [store.navigationVersion, canLeave]);
   // The full-window cloud setup (PRO-370), opened from Settings → Organizations in Settings' place.
@@ -185,6 +191,7 @@ export function AppShell() {
     void bootSessions();
     // Launch where the app was left (PRO-130): the session and its panel tab, or the page.
     bootLastView();
+    bootNavigationHistory();
     void loadModels();
     void bootStatus();
     void bootDataPrivacy().then(() => {
@@ -315,9 +322,26 @@ export function AppShell() {
   const showAutomations = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openAutomations(); }, [canLeave]);
   const showQuickChat = useCallback(() => void showFloatingWindow().catch((e) => console.error("floating window", e)), []);
 
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  useEffect(() => registerSettingsNavigation({
+    open: (tab, path) => {
+      setSettingsTab(tab);
+      setSettingsProjectPath(path);
+      setSettingsOpen(true);
+      setSettingsRequest((count) => count + 1);
+    },
+    close: closeSettings,
+    canLeave,
+  }), [canLeave, closeSettings]);
+  useEffect(() => {
+    if (settingsOpen) recordSettingsNavigation(settingsTab, settingsProjectPath);
+  }, [settingsOpen, settingsTab, settingsProjectPath, settingsRequest]);
+  useNavigationShortcuts({ canLeave, closeSettings });
+
   useShortcut("app.about", () => openSettings("about"));
   useShortcut("app.checkUpdates", () => { openSettings("about"); void checkForUpdate(); });
   useShortcut("app.shortcuts", () => openSettings("shortcuts"));
+  useShortcut("app.shortcutCheatSheet", () => setCheatSheetOpen((open) => !open), { global: true });
   useShortcut("app.addProject", () => { if (!canLeave()) return; setSettingsOpen(false); void openLocalProject().catch((error) => console.error("add project", error)); });
   useShortcut("app.openRecent", () => setPaletteOpen(true));
   useShortcut("app.nextSession", () => { if (!canLeave()) return; setSettingsOpen(false); stepVisibleSession(1); });
@@ -347,7 +371,8 @@ export function AppShell() {
   useShortcut("app.quickChat", showQuickChat);
   useShortcut("app.commandPalette", () => setPaletteOpen(true), { global: true });
 
-  const sidebarOpen = prefs.sidebarOpen;
+  const zenMode = prefs.zenMode;
+  const sidebarOpen = prefs.sidebarOpen && !zenMode;
   const selected = store.sessions.find((s) => s.id === store.selectedSessionId) ?? null;
   const { bots } = useBotStore();
   // Every paired machine stays attached while the window is open (PRO-345). With none paired this reads
@@ -403,7 +428,7 @@ export function AppShell() {
   // "New session" from a session: a dialog over it, which goes back to it when closed.
   const opening = store.view === "new" && !store.selectedSessionId ? store.newSessionReturn : null;
   const behind = opening?.sessionId ? (store.sessions.find((s) => s.id === opening.sessionId && !s.archived) ?? null) : null;
-  const localDockVisible = prefs.panelOpen && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
+  const localDockVisible = prefs.panelOpen && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
   // Go → Run View (18.01): the open session's run, while runs are on (Settings → Experimental). On a session that
   // leads none it opens the page that says how to start one (18.08), which nothing else in the session offers
   // (#1404). A cloud session, or one whose run is still being read, has none to open: the keys do nothing there.
@@ -478,7 +503,11 @@ export function AppShell() {
               initialTab={settingsTab}
               initialProjectPath={settingsProjectPath}
               openRequest={settingsRequest}
-              onBack={() => { if (canLeave()) setSettingsOpen(false); }}
+              onBack={() => {
+                if (!canLeave()) return;
+                setSettingsOpen(false);
+                recordSettingsClosed();
+              }}
               onOpenSkills={() => {
                 if (!canLeave()) return;
                 setSettingsOpen(false);
@@ -573,7 +602,7 @@ export function AppShell() {
       </div>
 
       <div className="flex shrink-0 justify-end">
-        {(statusBarVisible || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
+        {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
               <Suspense fallback={statusBarFallback}>
@@ -588,6 +617,15 @@ export function AppShell() {
       {paletteOpen ? (
         <Suspense fallback={null}>
           <CommandPalette open onOpenChange={setPaletteOpen} onOpenSettings={openSettings} onCreated={onCreated} />
+        </Suspense>
+      ) : null}
+      {cheatSheetOpen ? (
+        <Suspense fallback={null}>
+          <ShortcutCheatSheet
+            open
+            onOpenChange={setCheatSheetOpen}
+            onOpenSettings={() => openSettings("shortcuts")}
+          />
         </Suspense>
       ) : null}
     </div>
@@ -613,6 +651,7 @@ function UnselectedWorkspace({
   onCreated: (sessionId: string, tabId: string, text: string, images?: ImageInput[]) => void;
 }) {
   const prefs = usePrefs();
+  const zenMode = prefs.zenMode;
   const store = useSessionStore();
   const view = underDialog ?? store.view;
   const editors = useEditors();
@@ -642,6 +681,9 @@ function UnselectedWorkspace({
     <>
       {/* The project overview is one dark surface, top bar included, like the chat. */}
       <main className={cn(MAIN, view === "project" && "bg-chat")}>
+        {zenMode ? (
+          <ZenModeBar />
+        ) : (
         <header
           data-tauri-drag-region="deep"
           className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2"
@@ -655,6 +697,7 @@ function UnselectedWorkspace({
               </Button>
             </WithTooltip>
           )}
+          <NavigationButtons />
           {/* The dashboard draws its own title, so the strip stays quiet for it. */}
           <span className="min-w-0 flex-1 truncate px-1 text-sm text-muted-foreground">
             {view === "issues"
@@ -676,6 +719,7 @@ function UnselectedWorkspace({
           )}
           <WindowControls />
         </header>
+        )}
         <section className="@container/editor-host relative flex min-h-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {view === "welcome" && <WelcomeTabActions />}
@@ -722,8 +766,8 @@ function UnselectedWorkspace({
           {checkoutEditorId && hasCheckoutEditors ? <Suspense fallback={null}><EditorSplit sessionId={checkoutEditorId} active /></Suspense> : null}
         </section>
       </main>
-      <PanelPresence side="right" open={!!(prefs.panelOpen && panelAvailable && cwd && project)}>
-      {prefs.panelOpen && panelAvailable && cwd && project && (
+      <PanelPresence side="right" open={!!(!zenMode && prefs.panelOpen && panelAvailable && cwd && project)}>
+      {!zenMode && prefs.panelOpen && panelAvailable && cwd && project && (
         <Suspense fallback={null}>
           <RightPanel
             key={cwd}

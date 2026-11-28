@@ -15,8 +15,10 @@ import {
   AppWindow,
   Archive,
   ArrowLeft,
+  ArrowRight,
   AtSign,
   BookOpen,
+  EyeOff,
   FileDiff,
   RefreshCw,
   SquarePen,
@@ -216,8 +218,12 @@ const APP_ACTIONS_FIRST = [
   "command:shortcut:app.settings",
   "command:settings:search",
   "command:shortcut:app.shortcuts",
+  "command:shortcut:app.shortcutCheatSheet",
   "command:shortcut:app.toggleSidebar",
   "command:shortcut:app.togglePanel",
+  "command:shortcut:app.zenMode",
+  "command:shortcut:nav.back",
+  "command:shortcut:nav.forward",
 ];
 const APP_ACTIONS_LAST = ["command:shortcut:app.checkUpdates", "command:shortcut:app.docs", "command:shortcut:app.reportIssue", "command:shortcut:app.about"];
 
@@ -300,6 +306,9 @@ const START_ACTION_ICONS: Record<StartAction["id"], LucideIcon> = { local: Folde
 function shortcutIcon(shortcut: ShortcutAction): LucideIcon {
   const label = shortcut.label.toLowerCase();
   if (shortcut.id === "app.home") return Home;
+  if (shortcut.id === "nav.back") return ArrowLeft;
+  if (shortcut.id === "nav.forward") return ArrowRight;
+  if (shortcut.id === "app.zenMode") return EyeOff;
   // Design 07.04 gives an action its own glyph where there is one; the keyboard is what is left.
   if (shortcut.id === "app.newSession" || shortcut.id === "app.startFrom") return SquarePen;
   if (shortcut.id === "app.about") return Info;
@@ -617,10 +626,10 @@ export function CommandPalette({
         recentAt: SHORTCUT_ACTIONS.length - index,
         icon: shortcutIcon(shortcut),
         shortcut: true,
-        session: shortcut.group !== "App",
+        session: shortcut.group !== "App" && shortcut.group !== "Navigation",
         chord: keymap[shortcut.id][0],
         run: () => runAction(shortcut),
-      }, [...keymap[shortcut.id], `${shortcut.group} shortcut`]),
+      }, [...keymap[shortcut.id], `${shortcut.group} shortcut`, ...(shortcut.id === "app.addProject" ? ["add repository"] : [])]),
     );
     const inSection = selectedSession ? sections.find((section) => section.sessions.includes(selectedSession.id)) : undefined;
     const extras: CommandEntry[] = [

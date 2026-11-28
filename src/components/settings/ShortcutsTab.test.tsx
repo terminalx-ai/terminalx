@@ -246,4 +246,42 @@ describe("Settings → Shortcuts", () => {
     fireEvent.keyUp(recorder(), { key: "Alt", code: "AltRight" });
     expect(within(editor()).getByRole("alert").textContent).toContain("only works for dictation");
   });
+
+  it("filters shortcuts by name and key, supports Press keys to find, and records physical code: keys (PRO-138)", () => {
+    const paletteHandler = vi.fn();
+    const unbind = registerShortcut("app.commandPalette", paletteHandler, { global: true });
+    render(<ShortcutsTab />);
+
+    // Text filter for "tab" lists tab actions with count summary.
+    const filter = screen.getByLabelText("Filter shortcuts");
+    fireEvent.change(filter, { target: { value: "tab" } });
+    expect(screen.getByTestId("shortcuts-search-summary").textContent).toContain("“tab”");
+    expect(document.querySelector('[data-shortcut="session.newTab"]')).not.toBeNull();
+    expect(document.querySelector('[data-shortcut="app.settings"]')).toBeNull();
+
+    // No-match state offers Clear search.
+    fireEvent.change(filter, { target: { value: "nonexistent-action-xyz" } });
+    const noMatch = screen.getByTestId("shortcuts-no-match");
+    expect(noMatch).toBeTruthy();
+    fireEvent.click(within(noMatch).getByRole("button", { name: "Clear search" }));
+    expect((filter as HTMLInputElement).value).toBe("");
+
+    // Press keys to find suspends live hotkeys and jumps to the matching action.
+    fireEvent.click(screen.getByRole("button", { name: "Press keys to find" }));
+    const capture = screen.getByRole("button", { name: /Press keys to find a shortcut/ });
+    fireEvent.keyDown(capture, { key: "k", code: "KeyK", ctrlKey: true });
+    expect(paletteHandler).not.toHaveBeenCalled();
+    expect(screen.getByTestId("press-keys-result").textContent).toContain("1 shortcut uses Ctrl+K.");
+    expect(document.querySelector('[data-shortcut="app.commandPalette"]')).not.toBeNull();
+    expect(document.querySelector('[data-shortcut="app.toggleSidebar"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    // Record a physical key binding with "Use physical key".
+    record("app.toggleSidebar", { key: "z", code: "KeyZ", ctrlKey: true, altKey: true });
+    const physicalToggle = within(editor()).getByLabelText(/Use physical key/);
+    fireEvent.click(physicalToggle);
+    fireEvent.click(within(editor()).getByRole("button", { name: "Save" }));
+    expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+alt+code:KeyZ"]);
+    unbind();
+  });
 });

@@ -169,7 +169,7 @@ describe("the shortcut registry", () => {
   it("leaves every other default as it was", () => {
     const keymap = resolveKeymap({}, true);
     expect(keymap["app.commandPalette"]).toEqual(["mod+k"]);
-    expect(keymap["session.previousTab"]).toEqual(["mod+shift+["]);
+    expect(keymap["session.previousTab"]).toEqual(["mod+shift+[", "ctrl+shift+tab"]);
     expect(keymap["composer.send"]).toEqual(["enter"]);
     expect(keymap["composer.newLine"]).toEqual(["shift+enter"]);
     expect(keymap["composer.historyPrevious"]).toEqual(["up"]);
@@ -383,8 +383,8 @@ describe("keys that cannot be a shortcut", () => {
     // With a modifier it is a deliberate chord, and it is the reader's to set.
     expect(bindingProblem("session.stop", "mod+.", true)).toBeNull();
     expect(bindingProblem("session.stop", "mod+shift+escape", true)).toBeNull();
-    expect(saveShortcut("session.stop", ["mod+."])).toEqual({ ok: true });
-    expect(bindingsOf("session.stop")).toEqual(["mod+."]);
+    expect(saveShortcut("session.stop", ["mod+shift+escape"])).toEqual({ ok: true });
+    expect(bindingsOf("session.stop")).toEqual(["mod+shift+escape"]);
   });
 
   it("lets only dictation be a held modifier key, on either side", () => {

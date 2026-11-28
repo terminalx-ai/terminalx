@@ -143,7 +143,7 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label={`More ways to open ${name}`} className={cn(part, "border-l border-hairline px-1.5 [&_svg]:size-3.5")}><ChevronDown aria-hidden /></button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-[18rem]" onKeyDown={(event) => {
+      <DropdownMenuContent align="end" data-custom-digit-menu="" className="w-[18rem]" onKeyDown={(event) => {
         const digit = /^[1-4]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey;
         const copyKeys = (isMac ? event.metaKey : event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "c";
         if (!digit && !copyKeys) return;

@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Button } from "./button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./dialog";
 import { answerConfirm, chooseInApp, usePendingConfirm, type ConfirmAnswer, type ConfirmRequest } from "@/lib/confirm";
+import { useHotkey, useShortcut } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
 
 /**
@@ -31,6 +32,10 @@ export function ConfirmDialog({ open, title, children, action, cancel = "Cancel"
 }) {
   const actionButton = useRef<HTMLButtonElement | null>(null);
   const cancelButton = useRef<HTMLButtonElement | null>(null);
+  // PRO-134: confirm the dialog from the keyboard with ⌘↵ (and any custom Confirm dialog binding).
+  const confirmActive = open && !busy;
+  useHotkey("mod+enter", onAction, { enabled: confirmActive, global: true });
+  useShortcut("nav.confirmDialog", onAction, { enabled: confirmActive, global: true });
   // A long explanation (a path, a list of what is lost) reads better in a wider card than in a tall narrow one.
   const long = typeof children === "string" && children.length > 220;
   return (
