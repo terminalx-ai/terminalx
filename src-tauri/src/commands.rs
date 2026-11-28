@@ -4213,6 +4213,36 @@ pub async fn remove_tab_directory(state: State<'_, AppState>, session_id: String
         .map_err(err)
 }
 
+/// Cycle permission mode live via Shift+Tab on Claude (restart fallback on Codex) (PRO-216).
+#[tauri::command]
+pub async fn cycle_tab_permission_mode(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.cycle_permission_mode(&session_id, &tab_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Toggle Claude Fast mode live via `/fast` (PRO-216).
+#[tauri::command]
+pub async fn set_tab_fast_mode(state: State<'_, AppState>, session_id: String, tab_id: String, enabled: bool) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.set_fast_mode(&session_id, &tab_id, enabled))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Dismiss a Fast mode credit/availability warning notice on a tab (PRO-216).
+#[tauri::command]
+pub async fn dismiss_tab_fast_mode_notice(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.dismiss_fast_mode_notice(&session_id, &tab_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
 #[tauri::command]
 pub async fn pty_write(state: State<'_, AppState>, id: String, data: String) -> CmdResult<()> {
     let runtime = state.runtime().ok_or_else(|| state.runtime_error.lock().unwrap().clone())?;

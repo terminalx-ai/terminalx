@@ -25,6 +25,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  MenuShortcut,
 } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
 import { cn } from "@/lib/cn";
@@ -47,6 +48,7 @@ import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
+import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
@@ -128,6 +130,9 @@ export function Composer({
   onSetModel,
   onSetEffort,
   onSetMode,
+  onCycleMode,
+  onSetFastMode,
+  onDismissFastModeNotice,
   agentHandoff,
   hasConversation = false,
   contextUsed,
@@ -200,6 +205,12 @@ export function Composer({
   onSetModel: (id: string) => void;
   onSetEffort: (e: string | null) => void;
   onSetMode: (m: string) => void;
+  /** Cycle permission modes live via Shift+Tab on Claude PTY tabs (PRO-216). */
+  onCycleMode?: () => void;
+  /** Toggle Claude Fast mode live via `/fast` (PRO-216). */
+  onSetFastMode?: (enabled: boolean) => void;
+  /** Dismiss a Fast mode credit warning notice (PRO-216). */
+  onDismissFastModeNotice?: () => void;
   /**
    * Hand the conversation off to another agent in a new tab. With `unavailable`
    * (a remote session that cannot take it yet, #1327) the item is shown off, with why.
@@ -474,6 +485,7 @@ export function Composer({
         commands,
         snippets,
         includeAppCommands: !!onAppSlashCommand,
+        fastEnabled: tab.fastMode === true,
       });
     }
     return buildMentionPickerItems({
@@ -485,7 +497,7 @@ export function Composer({
       terminalExpanded: terminalMenuExpanded,
       includeExtras: !!mentionExtras,
     });
-  }, [token, tab.harness, commands, fileHits, snippets, onAppSlashCommand, mentionExtras, subagents, terminalMenuExpanded]);
+  }, [token, tab.harness, tab.fastMode, commands, fileHits, snippets, onAppSlashCommand, mentionExtras, subagents, terminalMenuExpanded]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -714,6 +726,16 @@ export function Composer({
     }
     // An open menu owns the arrows (the pickers above, the model and permission menus); dictation owns the draft.
     if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !dictation.dictating && recall.onKeyDown(e)) return;
+    if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !modeLock && onCycleMode && matchesShortcut(e.nativeEvent, "composer.togglePlanMode")) {
+      e.preventDefault();
+      onCycleMode();
+      return;
+    }
+    if (!disabled && !modelLock && onSetFastMode && supportsFastMode(tab.harness, model?.id ?? tab.model) && matchesShortcut(e.nativeEvent, "composer.toggleFastMode")) {
+      e.preventDefault();
+      onSetFastMode(!(tab.fastMode === true));
+      return;
+    }
     if (showAiEditor && aiEditor && draft.trim() && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.aiEditor")) {
       e.preventDefault();
       setAiEditorOpen(true);
@@ -811,6 +833,12 @@ export function Composer({
       )}
       {reviewReceiptError && <div role="alert" className="mb-2 text-xs text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
       {confirmModel && <ModelSwitchConfirm model={labelOf(confirmModel)} onCancel={() => setConfirmModel(null)} onConfirm={confirmSwitch} />}
+      <FastModeNoticeBar
+        notice={tab.fastModeNotice}
+        effective={tab.fastMode}
+        requested={tab.requestedFastMode}
+        onDismiss={onDismissFastModeNotice}
+      />
       <div
         className={cn(
           "relative rounded-2xl bg-composer p-2.5 shadow-surface hairline focus-within:ring-1 focus-within:ring-ring/40",
@@ -910,6 +938,7 @@ export function Composer({
                 <span className="min-w-0 truncate text-foreground">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
+                {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
                 <ChevronDown className="size-3 text-faint" />
               </Button>
             </DropdownMenuTrigger>
@@ -996,12 +1025,24 @@ export function Composer({
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               ) : null}
+              {onSetFastMode && (
+                <FastModeMenuRow
+                  harness={tab.harness}
+                  modelId={model?.id ?? tab.model}
+                  modelLabel={modelName}
+                  effective={tab.fastMode}
+                  requested={tab.requestedFastMode}
+                  disabled={!!modelLock}
+                  onToggle={onSetFastMode}
+                />
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
 
           <PermissionChip
             onOpen={setModeMenuOpen}
             microphone={dictation.available === true}
+            planShortcut={onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined}
             permissions={{
               label: permissionLabel,
               tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
@@ -1199,7 +1240,7 @@ function PermissionIcon({ tone }: { tone: PermissionChoice["tone"] }) {
  * The permission mode as a chip beside the model (`Ask ⌄`): the mode in force
  * is always on screen, and its menu picks another.
  */
-function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: PermissionChoice; onOpen: (open: boolean) => void; microphone: boolean }) {
+function PermissionChip({ permissions: p, onOpen, microphone, planShortcut }: { permissions: PermissionChoice; onOpen: (open: boolean) => void; microphone: boolean; planShortcut?: string[] }) {
   // Opens on a click and an accessibility press too, like the model picker.
   const menu = useRowMenu({ onOpenChange: onOpen });
   const short = shortMode(p.picked) ?? p.label;
@@ -1231,9 +1272,12 @@ function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: P
           )}
           {PERMISSION_MODES.map((m) => (
             <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
-              <span>
-                {m.label}
-                {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
+              <span className="flex w-full items-center gap-1.5">
+                <span>
+                  {m.label}
+                  {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
+                </span>
+                {m.id === "plan" && planShortcut && planShortcut.length > 0 && <MenuShortcut keys={planShortcut} />}
               </span>
               <span className="text-2xs text-faint">{m.hint}</span>
             </DropdownMenuRadioItem>

@@ -149,6 +149,18 @@ impl Sessions {
         self.tab("removeDirectory", session, tab, json!({"path": path}))
     }
 
+    pub fn cycle_permission_mode(&self, session: &str, tab: &str) -> Result<()> {
+        self.tab("cycleMode", session, tab, json!({}))
+    }
+
+    pub fn set_fast_mode(&self, session: &str, tab: &str, enabled: bool) -> Result<()> {
+        self.tab("fastMode", session, tab, json!({"enabled": enabled}))
+    }
+
+    pub fn dismiss_fast_mode_notice(&self, session: &str, tab: &str) -> Result<()> {
+        self.tab("dismissFastModeNotice", session, tab, json!({}))
+    }
+
     pub fn delete_session(&self, session: &str) -> Result<()> {
         self.call("runtime.session.deleteSession", json!({"sessionId":session}))
     }

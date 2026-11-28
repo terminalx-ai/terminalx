@@ -309,6 +309,42 @@ impl TabEntry {
         }
     }
 
+    /// Effective Claude Fast mode state as last confirmed by the CLI status line (PRO-216).
+    pub fn fast_mode(&self) -> Option<bool> {
+        self.unknown.get("fastMode").and_then(|v| v.as_bool())
+    }
+
+    pub fn set_fast_mode(&mut self, enabled: Option<bool>) {
+        match enabled {
+            Some(v) => { self.unknown.insert("fastMode".into(), serde_json::json!(v)); }
+            None => { self.unknown.remove("fastMode"); }
+        }
+    }
+
+    /// Requested Claude Fast mode awaiting CLI confirmation (PRO-216).
+    pub fn requested_fast_mode(&self) -> Option<bool> {
+        self.unknown.get("requestedFastMode").and_then(|v| v.as_bool())
+    }
+
+    pub fn set_requested_fast_mode(&mut self, enabled: Option<bool>) {
+        match enabled {
+            Some(v) => { self.unknown.insert("requestedFastMode".into(), serde_json::json!(v)); }
+            None => { self.unknown.remove("requestedFastMode"); }
+        }
+    }
+
+    /// Credit warning or refusal notice reported by Claude's `/fast` command (PRO-216).
+    pub fn fast_mode_notice(&self) -> Option<String> {
+        self.unknown.get("fastModeNotice").and_then(|v| v.as_str()).map(String::from)
+    }
+
+    pub fn set_fast_mode_notice(&mut self, notice: Option<String>) {
+        match notice.filter(|s| !s.trim().is_empty()) {
+            Some(text) => { self.unknown.insert("fastModeNotice".into(), serde_json::json!(text)); }
+            None => { self.unknown.remove("fastModeNotice"); }
+        }
+    }
+
     /// The conversation the tab holds now, as a record to keep when it moves
     /// on to another.
     pub fn past(&self) -> PastConversation {

@@ -2674,8 +2674,14 @@ export const agent = {
   setModel: (sessionId: string, tabId: string, model: string) => invoke<void>("set_tab_model", { sessionId, tabId, model }),
   setPermissionMode: (sessionId: string, tabId: string, mode: string) =>
     invoke<void>("set_tab_permission_mode", { sessionId, tabId, mode }),
+  cyclePermissionMode: (sessionId: string, tabId: string) =>
+    invoke<void>("cycle_tab_permission_mode", { sessionId, tabId }),
   setEffort: (sessionId: string, tabId: string, effort: string | null) =>
     invoke<void>("set_tab_effort", { sessionId, tabId, effort }),
+  setFastMode: (sessionId: string, tabId: string, enabled: boolean) =>
+    invoke<void>("set_tab_fast_mode", { sessionId, tabId, enabled }),
+  dismissFastModeNotice: (sessionId: string, tabId: string) =>
+    invoke<void>("dismiss_tab_fast_mode_notice", { sessionId, tabId }),
   setUnread: (sessionId: string, tabId: string, unread: boolean) => invoke<void>("set_tab_unread", { sessionId, tabId, unread }),
   markRead: (sessionId: string, tabId: string) => invoke<void>("mark_tab_read", { sessionId, tabId }),
   listModels: (refresh?: boolean) => invoke<ModelInfo[]>("list_models", { refresh: refresh ?? false }),

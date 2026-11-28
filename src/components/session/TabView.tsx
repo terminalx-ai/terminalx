@@ -531,6 +531,18 @@ export function TabView({
       }
       return true;
     }
+    if (command === "fast") {
+      if (gate && !gate.mayConfigure) return true;
+      if (tab.harness !== "claude" || !backend.setFastMode) return false;
+      const arg = args.trim().toLowerCase();
+      const next = arg === "on" ? true : arg === "off" ? false : !(tab.fastMode === true);
+      try {
+        await backend.setFastMode(tab.id, next);
+      } catch (e) {
+        setError(safeError(e));
+      }
+      return true;
+    }
     if (command === "add-dir") {
       if (args.trim()) {
         try {
@@ -1229,6 +1241,17 @@ export function TabView({
               // Not patched in here either: the tab's mode is the one the agent is in (#417).
               void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? safeError(e) : commandError(e)));
             },
+            onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode ? () => {
+              if (gate && !gate.mayConfigure) return;
+              void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
+            } : undefined,
+            onSetFastMode: local && tab.harness === "claude" && backend.setFastMode ? (enabled) => {
+              if (gate && !gate.mayConfigure) return;
+              void backend.setFastMode!(tab.id, enabled).catch((e) => setError(safeError(e)));
+            } : undefined,
+            onDismissFastModeNotice: local && backend.dismissFastModeNotice ? () => {
+              void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(safeError(e)));
+            } : undefined,
             reportedModel: transcript.model,
             turns: transcript.turns,
             compacting: transcript.compacting,

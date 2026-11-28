@@ -6522,6 +6522,7 @@ impl SessionManager {
             }
             Signal::Accepted { setting } => self.update_settings(rt, |s| s.accepted(*setting)).map(|(_, now)| now),
             Signal::Refused { setting, value, message } => self.refuse_setting(rt, *setting, value.as_deref(), message),
+            Signal::FastMode { enabled } => self.update_settings(rt, |s| s.reported_fast_mode(*enabled)).map(|(_, now)| now),
             Signal::Permissions { stance } => {
                 // The last words of a CLI that has been let go of say nothing
                 // about the one that replaces it.
@@ -6565,7 +6566,13 @@ impl SessionManager {
     /// told why.
     fn refuse_setting(&self, rt: &mut TabRuntime, setting: Setting, value: Option<&str>, why: &str) -> Result<Settings> {
         let mut dropped = None;
-        let (_, now) = self.update_settings(rt, |s| dropped = s.refused(setting, value))?;
+        let notice = (setting == Setting::FastMode).then(|| why.trim().to_string());
+        let (_, now) = self.update_settings(rt, |s| {
+            dropped = s.refused(setting, value);
+            if let Some(ref msg) = notice {
+                s.set_fast_mode_notice(Some(msg.clone()));
+            }
+        })?;
         if let Some(value) = dropped {
             let agent = agent_name(&rt.harness);
             let why = why.trim().trim_end_matches('.');
@@ -6732,7 +6739,12 @@ impl SessionManager {
         }
         let turn_open = rt.turn_open;
         let stdio = self.codex_stdio_mode_change(session_id, tab_id, mode, turn_open)?;
-        let waits = self.carried_opencode(&rt) || (turn_open && matches!(rt.engine, Engine::Cli(_))) || matches!(&rt.engine, Engine::Acp(a) if !a.ready || a.writing.is_some());
+        let live_claude_plan = mode == "plan"
+            && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none());
+        let waits = self.carried_opencode(&rt)
+            || live_claude_plan
+            || (turn_open && matches!(rt.engine, Engine::Cli(_)))
+            || matches!(&rt.engine, Engine::Acp(a) if !a.ready || a.writing.is_some());
         let carried = self.carried_acp(&rt) || self.carried_opencode(&rt);
         let original_privacy = crate::data_privacy::remote_ticket();
         let (before, after) = self.update_settings(&mut rt, |s| {
@@ -6763,6 +6775,11 @@ impl SessionManager {
         }
         let mut restart = false;
         match &mut rt.engine {
+            Engine::Cli(p) if live_claude_plan => {
+                // Switch Claude to plan mode live via `/plan` without restarting (PRO-216).
+                // The next hook frame confirms `permission_mode: "plan"`.
+                self.type_command(p, &rt_arc, "/plan".into());
+            }
             Engine::Cli(p) => {
                 if turn_open {
                     // Asking for the mode it is in takes a waiting change
@@ -6906,6 +6923,89 @@ impl SessionManager {
     pub fn dump_terminal_output(&self, session_id: &str, tab_id: &str, pane_id: &str, max_lines: usize) -> Result<TerminalOutputDump> {
         let text = self.terminals.dump_scrollback(pane_id, max_lines.clamp(1, 2000))?;
         save_terminal_scrollback_file(session_id, tab_id, &text)
+    }
+
+    /// Cycle permission mode live via Shift+Tab on a running Claude PTY tab,
+    /// reading the confirmed mode back from the next hook frame (PRO-216).
+    /// Falls back to `set_permission_mode` (restart) if not running, if the PTY
+    /// write fails, or on Codex (which keeps restart-after-turn).
+    pub fn cycle_permission_mode(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let entry = index::get(session_id)?;
+        let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
+        let current = tab.requested_permission_mode.as_deref().unwrap_or(&tab.permission_mode);
+        let next = next_cycle_permission_mode(&tab.harness, current);
+        if let Some(refusal) = crate::bots::chat::refuses_mode(&entry, Some(tab), next) {
+            bail!(refusal);
+        }
+
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let live_pane = {
+            let mut rt = rt_arc.lock().unwrap();
+            match &rt.engine {
+                Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => {
+                    let pane_id = p.pane_id.clone();
+                    let _ = self.update_settings(&mut rt, |s| s.request_mode_explicit(next, true, None, None))?;
+                    Some(pane_id)
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(pane_id) = live_pane {
+            // Send Shift+Tab (`\x1b[Z`) directly to Claude's PTY; fall back to restart only on write failure.
+            if self.terminals.write(&pane_id, b"\x1b[Z").is_ok() {
+                return Ok(());
+            }
+        }
+        self.set_permission_mode(session_id, tab_id, next)
+    }
+
+    /// Toggle Claude Fast mode live by typing `/fast on` or `/fast off` into the
+    /// PTY and reading the effective state back from the status line (PRO-216).
+    pub fn set_fast_mode(&self, session_id: &str, tab_id: &str, enabled: bool) -> Result<()> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        if HarnessId::parse(&rt.harness).settings().fast_mode == Apply::Unsupported {
+            bail!("{} does not support Fast mode.", agent_name(&rt.harness));
+        }
+        let running = matches!(rt.engine, Engine::Cli(_));
+        let (before, after) = self.update_settings(&mut rt, |s| s.request_fast_mode(enabled, running))?;
+        if let Engine::Cli(p) = &mut rt.engine {
+            if p.harness == CliKind::Claude && (after.requested_fast_mode.is_some() || before.requested_fast_mode.is_some()) {
+                p.settings_asked_at = after.waiting().then(Instant::now);
+                let cmd = if enabled { "/fast on" } else { "/fast off" };
+                self.type_command(p, &rt_arc, cmd.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Dismiss a Fast mode credit/availability warning banner on a tab (PRO-216).
+    pub fn dismiss_fast_mode_notice(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        let _ = self.update_settings(&mut rt, |s| s.set_fast_mode_notice(None))?;
+        Ok(())
+    }
+}
+
+/// The next permission mode in a Shift+Tab cycle (PRO-216).
+/// Claude Code cycles `manual -> acceptEdits -> plan -> auto -> manual`;
+/// Codex toggles between `plan` and `auto`.
+pub(crate) fn next_cycle_permission_mode(harness: &str, current: &str) -> &'static str {
+    if harness == "claude" {
+        match claude::normalize_mode(current) {
+            "manual" => "acceptEdits",
+            "acceptEdits" => "plan",
+            "plan" => "auto",
+            "auto" => "manual",
+            "bypassPermissions" => "plan",
+            _ => "plan",
+        }
+    } else if current.trim() == "plan" {
+        "auto"
+    } else {
+        "plan"
     }
 }
 
@@ -9370,6 +9470,11 @@ impl SessionManager {
                 if let Engine::Cli(p) = &mut rt.engine {
                     p.status_names_model |= matches!(&signal, Signal::Current { model: Some(_), .. });
                 }
+                self.provider_settings(&mut rt, signal);
+            }
+            if let Some(signal) = (kind == CliKind::Claude).then(|| claude::transcript::status_fast_mode(&frame.payload)).flatten() {
+                let mut rt = rt_arc.lock().unwrap();
+                if !mine(&rt) { return HookReply::default(); }
                 self.provider_settings(&mut rt, signal);
             }
             return HookReply::default();
