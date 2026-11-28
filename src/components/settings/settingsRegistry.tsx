@@ -286,6 +286,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.mode" },
   }),
   defineSetting({
+    id: "appearance.accent", section: "appearance", title: "Accent",
+    description: "Buttons, focus rings and the working indicator.",
+    searchTerms: ["appearance", "accent", "color", "colour", "focus", "buttons", "working"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.accent" },
+  }),
+  defineSetting({
     id: "general.textSize", section: "general", title: "Text size",
     description: "Scales the transcript and composer. Chrome stays the same size.",
     searchTerms: ["text", "size", "font", "font size", "zoom", "bigger", "smaller"], scope: "user",

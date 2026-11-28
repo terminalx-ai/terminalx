@@ -41,6 +41,7 @@
   "orchestrator.workerMode": "Push, merge and deploy stay blocked by deny rules in every mode.",
   "orchestrator.workersAtOnce": "Across every run. Sessions you start by hand are not counted.",
   "orchestrator.workersPerRun": "The rest wait in a queue and start as workers finish.",
+  "preferences.accent": "Buttons, focus rings and the working indicator.",
   "preferences.aiEditor": "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
   "preferences.animations": "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
   "preferences.autocorrect": "Your keyboard's spelling correction, smart quotes and dashes, and text replacements apply in prompts, answers to an agent's questions, and notes. Off leaves what you type exactly as typed.",

@@ -1,0 +1,104 @@
+/*
+ * User-selected accent colour overrides (PRO-301).
+ *
+ * Each colour is verified in accentContrast.test.ts to meet WCAG AA (4.5:1) for
+ * both `--accent-fg` on `--accent` and `--accent` on every surface of every theme.
+ * Selecting "default" removes `data-accent`, letting each theme's own palette win.
+ */
+
+[data-theme][data-mode="dark"][data-accent="amber"] {
+  --accent: oklch(0.78 0.13 70);
+  --accent-fg: oklch(0.2 0.03 70);
+  --ring: oklch(0.78 0.13 70);
+}
+
+[data-theme][data-mode="light"][data-accent="amber"] {
+  --accent: oklch(0.47 0.14 65);
+  --accent-fg: oklch(0.99 0 0);
+  --ring: oklch(0.47 0.14 65);
+}
+
+[data-theme][data-mode="dark"][data-accent="blue"] {
+  --accent: oklch(0.75 0.13 250);
+  --accent-fg: oklch(0.15 0.03 250);
+  --ring: oklch(0.75 0.13 250);
+}
+
+[data-theme][data-mode="light"][data-accent="blue"] {
+  --accent: oklch(0.46 0.15 250);
+  --accent-fg: oklch(0.99 0 0);
+  --ring: oklch(0.46 0.15 250);
+}
+
+[data-theme][data-mode="dark"][data-accent="emerald"] {
+  --accent: oklch(0.76 0.13 150);
+  --accent-fg: oklch(0.15 0.03 150);
+  --ring: oklch(0.76 0.13 150);
+}
+
+[data-theme][data-mode="light"][data-accent="emerald"] {
+  --accent: oklch(0.45 0.13 150);
+  --accent-fg: oklch(0.99 0 0);
+  --ring: oklch(0.45 0.13 150);
+}
+
+[data-theme][data-mode="dark"][data-accent="coral"] {
+  --accent: oklch(0.76 0.15 25);
+  --accent-fg: oklch(0.15 0.03 25);
+  --ring: oklch(0.76 0.15 25);
+}
+
+[data-theme][data-mode="light"][data-accent="coral"] {
+  --accent: oklch(0.47 0.16 25);
+  --accent-fg: oklch(0.99 0 0);
+  --ring: oklch(0.47 0.16 25);
+}
+
+[data-theme][data-mode="dark"][data-accent="violet"] {
+  --accent: oklch(0.76 0.14 300);
+  --accent-fg: oklch(0.16 0.03 300);
+  --ring: oklch(0.76 0.14 300);
+}
+
+[data-theme][data-mode="light"][data-accent="violet"] {
+  --accent: oklch(0.46 0.16 300);
+  --accent-fg: oklch(0.99 0 0);
+  --ring: oklch(0.46 0.16 300);
+}
+
+[data-theme][data-mode="dark"][data-accent="teal"] {
+  --accent: oklch(0.76 0.11 195);
+  --accent-fg: oklch(0.15 0.03 195);
+  --ring: oklch(0.76 0.11 195);
+}
+
+[data-theme][data-mode="light"][data-accent="teal"] {
+  --accent: oklch(0.45 0.11 195);
+  --accent-fg: oklch(0.99 0 0);
+  --ring: oklch(0.45 0.11 195);
+}
+
+[data-theme][data-mode="dark"][data-accent="rose"] {
+  --accent: oklch(0.76 0.15 355);
+  --accent-fg: oklch(0.16 0.03 355);
+  --ring: oklch(0.76 0.15 355);
+}
+
+[data-theme][data-mode="light"][data-accent="rose"] {
+  --accent: oklch(0.47 0.16 355);
+  --accent-fg: oklch(0.99 0 0);
+  --ring: oklch(0.47 0.16 355);
+}
+
+/* When an accent is chosen, working indicators adopt it alongside buttons and focus rings. */
+:root[data-accent] [data-working-indicator],
+:root[data-accent] [data-testid="working-mark"],
+:root[data-accent] [data-testid="status-working"],
+:root[data-accent] [data-testid="matrix-working-indicator"] {
+  color: var(--accent);
+}
+
+:root[data-accent] [data-working-stripe],
+:root[data-accent] .bg-info.animate-pulse-soft {
+  background-color: var(--accent);
+}

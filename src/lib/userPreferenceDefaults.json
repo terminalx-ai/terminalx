@@ -25,5 +25,6 @@
   "shortcuts": {},
   "shortcutsVersion": 2,
   "theme": "den",
-  "mode": "system"
+  "mode": "system",
+  "accent": "default"
 }

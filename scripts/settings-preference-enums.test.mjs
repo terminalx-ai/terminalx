@@ -20,7 +20,7 @@ it("keeps every migrated preference enum in sync with its TypeScript type", () =
     if (values) expected[member.name.getText()] = values;
   }
   const theme = ast("src/lib/theme.ts");
-  for (const [key, name] of [["theme", "ThemeId"], ["mode", "Mode"]]) {
+  for (const [key, name] of [["theme", "ThemeId"], ["mode", "Mode"], ["accent", "AccentId"]]) {
     const alias = theme.statements.find((node) => ts.isTypeAliasDeclaration(node) && node.name.text === name);
     expect(alias).toBeDefined();
     expected[key] = strings(alias.type);

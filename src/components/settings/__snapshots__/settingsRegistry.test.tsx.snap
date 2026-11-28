@@ -27,6 +27,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "agents.setup",
   "appearance.theme",
   "appearance.mode",
+  "appearance.accent",
   "general.textSize",
   "general.transcriptLayout",
   "general.customOrder",

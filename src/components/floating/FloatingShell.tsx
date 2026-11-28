@@ -26,6 +26,7 @@ import { cn } from "@/lib/cn";
 import { confirmDeleteSession } from "@/lib/deleteSessionFlow";
 import { bootFloating, hideFloatingWindow, saveFloatingSettings, setFloatingSession, useFloating } from "@/lib/floating";
 import { hasEscapeOverlay, inTerminal, useShortcut } from "@/lib/hotkeys";
+import { toggleMode } from "@/lib/theme";
 import { loadModels } from "@/lib/models";
 import { startNotifications } from "@/lib/notify";
 import { bootPairing } from "@/lib/pairing";
@@ -119,6 +120,7 @@ export function FloatingShell() {
     requestAnimationFrame(focusPrompt);
   }, []);
   useShortcut("app.newSession", newChat);
+  useShortcut("app.toggleMode", toggleMode);
 
   // Shown again (the shortcut, the tray, a notification): ready to type.
   const visible = standalone || floating.visible;

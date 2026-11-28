@@ -467,6 +467,20 @@
     "preferences": {
       "additionalProperties": false,
       "properties": {
+        "accent": {
+          "description": "Buttons, focus rings and the working indicator.",
+          "enum": [
+            "default",
+            "amber",
+            "blue",
+            "emerald",
+            "coral",
+            "violet",
+            "teal",
+            "rose"
+          ],
+          "type": "string"
+        },
         "aiEditor": {
           "description": "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
           "type": "boolean"

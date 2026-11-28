@@ -3,6 +3,35 @@ import { useSyncExternalStore } from "react";
 export type ThemeId = "den" | "slate" | "moss" | "ember";
 export type Mode = "system" | "light" | "dark";
 export type ResolvedMode = "light" | "dark";
+export type AccentId = "default" | "amber" | "blue" | "emerald" | "coral" | "violet" | "teal" | "rose";
+export type AccentSwatchId = Exclude<AccentId, "default">;
+
+export interface AccentInfo {
+  id: AccentSwatchId;
+  name: string;
+  swatchDark: string;
+  swatchLight: string;
+}
+
+export const ACCENTS: readonly AccentInfo[] = [
+  { id: "amber", name: "Amber", swatchDark: "oklch(0.78 0.13 70)", swatchLight: "oklch(0.47 0.14 65)" },
+  { id: "blue", name: "Blue", swatchDark: "oklch(0.75 0.13 250)", swatchLight: "oklch(0.46 0.15 250)" },
+  { id: "emerald", name: "Emerald", swatchDark: "oklch(0.76 0.13 150)", swatchLight: "oklch(0.45 0.13 150)" },
+  { id: "coral", name: "Coral", swatchDark: "oklch(0.76 0.15 25)", swatchLight: "oklch(0.47 0.16 25)" },
+  { id: "violet", name: "Violet", swatchDark: "oklch(0.76 0.14 300)", swatchLight: "oklch(0.46 0.16 300)" },
+  { id: "teal", name: "Teal", swatchDark: "oklch(0.76 0.11 195)", swatchLight: "oklch(0.45 0.11 195)" },
+  { id: "rose", name: "Rose", swatchDark: "oklch(0.76 0.15 355)", swatchLight: "oklch(0.47 0.16 355)" },
+];
+
+/** Each theme's built-in accent colour, marked as its default in Appearance › Accent. */
+export const THEME_DEFAULT_ACCENT: Record<ThemeId, AccentSwatchId> = {
+  den: "amber",
+  slate: "blue",
+  moss: "emerald",
+  ember: "coral",
+};
+
+export const DEFAULT_ACCENT: AccentId = "default";
 
 export interface ThemeInfo {
   id: ThemeId;
@@ -23,12 +52,18 @@ export const DEFAULT_THEME: ThemeId = "den";
 
 const THEME_KEY = "raccoon.theme";
 const MODE_KEY = "raccoon.mode";
+const ACCENT_KEY = "raccoon.accent";
 let fileWriter: ((patch: Record<string, unknown>) => void) | null = null;
 
 export function legacyThemePreferences(): Record<string, unknown> {
   const theme = readStorage(THEME_KEY);
   const mode = readStorage(MODE_KEY);
-  return { ...(theme ? { theme: coerceTheme(theme) } : {}), ...(mode ? { mode: coerceMode(mode) } : {}) };
+  const accent = readStorage(ACCENT_KEY);
+  return {
+    ...(theme ? { theme: coerceTheme(theme) } : {}),
+    ...(mode ? { mode: coerceMode(mode) } : {}),
+    ...(accent ? { accent: coerceAccent(accent) } : {}),
+  };
 }
 
 export function connectThemeFile(writer: (patch: Record<string, unknown>) => void) { fileWriter = writer; }
@@ -36,9 +71,10 @@ export function connectThemeFile(writer: (patch: Record<string, unknown>) => voi
 export function applyFileTheme(values: Record<string, unknown>, clearLegacy = true) {
   const theme = coerceTheme(values.theme);
   const mode = coerceMode(values.mode);
-  state = { theme, mode, resolvedMode: resolveMode(theme, mode) };
+  const accent = coerceAccent(values.accent);
+  state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent };
   if (clearLegacy) {
-    try { localStorage.removeItem(THEME_KEY); localStorage.removeItem(MODE_KEY); } catch { /* storage unavailable */ }
+    try { localStorage.removeItem(THEME_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(ACCENT_KEY); } catch { /* storage unavailable */ }
   }
   emit();
 }
@@ -49,6 +85,15 @@ export function coerceTheme(value: unknown): ThemeId {
 
 export function coerceMode(value: unknown): Mode {
   return value === "light" || value === "dark" || value === "system" ? value : "system";
+}
+
+export function coerceAccent(value: unknown): AccentId {
+  return value === "default" || ACCENTS.some((a) => a.id === value) ? (value as AccentId) : DEFAULT_ACCENT;
+}
+
+/** The swatch colour currently active for `theme` and `accent` ("default" resolves to the theme's own accent). */
+export function effectiveAccent(theme: ThemeId, accent: AccentId): AccentSwatchId {
+  return accent === "default" ? THEME_DEFAULT_ACCENT[theme] : accent;
 }
 
 export function hasLightMode(id: ThemeId): boolean {
@@ -75,6 +120,7 @@ interface ThemeState {
   theme: ThemeId;
   mode: Mode;
   resolvedMode: ResolvedMode;
+  accent: AccentId;
 }
 
 const media =
@@ -94,7 +140,8 @@ export function resolveMode(theme: ThemeId, mode: Mode): ResolvedMode {
 let state: ThemeState = (() => {
   const theme = coerceTheme(readStorage(THEME_KEY));
   const mode = coerceMode(readStorage(MODE_KEY));
-  return { theme, mode, resolvedMode: resolveMode(theme, mode) };
+  const accent = coerceAccent(readStorage(ACCENT_KEY));
+  return { theme, mode, resolvedMode: resolveMode(theme, mode), accent };
 })();
 
 const listeners = new Set<() => void>();
@@ -104,6 +151,8 @@ function apply() {
   const root = document.documentElement;
   root.setAttribute("data-theme", state.theme);
   root.setAttribute("data-mode", state.resolvedMode);
+  if (state.accent === "default") root.removeAttribute("data-accent");
+  else root.setAttribute("data-accent", state.accent);
 }
 
 let nativeTheme: ((t: "light" | "dark" | null) => void) | null = null;
@@ -145,6 +194,13 @@ export function setMode(mode: Mode) {
   emit();
 }
 
+export function setAccent(accent: AccentId) {
+  const next = coerceAccent(accent);
+  state = { ...state, accent: next };
+  if (fileWriter) fileWriter({ accent: next }); else writeStorage(ACCENT_KEY, next);
+  emit();
+}
+
 /** Light if the window shows dark now, dark if light; a dark-only theme stays as it is. */
 export function toggleMode() {
   if (!hasLightMode(state.theme)) return;
@@ -159,16 +215,17 @@ media?.addEventListener("change", () => {
 
 if (typeof document !== "undefined") apply();
 
-// Another window of the app changed the theme or the mode: take it here too,
+// Another window of the app changed the theme, mode, or accent: take it here too,
 // so the floating window never sits in one palette beside the main one in another.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (fileWriter) return;
-    if ((e.key !== THEME_KEY && e.key !== MODE_KEY) || e.storageArea !== localStorage) return;
+    if ((e.key !== THEME_KEY && e.key !== MODE_KEY && e.key !== ACCENT_KEY) || e.storageArea !== localStorage) return;
     const theme = coerceTheme(readStorage(THEME_KEY));
     const mode = coerceMode(readStorage(MODE_KEY));
-    if (theme === state.theme && mode === state.mode) return;
-    state = { theme, mode, resolvedMode: resolveMode(theme, mode) };
+    const accent = coerceAccent(readStorage(ACCENT_KEY));
+    if (theme === state.theme && mode === state.mode && accent === state.accent) return;
+    state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent };
     emit();
   });
 }
