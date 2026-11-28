@@ -673,7 +673,7 @@
           "type": "string"
         },
         "terminalFontSize": {
-          "description": "Text size inside every terminal tab, from 10 to 20 px.",
+          "description": "Font size inside every terminal tab, from 10 to 20 px.",
           "maximum": 20,
           "minimum": 10,
           "type": "integer"

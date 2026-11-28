@@ -2,7 +2,9 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import type { BundledTheme } from "shiki";
+import type { createCodePlugin } from "@streamdown/code";
+
+type ShikiThemeName = NonNullable<NonNullable<Parameters<typeof createCodePlugin>[0]>["themes"]>[number];
 
 export type CodeThemeId =
   | "den"
@@ -40,8 +42,8 @@ export interface CodeThemeDefinition {
   group: "dark" | "light";
   /** True for "Den (matches theme)", which adapts to light/dark app mode. */
   matchesAppTheme?: boolean;
-  shikiLight: BundledTheme;
-  shikiDark: BundledTheme;
+  shikiLight: ShikiThemeName;
+  shikiDark: ShikiThemeName;
   tokens: {
     dark: CodeThemeTokens;
     light: CodeThemeTokens;
@@ -448,7 +450,7 @@ export function codeThemeTokens(id: CodeThemeId, mode: "dark" | "light"): CodeTh
   return mode === "dark" ? def.tokens.dark : def.tokens.light;
 }
 
-export function shikiThemesFor(id: CodeThemeId): [BundledTheme, BundledTheme] {
+export function shikiThemesFor(id: CodeThemeId): [ShikiThemeName, ShikiThemeName] {
   const def = getCodeTheme(id);
   return [def.shikiLight, def.shikiDark];
 }

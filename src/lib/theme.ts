@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { applyCodeThemeCss, coerceCodeTheme } from "./codeThemes";
 
 export type ThemeId = "den" | "slate" | "moss" | "ember";
 export type Mode = "system" | "light" | "dark";
@@ -188,6 +189,8 @@ function apply() {
   else root.setAttribute("data-colour-vision", state.colourVision);
   if (state.lowContrast) root.setAttribute("data-low-contrast", "true");
   else root.removeAttribute("data-low-contrast");
+  const codeTheme = root.getAttribute("data-code-theme");
+  if (codeTheme) applyCodeThemeCss(coerceCodeTheme(codeTheme), state.resolvedMode);
 }
 
 let nativeTheme: ((t: "light" | "dark" | null) => void) | null = null;

@@ -6,7 +6,6 @@ import { SHORTCUTS_VERSION, migrateShortcuts, shortcutsVersionOf } from "@/lib/s
 import { applyTypographyVars, clampTerminalFontSize, coerceCodeFont, DEFAULT_TERMINAL_FONT_SIZE, sanitizeFontName } from "@/lib/fonts";
 import { applyCodeThemeCss, coerceCodeTheme, coerceMarkdownStyle } from "@/lib/codeThemes";
 import { syncAppZoom, zoomFactorToPercent, zoomPercentToFactor } from "@/lib/appZoom";
-import { getTheme, subscribeTheme } from "@/lib/theme";
 import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
@@ -534,12 +533,12 @@ function applyTypography() {
     codeLigatures: state.codeLigatures,
     terminalFont: state.terminalFont,
   });
-  applyCodeThemeCss(state.codeTheme, getTheme().resolvedMode);
+  const mode = typeof document !== "undefined" && document.documentElement.getAttribute("data-mode") === "light" ? "light" : "dark";
+  applyCodeThemeCss(state.codeTheme, mode);
 }
 
 applyFontScale();
 applyTypography();
-subscribeTheme(() => applyCodeThemeCss(state.codeTheme, getTheme().resolvedMode));
 
 // Another window of the app changed the preferences: take them here too, so a
 // shortcut changed in one window is the shortcut in every window at once.

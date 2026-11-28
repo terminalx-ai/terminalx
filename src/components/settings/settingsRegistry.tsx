@@ -341,7 +341,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "appearance.terminalFontSize", section: "appearance", title: "Terminal font size",
-    description: "Text size inside every terminal tab, from 10 to 20 px.",
+    description: "Font size inside every terminal tab, from 10 to 20 px.",
     searchTerms: ["appearance", "font", "font size", "terminal font size", "terminal size"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.terminalFontSize" },
   }),

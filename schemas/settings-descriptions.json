@@ -165,7 +165,7 @@
   "preferences.sounds": "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
   "preferences.tabStrip": "A session's agents, terminals and browser pages as a row of tabs under the title bar, in the same order as the sidebar. Off leaves them in the sidebar only.",
   "preferences.terminalFont": "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
-  "preferences.terminalFontSize": "Text size inside every terminal tab, from 10 to 20 px.",
+  "preferences.terminalFontSize": "Font size inside every terminal tab, from 10 to 20 px.",
   "preferences.theme": "Choose the application color palette.",
   "preferences.transcriptLayout": "Wide puts your prompt as a full-width card. Chat right-aligns it like a message.",
   "preferences.turnChanges": "Under each finished turn, the files the agent changed with the lines it added and removed. Click a file to open it.",
