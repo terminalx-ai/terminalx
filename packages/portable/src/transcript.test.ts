@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
-import { buildTranscript, compactionStatus, ConversationView, conversationEvents, questionAnswers, questionsLabel, toggleQuestionChoice, TranscriptReducer, type QuestionChoices } from "./transcript";
+import { buildTranscript, compactionStatus, ConversationView, conversationEvents, questionAnswers, questionsLabel, serializeTranscriptMarkdown, toggleQuestionChoice, TranscriptReducer, type QuestionChoices } from "./transcript";
 
 describe("Codex goals", () => {
   const goal: Goal = { objective: "Reduce latency", status: "active", tokenBudget: 1000, tokensUsed: 0 };
@@ -528,5 +528,55 @@ describe("messageTime formatter cache (P-11)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("serializeTranscriptMarkdown (PRO-232)", () => {
+  const ev = (seq: number, payload: Payload): AgentEvent => ({
+    id: `t-${seq}`, seq, sessionId: "s", tabId: "t", harness: "claude", ts: "2026-11-28T10:00:00Z", payload,
+  });
+
+  const sample: AgentEvent[] = [
+    ev(1, { type: "user_message", text: "Fix the failing build", queued: false }),
+    ev(2, { type: "turn_started" }),
+    ev(3, { type: "reasoning", text: "Check the compiler error first." }),
+    ev(4, { type: "tool_call_started", callId: "c1", name: "Bash", toolType: "shell", input: { command: "pnpm build" } }),
+    ev(5, { type: "tool_call_completed", callId: "c1", result: { text: "Build succeeded", isError: false } }),
+    ev(6, { type: "assistant_text", text: "Fixed the import and verified `pnpm build` passes." }),
+    ev(7, { type: "turn_completed", status: "ok", finalText: "Fixed the import and verified `pnpm build` passes." }),
+  ];
+
+  it("serialises concise markdown with prompts and answers only", () => {
+    const result = serializeTranscriptMarkdown(sample, { mode: "concise", agent: "Claude Code" });
+    expect(result.turnCount).toBe(1);
+    expect(result.messageCount).toBe(2);
+    expect(result.markdown).toBe(
+      "## You\n\nFix the failing build\n\n## Claude Code\n\nFixed the import and verified `pnpm build` passes.",
+    );
+    expect(result.markdown).not.toContain("Tool: Bash");
+    expect(result.markdown).not.toContain("Reasoning");
+  });
+
+  it("serialises full markdown including reasoning, tool calls, inputs, and outputs", () => {
+    const result = serializeTranscriptMarkdown(sample, { mode: "full", agent: "Claude Code" });
+    expect(result.turnCount).toBe(1);
+    expect(result.markdown).toContain("## You\n\nFix the failing build");
+    expect(result.markdown).toContain("> **Reasoning**\n> Check the compiler error first.");
+    expect(result.markdown).toContain("### Tool: Bash (`pnpm build`)");
+    expect(result.markdown).toContain("Build succeeded");
+    expect(result.markdown).toContain("Fixed the import and verified `pnpm build` passes.");
+  });
+
+  it("returns empty markdown and zero counts for an empty chat", () => {
+    expect(serializeTranscriptMarkdown([], { mode: "concise", agent: "Claude Code" })).toEqual({
+      markdown: "",
+      turnCount: 0,
+      messageCount: 0,
+    });
+    expect(serializeTranscriptMarkdown([], { mode: "full", agent: "Codex" })).toEqual({
+      markdown: "",
+      turnCount: 0,
+      messageCount: 0,
+    });
   });
 });

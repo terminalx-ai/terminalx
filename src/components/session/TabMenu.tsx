@@ -50,7 +50,7 @@ import { fileManager } from "@/lib/platform";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { getTabLog, loadTab } from "@/lib/agentEvents";
 import { tabLinkFor } from "@/lib/tabDeepLink";
-import { transcriptText, type TranscriptFormat } from "@/lib/transcriptCopy";
+import { serializeTranscriptMarkdown, type TranscriptMarkdownMode } from "@/lib/transcriptCopy";
 import { openSessionShare } from "@/lib/localSharing";
 import { getPrefs } from "@/lib/prefs";
 import { isQuickChat } from "@/lib/quickChats";
@@ -301,19 +301,35 @@ function SwitchAccountItems({ session, tab, live, off }: { session: SessionEntry
 }
 
 /**
- * Copy what the agent and the reader said in a tab (PRO-381), read again
- * when it was never opened in this window, and say so when there is none.
+ * Copy what the agent and the reader said in a tab (PRO-232, PRO-381), read
+ * again when it was never opened in this window, and show a toast for both an
+ * empty chat (screen 03.28) and a successful copy with counts (screen 03.27).
  */
-async function copyTranscript(session: SessionEntry, tab: TabEntry, format: TranscriptFormat, agentName: string) {
+export async function copyTabTranscript(session: SessionEntry, tab: TabEntry, mode: TranscriptMarkdownMode, agentName: string): Promise<boolean> {
   const key = `copy-transcript:${session.id}:${tab.id}`;
   try {
     if (!getTabLog(session.id, tab.id).loaded) await loadTab(session.id, tab.id);
-    const text = transcriptText(getTabLog(session.id, tab.id).events, format, agentName, tab.providerSessionId);
-    if (!text) throw new Error("nothing has been said in this chat yet");
-    await copyText(text);
-    dismissErrorKey(key);
+    const result = serializeTranscriptMarkdown(getTabLog(session.id, tab.id).events, { mode, agent: agentName, conversationId: tab.providerSessionId });
+    if (!result.markdown) {
+      showError("", undefined, {
+        title: "Nothing to copy — this chat has no messages yet",
+        key,
+        tone: "warning",
+        copy: false,
+      });
+      return false;
+    }
+    await copyText(result.markdown);
+    showError(`${result.turnCount} ${result.turnCount === 1 ? "turn" : "turns"} copied as Markdown`, undefined, {
+      title: mode === "concise" ? "Copied concise transcript" : "Copied full transcript",
+      key,
+      tone: "success",
+      copy: false,
+    });
+    return true;
   } catch (error) {
     showError("Couldn't copy the transcript", error, { key });
+    return false;
   }
 }
 
@@ -321,7 +337,7 @@ async function copyTabLink(session: SessionEntry, tab: TabEntry) {
   const key = `copy-tab-link:${session.id}:${tab.id}`;
   try {
     await copyText(await tabLinkFor(session.id, tab.id));
-    dismissErrorKey(key);
+    showError("", undefined, { title: "Copied link to this tab", key, tone: "success", copy: false });
   } catch (error) {
     showError("Couldn't copy a link to this tab", error, { key });
   }
@@ -455,15 +471,15 @@ export function TabMenuItems({
 
       <ContextMenuSeparator />
       {agentTab ? (
-        <ContextMenuSub>
-          <ContextMenuSubTrigger>
-            <Copy /> Copy transcript
-          </ContextMenuSubTrigger>
-          <ContextMenuSubContent>
-            <ContextMenuItem onSelect={() => void copyTranscript(session, agentTab, "markdown", agentName)}>As Markdown</ContextMenuItem>
-            <ContextMenuItem onSelect={() => void copyTranscript(session, agentTab, "text", agentName)}>As plain text</ContextMenuItem>
-          </ContextMenuSubContent>
-        </ContextMenuSub>
+        <>
+          <ContextMenuItem onSelect={() => void copyTabTranscript(session, agentTab, "concise", agentName)}>
+            <Copy /> Copy concise transcript
+            {shortcut("session.copyConciseTranscript")}
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => void copyTabTranscript(session, agentTab, "full", agentName)}>
+            <Copy /> Copy full transcript
+          </ContextMenuItem>
+        </>
       ) : null}
       {agentTab ? (
         <ContextMenuItem onSelect={() => void copyTabLink(session, agentTab)}>

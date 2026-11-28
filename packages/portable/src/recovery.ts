@@ -58,6 +58,17 @@ export function requestRefusalNotice(error: unknown): string | null {
     ? "Codex's follow-up queue is full. Your message is back in the composer. Wait for a queued message to be delivered, then send it again." : null;
 }
 
+/** Clear copy for a turn that failed because the conversation reached the model's context limit (PRO-232). */
+export const CONTEXT_LIMIT_MESSAGE = "This chat reached the model's context limit. Compact the conversation to free up room here, or continue in a new session.";
+
+const CONTEXT_LIMIT_PATTERN =
+  /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window.*(full|exceeded|limit)|conversation is too long|input is too long|exceeds.*context|context limit/i;
+
+/** True when a failure message or agent detail reports hitting the model's context window limit. */
+export function isContextLimitError(message: string, detail?: string): boolean {
+  return CONTEXT_LIMIT_PATTERN.test(message) || (!!detail && CONTEXT_LIMIT_PATTERN.test(detail));
+}
+
 /** Never echo arbitrary IPC/provider errors in recovery controls. */
 export function classifyRecovery(message: string): RecoveryKind {
   // The agents' own sign-in wording only, as `recovery.rs` reads it: another service's 401 is that tool's failure.
