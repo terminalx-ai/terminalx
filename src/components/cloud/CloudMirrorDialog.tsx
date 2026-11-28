@@ -16,6 +16,7 @@ import {
 } from "@/lib/cloudMirror";
 import { cn } from "@/lib/cn";
 import { isMac } from "@/lib/platform";
+import { CloudSyncConflictView } from "./CloudSyncConflictView";
 
 /**
  * Local file sync for a cloud workspace (PRO-25, PRO-139, docs/CLOUD-MIRROR.md):
@@ -64,6 +65,8 @@ export function mirrorSummary(state: CloudMirrorState): string {
       return state.progress ? `Copying files: ${state.progress.files} of ${state.progress.totalFiles}` : "Copying files";
     case "synced":
       return state.mode === "two-way" ? "Sync to this Mac · In sync" : "File changes synced to this Mac";
+    case "conflicts":
+      return "Sync to this Mac paused for these files · everything else is in sync";
     case "failed":
       return "Sync failed";
     case "diverged":
@@ -98,8 +101,10 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
   const [exportedTo, setExportedTo] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [resolvingConflicts, setResolvingConflicts] = useState(false);
   const on = state.phase !== "off";
   const viewOnly = on && state.mode === "one-way";
+  const hasConflicts = (state.conflicts?.length ?? 0) > 0;
 
   // Reads this computer's record only: it connects to nothing.
   useEffect(() => {
@@ -133,7 +138,10 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
         <div className="-mr-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={cn("size-1.5 shrink-0 rounded-full", state.phase === "synced" ? "bg-add" : state.phase === "failed" || state.phase === "diverged" ? "bg-warning" : "bg-faint")}
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                state.phase === "synced" ? "bg-add" : state.phase === "failed" || state.phase === "diverged" || state.phase === "conflicts" ? "bg-warning" : "bg-faint",
+              )}
               aria-hidden
             />
             <span role="status" data-testid="cloud-mirror-state">
@@ -148,6 +156,20 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
               </span>
             )}
           </div>
+
+          {hasConflicts && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-well/40 px-3 py-2 hairline" data-testid="cloud-mirror-conflicts-banner">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {state.conflicts.length === 1 ? "1 file changed in both places" : `${state.conflicts.length} files changed in both places`}
+                </p>
+                <p className="text-2xs text-muted-foreground">Sync to this Mac paused for these files · everything else is in sync</p>
+              </div>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setResolvingConflicts(true)}>
+                Resolve conflicts
+              </Button>
+            </div>
+          )}
 
           {state.phase === "synced" && (
             <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-synced-note">
@@ -318,6 +340,14 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
         </DialogFooter>
       </DialogContent>
+      {resolvingConflicts && hasConflicts && (
+        <CloudSyncConflictView
+          orgId={orgId}
+          workspaceId={workspaceId}
+          conflicts={state.conflicts}
+          onClose={() => setResolvingConflicts(false)}
+        />
+      )}
     </Dialog>
   );
 }
@@ -334,6 +364,10 @@ function chipLabel(state: CloudMirrorState): string {
       return !state.revision && (!state.progress || state.progress.files === 0) ? "Preparing to sync files…" : "Syncing files";
     case "synced":
       return state.mode === "two-way" ? "Sync to this Mac · In sync" : "One-way (view only)";
+    case "conflicts": {
+      const count = state.conflicts?.length ?? 0;
+      return count === 1 ? "1 sync conflict" : `${count} sync conflicts`;
+    }
     case "failed":
       return "Sync failed";
     case "diverged":
@@ -347,7 +381,7 @@ function chipLabel(state: CloudMirrorState): string {
 export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string; workspaceId: string; onOpen: () => void }) {
   const state = useCloudMirror(orgId, workspaceId);
   if (state.phase === "off") return null;
-  const attention = state.phase === "failed" || state.phase === "diverged";
+  const attention = state.phase === "failed" || state.phase === "diverged" || state.phase === "conflicts";
   return (
     <button
       type="button"

@@ -21,6 +21,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "advanced.terminalScrollback",
   "advanced.newTabPresets",
   "advanced.defaultNewTab",
+  "advanced.syncFilesInNewCloudWorkspaces",
   "about.version",
   "about.checkUpdates",
   "about.supportReport",

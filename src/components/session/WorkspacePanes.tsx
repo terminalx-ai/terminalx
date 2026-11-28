@@ -13,7 +13,7 @@ import { Kbd } from "@/components/ui/tooltip";
 import { MessageSquare, SquareTerminal } from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
-import type { SelectedSessionTab } from "@/lib/terminal";
+import { useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import type { SessionEntry } from "@/types/session";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
@@ -225,10 +225,24 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   );
 });
 
-/** A runtime's shell in a pane: attached while it is on screen, as the cloud view always has (a hidden one streams nothing). */
+/** A runtime's shell (or a local synced-folder PTY) in a pane. */
 function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: string; active: boolean }) {
   const terminal = cloud.terminals.find((candidate) => candidate.id === id);
-  if (!active || !terminal || !cloud.client) return null;
+  const localPane = useTerminals().panes.find((pane) => pane.id === id);
+  if (!active) return null;
+  if (localPane && !terminal) {
+    return (
+      <>
+        <TerminalView id={localPane.id} visible={active} shell />
+        {localPane.exited && (
+          <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
+            Process exited{localPane.exitCode != null ? ` (${localPane.exitCode})` : ""}.
+          </div>
+        )}
+      </>
+    );
+  }
+  if (!terminal || !cloud.client) return null;
   return (
     <CloudTerminalPane
       workspace={cloud.workspaceKey}

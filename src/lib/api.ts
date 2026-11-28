@@ -934,6 +934,58 @@ export const api = {
       version: result?.version ?? null,
       size: result?.size ?? null,
     }),
+  cloudMirrorSetWritable: (organizationId: string, workspaceId: string, writable: boolean) =>
+    invoke<CloudMirrorStatus>("cloud_mirror_set_writable", { organizationId, workspaceId, writable }),
+  cloudSyncConflicts: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncConflict[]>("cloud_sync_conflicts", { organizationId, workspaceId }),
+  cloudSyncRecordConflict: (
+    organizationId: string,
+    workspaceId: string,
+    relative: string,
+    kind: CloudSyncConflictKind,
+    cloudEtag: string | null,
+    cloudVersion: string | null,
+  ) =>
+    invoke<CloudSyncConflict[]>("cloud_sync_record_conflict", {
+      organizationId,
+      workspaceId,
+      relative,
+      kind,
+      cloudEtag,
+      cloudVersion,
+    }),
+  cloudSyncReadConflictLocal: (organizationId: string, workspaceId: string, relative: string) =>
+    invoke<CloudSyncLocalConflictFile>("cloud_sync_read_conflict_local", { organizationId, workspaceId, relative }),
+  cloudSyncResolveConflict: (
+    organizationId: string,
+    workspaceId: string,
+    relative: string,
+    choice: CloudSyncConflictChoice,
+    options: {
+      cloudDataB64?: string | null;
+      cloudEtag?: string | null;
+      cloudVersion?: string | null;
+      uploadedEtag?: string | null;
+      uploadedVersion?: string | null;
+      size?: number | null;
+      deleted?: boolean;
+      executable?: boolean;
+    } = {},
+  ) =>
+    invoke<CloudSyncConflictResolved>("cloud_sync_resolve_conflict", {
+      organizationId,
+      workspaceId,
+      relative,
+      choice,
+      cloudDataB64: options.cloudDataB64 ?? null,
+      cloudEtag: options.cloudEtag ?? null,
+      cloudVersion: options.cloudVersion ?? null,
+      uploadedEtag: options.uploadedEtag ?? null,
+      uploadedVersion: options.uploadedVersion ?? null,
+      size: options.size ?? null,
+      deleted: options.deleted === true,
+      executable: options.executable === true,
+    }),
   /** The person's global Git identity; it authors their commits in cloud workspaces. */
   gitIdentity: () => invoke<{ name: string; email: string } | null>("git_identity"),
   listBranches: (cwd: string) => invoke<BranchInfo[]>("list_branches", { cwd }),
@@ -1091,15 +1143,45 @@ export interface CloudMirrorRevision {
 
 export interface CloudMirrorStatus {
   enabled: boolean;
+  writable?: boolean;
   /** Where the mirrored files are on this computer. For display and "show in folder" only. */
   root: string;
   revision: CloudMirrorRevision | null;
   files: number;
+  conflicts?: CloudSyncConflict[];
 }
 
 export interface CloudMirrorDivergence {
   path: string;
   reason: "modified" | "deleted" | "replaced" | "in-the-way";
+}
+
+export type CloudSyncConflictKind = "modified-both" | "deleted-in-cloud-edited-here" | "edited-in-cloud-deleted-here" | "in-the-way";
+
+export type CloudSyncConflictChoice = "keep-local" | "keep-cloud" | "keep-both";
+
+export interface CloudSyncConflict {
+  path: string;
+  kind: CloudSyncConflictKind;
+  baseEtag: string | null;
+  localEtag: string | null;
+  cloudEtag: string | null;
+  cloudVersion: string | null;
+  detectedAtMs: number;
+}
+
+export interface CloudSyncLocalConflictFile {
+  path: string;
+  exists: boolean;
+  binary: boolean;
+  text: string | null;
+  size: number;
+  etag: string | null;
+}
+
+export interface CloudSyncConflictResolved {
+  conflicts: CloudSyncConflict[];
+  cloudCopyPath: string | null;
 }
 
 export interface CloudMirrorManifestInput {
@@ -1116,6 +1198,7 @@ export interface CloudMirrorPlan {
   unchanged: number;
   diverged: CloudMirrorDivergence[];
   divergedTotal: number;
+  conflicts?: CloudSyncConflict[];
   /** Listed by the workspace and left out on this computer, by reason. */
   refused: { secret: number; toolConfig: number; gitDirectory: number; collision: number; tooLong: number; invalid: number; onDisk: number };
   upToDate: boolean;
@@ -1125,6 +1208,7 @@ export interface CloudMirrorPublished {
   status: CloudMirrorStatus;
   diverged: CloudMirrorDivergence[];
   divergedTotal: number;
+  conflicts?: CloudSyncConflict[];
   written: number;
   removed: number;
   /** Written, then removed again: on the disk they turned out to be something a mirror never holds. */

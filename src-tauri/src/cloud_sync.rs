@@ -58,6 +58,13 @@ impl SyncOp {
             SyncOp::Rename { to, .. } => to,
         }
     }
+
+    pub fn touches(&self, path: &str) -> bool {
+        match self {
+            SyncOp::Write { path: p, .. } | SyncOp::Delete { path: p, .. } | SyncOp::Mkdir { path: p, .. } => p == path,
+            SyncOp::Rename { from, to, .. } => from == path || to == path,
+        }
+    }
 }
 
 /// Persistent debounced upload queue stored in `<mirror>/upload-queue.json`.
@@ -557,6 +564,17 @@ impl SyncWatchers {
 /// Remove the persisted queue file (called when a mirror is removed/purged).
 pub fn clear_queue(mirror_dir: &Path) {
     let _ = std::fs::remove_file(mirror_dir.join(QUEUE_FILE));
+}
+
+/// Remove any queued upload operations touching `path` (e.g. when a conflict pauses it).
+pub fn remove_path_from_queue(mirror_dir: &Path, path: &str) -> Result<()> {
+    let mut queue = UploadQueue::load(mirror_dir)?;
+    let before = queue.ops.len();
+    queue.ops.retain(|op| !op.touches(path));
+    if queue.ops.len() != before {
+        queue.save(mirror_dir)?;
+    }
+    Ok(())
 }
 
 /// Snapshot of the current upload queue for a workspace.

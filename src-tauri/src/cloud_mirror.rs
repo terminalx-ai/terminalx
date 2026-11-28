@@ -129,6 +129,61 @@ struct Owned {
     local: Signature,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConflictKind {
+    ModifiedBoth,
+    DeletedInCloudEditedHere,
+    EditedInCloudDeletedHere,
+    InTheWay,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConflict {
+    pub path: String,
+    pub kind: ConflictKind,
+    pub base_etag: Option<String>,
+    pub local_etag: Option<String>,
+    pub cloud_etag: Option<String>,
+    pub cloud_version: Option<String>,
+    pub detected_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[allow(clippy::enum_variant_names)]
+pub enum ConflictChoice {
+    KeepLocal,
+    KeepCloud,
+    KeepBoth,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalConflictFile {
+    pub path: String,
+    pub exists: bool,
+    pub binary: bool,
+    pub text: Option<String>,
+    pub size: u64,
+    pub etag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictResolved {
+    pub conflicts: Vec<SyncConflict>,
+    pub cloud_copy_path: Option<String>,
+}
+
+struct PlanOutcome {
+    plan: Plan,
+    diverged: Vec<Divergence>,
+    remove: Vec<String>,
+    conflicts: Vec<SyncConflict>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Record {
@@ -136,6 +191,9 @@ struct Record {
     organization_id: String,
     workspace_id: String,
     enabled: bool,
+    /// Opt-in writable synced folder (two-way sync & executable scripts for local terminals, PRO-143).
+    #[serde(default)]
+    writable: bool,
     #[serde(default)]
     owned: BTreeMap<String, Owned>,
     #[serde(default)]
@@ -146,6 +204,9 @@ struct Record {
     /// is a new divergence.
     #[serde(default)]
     discard: BTreeMap<String, String>,
+    /// Paths paused due to unresolved two-way sync conflicts; all other files keep syncing.
+    #[serde(default)]
+    conflicts: BTreeMap<String, SyncConflict>,
     /// Paths the check of the disk after a publish removed (they turned out
     /// to be part of a Git directory, or tool configuration, as the disk
     /// spells them). Never written again.
@@ -213,6 +274,8 @@ pub struct Plan {
     pub unchanged: usize,
     pub diverged: Vec<Divergence>,
     pub diverged_total: usize,
+    /// Per-file two-way conflicts paused while other files keep syncing.
+    pub conflicts: Vec<SyncConflict>,
     /// Left out here although the workspace listed them, by reason.
     pub refused: Refused,
     pub up_to_date: bool,
@@ -222,10 +285,12 @@ pub struct Plan {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub enabled: bool,
+    pub writable: bool,
     /// Where the mirrored files are, for the UI only.
     pub root: String,
     pub revision: Option<Revision>,
     pub files: usize,
+    pub conflicts: Vec<SyncConflict>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -235,6 +300,7 @@ pub struct Published {
     /// Not empty: nothing was written.
     pub diverged: Vec<Divergence>,
     pub diverged_total: usize,
+    pub conflicts: Vec<SyncConflict>,
     pub written: usize,
     pub removed: usize,
     /// Files this publish wrote and then took back, because on the disk
@@ -393,9 +459,204 @@ impl Mirror {
         Ok(record.owned.into_iter().map(|(path, owned)| (path, owned.etag)).collect())
     }
 
-    /// Paths currently paused due to unresolved conflicts (populated in PRO-143).
+    /// Paths currently paused due to unresolved conflicts (PRO-143).
     pub fn paused_conflict_paths(&self) -> Result<BTreeSet<String>> {
-        Ok(BTreeSet::new())
+        let record = self.working_record()?;
+        Ok(record.conflicts.keys().cloned().collect())
+    }
+
+    /// Enable or disable writable two-way sync mode for this opt-in user-owned folder.
+    pub fn set_writable(&self, writable: bool) -> Result<Status> {
+        let mut record = self.working_record()?;
+        record.writable = writable;
+        self.save(&record)?;
+        Ok(self.status_of(Some(&record)))
+    }
+
+    /// List all currently paused sync conflicts for this workspace.
+    pub fn conflicts(&self) -> Result<Vec<SyncConflict>> {
+        let record = self.working_record()?;
+        Ok(record.conflicts.values().cloned().collect())
+    }
+
+    /// Record a conflict (for example after an `expectedEtag` refusal on upload),
+    /// pausing sync for that path while other files keep syncing.
+    pub fn record_conflict(
+        &self,
+        relative: &str,
+        kind: ConflictKind,
+        cloud_etag: Option<&str>,
+        cloud_version: Option<&str>,
+    ) -> Result<Vec<SyncConflict>> {
+        let mut record = self.working_record()?;
+        components(relative)?;
+        let local_etag = match self.look(relative)? {
+            Local::File(_) => self.local_path_unchecked(relative).ok().and_then(|path| etag_of_file(&path).ok()),
+            _ => None,
+        };
+        let base_etag = record.owned.get(relative).map(|owned| owned.etag.clone());
+        record.conflicts.insert(
+            relative.to_string(),
+            SyncConflict {
+                path: relative.to_string(),
+                kind,
+                base_etag,
+                local_etag,
+                cloud_etag: cloud_etag.map(|value| value.to_ascii_lowercase()),
+                cloud_version: cloud_version.map(str::to_string),
+                detected_at_ms: now_ms(),
+            },
+        );
+        self.save(&record)?;
+        let _ = crate::cloud_sync::remove_path_from_queue(&self.dir, relative);
+        Ok(record.conflicts.values().cloned().collect())
+    }
+
+    /// Read the local side of a conflicted file for the conflict resolution diff view.
+    pub fn read_local_conflict_file(&self, relative: &str) -> Result<LocalConflictFile> {
+        self.working_record()?;
+        let path = self.local_path(relative)?;
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(LocalConflictFile {
+                path: relative.to_string(),
+                exists: false,
+                binary: false,
+                text: None,
+                size: 0,
+                etag: None,
+            }),
+            Err(error) => Err(error).with_context(|| format!("stat {relative}")),
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => bail!("{relative} is not a regular file"),
+            Ok(meta) => {
+                if meta.len() as usize > MAX_FILE_BYTES {
+                    bail!("{relative} is larger than 32 MB");
+                }
+                let bytes = std::fs::read(&path).with_context(|| format!("read {relative}"))?;
+                let content_etag = etag(&bytes);
+                let binary = bytes.iter().take(8192).any(|&byte| byte == 0);
+                let text = if binary { None } else { String::from_utf8(bytes).ok() };
+                Ok(LocalConflictFile {
+                    path: relative.to_string(),
+                    exists: true,
+                    binary: binary || text.is_none(),
+                    text,
+                    size: meta.len(),
+                    etag: Some(content_etag),
+                })
+            }
+        }
+    }
+
+    /// Apply a user's resolution choice for a conflicted file:
+    /// - `KeepLocal`: local version won (already pushed/deleted on cloud).
+    /// - `KeepCloud`: replace local file with cloud bytes (or delete if deleted in cloud).
+    /// - `KeepBoth`: write cloud copy beside local as `<path>.cloud`, keep local as the active synced file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_conflict(
+        &self,
+        relative: &str,
+        choice: ConflictChoice,
+        cloud_bytes: Option<&[u8]>,
+        cloud_etag: Option<&str>,
+        cloud_version: Option<&str>,
+        uploaded_etag: Option<&str>,
+        uploaded_version: Option<&str>,
+        size: Option<u64>,
+        deleted: bool,
+        executable: bool,
+    ) -> Result<ConflictResolved> {
+        let mut record = self.working_record()?;
+        components(relative)?;
+        let mut cloud_copy_path = None;
+
+        match choice {
+            ConflictChoice::KeepLocal => {
+                if deleted {
+                    record.owned.remove(relative);
+                } else if let (Some(tag), Some(version)) = (uploaded_etag, uploaded_version) {
+                    let target = self.local_path(relative)?;
+                    let local = match std::fs::symlink_metadata(&target) {
+                        Ok(meta) if meta.is_file() => signature(&meta),
+                        _ => Signature { size: size.unwrap_or(0), modified_ns: 0 },
+                    };
+                    record.owned.insert(
+                        relative.to_string(),
+                        Owned { version: version.to_string(), etag: tag.to_ascii_lowercase(), size: size.unwrap_or(local.size), local },
+                    );
+                }
+            }
+            ConflictChoice::KeepCloud => {
+                let target = self.local_path(relative)?;
+                if let Some(bytes) = cloud_bytes {
+                    if bytes.len() > MAX_FILE_BYTES {
+                        bail!("the file is larger than a mirror holds");
+                    }
+                    let tag = cloud_etag.map(|v| v.to_ascii_lowercase()).unwrap_or_else(|| etag(bytes));
+                    crate::store::ensure_dir(self.dir.join(STAGING))?;
+                    let staged = self.staged(relative, &tag);
+                    crate::store::write_atomic(&staged, bytes)?;
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent).with_context(|| format!("create folder for {relative}"))?;
+                    }
+                    seal_file(&staged, record.writable, executable)?;
+                    crate::cloud_sync::note_remote_write(&self.files(), relative, &tag);
+                    std::fs::rename(&staged, &target).with_context(|| format!("put {relative} in place"))?;
+                    let meta = std::fs::symlink_metadata(&target)?;
+                    record.owned.insert(
+                        relative.to_string(),
+                        Owned {
+                            version: cloud_version.unwrap_or_default().to_string(),
+                            etag: tag,
+                            size: meta.len(),
+                            local: signature(&meta),
+                        },
+                    );
+                } else {
+                    crate::cloud_sync::note_remote_delete(&self.files(), relative);
+                    if std::fs::symlink_metadata(&target).is_ok_and(|meta| !meta.is_dir()) {
+                        std::fs::remove_file(&target).with_context(|| format!("remove {relative}"))?;
+                        self.prune_empty_parents(&target);
+                    }
+                    record.owned.remove(relative);
+                }
+            }
+            ConflictChoice::KeepBoth => {
+                if let Some(bytes) = cloud_bytes {
+                    if bytes.len() > MAX_FILE_BYTES {
+                        bail!("the file is larger than a mirror holds");
+                    }
+                    let copy_rel = format!("{relative}.cloud");
+                    let copy_target = self.local_path(&copy_rel)?;
+                    let copy_etag = etag(bytes);
+                    crate::store::ensure_dir(self.dir.join(STAGING))?;
+                    let staged = self.staged(&copy_rel, &copy_etag);
+                    crate::store::write_atomic(&staged, bytes)?;
+                    if let Some(parent) = copy_target.parent() {
+                        std::fs::create_dir_all(parent).with_context(|| format!("create folder for {copy_rel}"))?;
+                    }
+                    seal_file(&staged, record.writable, executable)?;
+                    crate::cloud_sync::note_remote_write(&self.files(), &copy_rel, &copy_etag);
+                    std::fs::rename(&staged, &copy_target).with_context(|| format!("write {copy_rel}"))?;
+                    cloud_copy_path = Some(copy_rel);
+                }
+                if let (Some(tag), Some(version)) = (uploaded_etag, uploaded_version) {
+                    let target = self.local_path(relative)?;
+                    let local = match std::fs::symlink_metadata(&target) {
+                        Ok(meta) if meta.is_file() => signature(&meta),
+                        _ => Signature { size: size.unwrap_or(0), modified_ns: 0 },
+                    };
+                    record.owned.insert(
+                        relative.to_string(),
+                        Owned { version: version.to_string(), etag: tag.to_ascii_lowercase(), size: size.unwrap_or(local.size), local },
+                    );
+                }
+            }
+        }
+
+        record.conflicts.remove(relative);
+        self.save(&record)?;
+        let _ = crate::cloud_sync::remove_path_from_queue(&self.dir, relative);
+        Ok(ConflictResolved { conflicts: record.conflicts.values().cloned().collect(), cloud_copy_path })
     }
 
     /// Read a local file for upload back to the cloud workspace, enforcing the
@@ -532,9 +793,11 @@ impl Mirror {
     fn status_of(&self, record: Option<&Record>) -> Status {
         Status {
             enabled: record.is_some_and(|record| record.enabled),
+            writable: record.is_some_and(|record| record.writable),
             root: self.files().to_string_lossy().into_owned(),
             revision: record.and_then(|record| record.revision.clone()),
             files: record.map_or(0, |record| record.owned.len()),
+            conflicts: record.map_or_else(Vec::new, |record| record.conflicts.values().cloned().collect()),
         }
     }
 
@@ -568,9 +831,11 @@ impl Mirror {
             organization_id: self.organization_id.clone(),
             workspace_id: self.workspace_id.clone(),
             enabled: true,
+            writable: false,
             owned: BTreeMap::new(),
             revision: None,
             discard: BTreeMap::new(),
+            conflicts: BTreeMap::new(),
             blocked: BTreeSet::new(),
         });
         record.enabled = true;
@@ -815,7 +1080,7 @@ impl Mirror {
         Ok(record.discard.keys().filter(|path| self.discarded(&record, path)).count())
     }
 
-    fn plan_with(&self, record: &Record, manifest: &Manifest) -> Result<(Plan, Vec<Divergence>, Vec<String>)> {
+    fn plan_with(&self, record: &Record, manifest: &Manifest) -> Result<PlanOutcome> {
         let (desired, refused, case) = self.desired(manifest, &record.blocked)?;
         let forced = |path: &str| self.discarded(record, path);
         // Files of ours the workspace no longer lists, by the name this disk
@@ -824,10 +1089,14 @@ impl Mirror {
         // local file in the way.
         let leaving: BTreeSet<String> = record.owned.keys().filter(|path| !desired.contains_key(path.as_str())).map(|path| fold(path, case)).collect();
         let mut diverged = Vec::new();
+        let mut conflicts = record.conflicts.clone();
         let mut fetch = Vec::new();
         let mut fetch_bytes = 0;
         let mut unchanged = 0;
         for (path, entry) in &desired {
+            if conflicts.contains_key(*path) {
+                continue;
+            }
             let owned = record.owned.get(*path);
             let local_change = match owned {
                 Some(owned) if !forced(path) => self.divergence_of(path, owned)?,
@@ -839,6 +1108,36 @@ impl Mirror {
                 },
             };
             if let Some(reason) = local_change {
+                if record.writable {
+                    // In two-way writable mode, a local edit/delete whose cloud version did not move
+                    // belongs to the upload queue, while a simultaneous cloud change pauses only this file.
+                    if owned.is_some_and(|item| item.version == entry.version) && matches!(reason, "modified" | "deleted") {
+                        unchanged += 1;
+                        continue;
+                    }
+                    let kind = match (owned, reason) {
+                        (None, _) => ConflictKind::InTheWay,
+                        (Some(_), "deleted") => ConflictKind::EditedInCloudDeletedHere,
+                        _ => ConflictKind::ModifiedBoth,
+                    };
+                    let local_etag = match self.look(path)? {
+                        Local::File(_) => self.local_path_unchecked(path).ok().and_then(|p| etag_of_file(&p).ok()),
+                        _ => None,
+                    };
+                    conflicts.insert(
+                        (*path).to_string(),
+                        SyncConflict {
+                            path: (*path).to_string(),
+                            kind,
+                            base_etag: owned.map(|item| item.etag.clone()),
+                            local_etag,
+                            cloud_etag: None,
+                            cloud_version: Some(entry.version.clone()),
+                            detected_at_ms: now_ms(),
+                        },
+                    );
+                    continue;
+                }
                 diverged.push(Divergence { path: (*path).to_string(), reason });
                 continue;
             }
@@ -851,7 +1150,7 @@ impl Mirror {
         }
         let mut remove = Vec::new();
         for (path, owned) in &record.owned {
-            if desired.contains_key(path.as_str()) {
+            if desired.contains_key(path.as_str()) || conflicts.contains_key(path) {
                 continue;
             }
             // A path the mirror once wrote and would refuse today (the rules
@@ -861,12 +1160,39 @@ impl Mirror {
             match if forced(path) || !reachable { None } else { self.divergence_of(path, owned)? } {
                 // Gone on both sides: nothing to keep, nothing to remove.
                 Some("deleted") => remove.push(path.clone()),
-                Some(reason) => diverged.push(Divergence { path: path.clone(), reason }),
+                Some(reason) => {
+                    if record.writable {
+                        let local_etag = match self.look(path)? {
+                            Local::File(_) => self.local_path_unchecked(path).ok().and_then(|p| etag_of_file(&p).ok()),
+                            _ => None,
+                        };
+                        conflicts.insert(
+                            path.clone(),
+                            SyncConflict {
+                                path: path.clone(),
+                                kind: ConflictKind::DeletedInCloudEditedHere,
+                                base_etag: Some(owned.etag.clone()),
+                                local_etag,
+                                cloud_etag: None,
+                                cloud_version: None,
+                                detected_at_ms: now_ms(),
+                            },
+                        );
+                    } else {
+                        diverged.push(Divergence { path: path.clone(), reason });
+                    }
+                }
                 None => remove.push(path.clone()),
             }
         }
         diverged.sort_by(|a, b| a.path.cmp(&b.path));
-        let up_to_date = fetch.is_empty() && remove.is_empty() && diverged.is_empty() && record.revision.as_ref().is_some_and(|revision| revision.manifest_id == manifest.manifest_id);
+        let conflict_list: Vec<SyncConflict> = conflicts.into_values().collect();
+        let has_new_conflicts = conflict_list.iter().any(|item| !record.conflicts.contains_key(&item.path));
+        let up_to_date = fetch.is_empty()
+            && remove.is_empty()
+            && diverged.is_empty()
+            && !has_new_conflicts
+            && record.revision.as_ref().is_some_and(|revision| revision.manifest_id == manifest.manifest_id);
         let plan = Plan {
             fetch,
             fetch_bytes,
@@ -874,10 +1200,16 @@ impl Mirror {
             unchanged,
             diverged_total: diverged.len(),
             diverged: diverged.iter().take(MAX_LISTED).cloned().collect(),
+            conflicts: conflict_list.clone(),
             refused,
             up_to_date,
         };
-        Ok((plan, diverged, remove))
+        Ok(PlanOutcome {
+            plan,
+            diverged,
+            remove,
+            conflicts: conflict_list,
+        })
     }
 
     /// What a sync to `manifest` would read, remove and refuse. A new sync
@@ -885,7 +1217,7 @@ impl Mirror {
     pub fn plan(&self, manifest: &Manifest) -> Result<Plan> {
         let record = self.working_record()?;
         let _ = std::fs::remove_dir_all(self.dir.join(STAGING));
-        let plan = self.plan_with(&record, manifest)?.0;
+        let plan = self.plan_with(&record, manifest)?.plan;
         if let Some(free) = free_bytes(&self.dir) {
             if free < plan.fetch_bytes.saturating_add(FREE_DISK_FLOOR) {
                 bail!("not enough free disk space for the mirror: {} MB to copy, {} MB free", plan.fetch_bytes / (1024 * 1024), free / (1024 * 1024));
@@ -925,9 +1257,17 @@ impl Mirror {
     /// was done, so no path is left outside the divergence check.
     pub fn publish(&self, manifest: &Manifest, etags: &BTreeMap<String, String>) -> Result<Published> {
         let mut record = self.working_record()?;
-        let (plan, diverged, remove) = self.plan_with(&record, manifest)?;
+        let PlanOutcome { plan, diverged, remove, conflicts } = self.plan_with(&record, manifest)?;
         if !diverged.is_empty() {
-            return Ok(Published { status: self.status_of(Some(&record)), diverged: plan.diverged, diverged_total: plan.diverged_total, written: 0, removed: 0, taken_back: 0 });
+            return Ok(Published {
+                status: self.status_of(Some(&record)),
+                diverged: plan.diverged,
+                diverged_total: plan.diverged_total,
+                conflicts,
+                written: 0,
+                removed: 0,
+                taken_back: 0,
+            });
         }
         let entries: BTreeMap<&str, &Entry> = manifest.entries.iter().map(|entry| (entry.path.as_str(), entry)).collect();
         // Everything is here, the size the workspace listed and intact,
@@ -956,6 +1296,7 @@ impl Mirror {
 
         let mut removed = 0;
         let mut written = 0;
+        let writable = record.writable;
         let applied = (|| -> Result<()> {
             // Removals first: a rename that only changes case would
             // otherwise delete the file just written under the new name.
@@ -981,7 +1322,7 @@ impl Mirror {
                 if std::fs::symlink_metadata(target).is_ok_and(|meta| meta.is_dir()) {
                     bail!("a local folder is in the way at {path}; move it, then sync again");
                 }
-                seal(staged)?;
+                seal_file(staged, writable, entry.executable)?;
                 crate::cloud_sync::note_remote_write(&self.files(), path, etag);
                 std::fs::rename(staged, target).with_context(|| format!("put {path} in place"))?;
                 let meta = std::fs::symlink_metadata(target)?;
@@ -1014,6 +1355,10 @@ impl Mirror {
             }
         };
         record.discard.clear();
+        for conflict in &conflicts {
+            record.conflicts.entry(conflict.path.clone()).or_insert_with(|| conflict.clone());
+            let _ = crate::cloud_sync::remove_path_from_queue(&self.dir, &conflict.path);
+        }
         record.revision = Some(Revision {
             manifest_id: manifest.manifest_id.clone(),
             at_ms: now_ms(),
@@ -1024,7 +1369,8 @@ impl Mirror {
         self.save(&record)?;
         let _ = std::fs::remove_file(self.dir.join(JOURNAL));
         let _ = std::fs::remove_dir_all(self.dir.join(STAGING));
-        Ok(Published { status: self.status_of(Some(&record)), diverged: Vec::new(), diverged_total: 0, written, removed, taken_back })
+        let conflicts = record.conflicts.values().cloned().collect();
+        Ok(Published { status: self.status_of(Some(&record)), diverged: Vec::new(), diverged_total: 0, conflicts, written, removed, taken_back })
     }
 
     /// Every file and folder really under `files/`, by the names the disk
@@ -1117,7 +1463,7 @@ impl Mirror {
     /// `Export` their local versions are copied aside first.
     pub fn resolve(&self, manifest: &Manifest, resolution: Resolution) -> Result<Resolved> {
         let mut record = self.working_record()?;
-        let (_, diverged, _) = self.plan_with(&record, manifest)?;
+        let diverged = self.plan_with(&record, manifest)?.diverged;
         for item in &diverged {
             // A local folder is never discarded for a file.
             if std::fs::symlink_metadata(self.local_path(&item.path)?).is_ok_and(|meta| meta.is_dir()) {
@@ -1290,16 +1636,31 @@ pub fn holds(home: &Path, path: &Path) -> bool {
     path.starts_with(mirrors)
 }
 
-/// Make a staged file what every mirrored file is: readable, never
-/// executable, and on macOS quarantined, so opening it from Finder goes
-/// through Gatekeeper like any download.
-fn seal(path: &Path) -> Result<()> {
+/// Whether a staged file is a text script with a `#!` shebang (not a compiled binary).
+fn is_allowed_script(path: &Path) -> bool {
+    use std::io::Read as _;
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic).is_ok() && magic == *b"#!"
+}
+
+/// Apply the safe content policy to a staged file before it moves into `files/`:
+/// - Read-only mirrors (`writable == false`) are always `0o644` and quarantined.
+/// - Opt-in user-owned writable synced folders (`writable == true`) preserve `0o755`
+///   for scripts (`executable == true` with a `#!` shebang) so local terminals can
+///   run project scripts directly, while non-script files stay `0o644` and quarantined.
+fn seal_file(path: &Path, writable: bool, executable: bool) -> Result<()> {
+    let allow_exec = writable && executable && is_allowed_script(path);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).context("set the file's mode")?;
+        let mode = if allow_exec { 0o755 } else { 0o644 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).context("set the file's mode")?;
     }
-    quarantine(path)
+    if !allow_exec {
+        quarantine(path)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

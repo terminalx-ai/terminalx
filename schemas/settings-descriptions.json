@@ -233,6 +233,7 @@
   "preferences.mentionNotifications": "When a teammate @mentions you in a shared session.",
   "preferences.showAutomergeButton": "Show a GitHub Automerge toggle on open pull requests in the PR tab.",
   "preferences.sounds": "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
+  "preferences.syncFilesInNewCloudWorkspaces": "Start syncing files to this computer when opening a local terminal or running a local task in a new cloud workspace. Gitignored files and secrets stay out.",
   "preferences.tabStrip": "A session's agents, terminals and browser pages as a row of tabs under the title bar, in the same order as the sidebar. Off leaves them in the sidebar only.",
   "preferences.terminalFont": "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
   "preferences.terminalFontSize": "Font size inside every terminal tab, from 10 to 20 px.",

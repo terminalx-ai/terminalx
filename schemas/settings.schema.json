@@ -834,6 +834,10 @@
           "description": "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
           "type": "boolean"
         },
+        "syncFilesInNewCloudWorkspaces": {
+          "description": "Start syncing files to this computer when opening a local terminal or running a local task in a new cloud workspace. Gitignored files and secrets stay out.",
+          "type": "boolean"
+        },
         "tabStrip": {
           "description": "A session's agents, terminals and browser pages as a row of tabs under the title bar, in the same order as the sidebar. Off leaves them in the sidebar only.",
           "type": "boolean"

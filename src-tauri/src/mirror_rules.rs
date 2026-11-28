@@ -222,11 +222,15 @@ pub fn reserved(path: &str) -> bool {
     path.split('/').any(|part| fold(part) == ".git")
 }
 
-/// Operating system metadata and atomic temp files that should never be uploaded.
+/// Operating system metadata, atomic temp files, and local `.cloud` conflict
+/// copies created by "Keep both" that should never be uploaded back to cloud.
 pub fn transient_local(path: &str) -> bool {
     let Some(name) = path.rsplit('/').next() else { return false };
     let folded = fold(name);
     if folded == ".ds_store" || folded == "thumbs.db" || folded == "desktop.ini" {
+        return true;
+    }
+    if folded.ends_with(".cloud") && folded.len() > ".cloud".len() {
         return true;
     }
     name.starts_with('.') && name.contains(".terminalx-")

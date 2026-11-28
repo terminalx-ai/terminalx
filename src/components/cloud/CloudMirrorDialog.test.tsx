@@ -33,6 +33,7 @@ const base: CloudMirrorState = {
   progress: null,
   diverged: [],
   divergedTotal: 0,
+  conflicts: [],
   pendingUploads: 0,
   error: null,
   skipped: null,
@@ -218,5 +219,28 @@ describe("the mirror chip in the session header", () => {
     mocks.state = { ...base, phase: "failed", error: "boom" };
     render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
     expect(screen.getByTestId("cloud-mirror-chip").textContent).toBe("Sync failed");
+    cleanup();
+
+    mocks.state = {
+      ...base,
+      phase: "conflicts",
+      conflicts: [{ path: "a.ts", kind: "modified-both", baseEtag: "e0", localEtag: "e1", cloudEtag: "e2", cloudVersion: "v2", detectedAtMs: 1 }],
+    };
+    render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
+    expect(screen.getByTestId("cloud-mirror-chip").textContent).toBe("1 sync conflict");
+  });
+
+  it("shows paused-for-conflicts banner in the dialog when conflicts exist", () => {
+    show({
+      phase: "conflicts",
+      revision,
+      conflicts: [
+        { path: "a.ts", kind: "modified-both", baseEtag: "e0", localEtag: "e1", cloudEtag: "e2", cloudVersion: "v2", detectedAtMs: 1 },
+        { path: "b.ts", kind: "deleted-in-cloud-edited-here", baseEtag: "e0", localEtag: "e3", cloudEtag: null, cloudVersion: null, detectedAtMs: 2 },
+      ],
+    });
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync to this Mac paused for these files · everything else is in sync");
+    expect(screen.getByTestId("cloud-mirror-conflicts-banner").textContent).toContain("2 files changed in both places");
+    expect(screen.getByRole("button", { name: "Resolve conflicts" })).toBeTruthy();
   });
 });

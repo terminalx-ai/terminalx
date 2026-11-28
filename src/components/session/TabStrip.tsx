@@ -482,14 +482,27 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        {wakesForTerminal ? (
-          <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal({ wake: true }))} aria-label="Terminal on the VM: wakes the workspace">
-            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-xs text-warning">wakes the workspace</span>
+        {cloud.machine ? (
+          <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
+            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-xs text-faint">on {cloud.machine.name}</span>
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
-            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-xs text-faint">{cloud.machine ? `on ${cloud.machine.name}` : "on the VM"}</span>
-          </DropdownMenuItem>
+          <>
+            {wakesForTerminal ? (
+              <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal({ wake: true }))} aria-label="Cloud terminal on the VM: wakes the workspace">
+                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-warning">wakes the workspace</span>
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
+                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-faint">on the VM</span>
+              </DropdownMenuItem>
+            )}
+            {cloud.openLocalTerminal && (
+              <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a local terminal", () => cloud.openLocalTerminal!())}>
+                <TerminalSquare /><span>Local terminal</span><span className="ml-auto pl-3 text-xs text-faint">synced folder</span>
+              </DropdownMenuItem>
+            )}
+          </>
         )}
         {/* Where a local session offers a browser page: a remote session says, once, what stays on this computer (MACHINES.md decision 7, #1325). */}
         <DropdownMenuSeparator />
