@@ -25,6 +25,7 @@ import { RepositoryActionsPage } from "./RepositoryActionsPage";
 import { RepositoryPreviewUrlsPage } from "./RepositoryPreviewUrlsPage";
 import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
 import { RepositoryGitPage } from "./RepositoryGitPage";
+import { ProjectIconRow } from "./ProjectIconPicker";
 import { ProjectAgentAccounts } from "./ProjectAgentAccounts";
 import { ProjectSettingsFiles } from "./SettingsFiles";
 
@@ -55,8 +56,13 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
   const project = projects.find((project) => !project.archived && project.path === projectPath);
   const orchestratorRuns = useExperimentalSettings()?.orchestratorRuns === true;
   if (!project) return <p className="text-sm text-muted-foreground">Choose a project to view its settings.</p>;
-  // A folder project has a default account too (#980): shown only once an agent has several.
-  if (project.kind === "folder") return <><ProjectAgentAccounts projectPath={project.path} /><MergedCleanupSettings projectPath={project.path} /><RemoveProjectRow project={project} /></>;
+  // A folder project has its icon and default account too (#980): shown only once an agent has several.
+  if (project.kind === "folder") return <>
+    <RegisteredSetting setting="repositories.icon" instance={project.path}><ProjectIconRow project={project} /></RegisteredSetting>
+    <ProjectAgentAccounts projectPath={project.path} />
+    <MergedCleanupSettings projectPath={project.path} />
+    <RemoveProjectRow project={project} />
+  </>;
   const general = page === "general";
   return <>
     {general && <RepositorySettingsPage key={project.path} project={project} />}
@@ -223,6 +229,9 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
 
   return (
     <div className="min-w-0">
+      <RegisteredSetting setting="repositories.icon" instance={project.path}>
+        <ProjectIconRow project={project} />
+      </RegisteredSetting>
       <RegisteredSetting setting="repositories.rootPath" instance={project.path}>
         <div className="outline-none"><ProjectRow title="Root path" description={<>{warn}Don’t move or delete this folder; remove the project here instead.</>}>
           <PathMenu label="Root path" path={project.path} onError={report} />

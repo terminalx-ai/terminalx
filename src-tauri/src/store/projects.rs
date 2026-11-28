@@ -14,6 +14,50 @@ pub enum ProjectKind {
     Folder,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProjectIcon {
+    /// A shared Lucide icon id (e.g. `rocket`, `terminal`).
+    Icon { id: String },
+    /// An emoji string (e.g. `🚀`, `🦀`).
+    Emoji { value: String },
+    /// Explicit GitHub owner avatar (e.g. `procyonlabs`).
+    Github { owner: String },
+}
+
+fn validate_project_icon(icon: &ProjectIcon) -> Result<ProjectIcon> {
+    match icon {
+        ProjectIcon::Icon { id } => {
+            let trimmed = id.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty()
+                    && trimmed.len() <= 64
+                    && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "Invalid project icon id."
+            );
+            Ok(ProjectIcon::Icon { id: trimmed.to_string() })
+        }
+        ProjectIcon::Emoji { value } => {
+            let trimmed = value.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty() && trimmed.len() <= 32 && !trimmed.chars().any(|c| c.is_control()),
+                "Invalid project emoji."
+            );
+            Ok(ProjectIcon::Emoji { value: trimmed.to_string() })
+        }
+        ProjectIcon::Github { owner } => {
+            let trimmed = owner.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty()
+                    && trimmed.len() <= 100
+                    && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "Invalid GitHub owner."
+            );
+            Ok(ProjectIcon::Github { owner: trimmed.to_string() })
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -32,6 +76,9 @@ pub struct Project {
     /// Absolute path of an image the reader chose instead of a mascot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+    /// Chosen icon (Lucide icon, emoji, or GitHub owner avatar) from the icon picker (PRO-185).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ProjectIcon>,
     #[serde(default)]
     pub pinned: bool,
     /// Left out of the sidebar; its sessions keep running.
@@ -333,6 +380,8 @@ pub struct ProjectPatch {
     pub mascot: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub logo: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option_icon")]
+    pub icon: Option<Option<ProjectIcon>>,
     #[serde(default)]
     pub pinned: Option<bool>,
     #[serde(default)]
@@ -370,6 +419,10 @@ fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(Some(Option::<String>::deserialize(d)?))
 }
 
+fn double_option_icon<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<ProjectIcon>>, D::Error> {
+    Ok(Some(Option::<ProjectIcon>::deserialize(d)?))
+}
+
 pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
     if let Some(settings) = &mut patch.repository_settings {
         crate::worktree_files::validate_patterns(&settings.files_to_copy)?;
@@ -401,10 +454,26 @@ pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
         p.color = c;
     }
     if let Some(m) = patch.mascot {
+        if m.is_some() {
+            p.logo = None;
+            p.icon = None;
+        }
         p.mascot = m;
     }
     if let Some(l) = patch.logo {
+        if l.is_some() {
+            p.icon = None;
+            p.mascot = None;
+        }
         p.logo = l;
+    }
+    if let Some(icon) = patch.icon {
+        let validated = icon.map(|value| validate_project_icon(&value)).transpose()?;
+        if validated.is_some() {
+            p.logo = None;
+            p.mascot = None;
+        }
+        p.icon = validated;
     }
     if let Some(v) = patch.pinned {
         p.pinned = v;
@@ -680,7 +749,7 @@ pub fn add(path: &str) -> Result<Project> {
         save(&f)?;
         return Ok(out);
     }
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(now), color: None, mascot: None, logo: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(now), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
     f.projects.push(p.clone());
     f.last_selected = Some(path);
     save(&f)?;
@@ -721,7 +790,7 @@ fn ensure_as(path: &str, kind: Option<ProjectKind>) -> Result<Project> {
         return Ok(existing.clone());
     }
     let kind = kind.unwrap_or(if crate::git::is_repo(Path::new(&path)) { ProjectKind::Git } else { ProjectKind::Folder });
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(chrono::Utc::now().to_rfc3339()), color: None, mascot: None, logo: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(chrono::Utc::now().to_rfc3339()), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
     f.projects.push(p.clone());
     save(&f)?;
     Ok(p)

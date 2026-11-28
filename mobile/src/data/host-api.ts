@@ -99,8 +99,23 @@ export type ControlResult = { done: true } | { done: false; message: string; cod
 /** "Continue in new session": the tab exists once `started`, whether or not the handoff was confirmed. */
 export type ContinueResult = { started: true; tabId: string; delivered: boolean; inInput: boolean; message?: string } | { started: false; message: string; code?: string };
 
+export type MobileProjectIcon =
+  | { kind: "icon"; id: string }
+  | { kind: "emoji"; value: string }
+  | { kind: "github"; owner: string };
+
 /** A project on the Mac, named by an id that is not its path. */
-export interface NewSessionProject { id: string; name: string; git: boolean; lastUsed: boolean; repositorySettings?: { filesToCopy: string[] } }
+export interface NewSessionProject {
+  id: string;
+  name: string;
+  git: boolean;
+  lastUsed: boolean;
+  repositorySettings?: { filesToCopy: string[] };
+  icon?: MobileProjectIcon;
+  color?: string;
+  mascot?: string;
+  logoDataUrl?: string;
+}
 export interface NewSessionModel { id: string; label: string; isDefault: boolean; efforts: string[]; defaultEffort?: string | null }
 /** One of an agent's accounts on the Mac (#980): its id, label and agent, never a token. */
 export interface NewSessionAccount { id: string; label: string; agent: string }

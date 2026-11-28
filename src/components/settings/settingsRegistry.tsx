@@ -858,6 +858,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/project-templates.json#templates" }, layout: "content",
   }),
   defineSetting({
+    id: "repositories.icon", section: "repositories", title: "Icon",
+    description: "Shown next to the project in the sidebar.",
+    searchTerms: ["repositories", "projects", "general", "icon", "emoji", "favicon", "github", "avatar", "logo", "mascot", "colour", "color"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects.icon" }, layout: "content",
+  }),
+  defineSetting({
     id: "repositories.rootPath", section: "repositories", title: "Root path",
     description: "Reveal or copy the project's root path.",
     searchTerms: ["repositories", "projects", "general", "root", "path"], scope: "repository",

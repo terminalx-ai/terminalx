@@ -20,6 +20,7 @@ import {
 } from "@terminalx/portable/workspace";
 import type {
   BranchInfo,
+  DetectedFavicon,
   IssueRef,
   ChangedFile,
   CommitInfo,
@@ -675,6 +676,7 @@ export const api = {
   selectProject: (path: string) => invoke<void>("select_project", { path }),
   updateProject: (path: string, patch: ProjectPatch) => invoke<Project>("update_project", { path, patch }),
   setProjectLogo: (path: string, source: string | null) => invoke<Project>("set_project_logo", { path, source }),
+  detectProjectFavicons: (path: string) => invoke<DetectedFavicon[]>("detect_project_favicons", { path }),
   listWorkspaces: (projectPath: string) => invoke<Workspace[]>("list_workspaces", { projectPath }),
   repoMirrorStatus: (sessionId: string) => invoke<RepoMirrorStatus>("repo_mirror_status", { sessionId }),
   repoMirrorStart: (sessionId: string, confirmed: boolean) => invoke<RepoMirrorStatus>("repo_mirror_start", { sessionId, confirmed }),

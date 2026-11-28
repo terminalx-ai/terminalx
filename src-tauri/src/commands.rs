@@ -6248,7 +6248,7 @@ pub async fn update_project(app: AppHandle, window: tauri::WebviewWindow, path: 
 /// Copy a chosen image into the store so the project keeps it even if the
 /// original moves, and record it as the logo.
 #[tauri::command]
-pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source: Option<String>) -> CmdResult<Project> {
+pub async fn set_project_logo(app: AppHandle, window: tauri::WebviewWindow, path: String, source: Option<String>) -> CmdResult<Project> {
     require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let logo = match source {
@@ -6260,8 +6260,8 @@ pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(|e| e.to_ascii_lowercase())
-                    .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "ico"))
-                    .ok_or_else(|| "Project logo must be a PNG, JPEG, WebP, GIF, or ICO image.".to_string())?;
+                    .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "ico" | "svg"))
+                    .ok_or_else(|| "Project logo must be a PNG, JPEG, WebP, GIF, ICO, or SVG image.".to_string())?;
                 let canonical = crate::paths::canonicalize(src_path).map_err(err)?;
                 let parent = canonical.parent().ok_or_else(|| "Logo source has no parent directory.".to_string())?;
                 let mut file = crate::workspace_file::open(parent, &canonical).map_err(err)?;
@@ -6274,6 +6274,9 @@ pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source
                 if bytes.len() as u64 > MAX_LOGO_BYTES {
                     return Err("Project logo must be under 5 MB.".into());
                 }
+                if ext == "svg" && !crate::project_icons::is_safe_svg(&bytes) {
+                    return Err("SVG logo contains unsupported active content.".into());
+                }
                 let dir = store::root().map_err(err)?.join("logos");
                 std::fs::create_dir_all(&dir).map_err(err)?;
                 let name = format!("{:x}.{ext}", md5_like(&path));
@@ -6283,10 +6286,20 @@ pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source
             }
             None => None,
         };
-        projects::update(&path, projects::ProjectPatch { logo: Some(logo), ..Default::default() }).map_err(err)
+        let project = projects::update(&path, projects::ProjectPatch { logo: Some(logo), ..Default::default() }).map_err(err)?;
+        let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
+        Ok(project)
     })
     .await
     .map_err(err)?
+}
+
+/// Detect favicon files inside a repository for the project icon picker (PRO-185).
+#[tauri::command]
+pub async fn detect_project_favicons(path: String) -> CmdResult<Vec<crate::project_icons::DetectedFavicon>> {
+    tauri::async_runtime::spawn_blocking(move || crate::project_icons::detect_favicons(Path::new(&path)).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 fn md5_like(s: &str) -> u64 {

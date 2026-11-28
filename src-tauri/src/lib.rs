@@ -27,6 +27,7 @@ pub mod data_privacy;
 #[cfg(feature = "desktop")]
 mod updater;
 mod archive_script;
+mod project_icons;
 mod project_overview;
 #[cfg(feature = "desktop")]
 mod desktop_links;
@@ -1202,6 +1203,7 @@ pub fn run() {
             commands::dictation_stop,
             commands::update_project,
             commands::set_project_logo,
+            commands::detect_project_favicons,
             commands::list_workspaces,
             commands::repo_mirror_status,
             commands::repo_mirror_start,

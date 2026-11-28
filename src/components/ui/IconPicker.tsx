@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useId, useState } from "react";
 import {
   Activity, BookOpen, Box, Braces, Bug, Check, Cloud, Code, Database, FileCode2,
@@ -40,9 +41,9 @@ const ICONS = [
 ] as const;
 
 /** Unknown ids from newer repository files still render without losing their value. */
-export function RepositoryIcon({ value, className }: { value: string; className?: string }) {
+export function RepositoryIcon({ value, className, style }: { value: string; className?: string; style?: CSSProperties }) {
   const Icon = ICONS.find((entry) => entry.id === value)?.icon ?? Folder;
-  return <Icon aria-hidden className={className} />;
+  return <Icon aria-hidden className={className} style={style} />;
 }
 
 export function IconPicker({ value, onChange, disabled = false, label = "Icon" }: {

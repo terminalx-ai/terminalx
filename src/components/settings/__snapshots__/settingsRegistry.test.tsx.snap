@@ -121,6 +121,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "organizations.activate",
   "organizations.create",
   "projects.templates",
+  "repositories.icon",
   "repositories.rootPath",
   "repositories.workspacesPath",
   "repositories.sparseCheckout",

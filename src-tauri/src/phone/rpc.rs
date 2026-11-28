@@ -2368,16 +2368,34 @@ fn phone_accounts(view: &crate::agent_accounts::AgentAccounts, offered: &HashSet
 }
 
 /// The projects a phone may start a session in: not archived, named, and
-/// known by an id that is not their path.
+/// known by an id that is not their path. Chosen icons, colours, mascots and
+/// small logos are included (without local filesystem paths) so the phone shows
+/// the same project icon (PRO-185).
 fn phone_projects() -> Result<Vec<Value>> {
     let (projects, last) = store::projects::list()?;
-    Ok(projects.iter().filter(|project| !project.archived).map(|project| json!({
-        "id": store::projects::public_id(&project.path),
-        "name": project.name,
-        "git": project.kind == store::projects::ProjectKind::Git,
-        "repositorySettings": project.repository_settings,
-        "lastUsed": last.as_deref() == Some(project.path.as_str()),
-    })).collect())
+    Ok(projects.iter().filter(|project| !project.archived).map(|project| {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(store::projects::public_id(&project.path)));
+        obj.insert("name".into(), json!(project.name));
+        obj.insert("git".into(), json!(project.kind == store::projects::ProjectKind::Git));
+        obj.insert("repositorySettings".into(), json!(project.repository_settings));
+        obj.insert("lastUsed".into(), json!(last.as_deref() == Some(project.path.as_str())));
+        if let Some(icon) = &project.icon {
+            obj.insert("icon".into(), json!(icon));
+        }
+        if let Some(color) = &project.color {
+            obj.insert("color".into(), json!(color));
+        }
+        if let Some(mascot) = &project.mascot {
+            obj.insert("mascot".into(), json!(mascot));
+        }
+        if let Some(logo) = &project.logo {
+            if let Some(data_url) = crate::project_icons::logo_data_url_for_phone(std::path::Path::new(logo)) {
+                obj.insert("logoDataUrl".into(), json!(data_url));
+            }
+        }
+        Value::Object(obj)
+    }).collect())
 }
 
 /// Where a new session's id is remembered for a repeat (#675): never a tab's.
@@ -4395,6 +4413,27 @@ mod tests {
         assert_eq!(projects, vec![json!({ "id": store::projects::public_id(&repo.path), "name": "repo", "git": false, "repositorySettings": {"filesToCopy": [".env*"]}, "lastUsed": false })]);
         assert!(!serde_json::to_string(&projects).unwrap().contains(&root.to_string_lossy().into_owned()));
         assert_eq!(store::projects::by_public_id(projects[0]["id"].as_str().unwrap()).unwrap().path, repo.path);
+
+        // PRO-185: chosen project icon and colour reach the phone without exposing local paths.
+        store::projects::update(&repo.path, store::projects::ProjectPatch {
+            icon: Some(Some(store::projects::ProjectIcon::Emoji { value: "🚀".into() })),
+            color: Some(Some("blue".into())),
+            ..Default::default()
+        }).unwrap();
+        let with_icon = phone_projects().unwrap();
+        assert_eq!(with_icon[0]["icon"], json!({"kind": "emoji", "value": "🚀"}));
+        assert_eq!(with_icon[0]["color"], json!("blue"));
+        assert!(!serde_json::to_string(&with_icon).unwrap().contains(&root.to_string_lossy().into_owned()));
+
+        let logo_file = root.join("tiny.png");
+        std::fs::write(&logo_file, [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+        store::projects::update(&repo.path, store::projects::ProjectPatch {
+            logo: Some(Some(logo_file.to_string_lossy().into_owned())),
+            ..Default::default()
+        }).unwrap();
+        let with_logo = phone_projects().unwrap();
+        assert!(with_logo[0]["logoDataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert!(!serde_json::to_string(&with_logo).unwrap().contains(&root.to_string_lossy().into_owned()));
     }
 
     fn a_send_the_agent_has_is_answered_again_without_sending() {
