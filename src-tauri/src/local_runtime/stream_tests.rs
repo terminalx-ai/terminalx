@@ -235,6 +235,7 @@ fn a_view_that_acknowledges_what_it_draws_never_reaches_its_budget() {
 #[test]
 fn a_view_far_behind_is_let_go_alone_and_caught_up_from_scrollback() {
     let rig = Rig::new(1024);
+    rig.terminals.set_scrollback_limits(SCROLLBACK_BYTES, 32 * 1024 * 1024);
     rig.pane("quiet", "cat");
     // 8 MiB, far past the 2 MiB a view may have queued.
     rig.pane("flood", &flood(8 * 1024 * 1024, 'x', "flood-done"));
@@ -312,6 +313,7 @@ fn a_view_far_behind_is_let_go_alone_and_caught_up_from_scrollback() {
 #[test]
 fn four_full_scrollbacks_attached_at_once_all_arrive_on_an_open_connection() {
     let rig = Rig::new(1024);
+    rig.terminals.set_scrollback_limits(SCROLLBACK_BYTES, 32 * 1024 * 1024);
     for n in 1..=4 {
         rig.pane(&format!("full{n}"), &flood(600_000, 'y', &format!("full-{n}-done")));
         rig.terminals.write(&format!("full{n}"), b"go\n").unwrap();

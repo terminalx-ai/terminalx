@@ -130,6 +130,12 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     Constraint { key: "machines.listen", rule: Rule::KnownWords(&["relay", "tailscale", "lan", "all"]), why: "expected one of relay, tailscale, lan or all" },
     Constraint { key: "machines.allowPublic", rule: Rule::BoolOrNull, why: "expected true or false" },
     Constraint { key: "pairing.remoteControl", rule: Rule::BoolOrNull, why: "expected true or false" },
+    whole(
+        "terminal.scrollbackMb",
+        super::MIN_TERMINAL_SCROLLBACK_MB,
+        super::MAX_TERMINAL_SCROLLBACK_MB,
+        "expected a scrollback size in MB from 1 to 64",
+    ),
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {

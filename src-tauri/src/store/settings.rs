@@ -82,6 +82,9 @@ pub struct Settings {
     /// Operating this computer from another one (PRO-338). The runtime opens
     /// its listener and relay registration only while this says so.
     pub machines: MachinesSettings,
+    /// Terminal scrollback and PTY limits (PRO-192). The runtime reads these
+    /// directly so scrollback bounds apply across panes and restart replay.
+    pub terminal: TerminalSettings,
 }
 
 /// Other computers that operate this one (docs/MACHINES.md decisions 4 and 9).
@@ -537,6 +540,43 @@ impl Default for DiagnosticsSettings {
     }
 }
 
+/// Bounds for configurable per-pane terminal scrollback (PRO-192).
+pub const MIN_TERMINAL_SCROLLBACK_MB: u32 = 1;
+pub const MAX_TERMINAL_SCROLLBACK_MB: u32 = 64;
+pub const DEFAULT_TERMINAL_SCROLLBACK_MB: u32 = 10;
+
+/// Terminal scrollback settings read by the PTY layer and replay persistence (PRO-192).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TerminalSettings {
+    /// Per-pane scrollback size in MB (1–64, default 10).
+    #[serde(deserialize_with = "terminal_scrollback_mb")]
+    pub scrollback_mb: u32,
+}
+
+fn terminal_scrollback_mb<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+    let mb = serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok());
+    Ok(mb
+        .map(|value| value.clamp(MIN_TERMINAL_SCROLLBACK_MB, MAX_TERMINAL_SCROLLBACK_MB))
+        .unwrap_or(DEFAULT_TERMINAL_SCROLLBACK_MB))
+}
+
+impl TerminalSettings {
+    pub fn scrollback_bytes(&self) -> usize {
+        self.scrollback_mb.clamp(MIN_TERMINAL_SCROLLBACK_MB, MAX_TERMINAL_SCROLLBACK_MB) as usize * 1024 * 1024
+    }
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            scrollback_mb: DEFAULT_TERMINAL_SCROLLBACK_MB,
+        }
+    }
+}
+
 /// Agents the app started that sit idle are stopped after a while (#696),
 /// and their next message starts them again on the same conversation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -905,6 +945,7 @@ impl Default for Settings {
             orchestrator: OrchestratorSettings::default(),
             pairing: PairingSettings::default(),
             machines: MachinesSettings::default(),
+            terminal: TerminalSettings::default(),
         }
     }
 }
@@ -947,6 +988,7 @@ impl std::fmt::Debug for Settings {
             .field("orchestrator", &self.orchestrator)
             .field("pairing", &self.pairing)
             .field("machines", &self.machines)
+            .field("terminal", &self.terminal)
             .finish()
     }
 }

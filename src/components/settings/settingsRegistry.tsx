@@ -191,6 +191,24 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.executables" }, layout: "content",
   }),
   defineSetting({
+    id: "advanced.terminalScrollback", section: "advanced", title: "Terminal scrollback",
+    description: "Maximum output kept per terminal tab (1–64 MB, default 10 MB), with a total memory guard across panes.",
+    searchTerms: ["advanced", "terminal", "scrollback", "buffer", "history", "memory", "mb", "replay"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#terminal.scrollbackMb" },
+  }),
+  defineSetting({
+    id: "advanced.newTabPresets", section: "advanced", title: "New tab presets",
+    description: "Saved commands offered under Presets in the + new-tab menu.",
+    searchTerms: ["advanced", "new tab", "presets", "commands", "terminal", "shell", "repl"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#newTabPresets" }, layout: "content",
+  }),
+  defineSetting({
+    id: "advanced.defaultNewTab", section: "advanced", title: "Default for new tabs",
+    description: "What ⌘T and clicking + open: an installed agent, a saved preset, a plain terminal, or the new-tab menu.",
+    searchTerms: ["advanced", "default", "new tab", "preset", "terminal", "agent", "shortcut"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#defaultNewTab" },
+  }),
+  defineSetting({
     id: "about.version", section: "about", title: "About TerminalX",
     description: "Installed version and third-party notices.",
     searchTerms: ["about", "about", "terminalx"], scope: "user",
