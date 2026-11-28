@@ -34,6 +34,7 @@ export interface CloudTab {
   /** Where the tab's state comes from right now. */
   source: "live" | "checkpoint";
   pendingPermissions: unknown[];
+  followUps: AgentTabInfo["followUps"];
   events: AgentEvent[];
   /** The checkpoint holds only the end of a long transcript. */
   truncated: boolean;
@@ -768,6 +769,7 @@ export class CloudWorkspaceSession {
       tab.title = info.title ?? tab.title;
       tab.status = info.status;
       tab.pendingPermissions = info.pendingPermissions ?? [];
+      tab.followUps = info.followUps ?? [];
       tab.source = "live";
       tab.gone = false;
       if (info.harness) tab.settings = { agent: info.harness, model: info.requestedModel ?? info.model ?? null, effort: info.requestedEffort ?? info.effort ?? null, mode: info.requestedPermissionMode ?? info.permissionMode ?? null };
@@ -779,6 +781,7 @@ export class CloudWorkspaceSession {
       if (seen.has(tabId)) continue;
       if (this.holdsFor(tabId)) {
         tab.gone = true;
+        tab.followUps = [];
         const watching = this.viewing.get(tabId);
         watching?.stop?.();
         if (watching) watching.stop = null;
@@ -976,6 +979,7 @@ export class CloudWorkspaceSession {
       tab.title = projection.title ?? projection.session?.title ?? tab.title;
       tab.status = projection.status;
       tab.pendingPermissions = projection.pendingPermissions;
+      tab.followUps = projection.followUps;
     }
     this.publish();
   }
@@ -983,7 +987,7 @@ export class CloudWorkspaceSession {
   private tab(tabId: string): CloudTab {
     let tab = this.tabs.get(tabId);
     if (!tab) {
-      tab = { tabId, sessionId: null, title: null, status: "idle", source: "checkpoint", pendingPermissions: [], events: [], truncated: false, noKey: false, continuous: false, gone: false, settings: null };
+      tab = { tabId, sessionId: null, title: null, status: "idle", source: "checkpoint", pendingPermissions: [], followUps: [], events: [], truncated: false, noKey: false, continuous: false, gone: false, settings: null };
       this.tabs.set(tabId, tab);
     }
     return tab;

@@ -1,6 +1,8 @@
 import type { ImageInput } from "@/lib/api";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
-import type { AgentEvent, FileRef, HeldQueue } from "@/types/events";
+import { EMPTY_HELD_QUEUE } from "@terminalx/portable/heldQueue";
+export { heldQueueFrom } from "@terminalx/portable/heldQueue";
+import type { FileRef, HeldQueue } from "@/types/events";
 
 export type HeldQueueChange =
   /** `files`: attachments already stored for the session (PRO-290); they go with the follow-up when it is sent. */
@@ -11,22 +13,6 @@ export type HeldQueueChange =
   | { type: "pause"; paused: boolean }
   | { type: "sendNow"; id: string };
 
-const EMPTY: HeldQueue = { items: [], paused: false, sending: null, next: null, error: null };
-
-/** Runtime snapshots are authoritative; a claimed delivery's user message
- * removes it even if the runtime exited before its final queue snapshot. */
-export function heldQueueFrom(events: readonly AgentEvent[]): HeldQueue {
-  let queue = EMPTY;
-  for (const { payload, subagent } of events) {
-    if (subagent) continue;
-    if (payload.type === "held_queue") queue = payload.queue;
-    else if (payload.type === "user_message" && queue.items.some(item => item.id === queue.sending && item.text === payload.text && item.images.length === (payload.images?.length ?? 0) && (item.files?.length ?? 0) === (payload.files?.length ?? 0))) {
-      queue = { ...queue, items: queue.items.filter(item => item.id !== queue.sending), sending: null, next: null };
-    }
-  }
-  return queue;
-}
-
 /**
  * The follow-ups a cloud or machine tab's runtime holds (#1328), as the held
  * queue a local tab keeps, by the id of the command that sent each. Their
@@ -34,7 +20,7 @@ export function heldQueueFrom(events: readonly AgentEvent[]): HeldQueue {
  * The runtime sends them one after each turn; nothing pauses them.
  */
 export function heldQueueFromFollowUps(followUps: readonly HeldFollowUpInfo[]): HeldQueue {
-  if (!followUps.length) return EMPTY;
+  if (!followUps.length) return EMPTY_HELD_QUEUE;
   return {
     items: followUps.map((followUp) => ({
       id: followUp.clientCommandId,

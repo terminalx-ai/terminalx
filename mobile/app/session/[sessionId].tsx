@@ -37,7 +37,8 @@ import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow } from "@mo
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { SessionControls } from "@mobile/ui/SessionControls";
 import { StatusLine, statusLineState } from "@mobile/ui/StatusLine";
-import { conversationItems, type ConversationItem } from "@mobile/ui/conversation-items";
+import { useMessageQueue } from "@mobile/ui/useMessageQueue";
+import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import { evictConversationKey, holdSend, releaseSend, showConversation, takeHeldSend, useConversationState } from "@mobile/state/conversation-state";
 import { addPasteImageListener, type PastedImage } from "../../modules/paste-image";
@@ -286,7 +287,8 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   };
 
   // A prompt's images live on the Mac: it hands each over, where it can (`promptImages`).
-  const imagesServed = useHostFeatures(app.api, hostId)?.promptImages === 1;
+  const features = useHostFeatures(app.api, hostId);
+  const imagesServed = features?.promptImages === 1;
   const imageSource = useMemo(() => imagesServed ? { scope: `${hostId}:${sessionId}`, load: (url: string) => app.api.promptImage(sessionId, tabId, url) } : null, [app.api, hostId, imagesServed, sessionId, tabId]);
 
   const harness = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId)?.harness;
@@ -296,7 +298,9 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   // takes focus only when tapped.
   useEffect(() => { Keyboard.dismiss(); }, []);
 
-  const items = useMemo(() => conversationItems(transcript.turns, notes, tabId), [notes, tabId, transcript.turns]);
+  const history = useMemo(() => conversationItems(transcript.turns, notes, tabId), [notes, tabId, transcript.turns]);
+  const queue = useMessageQueue(sessionId, tabId, events, connected && features?.messageQueue === 1, epoch);
+  const items = useMemo(() => queue.length ? history.concat(queuedRows(queue)) : history, [history, queue]);
   const tabStatus = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId)?.status;
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
 

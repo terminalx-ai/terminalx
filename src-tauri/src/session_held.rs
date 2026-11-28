@@ -116,6 +116,13 @@ impl Queue {
 }
 
 impl SessionManager {
+    /// A phone can open on a history page newer than the last queue change.
+    pub(crate) fn held_queue_snapshot(&self, session: &str, tab: &str) -> Result<(u64, Queue)> {
+        let runtime = self.runtime(session, tab)?;
+        let rt = runtime.lock().unwrap();
+        Ok((rt.seq, rt.held_queue.clone()))
+    }
+
     /// Archive sweeps need only membership, not a transcript. Prefer a live
     /// runtime; unchanged unopened logs are parsed once across sweeps.
     pub(crate) fn has_held_queue(&self, session: &str, tab: &str) -> Result<bool> {

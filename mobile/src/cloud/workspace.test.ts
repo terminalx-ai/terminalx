@@ -11,9 +11,9 @@ const scope = { organizationId: "org-1", workspaceId: "ws-1" };
 const key = new Uint8Array(randomBytes(32));
 const event = (seq: number, text = `m${seq}`) => ({ id: `e${seq}`, sessionId: "s1", tabId: "t1", harness: "claude", seq, ts: "2026-10-03T00:00:00Z", payload: { type: "status", text } });
 
-function checkpoint(version: number, events: unknown[], fields: { status?: string; tabId?: string } = {}): CheckpointEnvelope {
+function checkpoint(version: number, events: unknown[], fields: { status?: string; tabId?: string; followUps?: { clientCommandId: string; text: string }[] } = {}): CheckpointEnvelope {
   const meta = { tabId: fields.tabId ?? "t1", epoch: 1, version, schemaVersion: 1, keyId: "k1" };
-  const body = { v: 1, sessionId: "s1", tabId: meta.tabId, title: "Fix login", harness: "claude", status: fields.status ?? "completed", lastSeq: version, events, truncated: false, pendingPermissions: [] };
+  const body = { v: 1, sessionId: "s1", tabId: meta.tabId, title: "Fix login", harness: "claude", status: fields.status ?? "completed", lastSeq: version, events, truncated: false, pendingPermissions: [], followUps: fields.followUps };
   const iv = new Uint8Array(randomBytes(12));
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(checkpointAad(scope.organizationId, scope.workspaceId, meta.tabId, meta.epoch, meta.version, meta.schemaVersion, meta.keyId));
@@ -136,13 +136,14 @@ describe("a cloud workspace on the phone", () => {
     await connected(earlier);
     earlier.session.close();
 
-    const h = harness({ state, secrets: earlier.secrets, checkpoints: [checkpoint(4, [event(3), event(4, "the last answer")], { status: "completed" })] });
+    const followUps = [{ clientCommandId: "desktop", text: "A waiting message" }];
+    const h = harness({ state, secrets: earlier.secrets, checkpoints: [checkpoint(4, [event(3), event(4, "the last answer")], { status: "completed", followUps })] });
     await h.session.start();
     const stop = h.session.view("t1");
     await waitFor(() => expect(tab(h)?.events).toHaveLength(2));
     await vi.advanceTimersByTimeAsync(120_000);
     expect(h.session.getSnapshot()).toMatchObject({ connection: { state: "suspended" }, role: "driver", hasKey: true });
-    expect(tab(h)).toMatchObject({ source: "checkpoint", title: "Fix login", status: "completed", noKey: false });
+    expect(tab(h)).toMatchObject({ source: "checkpoint", title: "Fix login", status: "completed", noKey: false, followUps });
     // Only reads were made: no attachment was asked for, nothing was queued, no socket opened.
     expect(h.api.open).not.toHaveBeenCalled();
     expect(h.api.enqueue).not.toHaveBeenCalled();

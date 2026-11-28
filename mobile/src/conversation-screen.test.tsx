@@ -246,6 +246,28 @@ describe("mobile transcript ordering (#384)", () => {
     : item.row.kind === "work" ? item.row.item.text
       : item.row.kind === "markdown" ? item.row.token.text : item.row.text);
 
+  it("shows the desktop's held follow-ups in queue order until the agent takes them (#1686)", async () => {
+    const first = { id: "first", text: "Run the tests", images: [] };
+    const second = { id: "second", text: "Check the logs", images: [] };
+    const ts = "2026-10-03T10:00:00Z";
+    const held = (seq: number, items: typeof first[], sending: string | null = null) =>
+      at(seq, ts, { type: "held_queue", queue: { items, sending, next: null, paused: false, error: null } });
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Working"), held(2, [first, second])], hasMore: false });
+    await render();
+    expect(messages()).toEqual(["Working", first.text, second.text]);
+    expect(container.textContent?.match(/Queued/g)).toHaveLength(2);
+
+    const publish = (next: AgentEvent) => act(async () => mocks.sessionListeners.get("claude")!(next));
+    await publish(held(3, [second, first], second.id));
+    expect(messages()).toEqual(["Working", second.text, first.text]);
+    await publish(at(4, ts, { type: "user_message", text: second.text, queued: false }));
+    expect(messages()).toEqual(["Working", second.text, first.text]);
+    expect(container.textContent?.match(/Queued/g)).toHaveLength(1);
+    await publish(held(5, []));
+    expect(messages()).toEqual(["Working", second.text]);
+    expect(container.textContent).not.toContain("Queued");
+  });
+
   it("keeps an old completed exchange before promptless work and queued follow-ups", async () => {
     const old = "2026-10-03T10:35:00Z";
     const recent = "2026-10-04T21:00:00Z";
@@ -269,6 +291,35 @@ describe("mobile transcript ordering (#384)", () => {
     mocks.app.connectionStage = "reconnecting";
     await render();
     expect(messages()).toEqual([...expected, "Newest message"]);
+  });
+
+  it("shows a send queued from the phone and removes only its own preview on delivery (#1686)", async () => {
+    const held = { items: [], sending: null, next: null, paused: false, error: null };
+    const desktop = { id: "01", text: "Held before the transcript page", images: [] };
+    let phone: { id: string; text: string }[] = [];
+    const listeners = new Set<(message: unknown) => void>();
+    const changed = () => listeners.forEach((listener) => listener({ method: "session.queueChanged" }));
+    mocks.app.connection.onEvent = (listener: (message: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener); };
+    mocks.app.api.features = async () => ({ messageQueue: 1 });
+    mocks.app.api.messageQueue = vi.fn(async () => ({ seq: 1, held: { ...held, items: [desktop] }, phone }));
+    mocks.app.api.sendSession.mockImplementation(async (_tab: string, text: string) => {
+      phone = [...phone, { id: String(phone.length + 2), text }];
+      changed();
+      return { sent: true, queued: true };
+    });
+    await render();
+    await type("Same words"); await click("Send");
+    await type("Same words"); await click("Send");
+    expect(input().value).toBe("");
+    expect(messages()).toEqual(["claude transcript", desktop.text, "Same words", "Same words"]);
+    expect(container.textContent?.match(/Queued/g)).toHaveLength(3);
+
+    await act(async () => mocks.sessionListeners.get("claude")!({ ...event("claude", "Same words", 2), promptRequestId: "2" }));
+    expect(messages()).toEqual(["claude transcript", "Same words", desktop.text, "Same words"]);
+    // The second copy was dropped from the runtime queue, e.g. after a stop.
+    phone = [];
+    await act(async () => changed());
+    expect(messages()).toEqual(["claude transcript", "Same words", desktop.text]);
   });
 
   it("places notes around a promptless turn using its first event, even after completion", async () => {

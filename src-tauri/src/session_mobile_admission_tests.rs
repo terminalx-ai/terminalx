@@ -91,8 +91,8 @@ fn child_fixture() {
     let sender = manager.clone();
     let send = std::thread::spawn(move || {
         admission::observe_next_lock(Some(Box::new(move || { waiting_tx.send(()).unwrap(); })), None);
-        let result = sender.send_mobile("mobile-admission","tab","must not be delivered".into(),
-            "must not be delivered".into(),vec![],permit);
+        let result = sender.send_mobile(("mobile-admission", "tab"),"must not be delivered".into(),
+            "must not be delivered".into(),vec![],permit, None);
         sent_tx.send(result.is_err()).unwrap();
     });
     waiting_rx.recv_timeout(WAIT).unwrap();
