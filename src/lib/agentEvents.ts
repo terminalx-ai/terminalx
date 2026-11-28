@@ -47,7 +47,7 @@ export interface TabLog {
   compactionContinuityKnown?: boolean;
   events: AgentEvent[];
   stream: StreamBlock[];
-  /** The newest live work or recovery clear. History reads leave it alone. */
+  /** The newest observed work, successful ending or recovery clear, including reconciled history. */
   lastProgressSeq?: number;
   status: TabStatus;
   version: number;
@@ -231,14 +231,17 @@ function resumesWork(ev: AgentEvent): boolean {
   }
 }
 
+function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: AgentEvent) {
+  if (ev.seq <= (log.lastProgressSeq ?? 0) || !resumesWork(ev)) return;
+  log.lastProgressSeq = ev.seq;
+  noteLocalComposerProgress(sessionId, tabId, ev.seq);
+}
+
 export function applyEvent(ev: AgentEvent) {
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
   const p = ev.payload;
-  if (ev.seq > (log.lastProgressSeq ?? 0) && resumesWork(ev)) {
-    log.lastProgressSeq = ev.seq;
-    noteLocalComposerProgress(ev.sessionId, ev.tabId, ev.seq);
-  }
+  noteProgress(log, ev.sessionId, ev.tabId, ev);
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const b = log.stream.find((s) => sameBlock(s.ref, p.block));
@@ -464,6 +467,13 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
     log.events = [...byId.values()]
       .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
       .sort((a, b) => a.seq - b.seq);
+    // Only admitted events can retire a send. A replay can include a transient
+    // indicator whose sequence was reused by a saved event after a restart.
+    for (let i = log.events.length - 1; i >= 0; i--) {
+      const ev = log.events[i];
+      if (ev.seq <= (log.lastProgressSeq ?? 0)) break;
+      noteProgress(log, sessionId, tabId, ev);
+    }
     log.eventsDirty = true;
     const last = log.events[log.events.length - 1]?.payload;
     if (last?.type === "turn_completed" || (last?.type === "user_message" && !last.queued)) log.stream = [];

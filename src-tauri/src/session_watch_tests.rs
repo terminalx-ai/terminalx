@@ -424,6 +424,7 @@ impl Rig {
             turn_by_command: false,
             signed_out_in_turn: false,
             pending_api_error: None,
+            provider_diagnostics: HashMap::new(),
             last_activity: now,
             recovery: None,
             incidents: Default::default(),
@@ -2668,6 +2669,49 @@ fn claude_api_error_at_the_pty_turn_boundary() {
         assert_eq!(rig.observer.completed.lock().unwrap().len(), usize::from(resumed));
         assert_eq!(rig.observer.failed.lock().unwrap().len(), usize::from(!resumed));
         assert_eq!(rig.status(), if resumed { TabStatus::Completed } else { TabStatus::Waiting });
+    }
+}
+
+#[test]
+fn pty_provider_failures_have_one_outcome_for_chat_and_automation() {
+    for (kind, child, capacity) in [
+        (CliKind::Claude, true, false),
+        (CliKind::Claude, false, true),
+        (CliKind::Codex, false, false),
+    ] {
+        let rig = Rig::working(kind);
+        let provider_error = |id: &str, message: &str| match kind {
+            CliKind::Claude => json!({ "type": "assistant", "uuid": id, "isApiErrorMessage": true,
+                "message": { "role": "assistant", "content": [{"type": "text", "text": message}] } }),
+            CliKind::Codex => json!({ "type": "event_msg", "payload": { "type": "error", "message": message } }),
+        };
+        if capacity {
+            rig.append(&format!("{}\n", provider_error("capacity", "at capacity")));
+            assert_eq!(rig.banner(), Some(RecoveryKind::Capacity));
+        }
+        let message = "Provider could not finish this response";
+        rig.append(&format!("{}\n", provider_error("api-error", message)));
+        if child {
+            rig.hook("SubagentStop", json!({ "agent_id": "worker" }));
+            assert!(rig.events().iter().any(|ev| matches!(&ev.payload, Payload::SubagentCompleted { agent_id, .. } if agent_id == "worker")));
+        }
+        match kind {
+            CliKind::Claude => rig.hook("Stop", json!({ "last_assistant_message": message })),
+            CliKind::Codex => {
+                let ended = json!({ "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "turn-1" } });
+                rig.append(&format!("{ended}\n"));
+                rig.advance(PATIENCE.settle);
+                rig.tick();
+            }
+        }
+        let expected = if capacity { RecoveryKind::Capacity } else { RecoveryKind::Failed };
+        assert!(rig.events().iter().all(|ev| !matches!(&ev.payload, Payload::AssistantText { text, .. } if text == message)));
+        assert!(rig.events().iter().any(|ev| matches!(&ev.payload,
+            Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some(text), .. } if text == expected.message())));
+        assert!(rig.observer.completed.lock().unwrap().is_empty());
+        assert_eq!(*rig.observer.failed.lock().unwrap(), [expected.message()]);
+        rig.hook("PostToolUse", json!({ "tool_name": "Bash" }));
+        assert_eq!((rig.turn_open(), rig.status(), rig.banner()), (false, TabStatus::Waiting, Some(expected)));
     }
 }
 

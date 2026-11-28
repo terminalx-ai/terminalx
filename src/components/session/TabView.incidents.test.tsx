@@ -291,6 +291,52 @@ describe("a send native Codex refuses while it works (#815)", () => {
     expect(banner()).toBeNull();
   });
 
+  it("shows an open turn's disconnect sentence once in chat", async () => {
+    render(<Tab />);
+    const message = "The connection was lost. The process outcome is unknown.";
+    emit({ type: "user_message", text: "Check the results", queued: false });
+    emit({ type: "recovery", kind: "disconnected" });
+    emit({ type: "error", message, fatal: false });
+    await waitFor(() => expect(screen.getAllByText(message)).toHaveLength(1));
+    expect(within(banner()!).getByRole("button", { name: "Retry safely" })).toBeTruthy();
+  });
+
+  it("retires a failed send when reconciliation supplies the missed progress", async () => {
+    render(<Tab />);
+    const earlier = event({ type: "assistant_text", text: "Starting the check." });
+    act(() => applyEvent(earlier));
+    refuse = "agent error";
+    send("Keep this follow-up");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    act(() => mergeTabEvents(session.id, tab(), [earlier]));
+    expect(screen.getByText(message)).toBeTruthy();
+    act(() => mergeTabEvents(session.id, tab(), [
+      event({ type: "reasoning", text: "Finishing the check." }),
+      event({ type: "turn_completed", status: "ok", authFailed: false }),
+    ]));
+    showStatus("completed");
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    expect(banner()).toBeNull();
+    expect(field().value).toBe("Keep this follow-up");
+  });
+
+  it("keeps a late Stop refusal out of a successful turn's recovery", async () => {
+    const other = mocks.invoke.getMockImplementation()!;
+    let rejectStop!: (reason: string) => void;
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "stop_tab" ? new Promise<void>((_, reject) => { rejectStop = reject; }) : other(cmd, args));
+    mocks.views.views[tab()] = "terminal";
+    render(<Tab />);
+    fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
+    emit({ type: "turn_completed", status: "ok", authFailed: false });
+    showStatus("completed");
+    await act(async () => rejectStop("connection timed out"));
+    expect(status()).toBe("completed");
+    expect(banner()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry safely" })).toBeNull();
+  });
+
   it("keeps Working when an earlier recovery arrives after its clear", () => {
     render(<Tab />);
     const late = event({ type: "recovery", kind: "failed" });

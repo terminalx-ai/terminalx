@@ -195,10 +195,11 @@ export function TabView({
   const progressSeq = local ? log.lastProgressSeq ?? 0 : 0;
   const sentAfter = useCallback(() => Math.max(lastSeq(backend.logSessionId, tab.id),
     local ? getTabLog(backend.logSessionId, tab.id).lastProgressSeq ?? 0 : 0), [backend.logSessionId, tab.id, local]);
-  const [localError, setLocalError] = useState<{ message: string; afterSeq: number } | null>(null);
-  const setError = useCallback((message: string | null) => setLocalError(message ? { message, afterSeq: sentAfter() } : null), [sentAfter]);
-  const currentLocalError = localError && localError.afterSeq >= progressSeq ? localError.message : null;
-  const error = currentLocalError
+  const [localError, setLocalError] = useState<{ message: string; afterSeq: number; recovery: RecoveryKind | null } | null>(null);
+  const setError = useCallback((message: string | null, recovery: RecoveryKind | null = null) =>
+    setLocalError(message ? { message, recovery, afterSeq: sentAfter() } : null), [sentAfter]);
+  const currentLocalError = localError && localError.afterSeq >= progressSeq ? localError : null;
+  const error = currentLocalError?.message
     ?? (sendState.error != null && !sendBusy
       ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
   const views = useTabViews();
@@ -274,7 +275,7 @@ export function TabView({
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
-  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (currentLocalError && tab.status !== "in_progress" ? classifyRecovery(currentLocalError) : null);
+  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (tab.status !== "in_progress" ? currentLocalError?.recovery ?? null : null);
   const loginTurn = useMemo(() => {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i];
@@ -307,7 +308,7 @@ export function TabView({
     incident.paused = false;
     // Opening the dialog stops the process and clears its recovery event.
     // Dismissing it leaves the interrupted turn available to sign in/retry.
-    setError(RECOVERY_MESSAGES.signed_out);
+    setError(RECOVERY_MESSAGES.signed_out, "signed_out");
   };
 
 
@@ -599,7 +600,10 @@ export function TabView({
   // refused the request instead (#815), which the composer says without raising anything.
   function refused(e: unknown) {
     if (local && requestRefusalNotice(e)) setBusyRefused(requestRefusalNotice(e));
-    else setError(safeError(e));
+    else {
+      const kind = classifyRecovery(String(e));
+      setError(RECOVERY_MESSAGES[kind], kind);
+    }
   }
   // What a failed action's result says of its error: the warning it would be, never its words.
   function failure(e: unknown): { errorKind?: RecoveryKind } {
@@ -931,7 +935,12 @@ export function TabView({
   // more; over the terminal the reader is looking at the question itself.
   const terminalPrompt = !recovery && tab.status === "waiting" && transcript.pendingAsks.length === 0 ? transcript.terminalPrompt : undefined;
   const lastTurn = transcript.turns.at(-1);
-  const failureInChat = lastTurn?.completed?.status === "error" ? lastTurn.finalText : undefined;
+  const failureInChat = useMemo(() => {
+    if (!lastTurn || !recovery) return;
+    const message = RECOVERY_MESSAGES[recovery];
+    if (lastTurn.work.some(item => item.kind === "error" && item.text === message)) return message;
+    if (lastTurn.completed?.status === "error") return lastTurn.finalText;
+  }, [lastTurn, recovery]);
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-3xl shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
