@@ -360,7 +360,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
       {o.kind === "deny" ? "Deny" : "Allow for this browser session"}
       {primary && !blocked && <EnterKey />}
       {o.kind === "deny" && !primary && !blocked && takesKeys && o.id === deny?.id && escKeys.length > 0 && (
-        <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-[10px] lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
+        <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-2xs lowercase text-current">{joinKeycaps(escKeys)}</Kbd>
       )}
     </Button>
   );
@@ -372,7 +372,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
       tone="warning"
       heading={<>
         <span data-testid="permission-title">Use the browser on the cloud desktop?</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-hairline px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground" data-testid="ask-meta">
+        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-hairline px-1.5 py-0.5 text-2xs font-normal text-muted-foreground" data-testid="ask-meta">
           <Monitor className="size-3" aria-hidden /> Cloud browser
         </span>
       </>}

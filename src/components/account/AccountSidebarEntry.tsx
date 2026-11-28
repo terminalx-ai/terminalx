@@ -40,7 +40,7 @@ export function AccountSidebarEntry({ onOpenAccount }: { onOpenAccount: () => vo
                 <span className="block truncate">{identity.name ?? identity.email}</span>
                 {(privacy.enabled || relayDropped) && <span aria-hidden className="mt-0.5 block h-[15px]" />}
               </span>
-              {plan && <span aria-hidden className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{plan.plan}</span>}
+              {plan && <span aria-hidden className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" className="w-60">

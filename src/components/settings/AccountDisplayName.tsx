@@ -69,7 +69,7 @@ export function AccountDisplayName({ identity, revision, children }: {
 
   return <>
     {children(draft === null && <>
-      {saved && <span className="inline-flex h-[18px] items-center gap-1 rounded bg-add/12 px-1.5 text-[11px] font-medium text-add">
+      {saved && <span className="inline-flex h-[18px] items-center gap-1 rounded bg-add/12 px-1.5 text-2xs font-medium text-add">
         <Check aria-hidden className="size-3" /> Saved
       </span>}
       <Button ref={editButton} size="sm" variant="ghost" onClick={() => {
@@ -87,12 +87,12 @@ export function AccountDisplayName({ identity, revision, children }: {
           closeEditor();
         }
       }} className="mb-4 flex max-w-lg flex-col gap-2">
-        <label htmlFor={fieldId} className="text-[13px] font-medium">Display name</label>
+        <label htmlFor={fieldId} className="text-xs font-medium">Display name</label>
         <div className="flex flex-wrap items-center gap-2">
           <input id={fieldId} value={draft} autoFocus readOnly={saving || unsupported} aria-invalid={!!error}
             aria-describedby={error ? `${fieldId}-error` : undefined}
             onChange={(event) => { setDraft(event.target.value); if (!unsupported) setError(null); }}
-            className="h-8 min-w-32 flex-1 rounded-md border border-border bg-background px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+            className="h-8 min-w-32 flex-1 rounded-md border border-border bg-background px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
           />
           <Button size="sm" variant="ghost" disabled={saving} onClick={closeEditor}>Cancel</Button>
           <Button type="submit" size="sm" disabled={saving || unsupported}>{saving ? "Saving…" : "Save"}</Button>
@@ -103,7 +103,7 @@ export function AccountDisplayName({ identity, revision, children }: {
     {notice && <div className="fixed bottom-6 right-6 z-(--z-menu) flex w-[min(380px,calc(100vw-3rem))] items-start gap-2.5 rounded-lg bg-popover px-3.5 py-3 text-card-foreground shadow-surface hairline">
       <CheckCircle2 aria-hidden className="mt-px size-4 shrink-0 text-add" />
       <div role="status" className="min-w-0 flex-1 wrap-anywhere">
-        <div className="text-[13px] font-medium">Display name updated</div>
+        <div className="text-xs font-medium">Display name updated</div>
         {notice.organization && <p className="mt-0.5 text-xs text-muted-foreground">
           Teammates in {notice.organization} now see “{notice.name}” on shared sessions, mentions and nudges.
         </p>}

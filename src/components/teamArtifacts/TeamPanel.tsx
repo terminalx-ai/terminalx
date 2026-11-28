@@ -7,7 +7,7 @@ import { relativeTime } from "@/lib/time";
 import { openTeamArtifact, slugify, useTeamArtifacts, type TeamArtifact } from "@/lib/teamArtifacts";
 import { ArtifactIcon, Face, PublishDialog, usePeopleNames, useTeamOrg } from "./shared";
 
-const section = "px-1 pb-2 text-[11px] font-medium uppercase tracking-wider text-faint";
+const section = "px-1 pb-2 text-2xs font-medium uppercase tracking-wider text-faint";
 const card = "overflow-hidden rounded-lg border border-hairline";
 
 /** "2h ago", "yesterday", "4 days ago", then a date: the panel's own wording (13.17). */
@@ -27,11 +27,11 @@ function ArtifactRow({ artifact, name, selected, onOpen }: { artifact: TeamArtif
       className={cn("flex w-full items-center gap-3 border-b border-hairline px-3 py-2 text-left last:border-b-0 hover:bg-veil-raised", selected && "bg-veil-strong")}>
       <ArtifactIcon artifact={artifact} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] text-foreground">{artifact.title}</span>
-        <span className="block truncate text-[11.5px] text-faint">{artifact.source ? `from ${artifact.source}` : "team artifact"}</span>
+        <span className="block truncate text-xs text-foreground">{artifact.title}</span>
+        <span className="block truncate text-xs text-faint">{artifact.source ? `from ${artifact.source}` : "team artifact"}</span>
       </span>
       <span title={name}><Face name={name} /></span>
-      <span className="w-[68px] shrink-0 text-right text-[11.5px] text-faint tabular-nums">{publishedAgo(artifact.updatedAt)}</span>
+      <span className="w-[68px] shrink-0 text-right text-xs text-faint tabular-nums">{publishedAgo(artifact.updatedAt)}</span>
     </button>
   );
 }
@@ -51,8 +51,8 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
   return (
     <aside className="flex h-full w-[368px] shrink-0 flex-col border-l border-hairline" aria-label="Team" data-testid="team-panel">
       <header className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-hairline px-4">
-        <span className="text-[13px] font-medium text-foreground">Team</span>
-        <span className="min-w-0 truncate text-[13px] text-muted-foreground">{org.name}</span>
+        <span className="text-xs font-medium text-foreground">Team</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">{org.name}</span>
         <WithTooltip label="Hide panel">
           <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Hide team panel" onClick={onCollapse}><PanelRight /></Button>
         </WithTooltip>
@@ -60,18 +60,18 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-3 py-4">
         <div className="flex items-center">
           <h2 className={section}>Team artifacts</h2>
-          <button type="button" className="ml-auto pb-2 text-[12px] text-muted-foreground hover:text-foreground" onClick={() => setPublishing(true)}>Publish…</button>
+          <button type="button" className="ml-auto pb-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => setPublishing(true)}>Publish…</button>
         </div>
         {all.length ? (
           <div className={card} data-testid="team-artifacts-list">
             {all.map((artifact) => <ArtifactRow key={artifact.id} artifact={artifact} name={nameOf(artifact.updatedBy ?? artifact.author)} selected={artifact.id === selectedId} onOpen={() => open(artifact)} />)}
           </div>
         ) : (
-          <p className="rounded-lg border border-dashed border-hairline px-3 py-3 text-[12px] text-faint" data-testid="team-artifacts-empty">
+          <p className="rounded-lg border border-dashed border-hairline px-3 py-3 text-xs text-faint" data-testid="team-artifacts-empty">
             {artifacts === null && loading ? "Loading…" : artifacts === null && error ? "Team artifacts could not be reached." : "Nothing published yet."}
           </p>
         )}
-        {artifacts !== null && error && <p className="px-1 pt-1.5 text-[11px] text-faint" role="status">Could not refresh. Showing what was there.</p>}
+        {artifacts !== null && error && <p className="px-1 pt-1.5 text-2xs text-faint" role="status">Could not refresh. Showing what was there.</p>}
 
         {templates.length > 0 && (
           <>
@@ -81,15 +81,15 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
                 <button key={template.id} type="button" onClick={() => open(template)} data-testid="team-template-row"
                   className={cn("flex w-full items-center gap-3 border-b border-hairline px-3 py-2.5 text-left last:border-b-0 hover:bg-veil-raised", template.id === selectedId && "bg-veil-strong")}>
                   <ArtifactIcon artifact={template} />
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{template.title}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-faint">@{template.slug}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-foreground">{template.title}</span>
+                  <span className="shrink-0 font-mono text-2xs text-faint">@{template.slug}</span>
                 </button>
               ))}
             </div>
           </>
         )}
 
-        <p className="mt-4 px-1 font-mono text-[11px] leading-5 text-faint" data-testid="team-artifacts-cli">
+        <p className="mt-4 px-1 font-mono text-2xs leading-5 text-faint" data-testid="team-artifacts-cli">
           $ terminalx artifact publish standup.md --org {slugify(org.name)}
         </p>
       </div>

@@ -55,18 +55,18 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
       <label className="flex items-center gap-2 border-b border-hairline px-3 py-2">
         <Search aria-hidden className="size-3.5 text-faint" />
         <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search templates…" aria-label="Search templates" spellCheck={false}
-          className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-faint" />
+          className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint" />
       </label>
-      <div className="px-3 pt-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-faint">Team templates · {org.name}</div>
+      <div className="px-3 pt-3 pb-1 text-2xs font-medium uppercase tracking-wider text-faint">Team templates · {org.name}</div>
       {artifacts === null ? (
-        <p className="px-3 py-4 text-[12px] text-faint">{error ? "Team templates could not be reached." : "Loading…"}</p>
+        <p className="px-3 py-4 text-xs text-faint">{error ? "Team templates could not be reached." : "Loading…"}</p>
       ) : !templates.length ? (
         <div className="flex flex-col items-center gap-2 px-4 pt-3 pb-4 text-center" data-testid="team-templates-none">
           <EmptyMark />
-          <p className="text-[13px] font-medium text-foreground">No team templates yet</p>
-          <p className="text-[12px] leading-5 text-muted-foreground">Publish any artifact as a template and everyone in {org.name} can start from it.</p>
+          <p className="text-xs font-medium text-foreground">No team templates yet</p>
+          <p className="text-xs leading-5 text-muted-foreground">Publish any artifact as a template and everyone in {org.name} can start from it.</p>
           <div className="relative mt-1 w-full rounded-lg border border-hairline px-3 py-2 text-left">
-            <pre className="whitespace-pre-wrap font-mono text-[11px] leading-5 text-muted-foreground">{TEMPLATE_COMMAND}</pre>
+            <pre className="whitespace-pre-wrap font-mono text-2xs leading-5 text-muted-foreground">{TEMPLATE_COMMAND}</pre>
             <WithTooltip label="Copy">
               <Button variant="ghost" size="icon-xs" aria-label="Copy command" className="absolute top-1.5 right-1.5" onClick={() => void copyText(TEMPLATE_COMMAND.replace("\\\n  ", ""))}><Copy /></Button>
             </WithTooltip>
@@ -74,8 +74,8 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
         </div>
       ) : !matches.length ? (
         <div className="flex flex-col items-center gap-2 px-4 pt-3 pb-4 text-center" data-testid="team-templates-no-match">
-          <p className="text-[13px] text-foreground">No templates match “{query.trim()}”</p>
-          <p className="text-[12px] leading-5 text-muted-foreground">
+          <p className="text-xs text-foreground">No templates match “{query.trim()}”</p>
+          <p className="text-xs leading-5 text-muted-foreground">
             {org.name} has {templates.length} template{templates.length === 1 ? "" : "s"}: {listed(templates.slice(0, 5).map((template) => template.title))}{templates.length > 5 ? " and more" : ""}.
           </p>
           <Button variant="secondary" size="sm" onClick={() => setQuery("")}><X />Clear search</Button>
@@ -89,10 +89,10 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
                 <ArtifactIcon artifact={{ ...template, template: false }} className="mt-0.5" />
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate text-[13px] text-foreground">{template.title}</span>
-                    <span className="shrink-0 font-mono text-[11px] text-destructive/80">@{template.slug}</span>
+                    <span className="truncate text-xs text-foreground">{template.title}</span>
+                    <span className="shrink-0 font-mono text-2xs text-destructive/80">@{template.slug}</span>
                   </span>
-                  {template.description && <span className="block truncate text-[11.5px] text-faint">{template.description}</span>}
+                  {template.description && <span className="block truncate text-xs text-faint">{template.description}</span>}
                 </span>
               </button>
               <DropdownMenu>
@@ -115,7 +115,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
           ))}
         </ul>
       )}
-      <p className="border-t border-hairline px-3 py-2.5 text-[11.5px] leading-[18px] text-faint">
+      <p className="border-t border-hairline px-3 py-2.5 text-xs leading-[18px] text-faint">
         {templates.length ? "Inserts the @slug in the composer. The agent fills the template in and publishes it." : "Templates are shared with your organization. Anyone can use them; their author and admins can delete them."}
       </p>
       {deleting && <DeleteArtifactConfirm orgId={orgId} artifact={deleting} onCancel={() => setDeleting(null)} onDeleted={() => setDeleting(null)} />}
@@ -129,9 +129,9 @@ export function ArtifactsTab({ orgId, tabId }: { orgId: string; tabId: string | 
   return (
     <div className="flex h-full flex-col items-center overflow-y-auto scrollbar-thin px-6 pt-10 pb-6 text-center" data-testid="panel-artifacts">
       <EmptyMark />
-      <p className="mt-3 text-[13px] font-medium text-foreground">Nothing published yet</p>
-      <p className="mt-1 max-w-[19rem] text-[12px] leading-5 text-muted-foreground">Pages an agent publishes for the team appear on the overview.</p>
-      <pre className="mt-3 rounded-lg border border-hairline px-3 py-2 text-left font-mono text-[11px] leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
+      <p className="mt-3 text-xs font-medium text-foreground">Nothing published yet</p>
+      <p className="mt-1 max-w-[19rem] text-xs leading-5 text-muted-foreground">Pages an agent publishes for the team appear on the overview.</p>
+      <pre className="mt-3 rounded-lg border border-hairline px-3 py-2 text-left font-mono text-2xs leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
       <Button variant="secondary" size="sm" className={cn("mt-4", picking && "ring-2 ring-ring/40")} aria-expanded={picking} onClick={() => setPicking((open) => !open)}>
         <LayoutTemplate />Start from a template
       </Button>

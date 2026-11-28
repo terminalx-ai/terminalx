@@ -74,7 +74,7 @@ export function EditorOpenStatus({ state }: { state: EditorOpenState | null }) {
 
 export function EditorButtonNote({ editor }: { editor: SshEditor }) {
   return SSH_EDITORS.find((entry) => entry.id === editor)?.needsForwarding
-    ? <span className="text-[10px] text-muted-foreground">Experimental</span>
+    ? <span className="text-2xs text-muted-foreground">Experimental</span>
     : null;
 }
 

@@ -36,7 +36,7 @@ export const possessive = (name: string) => {
 
 function SlotCell({ slot, theirs }: { slot: FavouriteSlot | null; theirs?: boolean }) {
   if (!slot) {
-    return <div className="flex h-9 items-center justify-center rounded-md border border-dashed border-hairline-strong text-[10px] font-medium tracking-wide text-faint">EMPTY</div>;
+    return <div className="flex h-9 items-center justify-center rounded-md border border-dashed border-hairline-strong text-2xs font-medium tracking-wide text-faint">EMPTY</div>;
   }
   const { model, effort } = slotLabel(slot);
   const Icon = slot.agent === "claude" ? Sparkles : Bot;
@@ -48,8 +48,8 @@ function SlotCell({ slot, theirs }: { slot: FavouriteSlot | null; theirs?: boole
       <span className="shrink-0 text-muted-foreground">{agent}</span>
       <span className="truncate font-medium">{model}</span>
       {effort && <span className="shrink-0 text-muted-foreground">{effort}</span>}
-      {slot.fast && <span className="shrink-0 rounded bg-accent/15 px-1 text-[10px] font-medium text-accent">Fast</span>}
-      {slot.mode && <span className="ml-auto shrink-0 truncate text-[11px] text-faint">{modeLabel(slot.mode)}</span>}
+      {slot.fast && <span className="shrink-0 rounded bg-accent/15 px-1 text-2xs font-medium text-accent">Fast</span>}
+      {slot.mode && <span className="ml-auto shrink-0 truncate text-2xs text-faint">{modeLabel(slot.mode)}</span>}
     </div>
   );
 }
@@ -97,9 +97,9 @@ export function EquipSlotsDialog({ offer, onClose }: { offer: EquipOffer; onClos
         </DialogDescription>
         <div className="mt-4 grid grid-cols-[1rem_1fr_1rem_1fr] items-center gap-x-2 gap-y-2" role="table" aria-label="Your slots and theirs">
           <span />
-          <span className="text-[10px] font-medium tracking-wide text-faint">YOUR SLOTS NOW</span>
+          <span className="text-2xs font-medium tracking-wide text-faint">YOUR SLOTS NOW</span>
           <span />
-          <span className="truncate text-[10px] font-medium uppercase tracking-wide text-faint">{fromLink ? "From the link" : `${name} slots`}</span>
+          <span className="truncate text-2xs font-medium uppercase tracking-wide text-faint">{fromLink ? "From the link" : `${name} slots`}</span>
           {Array.from({ length: SLOT_COUNT }, (_, index) => (
             <div key={index} role="row" className="contents">
               <span className="text-xs text-faint">{index + 1}</span>

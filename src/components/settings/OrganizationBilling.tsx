@@ -89,14 +89,14 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
 
   return (
     <div className="flex flex-col gap-5" data-testid="organization-billing">
-      <p className="-mt-2 text-[13px] text-muted-foreground">Cloud compute is billed by your provider, not here.</p>
+      <p className="-mt-2 text-xs text-muted-foreground">Cloud compute is billed by your provider, not here.</p>
       <section aria-label="Plan" className={teams ? "rounded-xl border border-accent/50 p-4" : "rounded-xl border border-hairline p-4"}>
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">{PLAN_NAME[billing.plan]}</h3>
-          {paid && <span className="rounded bg-add/15 px-1.5 py-0.5 text-[11px] text-add">Active</span>}
+          {paid && <span className="rounded bg-add/15 px-1.5 py-0.5 text-2xs text-add">Active</span>}
           {organization.plan && <Button className="ml-auto" size="sm" variant="outline" onClick={() => openPlans()}>Change plan</Button>}
         </div>
-        <dl className="mt-4 grid grid-cols-1 gap-4 text-[13px] sm:grid-cols-3">
+        <dl className="mt-4 grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
           {billing.seats && <div>
             <dt className="text-xs text-muted-foreground">Seats</dt>
             <dd className="mt-1">{billing.seats.used} of {billing.seats.limit} used</dd>
@@ -117,14 +117,14 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
       </section>
       {teams && <div className="flex items-start justify-between gap-4 border-b border-hairline pb-4">
         <div>
-          <div className="text-[13px] font-medium">Seats follow members</div>
+          <div className="text-xs font-medium">Seats follow members</div>
           <p className="mt-0.5 text-xs text-muted-foreground">Accepting an invite adds a seat; removing someone frees one, prorated.</p>
         </div>
-        <span className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-[11px] text-muted-foreground">Automatic</span>
+        <span className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-2xs text-muted-foreground">Automatic</span>
       </div>}
       {billing.canManageBilling && <div className="flex items-start justify-between gap-4">
         <div>
-          <div className="text-[13px] font-medium">Payment method</div>
+          <div className="text-xs font-medium">Payment method</div>
           <p className="mt-0.5 text-xs text-muted-foreground">Cards and invoices are managed on Polar.</p>
           {portalError && <p role="alert" className="mt-1 text-xs text-destructive">Couldn't open the payment portal. Try again.</p>}
         </div>

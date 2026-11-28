@@ -12,7 +12,7 @@ import { RegisteredSetting } from "./settingsRegistry";
 import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
 /** Faint uppercase column labels, as in Settings › Environment. */
-const kicker = "text-[10.5px] font-medium uppercase tracking-[.08em] text-faint";
+const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
 const ICONS: Record<string, LucideIcon> = { Activity, BookOpen, Bug, ChartLine, CircleDot, CreditCard, Database, DatabaseZap, Drama, Flame, Github, Hash, NotebookText, PenTool, Triangle };
 
 type Tab = "installed" | "recommended";
@@ -99,13 +99,13 @@ export function McpPage() {
 
 function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
   return <button type="button" role="tab" aria-selected={active} onClick={onClick}
-    className={cn("-mb-px border-b-2 px-1 pb-2 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40", active ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
+    className={cn("-mb-px border-b-2 px-1 pb-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40", active ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
     <span className="px-1">{children}</span>
   </button>;
 }
 
 function SearchField({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
-  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 rounded-md border border-hairline bg-veil-raised px-2.5 text-[13px] focus-within:ring-2 focus-within:ring-ring/40">
+  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 rounded-md border border-hairline bg-veil-raised px-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40">
     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
     <input type="search" aria-label={placeholder} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden" />
     {value && <button type="button" aria-label="Clear" onClick={() => onChange("")} className="text-faint hover:text-foreground"><X aria-hidden className="size-3.5" /></button>}
@@ -128,7 +128,7 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
       <Button size="sm" disabled={busy} onClick={() => onAdd()}><Plus aria-hidden />Add MCP server</Button>
     </div>
     <div className="@container overflow-x-auto rounded-lg border border-hairline">
-      <table className="w-full table-fixed text-left text-[12.5px]" aria-label="Installed MCP servers">
+      <table className="w-full table-fixed text-left text-xs" aria-label="Installed MCP servers">
         <colgroup><col className="w-[36%]" /><col className="w-[14%]" /><col className="w-[18%]" /><col /><col className="w-10" /></colgroup>
         <thead className="border-b border-hairline"><tr>
           <th className={`h-8 px-3 ${kicker}`}>Server</th><th className={`h-8 px-2 ${kicker}`}>Auth</th><th className={`h-8 px-2 ${kicker}`}>Agents</th><th className={`h-8 px-2 ${kicker}`}>Status</th><th className="h-8"><span className="sr-only">Actions</span></th>
@@ -150,7 +150,7 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
     {shown.length === 0 && suggestion && <div className="flex items-center gap-3 rounded-lg border border-hairline px-3 py-2.5">
       <RecommendedIcon server={suggestion} />
       <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-medium">{suggestion.title} is in Recommended</p>
+        <p className="text-xs font-medium">{suggestion.title} is in Recommended</p>
         <p className="truncate text-xs text-muted-foreground">{suggestion.description} · {AUTH_LABELS[suggestion.auth]}</p>
       </div>
       <Button size="sm" variant="outline" onClick={() => onAdd(suggestion)}><Plus aria-hidden />Add</Button>
@@ -213,9 +213,9 @@ function ServerRow({ row, status, busy, canRemove, orgName, onCheck, onSignIn, o
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate font-medium">{row.name}</span>
-            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1 text-[10.5px] text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
+            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1 text-2xs text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
           </div>
-          <p className="truncate font-mono text-[11.5px] text-muted-foreground" title={row.target}>{row.target}</p>
+          <p className="truncate font-mono text-xs text-muted-foreground" title={row.target}>{row.target}</p>
         </div>
       </div>
     </td>
@@ -248,7 +248,7 @@ function Card({ icon, title, text, action }: { icon: ReactNode; title: string; t
   return <div role="group" aria-label={title} className="flex min-h-[4.5rem] items-center gap-3 rounded-lg border border-hairline px-3 py-2.5">
     {icon}
     <div className="min-w-0 flex-1">
-      <p className="line-clamp-2 text-[13px] font-medium leading-[18px]">{title}</p>
+      <p className="line-clamp-2 text-xs font-medium leading-[18px]">{title}</p>
       <p className="line-clamp-2 text-xs text-muted-foreground">{text}</p>
     </div>
     <div className="shrink-0">{action}</div>
@@ -282,7 +282,7 @@ function Recommended({ servers, busy, onAdd, onImported }: { servers: McpServerR
     {scan && found.length === 0 && <div className="flex items-start gap-3 rounded-lg border border-dashed border-hairline-strong p-4">
       <span className="grid size-8 shrink-0 place-items-center rounded-md bg-veil-strong"><SearchX aria-hidden className="size-4 text-muted-foreground" /></span>
       <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-medium">No MCP servers found in {allFiles.filter((f) => !f.path.endsWith("settings.json")).map((f) => f.path).join(" or ")}</p>
+        <p className="text-xs font-medium">No MCP servers found in {allFiles.filter((f) => !f.path.endsWith("settings.json")).map((f) => f.path).join(" or ")}</p>
         <p className="mt-1 text-xs text-muted-foreground">Claude Code and Codex on this Mac don’t use any MCP servers yet, so there is nothing to bring over. Add one below, or by URL or command.</p>
         <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {allFiles.map((file) => <li key={file.path} className="flex items-center gap-1.5"><Check aria-hidden className="size-3" /><span className="font-mono">{file.path}</span> · no servers</li>)}

@@ -60,7 +60,7 @@ export function SnippetManager() {
                 <Button variant="ghost" size="xs" onClick={() => setConfirming(null)}>Cancel</Button>
                 <Button variant="destructive" size="xs" onClick={() => void removeShared(snippet)}>Delete</Button>
               </> : <>
-                <span className="max-w-[10rem] shrink-0 truncate text-[11px] text-faint" title={org?.name}>{org?.name}</span>
+                <span className="max-w-[10rem] shrink-0 truncate text-2xs text-faint" title={org?.name}>{org?.name}</span>
                 {(org?.isAdmin || snippet.mine === true) && (
                   <Button variant="ghost" size="icon-xs" aria-label={`Delete /${snippet.keyword} from ${org?.name}`} onClick={() => setConfirming(snippet.id)}><Trash2 aria-hidden /></Button>
                 )}
