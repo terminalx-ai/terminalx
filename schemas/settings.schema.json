@@ -95,6 +95,10 @@
     "experimental": {
       "additionalProperties": false,
       "properties": {
+        "agentToolsMcp": {
+          "description": "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+          "type": "boolean"
+        },
         "bots": {
           "description": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
           "type": "boolean"

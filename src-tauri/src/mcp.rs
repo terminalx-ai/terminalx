@@ -35,6 +35,10 @@ pub enum McpServerState {
     Disabled,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerInfo {
@@ -48,6 +52,8 @@ pub struct McpServerInfo {
     pub transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub built_in: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -155,9 +161,37 @@ where
     snapshot
 }
 
+/// Overlay TerminalX's built-in MCP server (`terminalx · 6 tools · built in`)
+/// when `Settings › Experimental › Agent tools over MCP` is enabled (PRO-229).
+pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool) -> McpStatusSnapshot {
+    if !enabled || !matches!(snapshot.harness.as_str(), "claude" | "codex") {
+        return snapshot;
+    }
+    if let Some(existing) = snapshot.servers.iter_mut().find(|s| s.name == crate::mcp_server::SERVER_NAME) {
+        existing.built_in = true;
+        existing.tool_count.get_or_insert(crate::mcp_server::TOOL_COUNT);
+        return snapshot;
+    }
+    snapshot.servers.insert(
+        0,
+        McpServerInfo {
+            name: crate::mcp_server::SERVER_NAME.to_string(),
+            state: McpServerState::Connected,
+            tool_count: Some(crate::mcp_server::TOOL_COUNT),
+            target: Some("raccoon mcp".to_string()),
+            transport: Some("stdio".to_string()),
+            error: None,
+            built_in: true,
+        },
+    );
+    snapshot
+}
+
 /// Probe MCP server status for `(harness, cwd)`, using a short TTL cache unless `force_refresh` is true.
 pub fn status(cwd: &Path, harness: &str, force_refresh: bool) -> McpStatusSnapshot {
-    probe_cached_with(cache(), harness, cwd, force_refresh, CACHE_TTL, MAX_CACHED_KEYS, probe_live)
+    let snapshot = probe_cached_with(cache(), harness, cwd, force_refresh, CACHE_TTL, MAX_CACHED_KEYS, probe_live);
+    let enabled = crate::store::settings::load().experimental.agent_tools_mcp;
+    with_builtin_server(snapshot, enabled)
 }
 
 fn probe_live(harness: &str, cwd: &Path) -> McpStatusSnapshot {
@@ -483,6 +517,7 @@ pub fn parse_claude_initialize(reply: &Value) -> Option<Vec<McpServerInfo>> {
             target,
             transport,
             error,
+            built_in: false,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -586,6 +621,7 @@ pub fn parse_claude_mcp_list(output: &str) -> Vec<McpServerInfo> {
             target: (!target.is_empty()).then_some(target),
             transport,
             error,
+            built_in: false,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -660,6 +696,7 @@ pub fn parse_codex_mcp_json(output: &str) -> Option<Vec<McpServerInfo>> {
             target,
             transport,
             error,
+            built_in: false,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -748,6 +785,7 @@ pub fn parse_codex_mcp_table(output: &str) -> Vec<McpServerInfo> {
             target,
             transport,
             error,
+            built_in: false,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -930,6 +968,7 @@ localdb   npx db-mcp                   -                     disabled  Unsupport
                     target: None,
                     transport: None,
                     error: None,
+                    built_in: false,
                 }],
                 checked_at: "2026-11-28T14:31:00Z".into(),
                 source: "claude mcp list".into(),
@@ -946,5 +985,35 @@ localdb   npx db-mcp                   -                     disabled  Unsupport
         let refreshed = probe_cached_with(&state, "claude", Path::new("/repo"), true, Duration::from_secs(60), 4, |_, _| mk());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(refreshed.servers[0].name, "srv-2");
+    }
+
+    #[test]
+    fn built_in_terminalx_server_is_added_only_when_enabled() {
+        let base = McpStatusSnapshot {
+            harness: "claude".into(),
+            cwd: "/repo".into(),
+            servers: vec![McpServerInfo {
+                name: "github".into(),
+                state: McpServerState::Connected,
+                tool_count: Some(12),
+                target: None,
+                transport: Some("HTTP".into()),
+                error: None,
+                built_in: false,
+            }],
+            checked_at: "2026-11-28T14:31:00Z".into(),
+            source: "claude mcp list".into(),
+            probe_error: None,
+        };
+        let on = with_builtin_server(base.clone(), true);
+        assert_eq!(on.servers.len(), 2);
+        assert_eq!(on.servers[0].name, "terminalx");
+        assert_eq!(on.servers[0].tool_count, Some(6));
+        assert!(on.servers[0].built_in);
+        assert_eq!(on.servers[0].state, McpServerState::Connected);
+
+        let off = with_builtin_server(base, false);
+        assert_eq!(off.servers.len(), 1);
+        assert_eq!(off.servers[0].name, "github");
     }
 }

@@ -288,3 +288,131 @@ it("falls back to the generic ToolCallRow when a specialized renderer throws (PR
   expect(screen.getByTestId("tool-row").textContent).toContain("ExplodingTool");
   expect(errSpy).toHaveBeenCalled();
 });
+
+it("renders dedicated cards for all 6 TerminalX MCP tools and server badges on generic MCP calls (PRO-229)", () => {
+  const { rerender } = render(
+    <ToolCallRow
+      progressUpdateCount={3}
+      call={base({
+        callId: "tx-prog",
+        name: "mcp__terminalx__update_progress",
+        toolType: "mcp",
+        input: {
+          title: "Release build",
+          project: "terminalx",
+          step: "Running clippy",
+          step_index: 2,
+          step_total: 4,
+        },
+        result: { text: JSON.stringify({ ok: true, status: "running" }), isError: false },
+      })}
+    />,
+  );
+  expect(screen.getByTestId("progress-card")).toBeTruthy();
+  expect(screen.getByTestId("progress-title").textContent).toBe("Release build");
+  expect(screen.getByTestId("progress-project").textContent).toBe("terminalx");
+  expect(screen.getByTestId("progress-step-text").textContent).toBe("Running clippy");
+  expect(screen.getByTestId("progress-step-counter").textContent).toBe("Step 2 of 4");
+  expect(screen.getByTestId("progress-footer").textContent).toContain("Updated 3 times");
+
+  rerender(
+    <ToolCallRow
+      defaultOpen
+      call={base({
+        callId: "tx-diff",
+        name: "mcp__terminalx__workspace_diff",
+        toolType: "mcp",
+        input: { path: "src/main.rs", staged: true },
+        result: {
+          text: JSON.stringify({
+            fileCount: 1,
+            files: [{ path: "src/main.rs", added: 10, removed: 2 }],
+            diff: "+fn run_mcp_cli() {}",
+          }),
+          isError: false,
+        },
+      })}
+    />,
+  );
+  expect(screen.getByTestId("terminalx-workspace-diff-card").textContent).toContain("src/main.rs");
+  expect(screen.getByTestId("terminalx-workspace-diff-card").textContent).toContain("+10");
+  expect(screen.getByTestId("terminalx-workspace-diff-card").textContent).toContain("run_mcp_cli");
+
+  rerender(
+    <ToolCallRow
+      defaultOpen
+      call={base({
+        callId: "tx-term",
+        name: "mcp__terminalx__terminal_output",
+        toolType: "mcp",
+        input: { pane_id: "shell:s1:1", lines: 20 },
+        result: { text: JSON.stringify({ paneId: "shell:s1:1", lines: 2, output: "ok 1\nok 2" }), isError: false },
+      })}
+    />,
+  );
+  expect(screen.getByTestId("terminalx-terminal-output-card").textContent).toContain("shell:s1:1");
+  expect(screen.getByTestId("terminalx-terminal-output-card").textContent).toContain("2 lines");
+
+  rerender(
+    <ToolCallRow
+      defaultOpen
+      call={base({
+        callId: "tx-comments",
+        name: "mcp__terminalx__diff_comments",
+        toolType: "mcp",
+        input: { path: "src/app.ts" },
+        result: {
+          text: JSON.stringify({
+            count: 1,
+            comments: [{ path: "src/app.ts", startLine: 42, note: "Check null case" }],
+          }),
+          isError: false,
+        },
+      })}
+    />,
+  );
+  expect(screen.getByTestId("terminalx-diff-comments-card").textContent).toContain("1 comment");
+  expect(screen.getByTestId("terminalx-diff-comments-card").textContent).toContain("Check null case");
+
+  rerender(
+    <ToolCallRow
+      sessionId="sess-1"
+      call={base({
+        callId: "tx-browser",
+        name: "mcp__terminalx__open_browser_tab",
+        toolType: "mcp",
+        input: { url: "http://localhost:5173", title: "Preview" },
+        result: { text: JSON.stringify({ url: "http://localhost:5173" }), isError: false },
+      })}
+    />,
+  );
+  expect(screen.getByTestId("terminalx-open-browser-card").textContent).toContain("http://localhost:5173");
+
+  rerender(
+    <ToolCallRow
+      call={base({
+        callId: "tx-ask",
+        name: "mcp__terminalx__ask_user_question",
+        toolType: "mcp",
+        input: { header: "Deploy", question: "Ship to prod?", options: [{ label: "Yes" }, { label: "No" }] },
+        result: { text: JSON.stringify({ answer: "Yes", answered: true }), isError: false },
+      })}
+    />,
+  );
+  expect(screen.getByTestId("terminalx-ask-question-card").textContent).toContain("Ship to prod?");
+  expect(screen.getByTestId("ask-question-answer").textContent).toContain("Yes");
+
+  // Generic third-party MCP call renders its server badge (GitHub -> GH)
+  rerender(
+    <ToolCallRow
+      call={base({
+        callId: "gh-1",
+        name: "mcp__github__list_pull_requests",
+        toolType: "mcp",
+        input: { repo: "terminalx" },
+        result: { text: "[]", isError: false },
+      })}
+    />,
+  );
+  expect(screen.getByTestId("mcp-server-badge-github").textContent).toBe("GH");
+});

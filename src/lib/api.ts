@@ -3009,6 +3009,7 @@ export interface McpServerInfo {
   target?: string;
   transport?: string;
   error?: string;
+  builtIn?: boolean;
 }
 
 export interface McpStatusSnapshot {
@@ -3794,6 +3795,8 @@ export interface ExperimentalSettings {
   bots?: boolean;
   /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
   matrixWorkingIndicator?: boolean;
+  /** Expose TerminalX's built-in workspace tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
+  agentToolsMcp?: boolean;
 }
 
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
@@ -3808,6 +3811,7 @@ export const experimental = {
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
+  setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

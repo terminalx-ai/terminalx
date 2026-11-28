@@ -25,6 +25,9 @@ fn main() {
     if raccoon_lib::hooks::run_statusline_cli() || raccoon_lib::hooks::run_hook_cli() {
         return;
     }
+    if let Some(code) = raccoon_lib::mcp_server::run_mcp_cli() {
+        std::process::exit(code);
+    }
     if let Some(code) = raccoon_lib::cli::run_cli() {
         std::process::exit(code);
     }

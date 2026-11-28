@@ -19,6 +19,8 @@ use crate::store::projects::{self, Project};
 
 #[path = "review_control.rs"]
 pub(crate) mod review;
+#[path = "mcp_control.rs"]
+pub(crate) mod mcp_control;
 
 const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
@@ -1078,6 +1080,7 @@ impl ControlService {
             }
             "worktrees.delete" => self.worktree_delete(params),
             "review.comment" | "review.comments" => self.review_comments(command, params),
+            cmd if cmd.starts_with("mcp.") => self.mcp_tool(cmd, params, request_id),
             "issues.list" => self.issues_list(params),
             // Non-deletion operations use the owner's credentials without a
             // desktop attachment. Cloud workspace capabilities stay unchanged.
@@ -3772,6 +3775,12 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "permissions.list",
     "worktrees.list",
     "review.comments",
+    "mcp.workspace_diff",
+    "mcp.terminal_output",
+    "mcp.diff_comments",
+    "mcp.update_progress",
+    "mcp.open_browser_tab",
+    "mcp.ask_user_question",
     "issues.list",
     "issues.view",
     "pipelines.list",

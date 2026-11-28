@@ -100,6 +100,8 @@ pub struct LaunchOptions<'a> {
     pub settings: &'a Value,
     /// Extra directories linked to this tab via `/add-dir` (PRO-213).
     pub added_dirs: &'a [String],
+    /// Optional path to a generated `--mcp-config` file registering TerminalX's built-in MCP server (PRO-229).
+    pub mcp_config: Option<&'a Path>,
 }
 
 fn quote(s: &str) -> String {
@@ -191,6 +193,9 @@ pub fn launch_command_with_trust(opts: LaunchOptions<'_>, repo_trusted: bool) ->
     }
     for dir in opts.added_dirs.iter().filter(|d| !d.trim().is_empty()) {
         c.push_str(&format!(" --add-dir {}", quote(dir)));
+    }
+    if let Some(mcp_path) = opts.mcp_config {
+        c.push_str(&format!(" --mcp-config {}", quote(&mcp_path.to_string_lossy())));
     }
     if !repo_trusted {
         c.push_str(" --setting-sources user");
@@ -594,7 +599,7 @@ mod tests {
         std::fs::write(&launcher, "@exit /b 0\r\n").unwrap();
         let _program = claude_program_for_tests(launcher);
         let settings = json!({ "hooks": { "Stop": "it's \"quoted\" & 100%" } });
-        let line = launch_command(LaunchOptions { provider_session_id: "id", resume: false, fork_from: None, model: "", effort: None, permission_mode: "default", title: None, settings: &settings, added_dirs: &[] }).unwrap();
+        let line = launch_command(LaunchOptions { provider_session_id: "id", resume: false, fork_from: None, model: "", effort: None, permission_mode: "default", title: None, settings: &settings, added_dirs: &[], mcp_config: None }).unwrap();
         let words = crate::pty::direct_program(&line).expect("a launcher is started itself");
         let at = words.iter().position(|word| word == "--settings").unwrap();
         let held: Value = serde_json::from_str(&std::fs::read_to_string(&words[at + 1]).unwrap()).unwrap();
@@ -791,6 +796,7 @@ mod tests {
             title: Some("fix login"),
             settings: &settings,
             added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(fresh.contains("--session-id 'abc'"));
@@ -810,6 +816,7 @@ mod tests {
             title: None,
             settings: &settings,
             added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(back.contains("--resume 'abc'"));
@@ -826,6 +833,7 @@ mod tests {
             title: None,
             settings: &settings,
             added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(forked.contains("--resume 'parent' --fork-session --session-id 'new'"));
@@ -849,6 +857,7 @@ mod tests {
                 title: None,
                 settings: &settings,
                 added_dirs: &[],
+                mcp_config: None,
             })
             .unwrap()
         };
@@ -916,6 +925,7 @@ mod tests {
             title: None,
             settings: &settings,
             added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(c.contains("--resume 'the-conversation-so-far' --fork-session --session-id 'minted'"));
@@ -940,6 +950,7 @@ mod tests {
                 title: None,
                 settings: &settings,
                 added_dirs: &[],
+                mcp_config: None,
             },
             false,
         )
@@ -973,6 +984,7 @@ mod tests {
             title: None,
             settings: &settings,
             added_dirs: &dirs,
+            mcp_config: None,
         })
         .unwrap();
         assert!(cmd.contains("--add-dir '/code/shared'"), "{cmd}");
@@ -997,8 +1009,45 @@ mod tests {
             title: None,
             settings: &settings,
             added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(cmd.contains(r#""outputStyle":"Concise""#), "{cmd}");
+    }
+
+    #[test]
+    fn launch_command_includes_mcp_config_when_enabled_and_omits_when_disabled() {
+        let _program = claude_program_for_tests(std::path::PathBuf::from("/opt/claude"));
+        let settings = json!({});
+        let cfg = Path::new("/tmp/terminalx-mcp.json");
+        let enabled = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &[],
+            mcp_config: Some(cfg),
+        })
+        .unwrap();
+        assert!(enabled.contains("--mcp-config '/tmp/terminalx-mcp.json'"), "{enabled}");
+
+        let disabled = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &[],
+            mcp_config: None,
+        })
+        .unwrap();
+        assert!(!disabled.contains("--mcp-config"), "{disabled}");
     }
 }

@@ -665,8 +665,13 @@ impl ConversationSettings {
     }
 }
 
-/// Features that are on only when the reader turns them on.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+fn default_agent_tools_mcp() -> bool {
+    true
+}
+
+/// Features that are experimental. Most start off; `agent_tools_mcp` defaults on
+/// so new Claude Code and Codex tabs get TerminalX's built-in MCP tools (PRO-229).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExperimentalSettings {
     /// New Codex conversations a person starts go through Codex's app server
@@ -697,6 +702,25 @@ pub struct ExperimentalSettings {
     /// Matrix working indicator (PRO-172): animated status grid for working
     /// sessions in the sidebar and Overview, still under reduced motion.
     pub matrix_working_indicator: bool,
+    /// Expose TerminalX's 6 built-in workspace tools over MCP (`raccoon mcp`)
+    /// to new Claude Code and Codex tabs (PRO-229). Enabled by default.
+    #[serde(default = "default_agent_tools_mcp")]
+    pub agent_tools_mcp: bool,
+}
+
+impl Default for ExperimentalSettings {
+    fn default() -> Self {
+        Self {
+            native_codex: false,
+            session_cost: false,
+            orchestrator_runs: false,
+            local_vm_tasks: false,
+            opencode: false,
+            bots: false,
+            matrix_working_indicator: false,
+            agent_tools_mcp: true,
+        }
+    }
 }
 
 /// Local VM tasks run their guests on a Mac with Apple silicon, or on 64-bit
@@ -1060,7 +1084,10 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true}));
+        assert!(legacy.experimental.agent_tools_mcp);
+        let mcp_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentToolsMcp":false}})).unwrap();
+        assert!(!mcp_off.experimental.agent_tools_mcp);
         assert!(!legacy.experimental.matrix_working_indicator);
         let matrix: Settings = serde_json::from_value(serde_json::json!({"experimental":{"matrixWorkingIndicator":true}})).unwrap();
         assert!(matrix.experimental.matrix_working_indicator && !matrix.experimental.native_codex);

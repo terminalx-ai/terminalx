@@ -215,6 +215,7 @@ pub mod listen;
 mod pairing_fingerprint;
 mod memory_baseline;
 mod mcp;
+pub mod mcp_server;
 mod merged_cleanup;
 mod models;
 mod names;

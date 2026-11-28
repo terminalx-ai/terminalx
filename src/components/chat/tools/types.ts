@@ -12,6 +12,8 @@ export interface ToolCardProps {
   linkContext?: ChatLinkContext;
   /** Number of TodoWrite updates in this turn (used for TodoCard footer). */
   todoUpdateCount?: number;
+  /** Number of TerminalX `update_progress` calls collapsed into one card in this turn (PRO-229). */
+  progressUpdateCount?: number;
   /** Optional injected transcript loader for tests. */
   loadSubagentTranscript?: (sessionId: string, tabId: string, callId: string, promptHint?: string) => Promise<SidechainTranscript>;
 }
