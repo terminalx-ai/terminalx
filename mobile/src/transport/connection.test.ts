@@ -102,6 +102,20 @@ describe("host path recovery", () => {
     expect(mocks.writes).toHaveBeenLastCalledWith(expect.objectContaining({ directEndpoints: mocks.endpoints }));
   });
 
+  it("records transport and handshake time for the path that actually connects", async () => {
+    const logs: ConnectionLogEntry[] = [];
+    connection.onLog((entry) => logs.push(entry));
+    connection.start(host, credential);
+    await flush();
+    const winningClient = mocks.clients.find((client) => client.options.endpoint === lan);
+    await vi.advanceTimersByTimeAsync(80);
+    winningClient.setState("handshaking");
+    await vi.advanceTimersByTimeAsync(160);
+    winningClient.finish();
+    await flush();
+    expect(logs.find((entry) => entry.message === "Connected")?.detail).toContain("transport 80 ms · handshake 160 ms");
+  });
+
   it("learns a newly enabled VPN while on LAN and uses it after moving to a hotspot", async () => {
     mocks.reachable.add(lan); mocks.endpoints = [lan, bonjour];
     connection.start({ ...host, endpoint: lan, directEndpoints: [lan, bonjour] }, credential); await flush();

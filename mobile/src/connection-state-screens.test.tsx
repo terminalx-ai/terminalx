@@ -63,7 +63,7 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.app = {
     ready: true, session: { user: { userId: "u", email: "a@b.c" } }, hosts: [host], availableHosts: [], installationState: "ready", activeHost: host,
-    connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, online: true, updating: false,
+    connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, online: true, loadingSessions: false,
     sessions: [], logs: [], loadingMachines: false, error: null,
     connection: { restart: vi.fn() }, retryConnection: vi.fn(), clearError: vi.fn(), refreshMachines: vi.fn(async () => undefined), refreshSessions: vi.fn(async () => undefined),
     connectHost: vi.fn(async () => true), renameHost: vi.fn(), reconnectHost: vi.fn(), forgetHost: vi.fn(),
@@ -78,7 +78,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 
 describe("a list's spinner is the person's pull alone (#983)", () => {
   const lists: [string, () => ReactNode, (busy: boolean) => void, () => { mockImplementationOnce(run: () => Promise<void>): unknown }][] = [
-    ["Sessions", () => <SessionsScreen />, (busy) => { mocks.app.updating = busy; }, () => mocks.app.refreshSessions],
+    ["Sessions", () => <SessionsScreen />, (busy) => { mocks.app.loadingSessions = busy; }, () => mocks.app.refreshSessions],
     ["Machines", () => <MachinesScreen />, (busy) => { mocks.app.loadingMachines = busy; }, () => mocks.app.refreshMachines],
     ["Cloud", () => <CloudScreen />, (busy) => { mocks.catalog.getSnapshot = () => ({ organizations: [], loading: busy, error: null, refreshedAt: 1 }); }, () => mocks.catalog.refresh],
   ];
@@ -115,7 +115,7 @@ describe("the Sessions header and the machine's row say the same (#983)", () => 
   const states: [string, object, string, boolean][] = [
     ["connecting", { connectionStage: "connecting" }, "Connecting…", true],
     ["reconnecting", { connectionStage: "cant-connect", connectionAttempt: 7 }, "Connecting…", true],
-    ["updating", { connectionStage: "connected", updating: true }, "Updating…", true],
+    ["reading sessions", { connectionStage: "connected", loadingSessions: true }, "Connected", false],
     ["connected", { connectionStage: "connected" }, "Connected", false],
     ["waiting", { connectionStage: "unreachable", connectionWaiting: true }, "Waiting for Mac…", false],
     ["offline", { connectionStage: "reconnecting", online: false }, "No internet", false],

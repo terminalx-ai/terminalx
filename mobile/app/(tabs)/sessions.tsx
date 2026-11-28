@@ -93,7 +93,7 @@ function SessionsScreen() {
     closeSearch();
     void app.connectHost(machine.host);
   };
-  const empty = state === "updating" && !app.sessions.length ? <EmptyState title="Loading sessions" detail={`Reading summaries from ${words.your}.`} />
+  const empty = connected && app.loadingSessions && !app.sessions.length ? <EmptyState title="Loading sessions" detail={`Reading summaries from ${words.your}.`} />
     : query.trim() && !rows.length ? <EmptyState title="No matches" detail="No session's title, branch, project or tabs have those words." />
     : filter === "needs" && rows.length ? <EmptyState title="Nothing waits for you" detail="Sessions waiting for your answer or approval will appear here." />
     : filter === "working" && rows.length ? <EmptyState title="Nothing is working" detail="Sessions whose agent is working will appear here." />

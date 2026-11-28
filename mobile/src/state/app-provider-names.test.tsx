@@ -8,7 +8,7 @@ const fake = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   credentialRead: null as null | (() => Promise<string | null>),
   stage: null as null | ((stage: string, attempt: number) => void),
-  connected: null as null | (() => void),
+  connected: null as null | ((kind: "new" | "resumed") => void),
   describeHost: vi.fn(),
   summaries: vi.fn(),
   listVersion: vi.fn(),
@@ -69,7 +69,8 @@ vi.mock("../transport/connection", () => ({
     onStage(listener: (stage: string, attempt: number) => void) { fake.stage = listener; return () => undefined; }
     onLog() { return () => undefined; }
     onEvent() { return () => undefined; }
-    onConnected(listener: () => void) { fake.connected = listener; return () => undefined; }
+    onConnected(listener: (kind: "new" | "resumed") => void) { fake.connected = listener; return () => undefined; }
+    note() {}
     reportError = fake.reportError;
     retryNow = fake.retryNow;
   },
@@ -194,12 +195,12 @@ it("refreshes the machine row and active host after the connection records a new
   await act(async () => app.connectHost(app.hosts[0]!));
   // The real transport saves the successful connection before announcing onConnected.
   await updateStoredHost({ ...HOST, lastConnectedAt: 100 });
-  await act(async () => fake.connected!());
+  await act(async () => fake.connected!("new"));
   await settle();
   expect(app.hosts[0]?.lastConnectedAt).toBe(100);
   expect(app.activeHost?.lastConnectedAt).toBe(100);
   await updateStoredHost({ ...HOST, lastConnectedAt: 200 });
-  await act(async () => fake.connected!());
+  await act(async () => fake.connected!("new"));
   await settle();
   expect(app.hosts[0]?.lastConnectedAt).toBe(200);
   expect(app.activeHost?.lastConnectedAt).toBe(200);
@@ -326,7 +327,7 @@ it.each(["connecting", "reconnecting", "cant-connect", "unreachable"])("loads se
   expect(fake.summaries).not.toHaveBeenCalled();
   fake.summaries.mockResolvedValue([summary("resumed")]);
   await connected();
-  await act(async () => fake.connected!());
+  await act(async () => fake.connected!("new"));
   expect(app.sessions).toEqual([summary("resumed")]);
 });
 
@@ -337,7 +338,7 @@ it("drains the reconnect refresh even when the previous summary request rejects"
   await act(async () => { pending = app.refreshSessions(); });
   fake.summaries.mockResolvedValue([summary("after-reconnect")]);
   await connected();
-  await act(async () => fake.connected!());
+  await act(async () => fake.connected!("new"));
   await act(async () => { fail(new Error("old connection closed")); await pending; });
   expect(app.sessions).toEqual([summary("after-reconnect")]);
   expect(app.error).toBeNull();
@@ -379,6 +380,72 @@ it("rejects late summaries and errors from a previous selection", async () => {
   }
 });
 
+it("starts the transport as soon as credentials arrive while the saved session list loads", async () => {
+  const other = { ...HOST, id: "host-bbbb2222" };
+  const storage = (await import("@react-native-async-storage/async-storage")).default;
+  const getItem = storage.getItem;
+  const saved = [summary("saved")];
+  vi.useFakeTimers();
+  const read = vi.spyOn(storage, "getItem").mockImplementation(async (key) => {
+    if (!key.endsWith('"summaries"]') && !key.endsWith('"summariesVersion"]')) return getItem(key);
+    const version = key.endsWith('"summariesVersion"]');
+    await new Promise((done) => setTimeout(done, version ? 120 : 100));
+    return JSON.stringify(version ? { version: "v1", count: 1 } : saved);
+  });
+  try {
+    fake.credentialRead = async () => {
+      await new Promise((done) => setTimeout(done, 40));
+      return JSON.stringify({ v: 1, deviceToken: "token" });
+    };
+    const started = performance.now();
+    let transportAt: number | undefined;
+    fake.start.mockImplementationOnce(() => { transportAt = performance.now() - started; });
+    let selected!: Promise<boolean>;
+    await act(async () => { selected = app.connectHost(other); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    expect(transportAt).toBe(40);
+    fake.credentialRead = null;
+    await act(async () => fake.stage!("connected", 0));
+    expect(fake.summaries).not.toHaveBeenCalled();
+    let finish!: (values: unknown) => void;
+    fake.summaries.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(await selected).toBe(true);
+    expect(app.sessions).toEqual(saved);
+    expect(app.loadingSessions).toBe(false);
+    expect(fake.summaries).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    expect(fake.rememberList).toHaveBeenCalledWith("sessions.summaries", {}, "v1", { sessions: saved });
+    expect(fake.summaries).toHaveBeenCalledTimes(1);
+    await act(async () => finish([summary("latest")]));
+    expect(app.sessions).toEqual([summary("latest")]);
+  } finally {
+    read.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("ignores a saved list that arrives after switching computers", async () => {
+  const other = { ...HOST, id: "host-bbbb2222" };
+  await savePairedHost(other, { v: 1, deviceToken: "token" });
+  const storage = (await import("@react-native-async-storage/async-storage")).default;
+  const getItem = storage.getItem;
+  let finish!: (value: string) => void;
+  const read = vi.spyOn(storage, "getItem").mockImplementation((key) =>
+    key.endsWith(JSON.stringify([other.id, "summaries"]))
+      ? new Promise((resolve) => { finish = resolve; })
+      : getItem(key));
+  try {
+    let selecting!: Promise<boolean>;
+    await act(async () => { selecting = app.connectHost(other); });
+    expect(app.activeHost?.id).toBe(other.id);
+    await act(async () => { await app.connectHost(HOST); });
+    await act(async () => { finish(JSON.stringify([summary("other session")])); expect(await selecting).toBe(false); });
+    expect(app.activeHost?.id).toBe(HOST.id);
+    expect(app.sessions).toEqual([]);
+  } finally { read.mockRestore(); }
+});
+
 it("loads the newly selected computer only when its connection becomes usable", async () => {
   const other = { ...HOST, id: "host-bbbb2222" };
   await savePairedHost(other, { v: 1, deviceToken: "other-token" });
@@ -392,7 +459,7 @@ it("loads the newly selected computer only when its connection becomes usable", 
   expect(fake.summaries).not.toHaveBeenCalled();
   fake.summaries.mockResolvedValue([summary("new")]);
   await connected();
-  await act(async () => fake.connected!());
+  await act(async () => fake.connected!("new"));
   expect(app.sessions).toEqual([summary("new")]);
 });
 
@@ -472,20 +539,21 @@ describe("the connection state's facts (#983)", () => {
     expect(app.online).toBe(true);
   });
 
-  it("is updating while it catches up after a connect, and only then", async () => {
+  it("shows the initial list load locally while the connection is already usable", async () => {
     let finish!: (value: unknown) => void;
     fake.summaries.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     await connected();
-    await act(async () => fake.connected!());
-    expect(app.updating).toBe(true);
+    await act(async () => fake.connected!("new"));
+    expect(app.connectionStage).toBe("connected");
+    expect(app.loadingSessions).toBe(true);
     await act(async () => { finish([summary("caught-up")]); });
     await settle();
-    expect(app.updating).toBe(false);
-    // A refresh of its own (the list's timer, a pull) is not "Updating…".
+    expect(app.loadingSessions).toBe(false);
+    // Later reads leave this list usable.
     fake.summaries.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     let pending!: Promise<void>;
     await act(async () => { pending = app.refreshSessions(); });
-    expect(app.updating).toBe(false);
+    expect(app.loadingSessions).toBe(false);
     await act(async () => { finish([summary("again")]); await pending; });
   });
 
@@ -499,7 +567,7 @@ describe("the connection state's facts (#983)", () => {
   it("shows the session list saved last time at once on the next open, before the computer answers", async () => {
     fake.summaries.mockResolvedValue([summary("kept")]);
     await connected();
-    await act(async () => fake.connected!());
+    await act(async () => fake.connected!("new"));
     await settle();
     expect(app.sessions).toEqual([summary("kept")]);
     await act(async () => root.unmount());
@@ -516,7 +584,7 @@ describe("the connection state's facts (#983)", () => {
     fake.summaries.mockResolvedValue([summary("kept")]);
     fake.listVersion.mockReturnValue("v-kept");
     await connected();
-    await act(async () => fake.connected!());
+    await act(async () => fake.connected!("new"));
     await settle();
     await act(async () => root.unmount());
     root = createRoot(document.createElement("div"));
@@ -529,7 +597,7 @@ describe("the connection state's facts (#983)", () => {
     fake.summaries.mockResolvedValue([summary("kept")]);
     fake.listVersion.mockReturnValue(null);
     await connected();
-    await act(async () => fake.connected!());
+    await act(async () => fake.connected!("new"));
     await settle();
     await act(async () => root.unmount());
     root = createRoot(document.createElement("div"));
