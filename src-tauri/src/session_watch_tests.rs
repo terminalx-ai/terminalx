@@ -384,6 +384,7 @@ impl Rig {
                 settings_asked_at: None,
                 launched_for: None,
                 status_names_model: false,
+                status_context_max: None,
                 settings_command_is_ours: false,
                 ready: Arc::new(tui::Ready::new(kind == CliKind::Claude)),
                 recorded: false,
@@ -2184,6 +2185,36 @@ fn dropping_the_last_manager_releases_its_background_watcher() {
 const STATUS_FRAMES: &str = include_str!("harness/claude/fixtures/status_line.jsonl");
 const CLAUDE_COMMANDS: &str = include_str!("harness/claude/fixtures/model_and_effort_commands.jsonl");
 const CODEX_SETTINGS: &str = include_str!("harness/codex/fixtures/settings.jsonl");
+
+#[test]
+fn claude_turn_usage_combines_transcript_occupancy_with_the_status_line_window() {
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    let (sent, updates) = std::sync::mpsc::channel();
+    rig.manager.sink.listen("agent_event", Box::new(move |payload| {
+        if let Payload::UsageUpdate(usage) = serde_json::from_str::<AgentEvent>(payload).unwrap().payload {
+            sent.send(usage).unwrap();
+        }
+    }));
+    rig.hook("StatusLine", serde_json::from_str(STATUS_FRAMES.lines().next().unwrap()).unwrap());
+    rig.start_turn();
+    let live = updates.try_iter().find(|usage| usage.context_used.is_some()).unwrap();
+    assert_eq!((live.context_used, live.context_max), (Some(44_455), Some(1_000_000)));
+
+    // A changed window can arrive after the transcript reading, without a model or effort change.
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 200_000}}));
+    assert_eq!(updates.try_iter().last().unwrap().context_max, Some(200_000));
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 200_000}}));
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 0}}));
+    rig.hook("StatusLine", json!({}));
+    assert!(updates.try_recv().is_err());
+    rig.end_turn_in_transcript();
+    rig.hook("Stop", json!({}));
+    let usage = rig.events().into_iter().find_map(|event| match event.payload {
+        Payload::TurnCompleted { usage, .. } => usage,
+        _ => None,
+    }).expect("the turn's usage is available on reload");
+    assert_eq!((usage.context_used, usage.context_max), (Some(44_455), Some(200_000)));
+}
 
 /// What a tab says it is on: the model and effort every view draws, then
 /// whatever was asked for and is still waiting.

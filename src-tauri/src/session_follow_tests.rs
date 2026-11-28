@@ -285,6 +285,7 @@ impl Rig {
             settings_asked_at: None,
             launched_for: None,
             status_names_model: false,
+            status_context_max: None,
             settings_command_is_ours: false,
             ready: Arc::new(tui::Ready::new(kind == CliKind::Claude)),
             recorded: false,

@@ -138,6 +138,8 @@ pub(crate) struct CliRecord {
     #[serde(default)]
     pub status_names_model: bool,
     #[serde(default)]
+    pub status_context_max: Option<u64>,
+    #[serde(default)]
     pub settings_command_is_ours: bool,
     pub announces_start: bool,
     /// How long ago the CLI said it was up, once it has.
@@ -594,6 +596,7 @@ impl SessionManager {
             settings_asked_ms: p.settings_asked_at.map(ago),
             launched_for: p.launched_for.clone(),
             status_names_model: p.status_names_model,
+            status_context_max: p.status_context_max,
             settings_command_is_ours: p.settings_command_is_ours,
             announces_start: p.ready.announces_start(),
             ready_ms: p.ready.since().map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX)),
@@ -700,6 +703,7 @@ impl SessionManager {
             settings_asked_at: cli.settings_asked_ms.map(back),
             launched_for: cli.launched_for,
             status_names_model: cli.status_names_model,
+            status_context_max: cli.status_context_max,
             settings_command_is_ours: cli.settings_command_is_ours,
             ready: Arc::new(tui::Ready::restored(cli.announces_start, cli.ready_ms.map(Duration::from_millis))),
             recorded: cli.recorded,
