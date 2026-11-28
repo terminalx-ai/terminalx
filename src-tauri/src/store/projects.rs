@@ -14,6 +14,50 @@ pub enum ProjectKind {
     Folder,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProjectIcon {
+    /// A shared Lucide icon id (e.g. `rocket`, `terminal`).
+    Icon { id: String },
+    /// An emoji string (e.g. `🚀`, `🦀`).
+    Emoji { value: String },
+    /// Explicit GitHub owner avatar (e.g. `procyonlabs`).
+    Github { owner: String },
+}
+
+fn validate_project_icon(icon: &ProjectIcon) -> Result<ProjectIcon> {
+    match icon {
+        ProjectIcon::Icon { id } => {
+            let trimmed = id.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty()
+                    && trimmed.len() <= 64
+                    && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "Invalid project icon id."
+            );
+            Ok(ProjectIcon::Icon { id: trimmed.to_string() })
+        }
+        ProjectIcon::Emoji { value } => {
+            let trimmed = value.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty() && trimmed.len() <= 32 && !trimmed.chars().any(|c| c.is_control()),
+                "Invalid project emoji."
+            );
+            Ok(ProjectIcon::Emoji { value: trimmed.to_string() })
+        }
+        ProjectIcon::Github { owner } => {
+            let trimmed = owner.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty()
+                    && trimmed.len() <= 100
+                    && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "Invalid GitHub owner."
+            );
+            Ok(ProjectIcon::Github { owner: trimmed.to_string() })
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -32,6 +76,9 @@ pub struct Project {
     /// Absolute path of an image the reader chose instead of a mascot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+    /// Chosen icon (Lucide icon, emoji, or GitHub owner avatar) from the icon picker (PRO-185).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ProjectIcon>,
     #[serde(default)]
     pub pinned: bool,
     /// Left out of the sidebar; its sessions keep running.
@@ -148,18 +195,109 @@ pub fn scripts(path: &Path) -> Result<RepositoryScripts> {
         .and_then(|project| project.scripts).unwrap_or_default())
 }
 
+const MAX_PROMPT_BYTES: usize = 16 * 1024;
+
+/// Per-repository agent prompts (PRO-181): general instructions passed at launch
+/// plus action prompts read by Git actions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RepositoryPrompts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub general: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub create_pr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix_checks: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolve_conflicts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_names: Option<String>,
+}
+
+impl RepositoryPrompts {
+    pub fn is_empty(&self) -> bool {
+        self.general.is_none()
+            && self.review.is_none()
+            && self.create_pr.is_none()
+            && self.fix_checks.is_none()
+            && self.resolve_conflicts.is_none()
+            && self.branch_names.is_none()
+    }
+
+    fn normalize_and_validate(&mut self) -> Result<()> {
+        for (name, slot) in [
+            ("General instructions", &mut self.general),
+            ("Review", &mut self.review),
+            ("Create pull request", &mut self.create_pr),
+            ("Fix failing checks", &mut self.fix_checks),
+            ("Resolve conflicts", &mut self.resolve_conflicts),
+            ("Branch names", &mut self.branch_names),
+        ] {
+            *slot = match slot.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => {
+                    anyhow::ensure!(!raw.contains('\0'), "{name} prompt cannot contain NUL bytes.");
+                    anyhow::ensure!(raw.len() <= MAX_PROMPT_BYTES, "{name} prompt must be at most 16 KiB.");
+                    Some(raw.trim().to_string())
+                }
+                _ => None,
+            };
+        }
+        Ok(())
+    }
+}
+
+fn validate_git_ref_setting(label: &str, value: Option<&str>, max_len: usize) -> Result<Option<String>> {
+    let Some(trimmed) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(trimmed.len() <= max_len, "{label} is too long.");
+    anyhow::ensure!(!trimmed.starts_with('-'), "{label} cannot start with '-'.");
+    anyhow::ensure!(
+        !trimmed.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "{label} cannot contain whitespace or control characters."
+    );
+    Ok(Some(trimmed.to_string()))
+}
+
 /// Repository choices stored with the project, keyed by its canonical path.
 /// Keep this layer separate from effective settings supplied by repository files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RepositorySettings {
     pub files_to_copy: Vec<String>,
+    /// Per-project override for where new worktrees go (PRO-202). Absent follows global `worktreeDir`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_dir: Option<String>,
+    /// Default base branch/ref for new workspaces in this repository (PRO-181).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_base_branch: Option<String>,
+    /// Preferred Git remote for this repository (PRO-181). Absent uses `origin`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// Repository-level general and Git-action prompts (PRO-181).
+    #[serde(default, skip_serializing_if = "RepositoryPrompts::is_empty")]
+    pub prompts: RepositoryPrompts,
 }
 
 pub fn repository_settings(path: &Path) -> Result<RepositorySettings> {
     let canonical = canonical_directory(&path.to_string_lossy())?;
     Ok(load()?.projects.into_iter().find(|p| p.path == canonical)
         .map(|p| p.repository_settings).unwrap_or_default())
+}
+
+/// Per-repository prompts for `path` (falling back to default when unattached).
+pub fn repository_prompts(path: &Path) -> RepositoryPrompts {
+    repository_settings(path).map(|s| s.prompts).unwrap_or_default()
+}
+
+/// Per-repository General prompt to append at agent tab launch (PRO-181).
+pub fn repository_general_prompt(path: &Path) -> Option<String> {
+    repository_prompts(path)
+        .general
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
 }
 
 /// The kinds of change a project marks as always needing a person to merge.
@@ -330,6 +468,8 @@ pub struct ProjectPatch {
     pub mascot: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub logo: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option_icon")]
+    pub icon: Option<Option<ProjectIcon>>,
     #[serde(default)]
     pub pinned: Option<bool>,
     #[serde(default)]
@@ -367,11 +507,20 @@ fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(Some(Option::<String>::deserialize(d)?))
 }
 
-pub fn update(path: &str, patch: ProjectPatch) -> Result<Project> {
-    if let Some(settings) = &patch.repository_settings {
+fn double_option_icon<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<ProjectIcon>>, D::Error> {
+    Ok(Some(Option::<ProjectIcon>::deserialize(d)?))
+}
+
+pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
+    if let Some(settings) = &mut patch.repository_settings {
         crate::worktree_files::validate_patterns(&settings.files_to_copy)?;
-        anyhow::ensure!(!crate::worktree_files::has_include_file(Path::new(path))?,
-            "Patterns come from this repository's .worktreeinclude");
+        settings.worktree_dir = match settings.worktree_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(crate::worktree_dir::validate(raw, Some(Path::new(path)))?),
+            None => None,
+        };
+        settings.default_base_branch = validate_git_ref_setting("Default base branch", settings.default_base_branch.as_deref(), 256)?;
+        settings.remote = validate_git_ref_setting("Remote", settings.remote.as_deref(), 128)?;
+        settings.prompts.normalize_and_validate()?;
     }
     if let Some(actions) = &patch.actions {
         validate_actions(actions)?;
@@ -381,6 +530,17 @@ pub fn update(path: &str, patch: ProjectPatch) -> Result<Project> {
     }
     let mut f = load()?;
     let p = f.projects.iter_mut().find(|p| p.path == path).with_context(|| format!("project {path} is not attached"))?;
+    if let Some(settings) = &patch.repository_settings {
+        let only_files_patch = settings.worktree_dir == p.repository_settings.worktree_dir
+            && settings.default_base_branch == p.repository_settings.default_base_branch
+            && settings.remote == p.repository_settings.remote
+            && settings.prompts == p.repository_settings.prompts;
+        if (settings.files_to_copy != p.repository_settings.files_to_copy || only_files_patch)
+            && crate::worktree_files::has_include_file(Path::new(path))?
+        {
+            anyhow::bail!("Patterns come from this repository's .worktreeinclude");
+        }
+    }
     if let Some(n) = patch.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
         p.name = n;
     }
@@ -388,10 +548,26 @@ pub fn update(path: &str, patch: ProjectPatch) -> Result<Project> {
         p.color = c;
     }
     if let Some(m) = patch.mascot {
+        if m.is_some() {
+            p.logo = None;
+            p.icon = None;
+        }
         p.mascot = m;
     }
     if let Some(l) = patch.logo {
+        if l.is_some() {
+            p.icon = None;
+            p.mascot = None;
+        }
         p.logo = l;
+    }
+    if let Some(icon) = patch.icon {
+        let validated = icon.map(|value| validate_project_icon(&value)).transpose()?;
+        if validated.is_some() {
+            p.logo = None;
+            p.mascot = None;
+        }
+        p.icon = validated;
     }
     if let Some(v) = patch.pinned {
         p.pinned = v;
@@ -667,7 +843,7 @@ pub fn add(path: &str) -> Result<Project> {
         save(&f)?;
         return Ok(out);
     }
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(now), color: None, mascot: None, logo: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(now), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
     f.projects.push(p.clone());
     f.last_selected = Some(path);
     save(&f)?;
@@ -708,7 +884,7 @@ fn ensure_as(path: &str, kind: Option<ProjectKind>) -> Result<Project> {
         return Ok(existing.clone());
     }
     let kind = kind.unwrap_or(if crate::git::is_repo(Path::new(&path)) { ProjectKind::Git } else { ProjectKind::Folder });
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(chrono::Utc::now().to_rfc3339()), color: None, mascot: None, logo: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(chrono::Utc::now().to_rfc3339()), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
     f.projects.push(p.clone());
     save(&f)?;
     Ok(p)

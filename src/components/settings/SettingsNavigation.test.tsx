@@ -102,7 +102,7 @@ describe("registry navigation", () => {
     const group = within(screen.getByRole("group", { name: "Projects" }));
     fireEvent.click(group.getByRole("button", { name: "Two" }));
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
-    expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Settings files"]);
+    expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
     expect(projectPages("Two").getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("heading", { name: "General" })).toBeTruthy();
     expect(breadcrumb()).toBe("ProjectsTwoGeneral");
@@ -168,7 +168,7 @@ describe("registry navigation", () => {
     view.rerender(<SettingsPage initialTab="repositories.scripts" initialProjectPath="/repos/two" openRequest={1} onBack={vi.fn()} />);
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     const group = within(screen.getByRole("group", { name: "Projects" }));
-    expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["Project templates", "One", "Two", "General", "Scripts", "Actions", "Environment", "Settings files", "Notes"]);
+    expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["Project templates", "One", "Two", "General", "Scripts", "Actions", "Environment", "Git", "Settings files", "Notes"]);
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
     // Closed by hand, it stays closed while the person moves about Settings.
     fireEvent.click(toggle());
@@ -295,7 +295,7 @@ it("follows an old terminalx://settings/repositories.filesToCopy or .previewUrls
     const view = render(<SettingsPage initialTab={opened[0]!} onBack={vi.fn()} />);
     const nav = projectPages("One");
     expect(nav.getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
-    expect(nav.getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Settings files"]);
+    expect(nav.getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
     expect(screen.getByText("Root path")).toBeTruthy();
     const row = view.container.querySelector<HTMLElement>(`[data-setting-id="${id}"]`);
     expect(row?.getAttribute("data-setting-instance")).toBe("/repos/one");

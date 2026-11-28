@@ -68,8 +68,8 @@ fn invalid_repository_keys_are_ignored_and_warning_does_not_include_values() {
     let f = Fixture::new();
     f.file(Layer::RepositoryShared, json!({"linearApiKey": "secret-marker", "worktreeDir": "/tmp/unsafe", "agents": {"readOnlyCommands": true}, "branchPrefix": "team/"}));
     let r = f.resolve();
-    // worktreeDir and branchPrefix, plus the three script defaults every repository has.
-    assert_eq!(r.values.len(), 5);
+    // worktreeDir, branchPrefix, and removeWorkspaceBehavior, plus the three script defaults every repository has.
+    assert_eq!(r.values.len(), 6);
     assert_eq!(r.warnings.len(), 3);
     assert!(!serde_json::to_string(&r).unwrap().contains("secret-marker"));
     assert!(r.require_trust().is_err(), "cleanup classification also requires trust");

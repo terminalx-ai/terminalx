@@ -728,6 +728,15 @@
         "null"
       ]
     },
+    "removeWorkspaceBehavior": {
+      "description": "The default in the remove dialog. Unpushed commits and open PRs still ask first.",
+      "enum": [
+        "ask",
+        "keep",
+        "delete"
+      ],
+      "type": "string"
+    },
     "statusBar": {
       "additionalProperties": false,
       "properties": {
@@ -798,6 +807,7 @@
       "type": "object"
     },
     "worktreeDir": {
+      "description": "Where new workspaces go unless a project sets its own. Applies to new worktrees only.",
       "type": "string"
     }
   },

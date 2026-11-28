@@ -195,6 +195,7 @@
   "preferences.updateChannel": "Beta gets builds earlier. Either way nothing installs without your say-so.",
   "preferences.useWorktree": "Each session gets its own git worktree so agents never step on each other. Off runs sessions in the project's own checkout.",
   "quitBehavior": "Keep agents running in the background or stop them when quitting.",
+  "removeWorkspaceBehavior": "The default in the remove dialog. Unpushed commits and open PRs still ask first.",
   "statusBar.percent": "Meters can show what has been used or what remains; urgency always follows usage.",
   "statusBar.resources": "Show the live agent count and the most recently sampled memory total.",
   "statusBar.usage": "Show the tightest usage window and its reset countdown.",
@@ -203,5 +204,6 @@
   "transcriptionInputDevice": "Choose the microphone used for dictation.",
   "transcriptionModel": "Select, download, or delete an on-device speech recognition model.",
   "transcriptionMute": "Keeps whatever is playing out of the transcript. Unmuted automatically when recording stops.",
-  "workStatus.shareWithTeam": "Teammates in an organization that connected a repository see which of its issues you have a session on: your name, the session’s title and branch, and whether an agent is working. Your other machines always see it, with this Mac’s name. Prompts, transcripts, paths and code never leave this Mac."
+  "workStatus.shareWithTeam": "Teammates in an organization that connected a repository see which of its issues you have a session on: your name, the session’s title and branch, and whether an agent is working. Your other machines always see it, with this Mac’s name. Prompts, transcripts, paths and code never leave this Mac.",
+  "worktreeDir": "Where new workspaces go unless a project sets its own. Applies to new worktrees only."
 }

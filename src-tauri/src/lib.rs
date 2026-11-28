@@ -27,6 +27,7 @@ pub mod data_privacy;
 #[cfg(feature = "desktop")]
 mod updater;
 mod archive_script;
+mod project_icons;
 mod project_overview;
 #[cfg(feature = "desktop")]
 mod desktop_links;
@@ -126,6 +127,7 @@ mod fork_allocation;
 #[cfg(feature = "desktop")]
 mod repo_mirror;
 mod checkpoints;
+mod worktree_dir;
 mod worktree_files;
 mod sparse_checkout;
 mod git_media;
@@ -1016,6 +1018,7 @@ pub fn run() {
             commands::branch_fetch,
             commands::branch_merge_into,
             commands::list_branches,
+            commands::list_remotes,
             commands::worktree_disposition,
             commands::sessions_sharing_worktree,
             commands::relocate_session,
@@ -1201,6 +1204,7 @@ pub fn run() {
             commands::dictation_stop,
             commands::update_project,
             commands::set_project_logo,
+            commands::detect_project_favicons,
             commands::list_workspaces,
             commands::repo_mirror_status,
             commands::repo_mirror_start,

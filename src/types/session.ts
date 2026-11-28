@@ -270,6 +270,18 @@ export interface RepositoryScripts {
   archiveTimeoutMinutes?: number | null;
 }
 
+export type ProjectIcon =
+  | { kind: "icon"; id: string }
+  | { kind: "emoji"; value: string }
+  | { kind: "github"; owner: string };
+
+export interface DetectedFavicon {
+  relativePath: string;
+  path: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
 export interface Project {
   /** Older project stores contain Git projects without an explicit kind. */
   kind?: "git" | "folder";
@@ -279,6 +291,7 @@ export interface Project {
   color?: string | null;
   mascot?: string | null;
   logo?: string | null;
+  icon?: ProjectIcon | null;
   pinned?: boolean;
   /** Hidden from the sidebar; its sessions keep running. Absent is shown. */
   hidden?: boolean;
@@ -303,6 +316,7 @@ export interface ProjectPatch {
   color?: string | null;
   mascot?: string | null;
   logo?: string | null;
+  icon?: ProjectIcon | null;
   pinned?: boolean;
   hidden?: boolean;
   archived?: boolean;

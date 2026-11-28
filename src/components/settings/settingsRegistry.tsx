@@ -41,6 +41,7 @@ export const SETTINGS_SECTIONS = {
   localVms: { title: "Local VMs", group: "Agents & environment", entry: "localVms.tasks", subtitle: "Virtual machines an agent can use as its computer." },
   transcription: { title: "Transcription", group: "Agents & environment", entry: "transcription.model", subtitle: "Dictation: the model, your microphone and your words." },
   integrations: { title: "Integrations", group: "Agents & environment", entry: "integrations.github", subtitle: "GitHub and Linear, for issues and pull requests." },
+  git: { title: "Git", group: "Agents & environment", entry: "git.removeWorkspaceBehavior", subtitle: "Workspace removal and Git defaults." },
   projects: { title: "Project templates", group: "Projects & organizations", entry: "projects.templates", subtitle: "Starting points for new projects." },
   repositories: { title: "Projects", group: "Projects & organizations", entry: "repositories.rootPath", subtitle: "Where this project’s workspaces live and what runs in them." },
   organizations: { title: "Organizations", group: "Projects & organizations", entry: "organizations.sidebar", subtitle: "Organizations you belong to: members, compute and logins." },
@@ -151,6 +152,18 @@ export const SETTINGS_ROWS = [
     description: "Beta gets builds earlier. Either way nothing installs without your say-so.",
     searchTerms: ["about", "updates"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.updateChannel" },
+  }),
+  defineSetting({
+    id: "advanced.worktreeDir", section: "advanced", title: "Worktree folder for new projects",
+    description: "Where new workspaces go unless a project sets its own. Applies to new worktrees only.",
+    searchTerms: ["advanced", "worktree", "folder", "directory", "path", "workspaces", "storage"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#worktreeDir" }, layout: "content",
+  }),
+  defineSetting({
+    id: "git.removeWorkspaceBehavior", section: "git", title: "When removing a workspace",
+    description: "The default in the remove dialog. Unpushed commits and open PRs still ask first.",
+    searchTerms: ["git", "remove", "workspace", "delete", "branch", "keep", "ask", "worktree", "storage"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#removeWorkspaceBehavior" },
   }),
   defineSetting({
     id: "advanced.claudeExecutable", section: "advanced", title: "Claude Code executable",
@@ -911,6 +924,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/project-templates.json#templates" }, layout: "content",
   }),
   defineSetting({
+    id: "repositories.icon", section: "repositories", title: "Icon",
+    description: "Shown next to the project in the sidebar.",
+    searchTerms: ["repositories", "projects", "general", "icon", "emoji", "favicon", "github", "avatar", "logo", "mascot", "colour", "color"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects.icon" }, layout: "content",
+  }),
+  defineSetting({
     id: "repositories.rootPath", section: "repositories", title: "Root path",
     description: "Reveal or copy the project's root path.",
     searchTerms: ["repositories", "projects", "general", "root", "path"], scope: "repository",
@@ -960,6 +979,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].actions" }, layout: "content",
   }),
   defineSetting({
+    id: "repositories.prompts", section: "repositories", title: "Action prompts",
+    description: "General instructions and per-action prompts for agents working in this repository.",
+    searchTerms: ["repository", "project", "prompts", "instructions", "general", "review", "create pr", "fix checks", "resolve conflicts", "branch names"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.prompts" }, layout: "content",
+  }),
+  defineSetting({
     id: "repositories.previewUrls", section: "repositories", title: "Preview URLs",
     description: "Addresses to open for this project's sessions; $PORT and $PORT_n use the session's ports. On the project's General page.",
     searchTerms: ["repository", "projects", "general", "preview", "urls", "localhost", "port", "browser"], scope: "repository",
@@ -970,6 +995,30 @@ export const SETTINGS_ROWS = [
     description: "Environment variables for this repository's agents and shells, and the ones its settings file documents.",
     searchTerms: ["repository", "environment", "variables", "env", "secrets", "keychain", "dotenv"], scope: "repository",
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names, repository scope)` }, layout: "content",
+  }),
+  defineSetting({
+    id: "repositories.defaultBaseBranch", section: "repositories", title: "Base branch for new workspaces",
+    description: "New workspaces branch from here unless you pick another base.",
+    searchTerms: ["repository", "project", "git", "base", "branch", "default", "workspaces"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.defaultBaseBranch" },
+  }),
+  defineSetting({
+    id: "repositories.remote", section: "repositories", title: "Remote",
+    description: "Preferred Git remote used when resolving the default base branch.",
+    searchTerms: ["repository", "project", "git", "remote", "origin", "upstream"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.remote" },
+  }),
+  defineSetting({
+    id: "repositories.branchPrefix", section: "repositories", title: "Branch name prefix",
+    description: "Put in front of every new workspace branch in this repository.",
+    searchTerms: ["repository", "project", "git", "branch", "prefix", "naming"], scope: "repository",
+    storage: { kind: "file", location: ".terminalx/settings*.json#branchPrefix" }, layout: "content",
+  }),
+  defineSetting({
+    id: "repositories.removeWorkspaceBehavior", section: "repositories", title: "When removing a workspace",
+    description: "The default in the remove dialog for this project.",
+    searchTerms: ["repository", "project", "git", "remove", "workspace", "delete", "branch", "keep", "ask"], scope: "repository",
+    storage: { kind: "file", location: ".terminalx/settings.local.json#removeWorkspaceBehavior" },
   }),
   defineSetting({
     id: "shortcuts.systemWide", section: "shortcuts", title: "System-wide shortcut",

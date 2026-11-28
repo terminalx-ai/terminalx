@@ -20,11 +20,13 @@ pub struct Settings {
     // Keep layered keys written/reset by another window while an unrelated
     // settings control holds a previously loaded snapshot. Not persisted.
     #[serde(skip)]
-    pub(crate) loaded_configuration: Option<(String, String)>,
+    pub(crate) loaded_configuration: Option<(String, String, String)>,
     /// Where new worktrees go, relative to the project root.
     pub worktree_dir: String,
     /// Branch prefix for session worktrees.
     pub branch_prefix: String,
+    /// Default branch-deletion choice in the workspace removal dialog: "ask", "keep", or "delete".
+    pub remove_workspace_behavior: String,
     /// Extra directories to search for agent binaries.
     pub extra_bin_dirs: Vec<String>,
     pub notifications: bool,
@@ -815,6 +817,10 @@ impl Default for StatusBarSettings {
     }
 }
 
+/// Default choice in the workspace removal dialog (PRO-202).
+pub const REMOVE_WORKSPACE_BEHAVIORS: [&str; 3] = ["ask", "keep", "delete"];
+pub const DEFAULT_REMOVE_WORKSPACE_BEHAVIOR: &str = "ask";
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -823,6 +829,7 @@ impl Default for Settings {
             loaded_configuration: None,
             worktree_dir: ".raccoon/worktrees".into(),
             branch_prefix: "raccoon/".into(),
+            remove_workspace_behavior: DEFAULT_REMOVE_WORKSPACE_BEHAVIOR.into(),
             extra_bin_dirs: Vec::new(),
             notifications: true,
             quit_behavior: None,
@@ -864,6 +871,7 @@ impl std::fmt::Debug for Settings {
             .field("loaded_configuration", &self.loaded_configuration)
             .field("worktree_dir", &self.worktree_dir)
             .field("branch_prefix", &self.branch_prefix)
+            .field("remove_workspace_behavior", &self.remove_workspace_behavior)
             .field("extra_bin_dirs", &self.extra_bin_dirs)
             .field("notifications", &self.notifications)
             .field("quit_behavior", &self.quit_behavior)
@@ -938,7 +946,11 @@ pub fn load() -> Settings {
     let mut settings = file::load();
     #[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
     load_linear_key_with_secrets(&mut settings, &crate::keychain::Keychain, file::save);
-    settings.loaded_configuration = Some((settings.branch_prefix.clone(), settings.worktree_dir.clone()));
+    settings.loaded_configuration = Some((
+        settings.branch_prefix.clone(),
+        settings.worktree_dir.clone(),
+        settings.remove_workspace_behavior.clone(),
+    ));
     settings
 }
 

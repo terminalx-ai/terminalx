@@ -600,13 +600,16 @@ pub(super) fn save(settings: &Settings) -> Result<()> {
         // another window may have written or reset them through the layered
         // configuration writer since this snapshot was loaded.
         let mut absent = Vec::new();
-        if let Some((prefix, directory)) = &settings.loaded_configuration {
+        if let Some((prefix, directory, remove_behavior)) = &settings.loaded_configuration {
             let on_disk = |key: &str| state.source.as_ref().and_then(|source| source.get(key)).is_some();
             if prefix == &settings.branch_prefix {
                 if on_disk("branchPrefix") { next.branch_prefix = state.good.branch_prefix.clone(); } else { absent.push("branchPrefix"); }
             }
             if directory == &settings.worktree_dir {
                 if on_disk("worktreeDir") { next.worktree_dir = state.good.worktree_dir.clone(); } else { absent.push("worktreeDir"); }
+            }
+            if remove_behavior == &settings.remove_workspace_behavior {
+                if on_disk("removeWorkspaceBehavior") { next.remove_workspace_behavior = state.good.remove_workspace_behavior.clone(); } else { absent.push("removeWorkspaceBehavior"); }
             }
         }
         write_without(&path, state, &next, &absent)

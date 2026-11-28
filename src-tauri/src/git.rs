@@ -877,6 +877,20 @@ pub fn list_branches(cwd: &Path) -> Result<Vec<BranchInfo>> {
     Ok(v)
 }
 
+/// Configured Git remote names for `cwd`, sorted and deduplicated (PRO-181).
+pub fn list_remotes(cwd: &Path) -> Result<Vec<String>> {
+    let out = run(cwd, &["remote"])?;
+    let mut remotes: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect();
+    remotes.sort();
+    remotes.dedup();
+    Ok(remotes)
+}
+
 /// Tree id of the working tree right now, via a temp index so the real index,
 /// working tree and stash are untouched. Copying the index rather than starting
 /// empty keeps this fast: the copy carries git's stat cache. Only paths under
@@ -1627,13 +1641,11 @@ pub fn work_status(cwd: &Path) -> WorkStatus {
 // ---------------------------------------------------------------- worktrees
 
 pub fn worktree_root(project: &Path) -> PathBuf {
-    let dir = crate::store::settings::load().worktree_dir;
-    // Written with `/` on every system: joined part by part, so the path is
-    // spelled the way git and a resolved path spell it here.
-    if Path::new(&dir).is_absolute() {
-        return project.join(dir);
-    }
-    dir.split(['/', '\\']).filter(|part| !part.is_empty()).fold(project.to_path_buf(), |path, part| path.join(part))
+    let project_override = crate::store::projects::repository_settings(project)
+        .ok()
+        .and_then(|s| s.worktree_dir);
+    let global_dir = crate::store::settings::load().worktree_dir;
+    crate::worktree_dir::resolve_root(project, project_override.as_deref(), &global_dir)
 }
 
 pub fn worktree_path(project: &Path, name: &str) -> PathBuf {
@@ -1672,8 +1684,9 @@ pub fn taken_worktree_names(project: &Path, index_names: &[String]) -> Vec<Strin
     v
 }
 
-/// Base ref for a new worktree: `origin/<default>` when it exists, else the
-/// local default branch, else HEAD.
+/// Base ref for a new worktree: explicit `requested` ref, else the repository's
+/// configured default base branch (PRO-181), else `<remote>/<default>` when it
+/// exists, else the local default branch, else HEAD.
 pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
     if let Some(r) = requested.filter(|r| !r.is_empty()) {
         reject_dash_arg("base ref", r)?;
@@ -1682,10 +1695,37 @@ pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
         }
         return Ok(r.to_string());
     }
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    let preferred_remote = repo_settings
+        .remote
+        .as_deref()
+        .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
+        .unwrap_or("origin");
+    if let Some(configured) = repo_settings
+        .default_base_branch
+        .as_deref()
+        .filter(|b| !b.is_empty() && reject_dash_arg("base ref", b).is_ok())
+    {
+        if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{configured}^{{commit}}")]) {
+            return Ok(configured.to_string());
+        }
+        let remote_prefixed = format!("{preferred_remote}/{configured}");
+        if !configured.starts_with(&format!("{preferred_remote}/"))
+            && run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote_prefixed}^{{commit}}")])
+        {
+            return Ok(remote_prefixed);
+        }
+    }
     if let Some(d) = default_branch(project).filter(|d| reject_dash_arg("branch", d).is_ok()) {
-        let remote = format!("origin/{d}");
+        let remote = format!("{preferred_remote}/{d}");
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote}^{{commit}}")]) {
             return Ok(remote);
+        }
+        if preferred_remote != "origin" {
+            let origin = format!("origin/{d}");
+            if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{origin}^{{commit}}")]) {
+                return Ok(origin);
+            }
         }
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{d}^{{commit}}")]) {
             return Ok(d);
@@ -1716,15 +1756,55 @@ const WORKTREE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// Refresh only the default remote-tracking ref, independent of configured
 /// fetch refspecs. Never update a local branch or the project's checkout.
 fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::time::Duration) -> (bool, Option<String>) {
-    if requested.is_some_and(|r| !r.is_empty()) || !run_ok(project, &["remote", "get-url", "origin"]) {
+    if requested.is_some_and(|r| !r.is_empty()) {
         return (false, None);
     }
-    let result = match default_branch(project).filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    let default_remote = repo_settings
+        .remote
+        .as_deref()
+        .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
+        .unwrap_or("origin");
+    let (fetch_remote, configured_branch) = match repo_settings
+        .default_base_branch
+        .as_deref()
+        .filter(|b| !b.is_empty())
+    {
+        Some(configured) => {
+            if let Some(branch) = configured
+                .strip_prefix(&format!("{default_remote}/"))
+                .filter(|b| !b.is_empty())
+            {
+                (default_remote.to_string(), Some(branch.to_string()))
+            } else {
+                // When `default_base_branch` names `<other>/<branch>` for another configured
+                // remote (e.g., `upstream/develop` while `remote` is unset / `origin`), fetch
+                // `<branch>` from `<other>` into `refs/remotes/<other>/<branch>`.
+                let mut remotes = list_remotes(project).unwrap_or_default();
+                remotes.sort_by_key(|r| std::cmp::Reverse(r.len()));
+                if let Some((other_remote, branch)) = remotes.into_iter().find_map(|r| {
+                    reject_dash_arg("remote", &r).ok()?;
+                    let stripped = configured.strip_prefix(&format!("{r}/"))?;
+                    if stripped.is_empty() { None } else { Some((r, stripped.to_string())) }
+                }) {
+                    (other_remote, Some(branch))
+                } else {
+                    (default_remote.to_string(), Some(configured.to_string()))
+                }
+            }
+        }
+        None => (default_remote.to_string(), None),
+    };
+    if !run_ok(project, &["remote", "get-url", "--", &fetch_remote]) {
+        return (false, None);
+    }
+    let target_branch = configured_branch.or_else(|| default_branch(project));
+    let result = match target_branch.filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
         Some(branch) => run_within(
             project,
             &[
                 "-c", "credential.interactive=false", "fetch", "--no-tags", "--no-recurse-submodules",
-                "--no-write-fetch-head", "--refmap=", "--end-of-options", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+                "--no-write-fetch-head", "--refmap=", "--end-of-options", &fetch_remote, &format!("+refs/heads/{branch}:refs/remotes/{fetch_remote}/{branch}"),
             ],
             timeout,
             &|| false,
@@ -1740,7 +1820,7 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
                 RunError::Failed(message) => message,
                 RunError::Spawn(error) => error.to_string(),
             };
-            (false, Some(format!("Could not fetch origin's default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
+            (false, Some(format!("Could not fetch {fetch_remote}'s default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
         }
     }
 }
@@ -2090,8 +2170,14 @@ pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<Create
 /// Keep the worktree directory out of the project's own status without
 /// touching `.gitignore`: `.git/info/exclude` is local to this clone.
 pub(crate) fn ensure_worktree_dir_ignored(project: &Path) {
-    let dir = crate::store::settings::load().worktree_dir;
-    let top = dir.split('/').next().unwrap_or(".raccoon").to_string();
+    let root = worktree_root(project);
+    let Ok(relative) = root.strip_prefix(project) else {
+        // External worktree directories live outside the repository and need no exclude entry.
+        return;
+    };
+    let Some(top) = relative.components().next().and_then(|c| c.as_os_str().to_str()).filter(|s| !s.is_empty()) else {
+        return;
+    };
     if let Ok(git_dir) = run(project, &["rev-parse", "--git-common-dir"]) {
         let git_dir = path_line(&git_dir);
         let git_dir = if Path::new(git_dir).is_absolute() { PathBuf::from(git_dir) } else { project.join(git_dir) };
@@ -3958,6 +4044,105 @@ mod tests {
         assert!(p.join("a.txt").exists());
         assert!(p.join(".git").is_dir());
         assert!(p.join(".RACCOON-other").exists());
+    }
+
+    #[test]
+    fn new_worktree_starts_from_repository_default_base_branch_and_lists_remotes() {
+        let _home = crate::store::temp_home();
+        let dir = repo();
+        let p = dir.path();
+        let project = crate::store::projects::add(p.to_str().unwrap()).unwrap();
+        // Create a `develop` branch with an extra commit ahead of `main`.
+        run(p, &["checkout", "-b", "develop"]).unwrap();
+        std::fs::write(p.join("develop.txt"), "from develop\n").unwrap();
+        run(p, &["add", "develop.txt"]).unwrap();
+        run(p, &["commit", "-m", "develop commit"]).unwrap();
+        let develop_sha = run(p, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(p, &["checkout", "main"]).unwrap();
+
+        run(p, &["remote", "add", "upstream", "https://example.test/acme/repo.git"]).unwrap();
+        assert_eq!(list_remotes(p).unwrap(), vec!["upstream".to_string()]);
+
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    default_base_branch: Some("develop".into()),
+                    remote: Some("upstream".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(resolve_base(p, None).unwrap(), "develop");
+        let created = create_worktree(p, "from-default-base", None).unwrap();
+        let wt_head = run(Path::new(&created.path), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        assert_eq!(wt_head, develop_sha);
+        assert!(Path::new(&created.path).join("develop.txt").is_file());
+    }
+
+    #[test]
+    fn fetch_worktree_base_uses_remote_prefixed_default_base_branch_when_remote_is_unset() {
+        let _home = crate::store::temp_home();
+        let origin_bare = tempfile::tempdir().unwrap();
+        let upstream_bare = tempfile::tempdir().unwrap();
+        run(origin_bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+        run(upstream_bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+
+        let dir = repo();
+        let p = dir.path();
+        run(p, &["remote", "add", "origin", origin_bare.path().to_str().unwrap()]).unwrap();
+        run(p, &["remote", "add", "upstream", upstream_bare.path().to_str().unwrap()]).unwrap();
+        run(p, &["push", "origin", "main"]).unwrap();
+        run(p, &["push", "upstream", "main"]).unwrap();
+
+        // Advance `develop` on `upstream` only, then delete local `develop` so `origin` does not have it.
+        run(p, &["checkout", "-b", "develop"]).unwrap();
+        std::fs::write(p.join("upstream-dev.txt"), "initial\n").unwrap();
+        run(p, &["add", "upstream-dev.txt"]).unwrap();
+        run(p, &["commit", "-m", "initial develop"]).unwrap();
+        run(p, &["push", "upstream", "develop"]).unwrap();
+        run(p, &["fetch", "upstream"]).unwrap();
+        // Push one more commit to upstream/develop from a second clone so local `refs/remotes/upstream/develop` is stale.
+        let other = tempfile::tempdir().unwrap();
+        run(other.path(), &["clone", "-b", "develop", upstream_bare.path().to_str().unwrap(), "."]).unwrap();
+        run(other.path(), &["config", "user.email", "test@example.com"]).unwrap();
+        run(other.path(), &["config", "user.name", "Test"]).unwrap();
+        std::fs::write(other.path().join("upstream-dev.txt"), "latest\n").unwrap();
+        run(other.path(), &["add", "upstream-dev.txt"]).unwrap();
+        run(other.path(), &["commit", "-m", "latest develop"]).unwrap();
+        let latest_sha = run(other.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(other.path(), &["push", "origin", "develop"]).unwrap();
+
+        run(p, &["checkout", "main"]).unwrap();
+        run(p, &["branch", "-D", "develop"]).unwrap();
+
+        let project = crate::store::projects::add(p.to_str().unwrap()).unwrap();
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    default_base_branch: Some("upstream/develop".into()),
+                    remote: None,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let created = create_worktree(p, "from-upstream-develop", None).unwrap();
+        let base_info = created.worktree_base.as_ref().expect("worktree_base");
+        assert!(base_info.fetched, "expected fetch from upstream to succeed, got warning: {:?}", base_info.warning);
+        assert_eq!(base_info.warning, None);
+        assert_eq!(base_info.from.as_deref(), Some("upstream/develop"));
+        assert_eq!(base_info.commit, latest_sha);
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&created.path).join("upstream-dev.txt")).unwrap(),
+            "latest\n"
+        );
     }
 
     fn log_and_commit() {

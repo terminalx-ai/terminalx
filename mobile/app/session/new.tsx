@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
@@ -10,6 +10,7 @@ import { draftContent, draftIdFor, type DraftId } from "@mobile/data/draft-id";
 import { useApp } from "@mobile/state/AppProvider";
 import { useHostWords } from "@mobile/state/host-words";
 import { AccountChoices } from "@mobile/ui/AccountChoices";
+import { ProjectGlyph } from "@mobile/ui/ProjectGlyph";
 import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
 
@@ -79,12 +80,12 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
     }
   };
 
-  const choice = (key: string, label: string, selected: boolean, onPress: () => void, detail?: string, disabled?: boolean) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={detail} accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress} style={[styles.choice, { backgroundColor: selected ? palette.selected : palette.raised, opacity: disabled ? 0.5 : 1 }]}><View style={styles.flex}><Text style={[styles.choiceLabel, { color: palette.ink }]}>{label}</Text>{detail ? <Text style={[styles.detail, { color: palette.muted }]}>{detail}</Text> : null}</View>{selected ? <Check size={17} color={palette.accent} /> : null}</Pressable>;
+  const choice = (key: string, label: string, selected: boolean, onPress: () => void, detail?: string, disabled?: boolean, leading?: ReactNode) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={detail} accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress} style={[styles.choice, { backgroundColor: selected ? palette.selected : palette.raised, opacity: disabled ? 0.5 : 1 }]}>{leading}<View style={styles.flex}><Text style={[styles.choiceLabel, { color: palette.ink }]}>{label}</Text>{detail ? <Text style={[styles.detail, { color: palette.muted }]}>{detail}</Text> : null}</View>{selected ? <Check size={17} color={palette.accent} /> : null}</Pressable>;
 
   return <KeyboardAvoidingView style={[styles.flex, { backgroundColor: palette.page }]} behavior={keyboardAvoidingBehavior()} keyboardVerticalOffset={title ? 0 : insets.top + 44}><Screen title={title}>
     <SectionTitle>Where</SectionTitle>
     <Card style={styles.group}>
-      {options.projects.map((candidate) => choice(candidate.id, candidate.name, project?.id === candidate.id, () => change({ where: { projectId: candidate.id, useWorktree: candidate.git } }), candidate.git ? undefined : "Folder"))}
+      {options.projects.map((candidate) => choice(candidate.id, candidate.name, project?.id === candidate.id, () => change({ where: { projectId: candidate.id, useWorktree: candidate.git } }), candidate.git ? undefined : "Folder", undefined, <ProjectGlyph project={candidate} />))}
       {choice("quick", "Quick chat", !!where && "quick" in where, () => change({ where: { quick: true } }), "No project")}
     </Card>
     {project?.git && where && "projectId" in where ? <Card style={styles.group}>

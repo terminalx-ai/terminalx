@@ -94,10 +94,11 @@ fn computer_launch(
 /// session launches as it did before Bots, as does a bot's chat whose
 /// workspace prompts were already too long without the bot's note.
 pub(crate) fn cli_prompt(entry: &index::SessionEntry, tab: &TabEntry, workspace: Option<&str>, computer: Option<&str>) -> Result<crate::cloud_config::AppendedPrompt> {
+    let repo_prompt = crate::store::projects::repository_general_prompt(Path::new(&entry.project_path));
     let sparse = crate::sparse_checkout::agent_note(Path::new(&entry.cwd));
     let bot = crate::bots::chat::launch_note(entry, tab);
-    let prompt = crate::cloud_config::prompt_args(&tab.harness, &[workspace, computer, sparse.as_deref(), bot.as_deref()]);
-    if bot.is_some() && !prompt.fits() && crate::cloud_config::prompt_args(&tab.harness, &[workspace, computer, sparse.as_deref()]).fits() {
+    let prompt = crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref(), bot.as_deref()]);
+    if bot.is_some() && !prompt.fits() && crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref()]).fits() {
         prompt.fits_for_bot()?;
     }
     Ok(prompt)
@@ -10358,6 +10359,95 @@ mod tests {
         let prompt = crate::cloud_config::prompt_argv("claude", &[Some("workspace"), computer.note]);
         assert_eq!(prompt.iter().filter(|word| *word == "--append-system-prompt").count(), 1);
         assert!(prompt[1].contains("workspace") && prompt[1].contains("host.docker.internal"));
+    }
+
+    #[test]
+    fn repository_general_prompt_reaches_both_claude_and_codex_launch_flags() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::store::projects::add(dir.path().to_str().unwrap()).unwrap();
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    prompts: crate::store::projects::RepositoryPrompts {
+                        general: Some("Always run pnpm vitest run before finishing.".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let entry = index::SessionEntry {
+            id: "s-repo-prompt".into(),
+            kind: index::SessionKind::Project,
+            project_path: project.path.clone(),
+            cwd: project.path.clone(),
+            worktree_name: None,
+            branch: None,
+            base_ref: None,
+            worktree_base: None,
+            worktree_removed: false,
+            removed_workspace: None,
+            issue: None,
+            issue_work: Default::default(),
+            automation: None,
+            title: "Test".into(),
+            created: String::new(),
+            modified: String::new(),
+            archived: false,
+            archive: Default::default(),
+            pinned: false,
+            manual_status: Default::default(),
+            active_tab: None,
+            link: None,
+            parent: None,
+            tabs: Vec::new(),
+            unknown: Default::default(),
+        };
+
+        let claude_tab: TabEntry = serde_json::from_value(serde_json::json!({
+            "id": "t-claude",
+            "harness": "claude",
+            "model": "claude-sonnet",
+            "permissionMode": "manual",
+            "status": "idle",
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
+        let claude = cli_prompt(&entry, &claude_tab, None, None).unwrap();
+        assert!(claude.args.contains("--append-system-prompt"), "claude args: {}", claude.args);
+        assert!(
+            claude.args.contains("Always run pnpm vitest run before finishing.")
+                || claude.value.as_deref().is_some_and(|v| v.contains("Always run pnpm vitest run before finishing.")),
+            "claude prompt missing general instructions: args={:?} value={:?}",
+            claude.args,
+            claude.value
+        );
+
+        let codex_tab: TabEntry = serde_json::from_value(serde_json::json!({
+            "id": "t-codex",
+            "harness": "codex",
+            "model": "gpt-5",
+            "permissionMode": "manual",
+            "status": "idle",
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
+        let codex = cli_prompt(&entry, &codex_tab, None, None).unwrap();
+        assert!(codex.args.contains("developer_instructions="), "codex args: {}", codex.args);
+        assert!(
+            codex.args.contains("Always run pnpm vitest run before finishing.")
+                || codex.value.as_deref().is_some_and(|v| v.contains("Always run pnpm vitest run before finishing.")),
+            "codex prompt missing general instructions: args={:?} value={:?}",
+            codex.args,
+            codex.value
+        );
     }
 
     #[test]

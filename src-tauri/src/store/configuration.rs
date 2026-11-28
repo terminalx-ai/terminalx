@@ -44,6 +44,7 @@ pub struct Key {
 pub const REGISTRY: &[Key] = &[
     Key { key: "worktreeDir", repository_configurable: false, managed_lockable: false, requires_trust: false },
     Key { key: "branchPrefix", repository_configurable: true, managed_lockable: true, requires_trust: true },
+    Key { key: REMOVE_WORKSPACE_BEHAVIOR, repository_configurable: true, managed_lockable: true, requires_trust: false },
     Key { key: "environment", repository_configurable: true, managed_lockable: true, requires_trust: true },
     Key { key: "sparseCheckout", repository_configurable: true, managed_lockable: true, requires_trust: false },
     // Scripts run commands, so a committed value needs trust. The user layer for
@@ -52,6 +53,7 @@ pub const REGISTRY: &[Key] = &[
     Key { key: ARCHIVE_SCRIPT, repository_configurable: true, managed_lockable: true, requires_trust: true },
     Key { key: ARCHIVE_TIMEOUT, repository_configurable: true, managed_lockable: true, requires_trust: false },
 ];
+pub const REMOVE_WORKSPACE_BEHAVIOR: &str = "removeWorkspaceBehavior";
 pub const SETUP_SCRIPT: &str = "setupScript";
 pub const ARCHIVE_SCRIPT: &str = "archiveScript";
 pub const ARCHIVE_TIMEOUT: &str = "archiveTimeoutMinutes";
@@ -276,7 +278,8 @@ const ENVIRONMENT_MAX_VALUE: usize = 64 * 1024;
 fn valid(key: &str, value: &Value, layer: Layer) -> bool {
     match key {
         "branchPrefix" => value.as_str().is_some_and(|s| layer == Layer::User || s.len() <= BRANCH_PREFIX_MAX && BRANCH_PREFIX.is_match(s)),
-        "worktreeDir" => value.is_string(),
+        "worktreeDir" => value.as_str().is_some_and(|s| crate::worktree_dir::validate(s, None).is_ok()),
+        REMOVE_WORKSPACE_BEHAVIOR => value.as_str().is_some_and(|s| super::settings::REMOVE_WORKSPACE_BEHAVIORS.contains(&s)),
         "sparseCheckout" => valid_sparse_checkout(value),
         "environment" => value.as_object().is_some_and(|env| env.len() <= ENVIRONMENT_MAX_VARIABLES && env.iter().all(|(name, value)| {
             super::environment::validate_name(name).is_ok() && value.as_str().is_some_and(|s| s.len() <= ENVIRONMENT_MAX_VALUE && !s.contains('\0'))
@@ -385,7 +388,7 @@ impl Store {
         let mut values = BTreeMap::new();
         let mut layers = Layers::new();
         let mut warnings = Vec::new();
-        apply(&mut values, &mut layers, json!({"worktreeDir": defaults.worktree_dir, "branchPrefix": defaults.branch_prefix}).as_object().unwrap().clone(), Layer::Defaults, &mut warnings)?;
+        apply(&mut values, &mut layers, json!({"worktreeDir": defaults.worktree_dir, "branchPrefix": defaults.branch_prefix, REMOVE_WORKSPACE_BEHAVIOR: defaults.remove_workspace_behavior}).as_object().unwrap().clone(), Layer::Defaults, &mut warnings)?;
         if repository.is_some() {
             apply(&mut values, &mut layers, json!({SETUP_SCRIPT: "", ARCHIVE_SCRIPT: "", ARCHIVE_TIMEOUT: DEFAULT_ARCHIVE_TIMEOUT_MINUTES}).as_object().unwrap().clone(), Layer::Defaults, &mut warnings)?;
         }
@@ -517,6 +520,14 @@ impl Store {
         // Secret environment writes remain in the existing Keychain editor. File
         // environment is deliberately authored/reviewed explicitly, never migrated.
         ensure!(key != "environment", "Edit file environment explicitly; use Settings → Environment for private variables.");
+        let value = if key == "worktreeDir" {
+            match value {
+                Some(Value::String(raw)) => Some(Value::String(crate::worktree_dir::validate(&raw, None)?)),
+                other => other,
+            }
+        } else {
+            value
+        };
         ensure!(value.as_ref().is_none_or(|v| valid(key, v, Layer::RepositoryLocal)), "Invalid configuration value.");
         // The user layer is settings.json: serialize with every other writer
         // of that file (settings::file), which locks settings.lock.
@@ -850,6 +861,10 @@ pub fn repository_schema() -> Value {
             "branchPrefix" => json!({
                 "type": "string", "maxLength": BRANCH_PREFIX_MAX, "pattern": BRANCH_PREFIX_PATTERN,
                 "description": "Prefix for new workspace branches and for which branches workspace cleanup recognizes, such as \"team/\". Slash-separated parts of ASCII letters, digits, hyphens and underscores. Empty disables prefix-based cleanup. A shared value needs the person's trust.",
+            }),
+            REMOVE_WORKSPACE_BEHAVIOR => json!({
+                "type": "string", "enum": super::settings::REMOVE_WORKSPACE_BEHAVIORS, "default": super::settings::DEFAULT_REMOVE_WORKSPACE_BEHAVIOR,
+                "description": "The default branch-deletion choice in the remove workspace dialog for this repository.",
             }),
             "environment" => json!({
                 "type": "object", "maxProperties": ENVIRONMENT_MAX_VARIABLES,

@@ -681,6 +681,7 @@ export function NewSessionView({
   const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
+  const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
   const branchInfo = projectless ? null : cloud ? (whereShown ? null : (
     <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-[12.5px] text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
@@ -695,7 +696,7 @@ export function NewSessionView({
       <span className="truncate font-mono">{workspace?.name ?? preset.cwd.split("/").pop()}</span>
     </span>
   ) : useWorktree ? (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? status?.defaultBranch ?? "the default branch"}, so it never touches your other work.`}>
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate">New branch</span>
     </span>
@@ -811,8 +812,8 @@ export function NewSessionView({
               {machine ? null : localGit && project && !preset?.cwd && useWorktree && !pullRequest && !checkoutBranch ? (
                 <BaseBranchMenu
                   projectPath={project.path}
-                  value={preset?.fromBranch ?? status?.defaultBranch ?? "main"}
-                  defaultBranch={status?.defaultBranch ?? "main"}
+                  value={preset?.fromBranch ?? repoDefaultBase ?? "main"}
+                  defaultBranch={repoDefaultBase ?? "main"}
                   onChange={(branch) => startSessionIn(project.path, null, branch)}
                   disabled={busy}
                 />
@@ -826,7 +827,7 @@ export function NewSessionView({
                   // A pull request or an existing branch is checked out in a worktree of its own; there is no other way to start from one.
                   onUseWorktreeChange={cloud ? setUseWorktree : project && !pullRequest && !checkoutBranch ? (on) => pickBranch(on ? { kind: "new" } : { kind: "open", cwd: project.path }) : undefined}
                   switchLabel={cloud ? "New worktree on the cloud workspace" : undefined}
-                  worktreeLabel={cloud ? "New worktree on the workspace" : `New branch from ${preset?.fromBranch ?? status?.defaultBranch ?? "the default branch"}`}
+                  worktreeLabel={cloud ? "New worktree on the workspace" : `New branch from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}`}
                   currentBranch={cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}
                   pipeline={pipelineLaunch}
                 />
@@ -844,7 +845,7 @@ export function NewSessionView({
                 <div className="ml-auto flex min-w-0 items-center">
                   <StartFromPicker
                     projectPath={project.path}
-                    defaultBranch={preset?.fromBranch ?? status?.defaultBranch ?? "main"}
+                    defaultBranch={preset?.fromBranch ?? repoDefaultBase ?? "main"}
                     initialTab={startFromTab}
                     open={startFromOpen}
                     onOpenChange={setStartFromOpen}

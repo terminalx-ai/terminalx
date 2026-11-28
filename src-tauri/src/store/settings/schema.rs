@@ -74,6 +74,7 @@ const CEILING: &str = "expected one of low, medium, high, xhigh or max";
 const PERCENT: &str = "expected a percentage above 0, at most 100, or \"none\" for no limit";
 
 pub(crate) const CONSTRAINTS: &[Constraint] = &[
+    one_of("removeWorkspaceBehavior", &super::REMOVE_WORKSPACE_BEHAVIORS),
     one_of("statusBar.percent", &["used", "remaining"]),
     one_of("statusBar.usageMode", &["detailed", "compact"]),
     one_of("preferences.linkBrowser", &["terminalx", "system", "ask"]),
