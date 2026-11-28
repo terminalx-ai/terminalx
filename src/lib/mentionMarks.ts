@@ -135,9 +135,11 @@ export function dropWorkspaceMarks(workspaceId: string) {
   if (changed) saveMarks();
 }
 
+const subscribeMarkListeners = (listener: () => void) => { markListeners.add(listener); return () => { markListeners.delete(listener); }; };
+
 export function mentionMarked(sessionKey: string): boolean {
   return marks.has(sessionKey);
 }
 export function useMentionMarked(sessionKey: string): boolean {
-  return useSyncExternalStore((listener) => { markListeners.add(listener); return () => { markListeners.delete(listener); }; }, () => marks.has(sessionKey), () => false);
+  return useSyncExternalStore(subscribeMarkListeners, () => marks.has(sessionKey), () => false);
 }

@@ -163,14 +163,12 @@ export function openSlotsLink(data: string, link: string) {
   setPending({ name: read.from, slots: read.slots, link });
 }
 
+const subscribeSlotsLink = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
 export function SlotsLinkHost() {
-  const offer = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => pending,
-    () => pending,
-  );
+  const offer = useSyncExternalStore(subscribeSlotsLink, () => pending, () => pending);
   return offer ? <EquipSlotsDialog offer={offer} onClose={() => setPending(null)} /> : null;
 }

@@ -83,6 +83,7 @@ export const forwardingNote = "VS Code and Cursor may not connect yet: they need
 
 let dialogTarget: (EditorOpenTarget & { name: string }) | null = null;
 const dialogListeners = new Set<() => void>();
+const subscribeDialog = (listener: () => void) => { dialogListeners.add(listener); return () => { dialogListeners.delete(listener); }; };
 
 /** From the workspace menu: start the open and show how it goes. */
 export function openEditorDialog(target: (EditorOpenTarget & { name: string }) | null, editor?: SshEditor) {
@@ -94,7 +95,7 @@ export function openEditorDialog(target: (EditorOpenTarget & { name: string }) |
 /** Mounted once (AppShell): the status dialog for `openEditorDialog`. */
 export function CloudEditorOpenHost() {
   const target = useSyncExternalStore(
-    (listener) => { dialogListeners.add(listener); return () => { dialogListeners.delete(listener); }; },
+    subscribeDialog,
     () => dialogTarget,
     () => null,
   );

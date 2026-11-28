@@ -33,6 +33,7 @@ export interface MentionNotice {
 const MAX_NOTICES = 10;
 let notices: MentionNotice[] = [];
 const noticeListeners = new Set<() => void>();
+const subscribeNoticeListeners = (listener: () => void) => { noticeListeners.add(listener); return () => { noticeListeners.delete(listener); }; };
 function publishNotices(next: MentionNotice[]) {
   notices = next;
   for (const listener of noticeListeners) listener();
@@ -40,7 +41,7 @@ function publishNotices(next: MentionNotice[]) {
 
 export function getMentionNotices() { return notices; }
 export function useMentionNotices() {
-  return useSyncExternalStore((listener) => { noticeListeners.add(listener); return () => { noticeListeners.delete(listener); }; }, () => notices);
+  return useSyncExternalStore(subscribeNoticeListeners, () => notices);
 }
 export function showMentionNotice(notice: MentionNotice) {
   publishNotices([...notices.filter((existing) => existing.id !== notice.id), notice].slice(-MAX_NOTICES));
