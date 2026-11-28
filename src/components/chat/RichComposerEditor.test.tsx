@@ -246,4 +246,70 @@ describe("PRO-205 rich inline-chip composer", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("latest prompt", []));
     await waitFor(() => expect(content.textContent).toBe("latest prompt"));
   });
+
+  it("handles smart paste once without duplicating attachments or TSV text", async () => {
+    setPrefs({ richComposer: true, longPasteAsAttachment: true });
+    vi.stubGlobal("URL", { ...URL, createObjectURL: vi.fn(() => "blob:preview"), revokeObjectURL: vi.fn() });
+    try {
+      let latestDraft = "";
+      function PasteHarness() {
+        const [draft, setDraft] = useState("");
+        latestDraft = draft;
+        return (
+          <Composer
+            tab={{ ...tab, id: "tab-rich-paste" }}
+            busy={false}
+            draft={draft}
+            onDraftChange={setDraft}
+            onSend={vi.fn()}
+            onStop={vi.fn()}
+            onSetModel={vi.fn()}
+            onSetEffort={vi.fn()}
+            onSetMode={vi.fn()}
+          />
+        );
+      }
+
+      const { container } = render(<PasteHarness />);
+      const content = container.querySelector(".cm-content") as HTMLElement;
+
+      // 1. Long text paste (>5,000 chars) attaches exactly once and inserts one @pasted-text.txt mention.
+      fireEvent.paste(content, {
+        clipboardData: {
+          files: [],
+          getData: (type: string) => (type === "text/plain" ? "x".repeat(6_000) : ""),
+        },
+      });
+      await waitFor(() => expect(latestDraft).toBe("@pasted-text.txt "));
+      expect(await screen.findAllByTestId("attachment-preview")).toHaveLength(1);
+
+      // 2. HTML table paste inserts TSV exactly once (not duplicated by parent dropZone onPaste).
+      const tableHarness = render(
+        <Composer
+          tab={{ ...tab, id: "tab-rich-table" }}
+          busy={false}
+          draft=""
+          onDraftChange={(next) => {
+            latestDraft = next;
+          }}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={vi.fn()}
+        />,
+      );
+      const tableContent = tableHarness.container.querySelector(".cm-content") as HTMLElement;
+      fireEvent.paste(tableContent, {
+        clipboardData: {
+          files: [],
+          getData: (type: string) =>
+            type === "text/html" ? "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>" : "A B 1 2",
+        },
+      });
+      expect(latestDraft).toBe("A\tB\n1\t2");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

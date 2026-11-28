@@ -1163,13 +1163,14 @@ export function Composer({
               </WithTooltip>
             )}
             {/* Nothing can be sent: attaching and dictating into it are off too. */}
-            {!isNarrow && <AttachButton attach={attach} disabled={disabled} />}
-            {!isNarrow && showAiEditor && (
+            <AttachButton attach={attach} disabled={disabled} hideButton={isNarrow} />
+            {showAiEditor && (
               <ComposerAiEditor
                 draft={draft}
                 backend={aiEditor}
                 open={aiEditorOpen}
                 onOpenChange={setAiEditorOpen}
+                hideTrigger={isNarrow}
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
                 canSend={!disabled && !heldReason && !sending && !prMention.attaching}

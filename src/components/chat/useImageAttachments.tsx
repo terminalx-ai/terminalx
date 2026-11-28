@@ -537,6 +537,7 @@ export function useAttachments({
   const dropZoneProps = useMemo<Attachments["dropZoneProps"]>(
     () => ({
       onPaste: (e) => {
+        if (e.defaultPrevented) return;
         const list = [...e.clipboardData.files];
         if (list.length) {
           e.preventDefault();
@@ -627,7 +628,7 @@ export function DropHint({ dragging, mentionFiles = true }: { dragging: boolean;
 }
 
 /** The attach button and the hidden browser picker behind it. */
-export function AttachButton({ attach, disabled = false }: { attach: Attachments; disabled?: boolean }) {
+export function AttachButton({ attach, disabled = false, hideButton = false }: { attach: Attachments; disabled?: boolean; hideButton?: boolean }) {
   return (
     <>
       <input
@@ -645,11 +646,13 @@ export function AttachButton({ attach, disabled = false }: { attach: Attachments
           if (list.length) void attach.addFiles(list, "picked");
         }}
       />
-      <WithTooltip label="Attach files">
-        <Button variant="ghost" size="icon-sm" aria-label="Attach files" className="shrink-0" disabled={disabled} onClick={() => void attach.chooseFiles()}>
-          <Paperclip />
-        </Button>
-      </WithTooltip>
+      {!hideButton && (
+        <WithTooltip label="Attach files">
+          <Button variant="ghost" size="icon-sm" aria-label="Attach files" className="shrink-0" disabled={disabled} onClick={() => void attach.chooseFiles()}>
+            <Paperclip />
+          </Button>
+        </WithTooltip>
+      )}
     </>
   );
 }

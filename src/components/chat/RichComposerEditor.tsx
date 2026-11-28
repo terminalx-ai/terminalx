@@ -396,7 +396,11 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
           paste: (event) => {
             if (!latestRef.current.onPaste) return false;
             latestRef.current.onPaste(event as unknown as ClipboardEvent<HTMLElement>);
-            return event.defaultPrevented;
+            if (event.defaultPrevented) {
+              event.stopPropagation();
+              return true;
+            }
+            return false;
           },
         }),
         chipBackspaceExtension,

@@ -221,6 +221,38 @@ describe("PRO-208 composer options menu & narrow overflow", () => {
     expect(await screen.findByTestId("snippet-picker-dialog")).toBeTruthy();
   });
 
+  it("keeps AI Editor popover and hidden file input usable from the narrow overflow menu", async () => {
+    const aiEditor = { run: vi.fn(async () => "Improved"), cancel: vi.fn() };
+    function NarrowAiComposer() {
+      const [draft, setDraft] = useState("fix teh draft");
+      return (
+        <Composer
+          tab={baseTab}
+          narrow
+          aiEditor={aiEditor}
+          busy={false}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={vi.fn()}
+        />
+      );
+    }
+
+    const { container } = render(<NarrowAiComposer />);
+    // Inline buttons are hidden in narrow mode, but the hidden file input stays mounted for fallback picking.
+    expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+    expect(screen.queryByTestId("ai-editor")).toBeNull();
+    expect(container.querySelector('input[type="file"]')).toBeTruthy();
+
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-overflow-ai-editor"));
+    expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
+  });
+
   it("hides Add snippet when no snippets exist", async () => {
     render(
       <Composer
