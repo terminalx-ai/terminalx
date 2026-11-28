@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   APP_ZOOM_PERCENT_OPTIONS,
@@ -98,5 +100,20 @@ describe("code and terminal fonts (PRO-165)", () => {
     expect(document.documentElement.style.getPropertyValue("--font-code")).toBe(IA_WRITER_MONO_STACK);
     expect(document.documentElement.style.getPropertyValue("--font-code-ligatures")).toBe('"liga" 1, "calt" 1');
     expect(document.documentElement.getAttribute("data-code-ligatures")).toBe("on");
+  });
+
+  it("wires --font-code, ligatures and --code-theme-bg through CodeMirror and app.css without cascade overrides", () => {
+    const codemirrorTs = readFileSync(resolve(__dirname, "./codemirror.ts"), "utf8");
+    const appCss = readFileSync(resolve(__dirname, "../styles/app.css"), "utf8");
+
+    expect(codemirrorTs).toContain('fontFamily: "var(--font-code, var(--font-mono))"');
+    expect(codemirrorTs).toContain('fontFeatureSettings: "var(--font-code-ligatures)"');
+    expect(codemirrorTs).toContain('fontVariantLigatures: "var(--font-code-variant-ligatures)"');
+    expect(codemirrorTs).not.toContain('fontFamily: "var(--font-mono)"');
+
+    expect(appCss).toContain("background-color: var(--code-theme-bg, var(--background));");
+    expect(appCss).toMatch(/\.prose-chat code:not\(pre code\)\s*\{[^}]*font-family:\s*var\(--font-code,\s*var\(--font-mono\)\);/);
+    expect(appCss).toMatch(/\.prose-chat pre\s*\{[^}]*font-family:\s*var\(--font-code,\s*var\(--font-mono\)\);/);
+    expect(appCss).toMatch(/\.prose-preview \.prose-chat \[data-streamdown="code-block-body"\] pre\s*\{[^}]*font-family:\s*var\(--font-code,\s*var\(--font-mono\)\);/);
   });
 });

@@ -5,7 +5,7 @@ import { isCompactWindow } from "./appWindow";
 import { hotkeysSuspended, registerShortcut, runShortcut, subscribeHotkeySuspension } from "./hotkeys";
 import { buildNativeMenu } from "./nativeMenu";
 import { setPrefs, subscribePrefs } from "./prefs";
-import { clampAppZoom, readStoredZoom, resetAppZoom, stepAppZoom, subscribeAppZoom, syncAppZoom, zoomFactorToPercent, ZOOM_STORAGE_KEY } from "./appZoom";
+import { clampAppZoom, getAppZoom, readStoredZoom, resetAppZoom, stepAppZoom, subscribeAppZoom, syncAppZoom, zoomFactorToPercent, ZOOM_STORAGE_KEY } from "./appZoom";
 import { getSessionStore, openProjectOverview, subscribeSessionStore } from "./sessions";
 import { currentKeymap, isShortcutId, SHORTCUT_ACTIONS } from "./shortcuts";
 
@@ -79,7 +79,14 @@ export { ZOOM_STORAGE_KEY };
 export function useNativeMenus() {
   useEffect(() => {
     if (!isTauri()) return;
-    let appliedZoom = readStoredZoom();
+    let hasStoredZoom = false;
+    try {
+      hasStoredZoom = localStorage.getItem(ZOOM_STORAGE_KEY) !== null;
+    } catch {
+      hasStoredZoom = false;
+    }
+    // Preserve appZoom already loaded from settings.json when localStorage has no override.
+    let appliedZoom = hasStoredZoom && getAppZoom() === 1 ? readStoredZoom() : getAppZoom();
     syncAppZoom(appliedZoom);
     const failed = (error: unknown) => console.error("Window action failed", error);
     const applyZoom = (next: number) => {
