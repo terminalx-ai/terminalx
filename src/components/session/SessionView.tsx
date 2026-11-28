@@ -18,6 +18,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { SessionIssueWork } from "@/components/issues/IssueWork";
 import { linkText } from "@/lib/issueWork";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { useShortcut } from "@/lib/hotkeys";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { checkoutLabel, rootCheckout, worktreeCheckout } from "@/lib/checkout";
@@ -792,7 +793,7 @@ export const SessionView = memo(function SessionView({
         <header
           data-tauri-drag-region="deep"
           className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline pl-2"
-          style={{ paddingLeft: sidebarOpen ? 8 : TITLEBAR_INSET }}
+          style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && !compact && <AppMenu />}
           {!sidebarOpen && !compact && (

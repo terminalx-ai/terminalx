@@ -39,6 +39,7 @@ import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
 import { AppearanceAccentRow } from "./AppearanceAccentRow";
 import { AppearanceAccessibilityRows } from "./AppearanceAccessibilityRows";
+import { AppearanceTypographyRows } from "./AppearanceTypographyRows";
 
 export function GeneralTab() {
   const prefs = usePrefs();
@@ -330,6 +331,7 @@ export function AppearanceTab() {
       />
       <AppearanceAccentRow />
       <AppearanceAccessibilityRows />
+      <AppearanceTypographyRows />
       <RegisteredSetting setting="appearance.colourLineCounts"
         control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
       />

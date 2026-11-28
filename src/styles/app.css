@@ -6,6 +6,7 @@
 @import "./tokens.css";
 @import "./accents.css";
 @import "./accessibility.css";
+@import "./fonts.css";
 
 @custom-variant dark ([data-mode="dark"] &);
 

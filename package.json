@@ -1,6 +1,6 @@
 {
   "name": "raccoon",
-  "description": "TerminalX \u2014 a desktop workbench for coding agents",
+  "description": "TerminalX — a desktop workbench for coding agents",
   "private": true,
   "license": "MIT",
   "version": "0.2.43",
@@ -85,6 +85,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
+    "@fontsource/ia-writer-mono": "^5.3.0",
     "@lezer/highlight": "^1.2.3",
     "@novnc/novnc": "1.7.0",
     "@streamdown/code": "^1.1.1",

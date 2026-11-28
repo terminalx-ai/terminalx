@@ -304,6 +304,36 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.colourVision" },
   }),
   defineSetting({
+    id: "appearance.appZoom", section: "appearance", title: "App zoom",
+    description: "Scales every window. Window controls stay where they are.",
+    searchTerms: ["appearance", "zoom", "scale", "bigger", "smaller", "magnify", "display"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.appZoom" },
+  }),
+  defineSetting({
+    id: "appearance.codeFont", section: "appearance", title: "Code font",
+    description: "Monospace font for editors, diffs and code blocks.",
+    searchTerms: ["appearance", "font", "code font", "monospace", "geist", "ia writer", "custom font", "typography"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.codeFont, preferences.codeFontCustom" },
+  }),
+  defineSetting({
+    id: "appearance.codeLigatures", section: "appearance", title: "Code ligatures",
+    description: "Join character pairs such as => and != in editors and diffs. Needs a font with ligatures.",
+    searchTerms: ["appearance", "font", "ligatures", "code ligatures", "operators"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.codeLigatures" },
+  }),
+  defineSetting({
+    id: "appearance.terminalFont", section: "appearance", title: "Terminal font",
+    description: "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
+    searchTerms: ["appearance", "font", "terminal font", "shell font", "nerd font", "monospace"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.terminalFont" },
+  }),
+  defineSetting({
+    id: "appearance.terminalFontSize", section: "appearance", title: "Terminal font size",
+    description: "Text size inside every terminal tab, from 10 to 20 px.",
+    searchTerms: ["appearance", "font", "font size", "terminal font size", "terminal size"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.terminalFontSize" },
+  }),
+  defineSetting({
     id: "general.textSize", section: "general", title: "Text size",
     description: "Scales the transcript and composer. Chrome stays the same size.",
     searchTerms: ["text", "size", "font", "font size", "zoom", "bigger", "smaller"], scope: "user",
