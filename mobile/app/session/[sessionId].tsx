@@ -192,6 +192,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const transcript = useIncrementalTranscript(events, connected, continuous);
 
   useEffect(() => {
+    const started = performance.now();
     let receivedPage = false;
     // A new watcher (another connection, or none) has caught up with nothing yet.
     setCaughtUp(false);
@@ -212,6 +213,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
           setLoadingEarlier(false);
           setEarlierError(null);
         }
+        if (!receivedPage) app.connection.note("info", "Transcript first page", `${Math.round(performance.now() - started)} ms`);
         receivedPage = true;
         setLoadError(null);
         setLoading(false);
@@ -225,13 +227,6 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     }, setCaughtUp);
     return () => { stop(); earlierRequest.current = null; };
   }, [app.api, app.connection, connected, epoch, hostId, sessionId, tabId, retry, setEvents, setHasMore, setBefore]);
-
-  // Catching up with the Mac is "Updating…", in the subtitle and everywhere else the connection is shown.
-  const beginUpdate = app.beginUpdate;
-  useEffect(() => {
-    if (!connected || !loading || !beginUpdate) return;
-    return beginUpdate();
-  }, [beginUpdate, connected, loading]);
 
   useEffect(() => {
     let active = true;
@@ -754,8 +749,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
 /**
  * The slim line above the conversation (#983), shown only when something has
  * really failed: the phone has not reached the Mac for 15 seconds, the Mac
- * disconnected this phone, or a read failed while connected. Connecting and
- * catching up are said by the subtitle alone, and what this phone saved stays
+ * disconnected this phone, or a read failed while connected. The subtitle
+ * shows the connection state, and what this phone saved stays
  * on screen throughout. No address and no transport message is ever shown.
  */
 function transcriptNotice({ state, connected, available, loadError, saved, machine, retry, reconnect }: {
@@ -898,7 +893,7 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
     void write(text);
   };
 
-  const offline = connectionWords(state === "connected" || state === "updating" ? "connecting" : state) ?? "Connecting…";
+  const offline = connectionWords(state === "connected" ? "connecting" : state) ?? "Connecting…";
   const status = !connected ? offline : opening ? "Opening…" : problem ? "Unavailable" : refusal ? "Refused" : "Live";
   const statusDetail = !connected ? `${offline} · what you type is kept` : opening ? "Opening the terminal…" : problem ? "The terminal isn't available" : refusal ? "Input refused" : `Live · typing here pauses typing on ${words.the}`;
   // Enter is the key most pressed: the big button at the thumb. Writing first, it sends the text and then Enter.

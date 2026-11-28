@@ -126,7 +126,7 @@ export function machineList(input: MachineInput): { paired: PairedMachine[]; ava
     const common = { id: host.id, name, ownName: ownNames.get(host.id) ?? null, customName: cleanHostName(host.customName), custom: cleanHostName(host.customName) !== null, icon: iconFor(name, account, host) };
     if (active) {
       const { connection } = input;
-      const connected = connection === "connected" || connection === "updating";
+      const connected = connection === "connected";
       const state = connection === "held" ? HELD_LINE : connectionWords(connection) ?? connectionWords("connecting")!;
       return { ...common, kind: "paired", host, account, active, connectBlocked: null, state, tone: connected ? "connected" : connection === "held" || connection === "waiting" ? "attention" : "unknown" };
     }

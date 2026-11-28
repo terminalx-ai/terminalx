@@ -9,7 +9,6 @@ import type { ConnectionStage } from "../transport/connection";
  *
  * - `connecting`: first contact after the app opens or comes back, or a
  *   connection lost a moment ago that the phone is making again.
- * - `updating`: connected, and reading what changed while it was not.
  * - `connected`: nothing to say in a session; "Connected" on a machine's row.
  * - `waiting`: no answer for `WAITING_AFTER_MS`. The phone keeps retrying by
  *   itself; only now is "Try again" offered.
@@ -18,7 +17,7 @@ import type { ConnectionStage } from "../transport/connection";
  *   only when asked.
  * - `none`: no Mac chosen.
  */
-export type ConnectionState = "none" | "connecting" | "updating" | "connected" | "waiting" | "offline" | "held";
+export type ConnectionState = "none" | "connecting" | "connected" | "waiting" | "offline" | "held";
 
 /** How long the phone tries quietly before it says it is waiting for the Mac and offers Try again. */
 export const WAITING_AFTER_MS = 15_000;
@@ -30,14 +29,12 @@ export interface ConnectionFacts {
   waited: boolean;
   /** False only when the phone's own network is down. */
   online: boolean;
-  /** Connected, and reading what it missed. */
-  updating: boolean;
 }
 
 export function connectionState(facts: ConnectionFacts): ConnectionState {
   if (!facts.hasHost) return "none";
   if (facts.stage === "disconnected-on-mac") return "held";
-  if (facts.stage === "connected") return facts.updating ? "updating" : "connected";
+  if (facts.stage === "connected") return "connected";
   if (!facts.online) return "offline";
   return facts.waited ? "waiting" : "connecting";
 }
@@ -45,7 +42,6 @@ export function connectionState(facts: ConnectionFacts): ConnectionState {
 const WORDS: Record<ConnectionState, string | null> = {
   none: null,
   connecting: "Connecting…",
-  updating: "Updating…",
   connected: "Connected",
   waiting: "Waiting for Mac…",
   offline: "No internet",
@@ -59,12 +55,12 @@ export function connectionWords(state: ConnectionState): string | null {
 
 /** Whether the state is something under way, drawn with a small spinner. */
 export function connectionBusy(state: ConnectionState): boolean {
-  return state === "connecting" || state === "updating";
+  return state === "connecting";
 }
 
 /** Whether requests can go to the Mac. */
 export function connectionUsable(state: ConnectionState): boolean {
-  return state === "connected" || state === "updating";
+  return state === "connected";
 }
 
 /**
@@ -88,7 +84,6 @@ export interface ConnectionSource {
   connectionStage: ConnectionStage;
   connectionWaiting?: boolean;
   online?: boolean;
-  updating?: boolean;
 }
 
 export function connectionFacts(source: ConnectionSource): ConnectionFacts {
@@ -97,7 +92,6 @@ export function connectionFacts(source: ConnectionSource): ConnectionFacts {
     hasHost: !!source.activeHost,
     waited: source.connectionWaiting ?? false,
     online: source.online ?? true,
-    updating: source.updating ?? false,
   };
 }
 

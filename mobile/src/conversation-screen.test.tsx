@@ -132,7 +132,7 @@ beforeEach(() => {
     sessions: [{ id: "worktree", title: "Create a new issue", project: "TerminalX", worktree: "issue-132", modified: "today", tabs: [
       { id: "claude", harness: "claude", status: "waiting" }, { id: "codex", harness: "codex", status: "in_progress" },
     ] }],
-    connection: { onEvent: () => () => {}, reportError: vi.fn(), retryNow: vi.fn() },
+    connection: { onEvent: () => () => {}, reportError: vi.fn(), note: vi.fn(), retryNow: vi.fn() },
     retryConnection: vi.fn(),
     api: {
       features: async () => ({}),
@@ -1546,13 +1546,8 @@ describe("one quiet connection state in a session (#983)", () => {
     quiet();
     expect(container.textContent).toContain("saved on this phone");
     expect(container.textContent).toContain("Connecting…");
-    mocks.app = { ...mocks.app, connectionStage: "connected", connectionEpoch: 1, updating: true };
+    mocks.app = { ...mocks.app, connectionStage: "connected", connectionEpoch: 1 };
     await render();
-    quiet();
-    expect(container.textContent).toContain("Updating…");
-    mocks.app = { ...mocks.app, updating: false };
-    await render();
-    await act(async () => { await Promise.resolve(); });
     quiet();
     expect(container.textContent).toContain("claude transcript");
     // Connected is the absence of a message: the subtitle is the project again.
@@ -1561,16 +1556,19 @@ describe("one quiet connection state in a session (#983)", () => {
     expect(container.textContent).toContain("TerminalX");
   });
 
-  it("says Catching up only while the transcript is read, through the app's one state", async () => {
-    const ends: ReturnType<typeof vi.fn>[] = [];
-    mocks.app.beginUpdate = vi.fn(() => { const end = vi.fn(); ends.push(end); return end; });
+  it("lets the reader send from saved history while the new transcript is pending", async () => {
+    mocks.storage.set(`terminalx:transcript:${mocks.params.hostId}:worktree:claude`, JSON.stringify([event("claude", "saved message")]));
     let resolve!: (value: unknown) => void;
     mocks.app.api.tail.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     await render();
-    expect(mocks.app.beginUpdate).toHaveBeenCalledTimes(1);
-    expect(ends[0]).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("saved message");
+    expect(container.textContent).not.toContain("Updating…");
+    await type("Continue here");
+    await click("Send");
+    expect(mocks.app.api.sendSession).toHaveBeenCalledTimes(1);
     await act(async () => resolve({ events: [event("claude", "caught up")], hasMore: false }));
-    expect(ends[0]).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("caught up");
+    expect(mocks.app.connection.note).toHaveBeenCalledWith("info", "Transcript first page", expect.stringMatching(/^\d+ ms$/));
   });
 
   it("holds a message typed while connecting and sends it once on connect, never twice", async () => {
