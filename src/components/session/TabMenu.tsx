@@ -350,12 +350,15 @@ export function TabMenuItems({
   tab,
   selected,
   readOnlyReason,
+  onRename,
 }: {
   row: TabRow;
   tab: PeerTab;
   /** The tab on screen in the open session: closing it hands the view to a neighbour. */
   selected: SelectedSessionTab | null;
   readOnlyReason?: string | null;
+  /** Start inline rename in the tab strip when available; falls back to the rename dialog. */
+  onRename?: () => void;
 }) {
   const store = useSessionStore();
   const saved = useTabState();
@@ -408,7 +411,7 @@ export function TabMenuItems({
     <>
       {readOnlyReason ? <ContextMenuLabel className="max-w-64 whitespace-normal normal-case tracking-normal text-muted-foreground">{readOnlyReason}</ContextMenuLabel> : null}
 
-      <ContextMenuItem disabled={off} onSelect={() => openRenameTab(row.session.id, tab.key)}>
+      <ContextMenuItem disabled={off} onSelect={() => (onRename ? onRename() : openRenameTab(row.session.id, tab.key))}>
         <Pencil /> {agentTab ? "Rename chat…" : "Rename tab…"}
       </ContextMenuItem>
       {hasOwnTitle(tab, row.layout) ? (

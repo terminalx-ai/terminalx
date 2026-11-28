@@ -399,3 +399,81 @@ describe("dragging a tab", () => {
     expect(screen.queryByTestId("tab-drop-indicator")).toBeNull();
   });
 });
+
+describe("inline tab title rename (PRO-289)", () => {
+  it("starts editing on double-click, selects the current name, shows the hint, and saves on Enter without switching or closing tabs", async () => {
+    render(<TabsHarness />);
+    expect(shown()).toEqual([LONG]);
+    fireEvent.doubleClick(tab("Fix flaky test"));
+    const input = screen.getByTestId("inline-tab-rename-input") as HTMLInputElement;
+    expect(input.value).toBe("Fix flaky test");
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("Fix flaky test".length);
+    const hint = screen.getByTestId("inline-tab-rename-hint");
+    expect(hint.textContent).toContain("Save");
+    expect(hint.textContent).toContain("Cancel");
+    expect(hint.textContent).toContain("Leave it empty to go back to the generated title");
+    expect(hint.textContent).toContain("Fix flaky test");
+
+    fireEvent.change(input, { target: { value: "Checkout flake" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await flush();
+
+    expect(screen.queryByTestId("inline-tab-rename-input")).toBeNull();
+    expect(screen.queryByTestId("inline-tab-rename-hint")).toBeNull();
+    expect(names()[1]).toBe("Checkout flake");
+    expect(shown()).toEqual([LONG]);
+    expect(names()).toHaveLength(6);
+    expect(backend.callsOf("rename_tab")).toEqual([{ sessionId: "a", tabId: "a2", title: "Checkout flake" }]);
+  });
+
+  it("cancels on Escape and on click-away without changing the title or switching tabs", async () => {
+    render(<TabsHarness />);
+    fireEvent.doubleClick(tab("Review"));
+    const input = screen.getByTestId("inline-tab-rename-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Draft title" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    await flush();
+
+    expect(screen.queryByTestId("inline-tab-rename-input")).toBeNull();
+    expect(names()[2]).toBe("Review");
+    expect(shown()).toEqual([LONG]);
+    expect(backend.callsOf("rename_tab")).toEqual([]);
+
+    // Clicking away (blur) also cancels and leaves the name unchanged.
+    fireEvent.doubleClick(tab("Review"));
+    const again = screen.getByTestId("inline-tab-rename-input") as HTMLInputElement;
+    fireEvent.change(again, { target: { value: "Another draft" } });
+    fireEvent.blur(again);
+    await flush();
+
+    expect(screen.queryByTestId("inline-tab-rename-input")).toBeNull();
+    expect(names()[2]).toBe("Review");
+    expect(backend.callsOf("rename_tab")).toEqual([]);
+  });
+
+  it("starts inline editing from the tab menu's Rename item and resets to the generated title when saved empty", async () => {
+    render(<TabsHarness />);
+    fireEvent.contextMenu(tab("Fix flaky test").parentElement!);
+    const renameItem = await screen.findByRole("menuitem", { name: "Rename chat…" });
+    fireEvent.click(renameItem);
+    const input = await screen.findByTestId("inline-tab-rename-input") as HTMLInputElement;
+    expect(input.value).toBe("Fix flaky test");
+    fireEvent.change(input, { target: { value: "Custom name" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await flush();
+    expect(names()[1]).toBe("Custom name");
+
+    // Reopen inline rename: the hint still names the generated title, and saving empty restores it.
+    fireEvent.doubleClick(tab("Custom name"));
+    const second = screen.getByTestId("inline-tab-rename-input") as HTMLInputElement;
+    expect(screen.getByTestId("inline-tab-rename-hint").textContent).toContain("Fix flaky test");
+    fireEvent.change(second, { target: { value: "   " } });
+    fireEvent.keyDown(second, { key: "Enter" });
+    await flush();
+
+    expect(names()[1]).toBe("Fix flaky test");
+    expect(backend.callsOf("rename_tab").at(-1)).toEqual({ sessionId: "a", tabId: "a2", title: null });
+  });
+});

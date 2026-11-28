@@ -168,8 +168,17 @@ function create(): TabsBackend {
         case "rename_tab": {
           const { sessionId, tabId, title } = args as { sessionId: string; tabId: string; title: string | null };
           const renamed = find(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
-          // The reader's own title is the tab's name whatever runs in it.
-          if (renamed) Object.assign(renamed, { title, titlePinned: title != null });
+          // The reader's own title is the tab's name whatever runs in it; clearing it restores the generated title.
+          if (renamed) {
+            if (title != null) {
+              if (!renamed.titlePinned && renamed.title?.trim()) renamed.generatedTitle = renamed.title;
+              Object.assign(renamed, { title, titlePinned: true });
+            } else {
+              const generated = renamed.generatedTitle ?? null;
+              delete renamed.generatedTitle;
+              Object.assign(renamed, { title: generated, titlePinned: false });
+            }
+          }
           announceSession(sessionId);
           return null;
         }

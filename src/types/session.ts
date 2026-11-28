@@ -15,6 +15,8 @@ export interface TabEntry {
   id: string;
   harness: string;
   title?: string | null;
+  /** The automatic title kept before the reader gave the tab their own name (PRO-289). */
+  generatedTitle?: string | null;
   /** The model the agent is running: what the next prompt runs on. */
   model: string;
   effort?: string | null;
