@@ -296,8 +296,12 @@ export interface PairingStatus {
   devices: PairedDevice[];
   activePairing: PairingCodeStatus | null;
   pendingApproval: PairingApprovalRequest | null;
-  /** Keep this Mac awake while a phone is connected (default on). */
+  /** Allow paired phones to control this Mac (PRO-303). */
+  remoteControl: boolean;
+  /** Keep this Mac awake while a phone is connected on AC power (default on). */
   keepAwake: boolean;
+  /** Default for "Guests may approve permissions" when sharing a session (PRO-303). */
+  guestsMayApprovePermissions: boolean;
   lastError: string | null;
   /** Whether this Mac is on its account's machine list, where the account's other computers and phones find it (PRO-598). */
   accountListing: AccountListing;

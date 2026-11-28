@@ -30,6 +30,10 @@
           ],
           "type": "integer"
         },
+        "keepAwake": {
+          "description": "Prevent idle sleep while an agent turn is running. Automatically releases if battery drops below 10%.",
+          "type": "boolean"
+        },
         "readOnlyCommands": {
           "description": "Run common discovery commands without an approval card: ls, cat, rg, grep, pwd, and git status, diff and log. Every command in a chain or pipe must qualify. Redirects, shell expansions, unknown options and commands that can run helpers still ask. Turn this off to ask for every command. Commands you explicitly allow for a session keep that allowance in the approved directory until TerminalX restarts.",
           "type": "boolean"
@@ -214,6 +218,7 @@
       "type": "object"
     },
     "notifications": {
+      "description": "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
       "type": "boolean"
     },
     "orchestrator": {
@@ -462,8 +467,20 @@
     "pairing": {
       "additionalProperties": false,
       "properties": {
-        "keepAwake": {
+        "guestsMayApprovePermissions": {
+          "description": "Off by default.",
           "type": "boolean"
+        },
+        "keepAwake": {
+          "description": "Only while this Mac is plugged in.",
+          "type": "boolean"
+        },
+        "remoteControl": {
+          "description": "Paired phones can control this Mac. Connections are end-to-end encrypted; the relay only passes sealed messages.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -552,6 +569,20 @@
           ],
           "type": "string"
         },
+        "completionSound": {
+          "enum": [
+            "none",
+            "soft-chime",
+            "two-tone",
+            "glass-tap",
+            "typewriter-bell",
+            "shutter-click",
+            "raccoon-chirp",
+            "bubble-pop",
+            "wood-block"
+          ],
+          "type": "string"
+        },
         "foldToolCalls": {
           "description": "Once an agent has answered, the tool calls it made fold under one line; opened, they read in the order it made them. On by default. Off keeps every step in view.",
           "type": "boolean"
@@ -571,6 +602,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "hideSycophanticOpener": {
+          "description": "Hide the stock “You’re absolutely right!” opener at the start of agent replies.",
+          "type": "boolean"
         },
         "linkActions": {
           "description": "Show both browser destinations in the link action menu.",
@@ -626,6 +661,10 @@
           "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
           "type": "boolean"
         },
+        "restartToUpdateWhenIdle": {
+          "description": "Install a downloaded update once no tab is working or holding a queued message.",
+          "type": "boolean"
+        },
         "secondOpinionButton": {
           "description": "Show a Second opinion button under each finished turn to ask another agent to review it. Off by default. You can also ask for a second opinion from the turn’s … menu.",
           "type": "boolean"
@@ -636,6 +675,14 @@
             "string",
             "null"
           ]
+        },
+        "sendKey": {
+          "description": "Choose whether Enter or Command-Enter sends a message in every composer.",
+          "enum": [
+            "enter",
+            "mod+enter"
+          ],
+          "type": "string"
         },
         "shortcuts": {
           "additionalProperties": {

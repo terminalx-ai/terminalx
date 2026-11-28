@@ -658,8 +658,12 @@ export const api = {
   pairingDecline: (requestId: string) => invoke<PairingStatus>("pairing_decline", { requestId }),
   /** End a device's live connections and keep its pairing; the phone stops reconnecting. */
   pairingDisconnect: (deviceId: string) => invoke<PairingStatus>("pairing_disconnect", { deviceId }),
+  /** Allow paired phones to control this Mac (PRO-303). */
+  pairingSetRemoteControl: (enabled: boolean) => invoke<PairingStatus>("pairing_set_remote_control", { enabled }),
   /** Keep this Mac awake while a phone is connected. */
   pairingSetKeepAwake: (enabled: boolean) => invoke<PairingStatus>("pairing_set_keep_awake", { enabled }),
+  /** Default for "Guests may approve permissions" when sharing a session (PRO-303). */
+  pairingSetGuestsMayApprove: (enabled: boolean) => invoke<PairingStatus>("pairing_set_guests_may_approve", { enabled }),
   /** This Mac's name as the user's other devices show it (#686). */
   machineName: () => invoke<MachineName>("machine_name"),
   /** Name this Mac; null lets it follow the computer's own name again. */

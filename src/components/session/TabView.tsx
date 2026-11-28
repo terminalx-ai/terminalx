@@ -2,6 +2,7 @@ import { localCommands } from "@/lib/localCommands";
 import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
+import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { localAiEditor } from "@/lib/aiEdit";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
@@ -417,6 +418,10 @@ export function TabView({
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = useMemo(() => backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS, [backend.outbox, tab.id]);
   const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, events]);
+  useEffect(() => {
+    noteTabHeldCount(tab.id, heldQueue.items.length);
+    return () => noteTabHeldCount(tab.id, 0);
+  }, [tab.id, heldQueue.items.length]);
   const changeHeldQueue = useCallback(async (change: HeldQueueChange) => {
     if (blockedRef.current) throw new Error(blockedRef.current);
     if (!backend.changeHeldQueue) throw new Error("This session does not support held follow-ups.");

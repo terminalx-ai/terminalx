@@ -80,6 +80,7 @@ import { bootCloudMirrors } from "@/lib/cloudMirror";
 import { bootCloudSessions } from "@/lib/cloudSessions";
 import { bootCloudPipelines } from "@/lib/cloudPipelines";
 import { bootPairing } from "@/lib/pairing";
+import { bootKeepAwake } from "@/lib/keepAwake";
 import { DeviceStatus } from "@/components/pairing/DeviceStatus";
 import { bootTerminalPerf } from "@/lib/terminalPerf";
 import { bootCloudControl } from "@/lib/cloudControl";
@@ -220,6 +221,7 @@ export function AppShell() {
       // The reader's cloud sessions say which issues they work on, as this Mac's do (#441).
       bootCloudWorkClaims();
       void bootPairing();
+      void bootKeepAwake();
       void bootTerminalPerf();
       void bootCloudControl();
       // `terminalx … --machine` (PRO-356): native code has checked the switch and the machine first.

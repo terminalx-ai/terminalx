@@ -202,6 +202,8 @@ mod machines;
 /// real runtimes. The desktop reaches it as `machines::pair`.
 #[path = "machines/pair.rs"]
 pub mod machine_pair;
+pub mod full_disk_access;
+pub mod keep_awake;
 pub mod power;
 mod project_start;
 mod project_templates;
@@ -280,6 +282,8 @@ pub struct AppState {
     pub workspace_config: Arc<organization_workspace_config::WorkspaceConfigService>,
     pub organization_environment: Arc<organization_environment::OrganizationEnvironmentService>,
     pub pairing: Arc<pairing::PairingManager>,
+    /// Keep this Mac awake while agents work (PRO-151).
+    pub keep_awake: Arc<keep_awake::AgentKeepAwake>,
     /// Who works on which issue, across machines and teammates (#441).
     pub work_claims: Arc<work_claims::WorkClaims>,
     pub host: Arc<harness::host::Host>,
@@ -435,6 +439,7 @@ pub fn run() {
         workspace_config,
         organization_environment,
         pairing: pairing.clone(),
+        keep_awake: Arc::new(keep_awake::AgentKeepAwake::default()),
         work_claims: work_claims.clone(),
         host: host.clone(),
         terminals: terminals.clone(),
@@ -527,6 +532,7 @@ pub fn run() {
             account.configure(&app.config().identifier)?;
             account.attach_app(app.handle());
             pairing.configure(Arc::new(app.handle().clone()), app.path().app_log_dir().ok(), &app.config().identifier)?;
+            app.state::<AppState>().keep_awake.start_monitor(app.handle().clone());
             // Pairing codes and approvals from this window prove it is the
             // window, which has no terminal (PRO-369).
             #[cfg(any(target_os = "macos", windows))]
@@ -688,6 +694,7 @@ pub fn run() {
             updater::app_update_check,
             updater::app_update_download,
             updater::app_update_apply,
+            updater::reveal_app_in_finder,
             commands::repository_files_preview,
             commands::repository_folders,
             commands::account_status,
@@ -879,6 +886,8 @@ pub fn run() {
             commands::pairing_decline,
             commands::pairing_disconnect,
             commands::pairing_set_keep_awake,
+            commands::pairing_set_remote_control,
+            commands::pairing_set_guests_may_approve,
             commands::machine_name,
             commands::set_machine_name,
             commands::add_project,
@@ -1266,6 +1275,13 @@ pub fn run() {
             store::settings::file::update_user_preferences,
             store::settings::file::create_settings_file,
             store::settings::file::reset_user_setting,
+            commands::get_notifications_enabled,
+            commands::set_notifications_enabled,
+            keep_awake::keep_awake_status,
+            keep_awake::set_keep_awake_agents,
+            keep_awake::set_agents_working,
+            full_disk_access::full_disk_access_status,
+            full_disk_access::open_full_disk_access_settings,
             commands::set_experimental_settings,
             commands::orchestrator_settings,
             commands::set_orchestrator_settings,
@@ -1438,6 +1454,7 @@ pub fn run() {
                         state.runtime_supervisor.halt();
                         let_go_of_unresponsive_runtime(&state);
                         state.pairing.stop();
+                        state.keep_awake.stop();
                         if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                         for (label, secondary) in window.app_handle().webview_windows() {
                             if label == floating::LABEL || chat_windows::is_chat_window(&label) { let _ = secondary.destroy(); }
@@ -1480,6 +1497,7 @@ pub fn run() {
                 state.runtime_supervisor.halt();
                 let_go_of_unresponsive_runtime(&state);
                 state.pairing.stop();
+                state.keep_awake.stop();
                 if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                 state.browser.shutdown();
             }
@@ -1524,6 +1542,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
         "app_update_check"
             | "app_update_download"
             | "app_update_apply"
+            | "reveal_app_in_finder"
             | "local_runtime_restart"
             | "local_runtime_restart_for_window"
             | "local_runtime_replace"
@@ -1540,6 +1559,11 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "update_user_preferences"
             | "create_settings_file"
             | "reset_user_setting"
+            | "set_notifications_enabled"
+            | "set_keep_awake_agents"
+            | "open_full_disk_access_settings"
+            | "pairing_set_remote_control"
+            | "pairing_set_guests_may_approve"
             | "environment_save"
             | "environment_delete"
             | "agent_login_save_key"

@@ -5,6 +5,8 @@ import { SETTING_ROW_CLASS, type SettingRow } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
 import { SHORTCUT_ACTIONS } from "@/lib/shortcuts";
 import { setPrefs } from "@/lib/prefs";
+import { setDesktopNotifications } from "@/lib/desktopNotifications";
+import { DEFAULT_COMPLETION_SOUND } from "@/lib/completionSounds";
 import { SettingRowActions } from "./SettingRowActions";
 import { userFileKeys } from "@/lib/settingSources";
 import { UserFileRowAccessory } from "./SettingSources";
@@ -31,7 +33,7 @@ export const SETTINGS_SECTIONS = {
   account: { title: "Account", group: "Personal", entry: "account.identity", subtitle: `Your TerminalX account, ${thisComputer}’s name and what it shares.` },
   appearance: { title: "Appearance", group: "Personal", entry: "appearance.theme", subtitle: "Theme, text size, the sidebar and the status bar." },
   shortcuts: { title: "Keyboard shortcuts", group: "Personal", entry: "shortcuts.systemWide", subtitle: "Keys for every action. Change one by recording a new key." },
-  devices: { title: "Devices", group: "Personal", entry: "devices.pairing", subtitle: `Phones paired with ${thisComputer}.` },
+  devices: { title: "Devices", group: "Personal", entry: "devices.remoteControl", subtitle: `Phones paired with ${thisComputer}.` },
   machines: { title: "Machines", group: "Personal", entry: "machines.allowOperating", subtitle: `Operate TerminalX on your other computers from ${thisComputer}, and let them operate it. Sessions, terminals and files stay on the machine that runs them.` },
   // PRO-463, design 09.44: reference information, looked at now and then, so a page of Settings rather than a view of the main window.
   stats: { title: "Stats & usage", group: "Personal", entry: "stats.activity", subtitle: "TerminalX activity plus local Claude and Codex token analytics. Cloud histories are not scanned here." },
@@ -154,6 +156,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.updateChannel" },
   }),
   defineSetting({
+    id: "about.restartWhenIdle", section: "about", title: "Restart to update when idle",
+    description: "Install a downloaded update once no tab is working or holding a queued message.",
+    searchTerms: ["about", "updates", "restart", "idle", "auto update", "relaunch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.restartToUpdateWhenIdle" },
+  }),
+  defineSetting({
     id: "advanced.worktreeDir", section: "advanced", title: "Worktree folder for new projects",
     description: "Where new workspaces go unless a project sets its own. Applies to new worktrees only.",
     searchTerms: ["advanced", "worktree", "folder", "directory", "path", "workspaces", "storage"], scope: "user",
@@ -194,6 +202,12 @@ export const SETTINGS_ROWS = [
     description: "Review selected diagnostics before sending them to TerminalX Support.",
     searchTerms: ["about", "support", "feedback", "diagnostics", "report", "help"], scope: "user",
     storage: { kind: "action", location: "TerminalX Support" },
+  }),
+  defineSetting({
+    id: "about.help", section: "about", title: "Help",
+    description: "Open documentation, send feedback, or inspect local startup diagnostics.",
+    searchTerms: ["about", "help", "documentation", "docs", "feedback", "diagnostics"], scope: "user",
+    storage: { kind: "action", location: "Documentation, issue tracker and local diagnostics" }, layout: "content",
   }),
   defineSetting({
     id: "about.changelog", section: "about", title: "Changelog",
@@ -479,6 +493,24 @@ export const SETTINGS_ROWS = [
     storage: { kind: "service", location: "TerminalX runtime: local transcript scan" }, layout: "content",
   }),
   defineSetting({
+    id: "devices.remoteControl", section: "devices", title: "Allow remote control",
+    description: `Paired phones can control ${thisComputer}. Connections are end-to-end encrypted; the relay only passes sealed messages.`,
+    searchTerms: ["devices", "remote", "control", "phone", "relay", "lan", "pairing"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.remoteControl" },
+  }),
+  defineSetting({
+    id: "devices.keepAwake", section: "devices", title: `Keep ${thisComputer} awake while a phone is connected`,
+    description: `Only while ${thisComputer} is plugged in.`,
+    searchTerms: ["devices", "keep", "awake", "sleep", "phone", "power", "plugged in"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.keepAwake" },
+  }),
+  defineSetting({
+    id: "devices.guestsMayApprove", section: "devices", title: "Guests may approve permissions",
+    description: "Off by default.",
+    searchTerms: ["devices", "guests", "approve", "permissions", "share", "session"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.guestsMayApprovePermissions" },
+  }),
+  defineSetting({
     id: "devices.pairing", section: "devices", title: "Pair a phone",
     description: "Choose Relay or LAN and create a one-time pairing code.",
     searchTerms: ["devices", "pair", "a", "phone"], scope: "user",
@@ -678,12 +710,44 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "~/.local/bin/terminalx, ~/.local/bin/tnx" },
   }),
   defineSetting({
+    id: "general.sendKey", section: "general", title: "Send key",
+    description: "Choose whether Enter or Command-Enter sends a message in every composer.",
+    searchTerms: ["general", "send", "key", "enter", "newline", "composer", "shortcut"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sendKey" },
+  }),
+  defineSetting({
+    id: "general.followUps", section: "general", title: "Follow-ups while the agent works",
+    description: "Choose whether follow-ups queue until the turn ends or steer the agent immediately.",
+    searchTerms: ["general", "follow-ups", "queue", "steer", "hold", "composer"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#followUps" },
+  }),
+  defineSetting({
+    id: "general.notifications", section: "general", title: "Desktop notifications",
+    description: "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
+    searchTerms: ["general", "desktop", "notifications", "banners", "alerts"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#notifications" },
+    // Linkable (design 09.04/09.33): local desktop notification switch; reversible with the same switch.
+    linkable: { enable: async () => { await setDesktopNotifications(true); } },
+  }),
+  defineSetting({
     id: "general.sounds", section: "general", title: "Sounds",
     description: "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
-    searchTerms: ["general", "sounds"], scope: "user",
+    searchTerms: ["general", "sounds", "completion", "sound", "chime", "audio", "bell"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sounds" },
     // Linkable: an in-app tone on this Mac; off again with the same switch.
-    linkable: { enable: async () => setPrefs({ sounds: true }) },
+    linkable: { enable: async () => setPrefs({ sounds: true, completionSound: DEFAULT_COMPLETION_SOUND }) },
+  }),
+  defineSetting({
+    id: "general.hideSycophanticOpener", section: "general", title: "Hide “You’re absolutely right”",
+    description: "Hide the stock “You’re absolutely right!” opener at the start of agent replies.",
+    searchTerms: ["general", "hide", "absolutely", "right", "opener", "sycophancy", "replies"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.hideSycophanticOpener" },
+  }),
+  defineSetting({
+    id: "general.restartWhenIdle", section: "general", title: "Restart to update when idle",
+    description: "Install a downloaded update once no tab is working or holding a queued message.",
+    searchTerms: ["general", "restart", "update", "idle", "auto", "relaunch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.restartToUpdateWhenIdle" },
   }),
   defineSetting({
     id: "general.animations", section: "general", title: "Pixel raccoon",
@@ -790,6 +854,18 @@ export const SETTINGS_ROWS = [
     description: "Desktop requirements for agents on this platform.",
     searchTerms: ["general", "computer", "use"], scope: "user",
     storage: { kind: "system", location: "OS permissions" },
+  }),
+  defineSetting({
+    id: "general.keepAwakeAgents", section: "general", title: "Keep this Mac awake while agents work", macOnly: true,
+    description: "Prevent idle sleep while an agent turn is running. Automatically releases if battery drops below 10%.",
+    searchTerms: ["general", "awake", "sleep", "power", "battery", "caffeinate", "agents"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.keepAwake" },
+  }),
+  defineSetting({
+    id: "general.fullDiskAccess", section: "general", title: "Full Disk Access", macOnly: true,
+    description: "Lets agents read protected macOS folders without failing on permission errors.",
+    searchTerms: ["general", "full", "disk", "access", "privacy", "security", "permissions", "macos"], scope: "user",
+    storage: { kind: "system", location: "macOS Privacy & Security → Full Disk Access" },
   }),
   defineSetting({
     id: "general.quitBehavior", section: "general", title: "When quitting TerminalX",

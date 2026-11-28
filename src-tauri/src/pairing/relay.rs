@@ -574,7 +574,7 @@ where
             retry = RetryState::default();
             entitlement_reported = false;
             manager.set_relay_off();
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            wait_for_retry(&manager, Duration::from_secs(2)).await;
             continue;
         }
         if !context.relay_entitled {

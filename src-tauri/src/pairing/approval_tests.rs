@@ -117,6 +117,9 @@ fn entry(id: &str, token: &str) -> DeviceEntry {
 /// What `generate_pairing` leaves behind once its code is shown.
 fn fixture(ttl_ms: i64) -> Fixture {
     let (manager, store, home) = manager(ttl_ms);
+    let mut settings = crate::store::settings::load();
+    settings.pairing.remote_control = Some(true);
+    crate::store::settings::save(&settings).unwrap();
     let host = manager.host_key(true).unwrap();
     manager.secrets.save_device_token(PENDING, PENDING_TOKEN).unwrap();
     manager.registry.add(entry(PENDING, PENDING_TOKEN)).unwrap();
@@ -622,7 +625,21 @@ fn status_and_devices_serialise_to_the_typescript_shapes() {
     let value = serde_json::to_value(&status).unwrap();
     let mut keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(keys, ["accountListing", "activePairing", "devices", "host", "keepAwake", "lastError", "pendingApproval", "relay"]);
+    assert_eq!(
+        keys,
+        [
+            "accountListing",
+            "activePairing",
+            "devices",
+            "guestsMayApprovePermissions",
+            "host",
+            "keepAwake",
+            "lastError",
+            "pendingApproval",
+            "relay",
+            "remoteControl",
+        ]
+    );
     // Tagged by `state`, as src/types/pairing.ts reads it (PRO-598).
     assert_eq!(value["accountListing"], json!({ "state": "off" }));
     let refused = serde_json::to_value(super::AccountListing::Refused { reason: "Why".into() }).unwrap();
@@ -759,4 +776,127 @@ async fn turning_public_callers_off_closes_the_open_ones_on_the_windows_listener
     check(&manager).await;
     let (_back, _served) = caller_from(&manager, "203.0.113.7:50002").await;
     assert_eq!(manager.direct_callers.sources(), [ip("127.0.0.1"), ip("203.0.113.7")]);
+}
+
+#[test]
+fn remote_control_defaults_by_paired_devices_and_guests_setting_persists() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+
+    // No paired phones yet -> Allow remote control defaults off; guests may approve defaults off.
+    let status = manager.status();
+    assert!(!status.remote_control);
+    assert!(!status.guests_may_approve_permissions);
+
+    // Adding an existing paired phone makes the unset remoteControl default on.
+    claimed(&manager, "existing-phone");
+    assert!(manager.status().remote_control);
+
+    // Guests may approve permissions persists through settings.json.
+    let updated = manager.set_guests_may_approve_permissions(true).unwrap();
+    assert!(updated.guests_may_approve_permissions);
+    assert!(crate::store::settings::load().pairing.guests_may_approve_permissions);
+    let updated = manager.set_guests_may_approve_permissions(false).unwrap();
+    assert!(!updated.guests_may_approve_permissions);
+    assert!(!crate::store::settings::load().pairing.guests_may_approve_permissions);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_control_off_disconnects_phones_and_refuses_connections_and_codes() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    claimed(&manager, "phone");
+    assert!(manager.remote_control_enabled());
+
+    // Live connection succeeds while remote control is on.
+    let mut live = connect(&manager, &host, PHONE, false, "phone", None).await;
+    logged_in(&mut live.socket, &mut live.session).await;
+    eventually("phone is connected", || manager.connections.lock().unwrap().contains_key("phone")).await;
+
+    // Turning remote control off disconnects the phone, keeps the pairing, and persists.
+    let status = manager.set_remote_control_with_timeout(false, Duration::from_millis(50)).await.unwrap();
+    assert!(!status.remote_control);
+    assert_eq!(crate::store::settings::load().pairing.remote_control, Some(false));
+    assert!(status.devices.iter().any(|d| d.id == "phone"), "turning remote control off keeps pairings");
+    assert!(closed_within(&mut live.socket, Duration::from_secs(5)).await, "live phone connection closes");
+    eventually("connection removed from status", || manager.connections.lock().unwrap().is_empty()).await;
+
+    // While off, pairing codes (Relay and LAN) cannot be created.
+    let local_err = manager.generate_pairing(PairingConnectionMode::LocalOnly).await.unwrap_err();
+    assert!(local_err.to_string().contains("Turn on remote control first."), "{local_err:#}");
+    let auto_err = manager.generate_pairing(PairingConnectionMode::Automatic).await.unwrap_err();
+    assert!(auto_err.to_string().contains("Turn on remote control first."), "{auto_err:#}");
+
+    // While off, direct callers and incoming E2EE sockets are refused before authenticating.
+    let (mut host_io, phone_io) = tokio::io::duplex(64 * 1024);
+    tokio::time::timeout(Duration::from_secs(5), manager.serve_direct_caller(&mut host_io, "127.0.0.1:50010".parse().unwrap()))
+        .await
+        .expect("direct caller refused immediately");
+    drop(host_io);
+    assert!(tokio_tungstenite::client_async_with_config("ws://mac.test/", phone_io, Some(pairing_websocket_config())).await.is_err());
+
+    let (host_io, phone_io) = tokio::io::duplex(64 * 1024);
+    let host_socket = WebSocketStream::from_raw_socket(host_io, Role::Server, Some(pairing_websocket_config())).await;
+    let _phone_socket = WebSocketStream::from_raw_socket(phone_io, Role::Client, Some(pairing_websocket_config())).await;
+    let err = manager
+        .handle_e2ee_socket(
+            host_socket,
+            PairingConnectionContext::Direct { direct_auth_id: "direct-refused".into(), forwarded_id: None },
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Remote control is turned off."), "{err:#}");
+
+    // Turning remote control back on allows the already-paired phone to reconnect without re-pairing.
+    let status = manager.set_remote_control_with_timeout(true, Duration::from_millis(50)).await.unwrap();
+    assert!(status.remote_control);
+    let mut reconnected = connect(&manager, &host, PHONE, false, "phone", None).await;
+    logged_in(&mut reconnected.socket, &mut reconnected.session).await;
+    eventually("phone reconnected", || manager.connections.lock().unwrap().contains_key("phone")).await;
+    manager.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_keep_awake_requires_live_connection_and_ac_power() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    claimed(&manager, "phone");
+
+    let ac = crate::power::PowerReading { on_ac_power: true, battery_percent: Some(80) };
+    let battery = crate::power::PowerReading { on_ac_power: false, battery_percent: Some(80) };
+    let held_by_manager = |m: &PairingManager| m.keep_awake.lock().unwrap().assertion.is_some();
+
+    // No phone connected -> never held, even on AC power.
+    manager.refresh_keep_awake_with_reading(ac);
+    assert!(!held_by_manager(&manager));
+
+    // Phone connects -> held on AC power.
+    let mut live = connect(&manager, &host, PHONE, false, "phone", None).await;
+    logged_in(&mut live.socket, &mut live.session).await;
+    eventually("phone is connected", || manager.connections.lock().unwrap().contains_key("phone")).await;
+    manager.refresh_keep_awake_with_reading(ac);
+    assert!(held_by_manager(&manager), "keep-awake holds while phone is connected on AC power");
+
+    // Unplugged onto battery -> released immediately.
+    manager.refresh_keep_awake_with_reading(battery);
+    assert!(!held_by_manager(&manager), "keep-awake releases on battery power");
+
+    // Plugged back in -> held again.
+    manager.refresh_keep_awake_with_reading(ac);
+    assert!(held_by_manager(&manager), "keep-awake resumes when plugged back in");
+
+    // Setting turned off -> released even on AC power.
+    manager.set_keep_awake(false).unwrap();
+    manager.refresh_keep_awake_with_reading(ac);
+    assert!(!held_by_manager(&manager));
+
+    // Setting turned back on, then phone disconnects -> released.
+    manager.set_keep_awake(true).unwrap();
+    manager.refresh_keep_awake_with_reading(ac);
+    assert!(held_by_manager(&manager));
+    manager.disconnect_device("phone").unwrap();
+    manager.refresh_keep_awake_with_reading(ac);
+    assert!(!held_by_manager(&manager), "keep-awake releases once no phone is connected");
+    manager.stop();
 }

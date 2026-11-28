@@ -160,6 +160,9 @@ fn relay_only_opens_no_phone_listener_until_another_choice() {
 #[test]
 fn the_window_follows_the_listen_setting_while_the_runtime_holds_the_port() {
     let _home = crate::store::temp_home();
+    let mut settings = crate::store::settings::load();
+    settings.pairing.remote_control = Some(true);
+    crate::store::settings::save(&settings).unwrap();
     let manager = configure(0);
     manager.0.machine.lock().unwrap().set_status_for_test(true);
     assert!(manager.0.runtime_owns_direct());

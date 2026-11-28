@@ -8,6 +8,7 @@ import { applyCodeThemeCss, coerceCodeTheme, coerceMarkdownStyle } from "@/lib/c
 import { syncAppZoom, zoomFactorToPercent, zoomPercentToFactor } from "@/lib/appZoom";
 import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
+import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
 
 /**
@@ -59,7 +60,15 @@ export interface Prefs {
   editorWrap: boolean;
   editorShowWhitespace: boolean;
   updateChannel: "stable" | "beta";
+  /** Install and relaunch a downloaded update once no tab is working or holding a queued message (PRO-147 / PRO-304). */
+  restartToUpdateWhenIdle: boolean;
   sounds: boolean;
+  /** Completion tone played when a turn finishes (PRO-147). */
+  completionSound: "none" | "soft-chime" | "two-tone" | "glass-tap" | "typewriter-bell" | "shutter-click" | "raccoon-chirp" | "bubble-pop" | "wood-block";
+  /** Composer send key preference; kept in sync with composer.send / composer.newLine (PRO-147). */
+  sendKey: "enter" | "mod+enter";
+  /** Hide the stock "You're absolutely right!" opener in agent replies (PRO-147). */
+  hideSycophanticOpener: boolean;
   animations: boolean;
   fontScale: "sm" | "md" | "lg";
   /** App-wide webview zoom percentage (50–300 in 10% steps, PRO-165). */
@@ -220,7 +229,11 @@ const DEFAULTS: Prefs = {
   editorWrap: false,
   editorShowWhitespace: false,
   updateChannel: "stable",
+  restartToUpdateWhenIdle: false,
   sounds: true,
+  completionSound: DEFAULT_COMPLETION_SOUND,
+  sendKey: "enter",
+  hideSycophanticOpener: false,
   animations: true,
   fontScale: "md",
   appZoom: 100,
@@ -370,6 +383,10 @@ function load(legacyOnly = false): Prefs {
     prefs.aiEditor = prefs.aiEditor !== false;
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
+    prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
+    prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
+    prefs.hideSycophanticOpener = prefs.hideSycophanticOpener === true;
+    prefs.restartToUpdateWhenIdle = prefs.restartToUpdateWhenIdle === true;
     prefs.prActivityOrder = prefs.prActivityOrder === "oldest" ? "oldest" : "newest";
     prefs.diffMode = prefs.diffMode === "split" ? "split" : "unified";
     prefs.diffHideWhitespace = prefs.diffHideWhitespace === true;

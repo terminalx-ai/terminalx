@@ -27,6 +27,7 @@ import { selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import { useResourceSampling } from "@/lib/statusPolling";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
+import { useKeepAwake } from "@/lib/keepAwake";
 import { RuntimeStatus } from "./RuntimeStatus";
 import {
   errorMessage,
@@ -55,6 +56,7 @@ export function StatusBar({
 } = {}) {
   const { settings } = useStatus();
   const runtime = useRuntimeSwitch();
+  const keepAwake = useKeepAwake();
   const ref = useRef<HTMLDivElement>(null);
   const [tier, setTier] = useState<StatusTier>("full");
 
@@ -83,7 +85,18 @@ export function StatusBar({
           <div className="flex min-w-0 flex-1 items-center overflow-hidden">
             {settings.visible ? <UsageCluster tier={tier} onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} /> : null}
           </div>
-          <div className="flex shrink-0 items-center">
+          <div className="flex shrink-0 items-center gap-1">
+            {settings.visible && keepAwake.holding ? (
+              <WithTooltip label={keepAwake.reasons.length ? `Keeping awake — ${keepAwake.reasons.join("; ")}` : "Keeping this Mac awake"}>
+                <span
+                  data-testid="status-keeping-awake"
+                  className="inline-flex h-[19px] items-center gap-1 rounded px-1.5 text-[11px] leading-[18px] text-muted-foreground"
+                >
+                  <span aria-hidden className="size-1.5 rounded-full bg-add" />
+                  {tier !== "icon" ? "Keeping awake" : <span className="sr-only">Keeping awake</span>}
+                </span>
+              </WithTooltip>
+            ) : null}
             <RuntimeStatus tier={tier} />
             {settings.visible ? <ResourceCluster narrow={tier !== "full"} /> : null}
           </div>

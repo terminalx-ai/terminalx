@@ -103,17 +103,27 @@ pub struct MachinesSettings {
     pub allow_public: Option<bool>,
 }
 
-/// Paired phones and this Mac (docs/PAIRING-APPROVAL.md).
+/// Paired phones and this Mac (docs/PAIRING-APPROVAL.md, PRO-303).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PairingSettings {
-    /// Keep this Mac from idle sleep while a phone is connected.
+    /// Allow paired phones to control this Mac (PRO-303).
+    /// Absent until chosen: defaults on if paired phones already exist, off otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<bool>,
+    /// Keep this Mac from idle sleep while a phone is connected on AC power.
     pub keep_awake: bool,
+    /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
+    pub guests_may_approve_permissions: bool,
 }
 
 impl Default for PairingSettings {
     fn default() -> Self {
-        Self { keep_awake: true }
+        Self {
+            remote_control: None,
+            keep_awake: true,
+            guests_may_approve_permissions: false,
+        }
     }
 }
 
@@ -534,6 +544,8 @@ impl Default for DiagnosticsSettings {
 pub struct AgentSettings {
     /// Skip Ask mode's card for built-in read-only discovery commands.
     pub read_only_commands: bool,
+    /// Keep this Mac awake while an agent turn is running, releasing below 10% battery (PRO-151).
+    pub keep_awake: bool,
     /// Minutes an agent may sit idle before it is stopped; 0 never stops one
     /// for that alone.
     #[serde(deserialize_with = "idle_stop_minutes")]
@@ -560,7 +572,7 @@ fn idle_stop_minutes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::
 
 impl Default for AgentSettings {
     fn default() -> Self {
-        Self { idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES, read_only_commands: true, executables: Default::default() }
+        Self { idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES, read_only_commands: true, keep_awake: true, executables: Default::default() }
     }
 }
 
@@ -1375,5 +1387,21 @@ mod tests {
             crate::keychain::SecretStore::get(&secrets, LINEAR_SECRET_SERVICE, LINEAR_SECRET_ACCOUNT).unwrap().as_deref(),
             Some(b"lin_api_legacy_key".as_slice())
         );
+    }
+
+    #[test]
+    fn notifications_flag_defaults_on_and_persists_through_settings_file() {
+        let _home = crate::store::temp_home();
+        assert!(load().notifications, "desktop notifications default on");
+
+        let mut settings = load();
+        settings.notifications = false;
+        save(&settings).unwrap();
+        assert!(!load().notifications, "turning desktop notifications off persists immediately");
+
+        let mut reenabled = load();
+        reenabled.notifications = true;
+        save(&reenabled).unwrap();
+        assert!(load().notifications, "turning desktop notifications back on persists immediately");
     }
 }
