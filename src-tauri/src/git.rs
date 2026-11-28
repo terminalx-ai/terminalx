@@ -1756,15 +1756,27 @@ const WORKTREE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// Refresh only the default remote-tracking ref, independent of configured
 /// fetch refspecs. Never update a local branch or the project's checkout.
 fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::time::Duration) -> (bool, Option<String>) {
-    if requested.is_some_and(|r| !r.is_empty()) || !run_ok(project, &["remote", "get-url", "origin"]) {
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    let remote_name = repo_settings
+        .remote
+        .as_deref()
+        .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
+        .unwrap_or("origin");
+    if requested.is_some_and(|r| !r.is_empty()) || !run_ok(project, &["remote", "get-url", "--", remote_name]) {
         return (false, None);
     }
-    let result = match default_branch(project).filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
+    let configured_branch = repo_settings
+        .default_base_branch
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .map(|b| b.strip_prefix(&format!("{remote_name}/")).unwrap_or(b).to_string());
+    let target_branch = configured_branch.or_else(|| default_branch(project));
+    let result = match target_branch.filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
         Some(branch) => run_within(
             project,
             &[
                 "-c", "credential.interactive=false", "fetch", "--no-tags", "--no-recurse-submodules",
-                "--no-write-fetch-head", "--refmap=", "--end-of-options", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+                "--no-write-fetch-head", "--refmap=", "--end-of-options", remote_name, &format!("+refs/heads/{branch}:refs/remotes/{remote_name}/{branch}"),
             ],
             timeout,
             &|| false,
@@ -1780,7 +1792,7 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
                 RunError::Failed(message) => message,
                 RunError::Spawn(error) => error.to_string(),
             };
-            (false, Some(format!("Could not fetch origin's default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
+            (false, Some(format!("Could not fetch {remote_name}'s default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
         }
     }
 }

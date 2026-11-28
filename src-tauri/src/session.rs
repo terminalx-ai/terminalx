@@ -10409,7 +10409,16 @@ mod tests {
             unknown: Default::default(),
         };
 
-        let claude_tab = TabEntry::new("t-claude".into(), "claude".into(), "claude-sonnet".into(), None, "manual".into());
+        let claude_tab: TabEntry = serde_json::from_value(serde_json::json!({
+            "id": "t-claude",
+            "harness": "claude",
+            "model": "claude-sonnet",
+            "permissionMode": "manual",
+            "status": "idle",
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
         let claude = cli_prompt(&entry, &claude_tab, None, None).unwrap();
         assert!(claude.args.contains("--append-system-prompt"), "claude args: {}", claude.args);
         assert!(
@@ -10420,7 +10429,16 @@ mod tests {
             claude.value
         );
 
-        let codex_tab = TabEntry::new("t-codex".into(), "codex".into(), "gpt-5".into(), None, "manual".into());
+        let codex_tab: TabEntry = serde_json::from_value(serde_json::json!({
+            "id": "t-codex",
+            "harness": "codex",
+            "model": "gpt-5",
+            "permissionMode": "manual",
+            "status": "idle",
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
         let codex = cli_prompt(&entry, &codex_tab, None, None).unwrap();
         assert!(codex.args.contains("developer_instructions="), "codex args: {}", codex.args);
         assert!(

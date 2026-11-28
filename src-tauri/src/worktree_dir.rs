@@ -188,4 +188,44 @@ mod tests {
             external
         );
     }
+
+    #[test]
+    fn changing_worktree_folder_places_new_worktrees_there_while_existing_ones_stay() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let external = dir.path().join("external-worktrees");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+
+        crate::git::run(&repo, &["init", "-b", "main"]).unwrap();
+        crate::git::run(&repo, &["config", "user.email", "test@example.com"]).unwrap();
+        crate::git::run(&repo, &["config", "user.name", "Test"]).unwrap();
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        crate::git::run(&repo, &["add", "README.md"]).unwrap();
+        crate::git::run(&repo, &["commit", "-m", "initial"]).unwrap();
+
+        let project = crate::store::projects::add(repo.to_str().unwrap()).unwrap();
+        let first = crate::git::create_worktree(&repo, "first-wt", None).unwrap();
+        assert!(Path::new(&first.path).starts_with(repo.join(".raccoon/worktrees")));
+        assert!(Path::new(&first.path).is_dir());
+
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    worktree_dir: Some(external.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let second = crate::git::create_worktree(&repo, "second-wt", None).unwrap();
+        assert!(Path::new(&second.path).starts_with(&external));
+        assert!(Path::new(&second.path).is_dir());
+        // Existing worktree remains untouched at its original location.
+        assert!(Path::new(&first.path).is_dir());
+    }
 }
