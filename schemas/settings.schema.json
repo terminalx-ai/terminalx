@@ -528,6 +528,21 @@
           "description": "Join character pairs such as => and != in editors and diffs. Needs a font with ligatures.",
           "type": "boolean"
         },
+        "codeTheme": {
+          "description": "Syntax highlighting palette for editors, diffs and chat code blocks.",
+          "enum": [
+            "den",
+            "catppuccin-mocha",
+            "dracula",
+            "nord",
+            "tokyo-night",
+            "gruvbox-dark",
+            "solarized-dark",
+            "catppuccin-latte",
+            "github-light"
+          ],
+          "type": "string"
+        },
         "colourVision": {
           "description": "Remaps additions, removals, success and warning colours, including diffs.",
           "enum": [
@@ -577,6 +592,14 @@
         "lowContrast": {
           "description": "Softer text and borders in dark palettes.",
           "type": "boolean"
+        },
+        "markdownStyle": {
+          "description": "How markdown file previews render. Chat transcripts stay in the default style.",
+          "enum": [
+            "default",
+            "tufte"
+          ],
+          "type": "string"
         },
         "mode": {
           "description": "System follows macOS and switches with it.",

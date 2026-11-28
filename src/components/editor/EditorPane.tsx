@@ -25,7 +25,10 @@ import { api, fs } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { registerLiveEditor } from "@/lib/editorViews";
-import { languageFor, loadLanguageFor, raccoonHighlight, raccoonTheme } from "@/lib/codemirror";
+import { languageFor, loadLanguageFor, raccoonTheme } from "@/lib/codemirror";
+import { codeMirrorThemeExtension } from "@/lib/codeThemes";
+import { useTheme } from "@/lib/theme";
+import { syncTufteSidenotes } from "@/lib/tufteSidenotes";
 import { diffLines } from "@/lib/diff";
 import { clearJump, editorLinkContext, getEditors, isMarkdown, setEditorDirty, setViewMode, type FileEditorEntry } from "@/lib/editors";
 import { changedSince, fileErrorText, isConflict, stashBuffer, takeStashedBuffer, useFileSource, type FileState } from "@/lib/workspaceFiles";
@@ -164,10 +167,13 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const [revision, setRevision] = useState(0);
   const wrapSlot = useRef(new Compartment()).current;
   const whitespaceSlot = useRef(new Compartment()).current;
+  const codeThemeSlot = useRef(new Compartment()).current;
   const tabSlot = useRef(new Compartment()).current;
   const tabMovesFocusRef = useRef(false);
   const escapeTabRef = useRef(false);
-  const { editorWrap, editorShowWhitespace } = usePrefs();
+  const { editorWrap, editorShowWhitespace, codeTheme, markdownStyle } = usePrefs();
+  const { resolvedMode } = useTheme();
+  const previewContainerRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const source = useFileSource(entry.source, entry.root);
   const cloud = source?.kind === "cloud";
@@ -382,7 +388,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         const initialLang = languageFor(entry.rel);
         const extensions: Extension[] = [
           raccoonTheme,
-          raccoonHighlight,
+          codeThemeSlot.of(codeMirrorThemeExtension(getPrefs().codeTheme, resolvedMode)),
           lineNumbers(),
           gitGutter,
           highlightActiveLine(),
@@ -521,7 +527,16 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       viewRef.current = null;
       setFind(null);
     };
-  }, [abs, entry.id, entry.rel, entry.root, source, save, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, tabSlot, flash]);
+  }, [abs, entry.id, entry.rel, entry.root, source, save, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, codeThemeSlot, tabSlot, flash]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: codeThemeSlot.reconfigure(codeMirrorThemeExtension(codeTheme, resolvedMode)) });
+  }, [codeTheme, resolvedMode, codeThemeSlot]);
+
+  useEffect(() => {
+    if (!preview || status !== "ready") return;
+    syncTufteSidenotes(previewContainerRef.current, markdownStyle === "tufte");
+  }, [preview, status, docText, markdownStyle]);
 
   // Jump to a line when asked (from search results or the tree).
   useEffect(() => {
@@ -672,13 +687,18 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       {preview && status === "ready" && (
         // Focusable, so ⌥⌘C copies the file while reading its preview.
         <div tabIndex={-1} className="min-h-0 flex-1 overflow-auto scrollbar-thin py-4 pr-6 pl-12 outline-none select-text">
-          <Markdown
-            text={docText}
-            className="prose-preview max-w-[624px]"
-            linkContext={cloud ? undefined : linkContext}
-            webLinksOnly
-            remoteImages={false}
-          />
+          <div
+            ref={previewContainerRef}
+            data-markdown-style={markdownStyle}
+            className={cn("prose-preview", markdownStyle !== "tufte" && "max-w-[624px]")}
+          >
+            <Markdown
+              text={docText}
+              linkContext={cloud ? undefined : linkContext}
+              webLinksOnly
+              remoteImages={false}
+            />
+          </div>
         </div>
       )}
       <div ref={host} className={cn("editor-pane min-h-0 flex-1 overflow-auto scrollbar-thin select-text", (status !== "ready" || preview) && "hidden")} />

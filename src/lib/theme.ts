@@ -286,6 +286,11 @@ export function getTheme(): ThemeState {
   return state;
 }
 
+export function subscribeTheme(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export function useTheme(): ThemeState {
   return useSyncExternalStore(
     __subscribe_listeners,

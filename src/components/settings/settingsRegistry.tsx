@@ -322,6 +322,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.codeLigatures" },
   }),
   defineSetting({
+    id: "appearance.codeTheme", section: "appearance", title: "Code theme",
+    description: "Syntax highlighting palette for editors, diffs and chat code blocks.",
+    searchTerms: ["appearance", "code theme", "syntax", "highlighting", "dracula", "nord", "catppuccin", "tokyo night", "gruvbox", "solarized"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.codeTheme" },
+  }),
+  defineSetting({
+    id: "appearance.markdownStyle", section: "appearance", title: "Markdown style",
+    description: "How markdown file previews render. Chat transcripts stay in the default style.",
+    searchTerms: ["appearance", "markdown", "style", "tufte", "serif", "preview", "side notes"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.markdownStyle" },
+  }),
+  defineSetting({
     id: "appearance.terminalFont", section: "appearance", title: "Terminal font",
     description: "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
     searchTerms: ["appearance", "font", "terminal font", "shell font", "nerd font", "monospace"], scope: "user",

@@ -13,6 +13,8 @@
   "codeFont": "geist-mono",
   "codeFontCustom": "",
   "codeLigatures": false,
+  "codeTheme": "den",
+  "markdownStyle": "default",
   "terminalFont": "",
   "terminalFontSize": 13,
   "transcriptLayout": "chat",

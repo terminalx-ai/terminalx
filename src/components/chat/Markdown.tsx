@@ -4,6 +4,8 @@ import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown, type ExtraProps
 import { createCodePlugin, type CodeHighlighterPlugin } from "@streamdown/code";
 import "streamdown/styles.css";
 import { isCommonShikiLang, normalizeShikiLang } from "@/lib/shikiLanguages";
+import { shikiThemesFor, type CodeThemeId } from "@/lib/codeThemes";
+import { usePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
 import { chunkStream } from "@/lib/markdownChunks";
 import { ChatLink, chatLinkComponent } from "./ChatLink";
@@ -16,25 +18,36 @@ import { MarkdownTable } from "./MarkdownTable";
 import { LinkedCode } from "./LinkedCode";
 import { openImageViewer } from "@/lib/imageViewer";
 
-const baseCodePlugin = createCodePlugin({ themes: ["github-light", "github-dark"] });
-const supportedCommonLanguages = baseCodePlugin.getSupportedLanguages().filter((lang) => isCommonShikiLang(lang));
+function wrapCodePlugin(base: CodeHighlighterPlugin): CodeHighlighterPlugin {
+  const langs = base.getSupportedLanguages().filter((lang) => isCommonShikiLang(lang));
+  return {
+    ...base,
+    supportsLanguage(language) {
+      return isCommonShikiLang(language) && base.supportsLanguage(language);
+    },
+    getSupportedLanguages() {
+      return langs;
+    },
+    highlight(options, callback) {
+      if (!isCommonShikiLang(options.language)) {
+        return base.highlight({ ...options, language: "text" as never }, callback);
+      }
+      const normalized = normalizeShikiLang(options.language) as typeof options.language;
+      return base.highlight({ ...options, language: normalized }, callback);
+    },
+  };
+}
 
-export const codePlugin: CodeHighlighterPlugin = {
-  ...baseCodePlugin,
-  supportsLanguage(language) {
-    return isCommonShikiLang(language) && baseCodePlugin.supportsLanguage(language);
-  },
-  getSupportedLanguages() {
-    return supportedCommonLanguages;
-  },
-  highlight(options, callback) {
-    if (!isCommonShikiLang(options.language)) {
-      return baseCodePlugin.highlight({ ...options, language: "text" as never }, callback);
-    }
-    const normalized = normalizeShikiLang(options.language) as typeof options.language;
-    return baseCodePlugin.highlight({ ...options, language: normalized }, callback);
-  },
-};
+export const codePlugin: CodeHighlighterPlugin = wrapCodePlugin(createCodePlugin({ themes: ["github-light", "github-dark"] }));
+const themedCodePlugins = new Map<CodeThemeId, CodeHighlighterPlugin>([["den", codePlugin]]);
+
+function codePluginFor(codeTheme: CodeThemeId): CodeHighlighterPlugin {
+  const existing = themedCodePlugins.get(codeTheme);
+  if (existing) return existing;
+  const created = wrapCodePlugin(createCodePlugin({ themes: shikiThemesFor(codeTheme) }));
+  themedCodePlugins.set(codeTheme, created);
+  return created;
+}
 // Codex file citations (#776) become links with or without a workspace; with one, every other link is routed too.
 const citedRemarkPlugins = [...Object.values(defaultRemarkPlugins), remarkCodexFileCitations];
 const routedRemarkPlugins = [...citedRemarkPlugins, routeMarkdownLinks];
@@ -144,9 +157,11 @@ function isLoopbackImageUrl(src: string): boolean {
 
 const dropElement = () => null;
 
-const Block = memo(function Block({ text, streaming, mode, linkContext, remoteImages = false, webLinksOnly = false }: { remoteImages?: boolean; webLinksOnly?: boolean; text: string; streaming: boolean; mode: string; linkContext?: ChatLinkContext }) {
+const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContext, remoteImages = false, webLinksOnly = false }: { remoteImages?: boolean; webLinksOnly?: boolean; text: string; streaming: boolean; mode: string; codeTheme: CodeThemeId; linkContext?: ChatLinkContext }) {
   // Streamdown would complete unfinished Markdown itself; done here, it leaves Codex file citations whole (#776).
   const source = useMemo(() => (streaming ? completeStreamingMarkdown(text) : text), [text, streaming]);
+  const activeCodePlugin = useMemo(() => codePluginFor(codeTheme), [codeTheme]);
+  const activeShikiThemes = useMemo(() => shikiThemesFor(codeTheme), [codeTheme]);
   const components = useMemo(() => ({
     a: webLinksOnly ? (props: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) => {
       if (parseChatLink(originalChatHref(props.href ?? "")).kind !== "web") return <span>{props.children}</span>;
@@ -179,17 +194,17 @@ const Block = memo(function Block({ text, streaming, mode, linkContext, remoteIm
       const code = typeof child.props.children === "string" ? child.props.children : "";
       if (webLinksOnly || !textLinks(code).some((part) => part.href)) return cloneElement(child, { "data-block": "true" });
       const language = child.props.className?.match(/language-([^\s]+)/)?.[1] ?? "text";
-      return <LinkedCode code={code} language={language} mode={mode} plugin={codePlugin} context={linkContext} />;
+      return <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} />;
     },
-  }), [linkContext, mode, remoteImages, webLinksOnly]);
+  }), [linkContext, mode, remoteImages, webLinksOnly, activeCodePlugin]);
   return (
     <div className="prose-chat select-text" data-mode={mode}>
       <Streamdown
         mode={streaming ? "streaming" : "static"}
         isAnimating={streaming}
         parseIncompleteMarkdown={false}
-        plugins={{ code: codePlugin }}
-        shikiTheme={["github-light", "github-dark"]}
+        plugins={{ code: activeCodePlugin }}
+        shikiTheme={activeShikiThemes}
         // Code reads as the answer gives it: no line numbers, and one labelled Copy rather than download and copy icons.
         controls={{ code: { copy: true, download: false }, table: true, mermaid: false }}
         lineNumbers={false}
@@ -253,6 +268,7 @@ export const Markdown = memo(function Markdown({
   webLinksOnly?: boolean;
 }) {
   const { resolvedMode } = useTheme();
+  const { codeTheme } = usePrefs();
   const shown = useMemo(() => (streaming ? withoutPartialCodexFileCitation(text) : text), [text, streaming]);
   // Preserve settled chunk boundaries when streaming completes so React never
   // unmounts and re-parses/re-highlights settled <Block>s on `streaming: true -> false`.
@@ -271,7 +287,7 @@ export const Markdown = memo(function Markdown({
   return (
     <div className={className}>
       {chunks.map((c, i) => (
-        <Block key={i} text={c} streaming={!!streaming && i === last} mode={resolvedMode} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} />
+        <Block key={i} text={c} streaming={!!streaming && i === last} mode={resolvedMode} codeTheme={codeTheme} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} />
       ))}
     </div>
   );

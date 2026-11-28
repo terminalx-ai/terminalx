@@ -40,6 +40,7 @@ import { SnippetManager } from "./SnippetManager";
 import { AppearanceAccentRow } from "./AppearanceAccentRow";
 import { AppearanceAccessibilityRows } from "./AppearanceAccessibilityRows";
 import { AppearanceTypographyRows } from "./AppearanceTypographyRows";
+import { AppearanceCodeMarkdownRows } from "./AppearanceCodeMarkdownRows";
 
 export function GeneralTab() {
   const prefs = usePrefs();
@@ -332,6 +333,7 @@ export function AppearanceTab() {
       <AppearanceAccentRow />
       <AppearanceAccessibilityRows />
       <AppearanceTypographyRows />
+      <AppearanceCodeMarkdownRows />
       <RegisteredSetting setting="appearance.colourLineCounts"
         control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
       />

@@ -7,6 +7,7 @@
 @import "./accents.css";
 @import "./accessibility.css";
 @import "./fonts.css";
+@import "./tufte.css";
 
 @custom-variant dark ([data-mode="dark"] &);
 
