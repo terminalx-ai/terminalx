@@ -4790,8 +4790,13 @@ pub async fn pr_create(cwd: String, title: String, body: String, base: Option<St
 }
 
 #[tauri::command]
-pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::merge_associated_pr(Path::new(&cwd), number, &method, url.as_deref()).map_err(err)).await.map_err(err)?
+pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>, head_sha: Option<String>) -> CmdResult<()> {
+    github_work(move || crate::github::merge_associated_pr_at(Path::new(&cwd), number, &method, url.as_deref(), head_sha.as_deref()).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_set_auto_merge(cwd: String, number: u64, enable: bool, method: Option<String>, url: Option<String>) -> CmdResult<()> {
+    github_work(move || crate::github::set_auto_merge(Path::new(&cwd), number, enable, method.as_deref(), url.as_deref()).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]

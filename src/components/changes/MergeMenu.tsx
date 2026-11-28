@@ -4,7 +4,7 @@ import { Check, GitCommitVertical, GitFork, GitMerge, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
-import { currentMergeMethod, MERGE_METHODS, mergeMethodLabel, methodAllowed, repositoryDefault, type MergeMethod } from "@/lib/mergeMethods";
+import { currentMergeMethod, mergeMethodLabel, methodAllowed, orderedMergeMethods, repositoryDefault, type MergeMethod } from "@/lib/mergeMethods";
 import { keycaps, useKeymap, joinKeycaps } from "@/lib/shortcuts";
 
 /** What to do around the merge, chosen in the menu. */
@@ -29,9 +29,11 @@ function description(method: MergeMethod, methods: PrMergeMethods | null | undef
  * The Merge button's menu (design 05.10): MERGE METHOD, each method with what it does and the current one ticked, the
  * one ⇧⌘M uses marked with its keys, then what to do once merged.
  */
-export function MergeMenu({ url, base, methods, commits, disabled, working, size = "xs", archive, canDeleteBranch, shortcutMethod, onMerge }: {
+export function MergeMenu({ url, base, headSha, methods, commits, disabled, working, size = "xs", archive, canDeleteBranch, shortcutMethod, onMerge }: {
   url: string;
   base: string;
+  /** Pinned head commit SHA shown in the footer (design 05.10). */
+  headSha?: string | null;
   methods?: PrMergeMethods | null;
   commits?: number | null;
   disabled: boolean;
@@ -45,6 +47,7 @@ export function MergeMenu({ url, base, methods, commits, disabled, working, size
   onMerge: (method: MergeMethod, choices: MergeChoices) => void;
 }) {
   const current = currentMergeMethod(url, methods);
+  const ordered = orderedMergeMethods(methods);
   const [archiveChoice, setArchive] = useState<boolean | null>(null);
   const [deleteBranch, setDeleteBranch] = useState(false);
   const archiving = archive === null ? false : archiveChoice ?? archive;
@@ -58,7 +61,7 @@ export function MergeMenu({ url, base, methods, commits, disabled, working, size
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[296px]" aria-label="Merge pull request">
         <DropdownMenuLabel className="px-2.5 pb-1 pt-2 font-normal tracking-[.08em]">Merge method</DropdownMenuLabel>
-        {MERGE_METHODS.map((method) => {
+        {ordered.map((method) => {
           const Icon = ICON[method];
           const allowed = methodAllowed(methods, method);
           return (
@@ -87,6 +90,14 @@ export function MergeMenu({ url, base, methods, commits, disabled, working, size
           <DropdownMenuCheckboxItem indicator="box" checked={deleteBranch} onSelect={(event) => event.preventDefault()} onCheckedChange={(value) => setDeleteBranch(value === true)} className="h-8 gap-2.5 px-2.5 text-xs">
             Delete the branch after merge
           </DropdownMenuCheckboxItem>
+        )}
+        {headSha && (
+          <>
+            <DropdownMenuSeparator />
+            <div className="px-2.5 py-1.5 text-2xs text-faint" data-testid="merge-head-pin">
+              Merges only head <span className="font-mono">{headSha.slice(0, 7)}</span> into <span className="font-mono">{base}</span>
+            </div>
+          </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

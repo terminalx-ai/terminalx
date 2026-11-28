@@ -62,6 +62,7 @@
       "type": "object"
     },
     "branchPrefix": {
+      "description": "Default prefix placed in front of new workspace branches unless a repository overrides it.",
       "type": "string"
     },
     "conversations": {
@@ -677,6 +678,19 @@
           ],
           "type": "string"
         },
+        "nameBranchesFromFirstMessage": {
+          "description": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+          "type": "boolean"
+        },
+        "openPrIn": {
+          "description": "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
+          "enum": [
+            "github",
+            "linear",
+            "graphite"
+          ],
+          "type": "string"
+        },
         "optionAsMeta": {
           "description": "On a Mac, Option in a terminal works as Meta, for the shell's Option-B and Option-F. Off, Option types the characters your keyboard layout puts on it, such as @, [ or | on many European layouts.",
           "type": "boolean"
@@ -691,6 +705,10 @@
         },
         "promptMap": {
           "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
+          "type": "boolean"
+        },
+        "renameSessionWithBranch": {
+          "description": "Also update an unpinned session title when its placeholder branch is automatically named.",
           "type": "boolean"
         },
         "restartToUpdateWhenIdle": {
@@ -735,6 +753,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "showAutomergeButton": {
+          "description": "Show a GitHub Automerge toggle on open pull requests in the PR tab.",
+          "type": "boolean"
+        },
         "sidebarLayout": {
           "enum": [
             "simple",
@@ -778,6 +800,10 @@
             "chat"
           ],
           "type": "string"
+        },
+        "treatOptionalChecksAsBlocking": {
+          "description": "Hide Merge while any check has failed, including ones GitHub calls optional.",
+          "type": "boolean"
         },
         "turnChanges": {
           "description": "Under each finished turn, the files the agent changed with the lines it added and removed. Click a file to open it.",

@@ -1,8 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { Switch } from "@/components/ui/controls";
 import { errorMessage } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { configuration, type Configuration, type ConfigurationLayer } from "@/lib/configuration";
+import { useGithubIdentity } from "@/lib/githubIdentity";
 import { setPrefs, usePrefs } from "@/lib/prefs";
+import type { OpenPrTarget } from "@/lib/prUrl";
 import {
   normalizeRemoveWorkspaceBehavior,
   REMOVE_WORKSPACE_OPTIONS,
@@ -13,10 +17,11 @@ import { RegisteredSetting } from "./settingsRegistry";
 import { ValueSource } from "./ValueSource";
 
 const selectClass = "h-8 rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const inputClass = "h-8 w-48 rounded-md border border-border bg-well px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+type PrefixChoice = "default" | "github" | "custom" | "none";
 
 /**
- * PRO-202, design 09.22: global Settings → Git page.
- * Holds "When removing a workspace" (the default in the remove dialog).
+ * PRO-202 / PRO-253 / PRO-255, designs 09.22 & 09.23: global Settings → Git page.
  */
 export function GitSettingsTab() {
   const [resolved, setResolved] = useState<Configuration | null>(null);
@@ -24,6 +29,10 @@ export function GitSettingsTab() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pickedPrefix, setPickedPrefix] = useState<PrefixChoice | null>(null);
+  const [customPrefix, setCustomPrefix] = useState("");
+  const prefixGroupId = useId();
+  const login = useGithubIdentity(null)?.login;
 
   const load = async () => {
     try {
@@ -33,6 +42,7 @@ export function GitSettingsTab() {
       ]);
       setResolved(next);
       setFiles(nextFiles);
+      setCustomPrefix(String(next.values.branchPrefix?.value ?? ""));
       setError(null);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -62,6 +72,20 @@ export function GitSettingsTab() {
   const value: RemoveWorkspaceBehavior = normalizeRemoveWorkspaceBehavior(entry?.value);
   const locked = loading || saving || !!entry?.locked;
 
+  const prefixEntry = resolved?.values.branchPrefix;
+  const currentPrefix = String(prefixEntry?.value ?? "raccoon/");
+  const defaultPrefix = "raccoon/";
+  const derivedPrefixChoice: PrefixChoice =
+    currentPrefix === defaultPrefix
+      ? "default"
+      : currentPrefix === ""
+        ? "none"
+        : login && currentPrefix === `${login}/`
+          ? "github"
+          : "custom";
+  const prefixChoice = pickedPrefix ?? derivedPrefixChoice;
+  const prefixLocked = loading || saving || !!prefixEntry?.locked;
+
   const save = async (next: RemoveWorkspaceBehavior | null, layer: ConfigurationLayer = "user") => {
     setSaving(true);
     setError(null);
@@ -73,6 +97,33 @@ export function GitSettingsTab() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const savePrefix = async (next: string | null, layer: ConfigurationLayer = "user") => {
+    setSaving(true);
+    setError(null);
+    try {
+      await configuration.write(null, layer, "branchPrefix", next);
+      await load();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const choosePrefix = (option: PrefixChoice) => {
+    setPickedPrefix(option === "custom" ? "custom" : null);
+    if (option === "custom") {
+      if (derivedPrefixChoice !== "custom") setCustomPrefix("");
+      return;
+    }
+    if (option === "default") {
+      void savePrefix(null);
+      return;
+    }
+    const next = option === "github" && login ? `${login}/` : "";
+    void savePrefix(next);
   };
 
   return (
@@ -95,6 +146,128 @@ export function GitSettingsTab() {
         }
       />
       {entry?.locked && <p className="mt-1 text-xs text-muted-foreground">Locked by managed configuration.</p>}
+
+      <RegisteredSetting
+        setting="git.openPrIn"
+        control={
+          <select
+            aria-label="Open pull requests in"
+            className={selectClass}
+            value={prefs.openPrIn}
+            onChange={(event) => setPrefs({ openPrIn: event.target.value as OpenPrTarget })}
+          >
+            <option value="github">GitHub</option>
+            <option value="linear">Linear</option>
+            <option value="graphite">Graphite · Needs the gt CLI</option>
+          </select>
+        }
+      />
+
+      <RegisteredSetting
+        setting="git.treatOptionalChecksAsBlocking"
+        control={
+          <Switch
+            aria-label="Treat optional checks as blocking"
+            checked={prefs.treatOptionalChecksAsBlocking}
+            onCheckedChange={(on) => setPrefs({ treatOptionalChecksAsBlocking: on })}
+          />
+        }
+      />
+
+      <RegisteredSetting
+        setting="git.showAutomergeButton"
+        control={
+          <Switch
+            aria-label="Show an automerge button"
+            checked={prefs.showAutomergeButton}
+            onCheckedChange={(on) => setPrefs({ showAutomergeButton: on })}
+          />
+        }
+      />
+
+      <RegisteredSetting
+        setting="git.nameBranchesFromFirstMessage"
+        control={
+          <Switch
+            aria-label="Name branches from the first message"
+            checked={prefs.nameBranchesFromFirstMessage}
+            onCheckedChange={(on) => setPrefs({ nameBranchesFromFirstMessage: on })}
+          />
+        }
+      />
+
+      <RegisteredSetting
+        setting="git.renameSessionWithBranch"
+        control={
+          <Switch
+            aria-label="Rename the session when its branch is named"
+            checked={prefs.renameSessionWithBranch}
+            disabled={!prefs.nameBranchesFromFirstMessage}
+            onCheckedChange={(on) => setPrefs({ renameSessionWithBranch: on })}
+          />
+        }
+      />
+
+      <RegisteredSetting setting="git.branchPrefix">
+        <section className="flex flex-col gap-2 border-b border-hairline py-4" aria-labelledby={prefixGroupId}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span id={prefixGroupId} className="text-xs font-medium">Branch name prefix</span>
+            {prefixEntry && (
+              <ValueSource value={prefixEntry} label="Branch name prefix" repository={false} files={files} onReset={(layer) => savePrefix(null, layer)} />
+            )}
+          </div>
+          <p className="-mt-1 text-xs text-muted-foreground">Default prefix placed in front of new workspace branches unless a repository overrides it.</p>
+          <div role="radiogroup" aria-labelledby={prefixGroupId} className="flex flex-col gap-1.5">
+            {([
+              ["default", "TerminalX default", defaultPrefix],
+              ["github", "GitHub username", login ? `${login}/` : null],
+              ["custom", "Custom", null],
+              ["none", "None", null],
+            ] as const).map(([option, title, shown]) => (
+              <div key={option} className="flex flex-col gap-1.5">
+                <label className={cn("flex w-fit items-center gap-2.5 text-xs", (prefixLocked || (option === "github" && !login)) && "opacity-60")}>
+                  <input
+                    type="radio"
+                    name={prefixGroupId}
+                    value={option}
+                    checked={prefixChoice === option}
+                    disabled={prefixLocked || (option === "github" && !login)}
+                    className="size-3.5 accent-accent"
+                    onChange={() => choosePrefix(option)}
+                  />
+                  <span>{title}</span>
+                  {shown && <span className="font-mono text-xs text-faint">{shown}</span>}
+                  {option === "github" && !login && <span className="text-xs text-faint">not signed in</span>}
+                </label>
+                {option === "custom" && prefixChoice === "custom" && (
+                  <div className="ml-6">
+                    <input
+                      aria-label="Custom branch prefix"
+                      className={inputClass}
+                      value={customPrefix}
+                      disabled={prefixLocked}
+                      placeholder="tx/"
+                      onChange={(event) => setCustomPrefix(event.target.value)}
+                      onBlur={() => {
+                        const next = customPrefix.trim();
+                        if (next && next !== currentPrefix) void savePrefix(next);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          const next = customPrefix.trim();
+                          if (next && next !== currentPrefix) void savePrefix(next);
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      </RegisteredSetting>
+
       <RegisteredSetting setting="git.createPrInstructions">
         <section className="flex flex-col gap-2 border-b border-hairline py-4">
           <label htmlFor="git-create-pr-instructions" className="text-xs font-medium">Create PR instructions</label>

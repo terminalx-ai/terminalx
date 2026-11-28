@@ -3154,6 +3154,8 @@ export interface PullRequest {
   author: string;
   /** `owner/name` of the fork its head is on; only a pull request search reads it. */
   headRepository?: string | null;
+  /** The repository's allowed merge methods and default (PRO-255). */
+  mergeMethods?: import("@terminalx/portable/workspaceGit").PrMergeMethods | null;
 }
 
 export const git = {
@@ -3262,7 +3264,10 @@ export const gh = {
   details: (cwd: string, number: number, url?: string, authority?: CheckAuthority) => invoke<PullRequest>("pr_details", { cwd, number, ...(url ? { url } : {}), ...(authority ? { authority } : {}) }),
   create: (cwd: string, title: string, body: string, base: string | null, draft: boolean, sessionId?: string) =>
     invoke<string>("pr_create", { cwd, title, body, base, draft, ...(sessionId ? { sessionId } : {}) }),
-  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string) => invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}) }),
+  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string, headSha?: string) =>
+    invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}), ...(headSha ? { headSha } : {}) }),
+  setAutoMerge: (cwd: string, number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string) =>
+    invoke<void>("pr_set_auto_merge", { cwd, number, enable, ...(method ? { method } : {}), ...(url ? { url } : {}) }),
   /** After a merge: the head branch on GitHub, only when merged, in this repository and still at the merged head. */
   deleteBranch: (cwd: string, number: number, url?: string) => invoke<void>("pr_delete_branch", { cwd, number, ...(url ? { url } : {}) }),
   ready: (cwd: string, number: number, url?: string) => invoke<void>("pr_ready", { cwd, number, ...(url ? { url } : {}) }),

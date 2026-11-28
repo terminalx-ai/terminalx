@@ -145,6 +145,7 @@ mod media_types;
 mod attachments;
 mod branch_overview;
 #[cfg(feature = "desktop")]
+mod branch_rename;
 mod branch_step;
 mod git;
 mod fork_allocation;
@@ -1249,6 +1250,7 @@ pub fn run() {
             commands::pr_landed,
             commands::pr_create,
             commands::pr_merge,
+            commands::pr_set_auto_merge,
             commands::pr_delete_branch,
             commands::pr_ready,
             commands::pr_check_authority,

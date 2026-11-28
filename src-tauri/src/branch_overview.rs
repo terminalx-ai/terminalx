@@ -24,7 +24,7 @@ pub fn fetch(cwd: &Path) -> bool {
         .and_then(|b| git::run(cwd, &["config", "--get", &format!("branch.{b}.remote")]).ok())
         .map(|r| r.trim().to_string())
         .filter(|r| !r.is_empty() && r != ".")
-        .unwrap_or_else(|| "origin".into());
+        .unwrap_or_else(|| git::preferred_remote(cwd));
     if git::run(cwd, &["remote", "get-url", &remote]).is_err() {
         return false;
     }

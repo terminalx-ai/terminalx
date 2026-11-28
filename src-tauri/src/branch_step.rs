@@ -356,10 +356,11 @@ pub fn account(session: &SessionEntry, action: Action) -> Result<Account> {
         let pr = github::prs_for_branch(cwd, &branch)?.into_iter().find(|pr| pr.state == "OPEN").context("There is no open pull request.")?;
         (github::authenticated_login(cwd, &pr.url)?, format!("GitHub API: {}", pr.url))
     } else {
-        let remote = git::run(cwd, &["remote", "get-url", "--push", "--all", "origin"])?;
+        let remote_name = git::preferred_remote(cwd);
+        let remote = git::run(cwd, &["remote", "get-url", "--push", "--all", "--", &remote_name])?;
         let urls: Vec<_> = remote.lines().collect();
         if urls.len() != 1 || git::remote_url(cwd).as_deref() != Some(urls[0]) {
-            bail!("The origin fetch and push destinations differ. Use the Repo tab to inspect them before pushing.");
+            bail!("The {remote_name} fetch and push destinations differ. Use the Repo tab to inspect them before pushing.");
         }
         let login = if urls[0].starts_with("https://") {
             let helper = git::run(cwd, &["config", "--get-urlmatch", "credential.helper", urls[0]]).unwrap_or_default();
@@ -459,9 +460,10 @@ fn transfer(cwd: &Path, args: &[&str]) -> Result<()> {
 }
 
 fn check_publish_target(cwd: &Path, branch: &str) -> Result<()> {
+    let preferred = git::preferred_remote(cwd);
     let remote = git::run(cwd, &["config", "--get", &format!("branch.{branch}.remote")]).ok();
     let merge = git::run(cwd, &["config", "--get", &format!("branch.{branch}.merge")]).ok();
-    anyhow::ensure!(remote.as_ref().is_none_or(|r| r.trim() == "origin")
+    anyhow::ensure!(remote.as_ref().is_none_or(|r| r.trim() == preferred)
         && merge.as_ref().is_none_or(|r| r.trim() == format!("refs/heads/{branch}")),
         "This branch tracks a different remote branch. Use the Branch tab to inspect it before publishing.");
     Ok(())
@@ -568,9 +570,10 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
     if matches!(request.action, Action::CommitPush | Action::Push | Action::CreatePr) {
         check_publish_target(cwd, &now.branch)?;
     }
+    let remote_name = git::preferred_remote(cwd);
     let publish = || -> Result<()> {
         let source = format!("refs/heads/{}:refs/heads/{}", now.branch, now.branch);
-        transfer(cwd, &["-c", "credential.interactive=false", "push", "--set-upstream", "origin", &source])
+        transfer(cwd, &["-c", "credential.interactive=false", "push", "--set-upstream", "--", &remote_name, &source])
     };
     let message = || request.message.as_deref().map(str::trim).filter(|s| !s.is_empty()).context("Enter a message first.");
     let pr = || now.pr.as_ref().filter(|p| p.state == "OPEN").context("There is no open pull request.");
@@ -578,7 +581,7 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
     match request.action {
         CommitPush => {
             if request.agent_prompt == Some(true) {
-                return Ok(Outcome::Prompt(commit_and_push_agent_prompt(&now.branch, "origin")));
+                return Ok(Outcome::Prompt(commit_and_push_agent_prompt(&now.branch, &remote_name)));
             }
             git::commit_all(cwd, message()?, None)?;
             publish().context("Committed locally, but the push failed. Your commit is safe; refresh to see the next step.")?;
@@ -592,7 +595,7 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
                     cwd,
                     &now.branch,
                     &now.base,
-                    "origin",
+                    &remote_name,
                     draft,
                     request.message.as_deref(),
                     request.body.as_deref(),
@@ -630,12 +633,12 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
                 // GitHub's BEHIND refers to the PR base, not the tracking branch.
                 // Background refreshes also fetch. FETCH_HEAD is shared and
                 // could name an unrelated branch by the time this read runs.
-                let target = format!("refs/remotes/origin/{}", now.base);
-                transfer(cwd, &["-c", "credential.interactive=false", "fetch", "--no-tags", "origin", &format!("refs/heads/{}:{target}", now.base)])?;
+                let target = format!("refs/remotes/{remote_name}/{}", now.base);
+                transfer(cwd, &["-c", "credential.interactive=false", "fetch", "--no-tags", &remote_name, &format!("refs/heads/{}:{target}", now.base)])?;
                 let base = git::run(cwd, &["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
                 if git::run(cwd, &["merge", "--ff-only", "--", base.trim()]).is_err() {
                     if request.tab_id.is_some() || use_rebase {
-                        return Ok(Outcome::Prompt(pull_latest_agent_prompt(&now.branch, &format!("origin/{}", now.base), use_rebase, false)));
+                        return Ok(Outcome::Prompt(pull_latest_agent_prompt(&now.branch, &format!("{remote_name}/{}", now.base), use_rebase, false)));
                     }
                     git::run(cwd, &["merge", "--no-edit", "--", base.trim()])?;
                 }

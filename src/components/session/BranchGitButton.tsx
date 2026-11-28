@@ -16,6 +16,7 @@ import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { BRANCH_ACTIONS, BRANCH_STATES, branchError, branchStep, useBranchStep, type BranchAction, type BranchRequest } from "@/lib/branchStep";
 import { githubCompareUrl } from "@/lib/gitPrompts";
 import { getPrefs } from "@/lib/prefs";
+import { prExternalUrl } from "@/lib/prUrl";
 import { openSettingRow } from "@/lib/settingsLinks";
 import type { SessionEntry } from "@/types/session";
 import type { AgentEvent } from "@/types/events";
@@ -207,7 +208,7 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
             <DropdownMenuItem onSelect={() => openSettingRow("git.createPrInstructions")}>PR instructions…</DropdownMenuItem>
             <DropdownMenuSeparator />
             {snapshot?.pr && <DropdownMenuItem onSelect={() => showPanelTab("branch")}>Show checks</DropdownMenuItem>}
-            {snapshot?.pr && <DropdownMenuItem onSelect={() => void openExternalWebUrl(snapshot.pr!.url).catch((reason) => setError(branchError(reason)))}>Open pull request</DropdownMenuItem>}
+            {snapshot?.pr && <DropdownMenuItem onSelect={() => void openExternalWebUrl(prExternalUrl(snapshot.pr!.url, getPrefs().openPrIn, session.issue?.provider === "linear" ? session.issue.url : null)).catch((reason) => setError(branchError(reason)))}>Open pull request</DropdownMenuItem>}
             <DropdownMenuItem disabled={refreshing} onSelect={() => refresh()}>Refresh Git status</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

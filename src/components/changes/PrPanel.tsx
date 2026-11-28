@@ -35,7 +35,8 @@ import { MergedWorkspaceStep } from "./MergedWorkspaceStep";
 import { ReviewThreads } from "./ReviewThreads";
 import { noteSessionPrs } from "@/lib/reviewThreads";
 import { buildCreatePrPrompt, githubCompareUrl } from "@/lib/gitPrompts";
-import { getPrefs } from "@/lib/prefs";
+import { getPrefs, usePrefs } from "@/lib/prefs";
+import { openPrTargetLabel, prExternalUrl, type OpenPrTarget } from "@/lib/prUrl";
 import { withActionPrompt } from "@/lib/sharedSetups";
 import { useAgentTab } from "./useAgentTab";
 
@@ -57,7 +58,10 @@ export function afterMerge(current: boolean, choices: MergeChoices | undefined, 
 }
 
 /** GitHub's lifecycle and queue take precedence over head-branch checks. */
-export function mergeReadiness(pr: PullRequest): { ok: boolean; label: string; waiting?: number } {
+export function mergeReadiness(
+  pr: PullRequest,
+  options?: { treatOptionalChecksAsBlocking?: boolean },
+): { ok: boolean; label: string; waiting?: number } {
   const blocked = (label: string) => ({ ok: false, label });
   if (pr.state === "MERGED") return blocked("Merged");
   if (pr.state === "CLOSED") return blocked("Closed");
@@ -73,7 +77,10 @@ export function mergeReadiness(pr: PullRequest): { ok: boolean; label: string; w
   }
   if (pr.mergeable === "CONFLICTING" || pr.mergeState === "DIRTY") return blocked("Has conflicts");
   if (pr.mergeQueueEnabled && pr.autoMergeEnabled) return blocked("Waiting to enter merge queue");
-  const counts = checkCounts(pr.checks.filter((check) => pr.requiredChecks == null || pr.requiredChecks.includes(check.name)));
+  const treatOptional = options?.treatOptionalChecksAsBlocking === true;
+  const counts = checkCounts(
+    treatOptional ? pr.checks : pr.checks.filter((check) => pr.requiredChecks == null || pr.requiredChecks.includes(check.name)),
+  );
   if (counts.failed) return blocked("Checks failing");
   // Checks still running are the wait only when nothing else holds the PR: review and a stale base
   // are said first. GitHub reports BLOCKED while required checks run, so that alone is still a wait.
@@ -82,6 +89,7 @@ export function mergeReadiness(pr: PullRequest): { ok: boolean; label: string; w
   if (counts.running) return { ok: false, label: `Waiting for ${counts.running} ${counts.running === 1 ? "check" : "checks"}`, waiting: counts.running };
   if (pr.mergeState === "BLOCKED") return blocked("Blocked");
   if (pr.mergeState === "UNSTABLE" && !counts.unknown && pr.mergeable === "MERGEABLE") {
+    if (treatOptional) return blocked("Checks failing");
     return { ok: true, label: "Unstable: optional checks failing" };
   }
   if (counts.unknown || pr.mergeable === "UNKNOWN" || pr.mergeState === "UNKNOWN") return blocked("Checking mergeability");
@@ -189,9 +197,13 @@ export function PrPanel({
   // What each conversation read said that the panel shows outside it: the merge menu's methods, who approved.
   const [conversations, setConversations] = useState<Record<string, Conversation>>({});
   const cleanup = useMergedCleanup();
+  const prefs = usePrefs();
   const agentTab = useAgentTab(sessionId);
   const store = useSessionStore();
-  const project = store.projects.find((entry) => entry.path === store.sessions.find((entry) => entry.id === sessionId)?.projectPath);
+  const currentSession = store.sessions.find((entry) => entry.id === sessionId);
+  const project = store.projects.find((entry) => entry.path === currentSession?.projectPath);
+  const linearIssueUrl = currentSession?.issue?.provider === "linear" ? currentSession.issue.url : null;
+  const openPrExternally = (url: string) => openExternalWebUrl(prExternalUrl(url, prefs.openPrIn, linearIssueUrl));
   const shortcutMethod = project ? pipelineSettings(project).mergeMethod : null;
   const workspaceKey = machineWorkspace
     ? `${machineWorkspace.host.key}\0${machineWorkspace.path}\0${selection}`
@@ -417,7 +429,8 @@ export function PrPanel({
   /** Merged from here: where workspaces are removed once merged, this one is looked at now rather than at the next pass. */
   const merge = (row: SessionPr, method: "merge" | "squash" | "rebase" | "queue", choices?: MergeChoices) =>
     void act("merge", async () => {
-      await (row.association && source.prAccess ? source.prAccess(row.association).merge(method) : source.mergePr(row.pr!.number, method));
+      const head = method === "queue" ? undefined : row.pr?.headSha || undefined;
+      await (row.association && source.prAccess ? source.prAccess(row.association).merge(method, head) : source.mergePr(row.pr!.number, method, head));
       if (method === "queue") return;
       noteMerge(row.pr!.url, method);
       if (choices?.deleteBranch && source.deleteMergedBranch) {
@@ -434,11 +447,20 @@ export function PrPanel({
       if (next === "hold") await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
       else if (next === "archive") workspace.onDelete();
     });
+  const toggleAutomerge = (row: SessionPr) =>
+    void act("automerge", async () => {
+      if (!source.setAutoMerge || !row.pr) throw new Error("Automerge is unavailable here.");
+      const next = !row.pr.autoMergeEnabled;
+      const methods = conversations[row.identity]?.mergeMethods ?? row.pr.mergeMethods;
+      const preferred = (methods?.default?.toLowerCase() as "merge" | "squash" | "rebase" | undefined) ?? "squash";
+      await source.setAutoMerge(row.pr.number, next, preferred, row.association?.url);
+      return next ? `Automerge enabled for #${row.pr.number}.` : `Automerge disabled for #${row.pr.number}.`;
+    });
   const archiveDefault = (row: SessionPr) => workspace && cwd && row.current ? mergedCleanupOn(cleanup.settings, workspace.projectPath) : null;
   const mergeMenu = (row: SessionPr, size: "xs" | "sm", disabled: boolean) => {
     const pr = row.pr!;
     const read = conversations[row.identity];
-    return <MergeMenu url={pr.url} base={pr.base} methods={read?.mergeMethods} commits={read?.commits} size={size} disabled={disabled} working={working === "merge"}
+    return <MergeMenu url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size} disabled={disabled} working={working === "merge"}
       archive={archiveDefault(row)} canDeleteBranch={!!source.deleteMergedBranch && !source.cloud} shortcutMethod={row.current ? shortcutMethod : null}
       onMerge={(method, choices) => merge(row, method, choices)} />;
   };
@@ -562,7 +584,7 @@ export function PrPanel({
           <CommandDetails details={row.error} />
           {onUnlink && <Button size="xs" variant="outline" disabled={!!working} onClick={onUnlink}>Unlink #{row.association?.number}</Button>}
         </div>;
-        const ready = mergeReadiness(pr);
+        const ready = mergeReadiness(pr, { treatOptionalChecksAsBlocking: prefs.treatOptionalChecksAsBlocking });
         const reviews = <ReviewThreads source={source} url={pr.url} number={pr.number} sessionId={sessionId} active={active} prState={pr.state} />;
         // A check's log opens in a centre tab beside the chat (PRO-394, design 05.09); a cloud workspace's under the list.
         const logSession = sessionId ?? (cwd ? `checkout:${cwd}` : undefined);
@@ -596,8 +618,16 @@ export function PrPanel({
             if (selected.current.generation !== generation) return;
             setRows((previous) => previous.map((entry) => entry.identity === row.identity && entry.pr && (entry.pr.title !== title || entry.pr.body !== body) ? { ...entry, pr: { ...entry.pr, title, body } } : entry));
           }} />;
-        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} pr={pr} ready={ready} held={held} checks={checks}
-          commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && (pr.isDraft || canQueue(pr) || (ready.ok && !pr.mergeQueueEnabled)) && (
+        const showAutomerge = prefs.showAutomergeButton && source.canWrite && !!source.setAutoMerge && pr.state === "OPEN" && !pr.isDraft && !pr.mergeQueueEnabled;
+        const automergeButton = showAutomerge ? (
+          <Button size={inline ? "xs" : "sm"} variant={pr.autoMergeEnabled ? "secondary" : "outline"} disabled={!!working || loading || !fresh}
+            onClick={() => toggleAutomerge(row)} aria-pressed={pr.autoMergeEnabled}>
+            {working === "automerge" && <Loader2 className="animate-spin" />}
+            {pr.autoMergeEnabled ? "Automerge on" : "Automerge"}
+          </Button>
+        ) : null;
+        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError("Open pull request", e))} openPrTarget={prefs.openPrIn} pr={pr} ready={ready} held={held} checks={checks}
+          commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && (pr.isDraft || canQueue(pr) || (ready.ok && !pr.mergeQueueEnabled) || showAutomerge) && (
           <>
             {pr.isDraft && (
               <Button size="sm" variant="secondary" disabled={!!working || loading || !fresh} onClick={() => void act("ready", () => row.association && source.prAccess ? source.prAccess(row.association).ready() : source.readyPr(pr.number))}>
@@ -605,6 +635,7 @@ export function PrPanel({
               </Button>
             )}
             {canQueue(pr) && <Button size="xs" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
+            {automergeButton}
             {ready.ok && !pr.mergeQueueEnabled && mergeMenu(row, "xs", !!working || loading || !fresh)}
           </>
         )} /><div className="px-3 pb-3">{conversation}</div></div>;
@@ -623,7 +654,7 @@ export function PrPanel({
               {openInTab && <WithTooltip label={`Open PR #${pr.number} in centre tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in centre tab`} onClick={() => openInTab(row)}><Maximize2 /></Button></WithTooltip>}
               {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={!!working} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
               <div className="min-w-0 flex-1">
-                <button type="button" onClick={() => void openExternalWebUrl(pr.url).catch((e) => showError("Open pull request", e))} className="group flex items-center gap-1 text-left text-xs font-medium hover:underline">
+                <button type="button" onClick={() => void openPrExternally(pr.url).catch((e) => showError("Open pull request", e))} className="group flex items-center gap-1 text-left text-xs font-medium hover:underline">
                   <span className="truncate">{pr.title}</span>
                   <ExternalLink className="size-3 shrink-0 text-faint opacity-0 group-hover:opacity-100" />
                 </button>
@@ -649,6 +680,7 @@ export function PrPanel({
                     </Button>
                   )}
                   {source.canWrite && canQueue(pr) && <Button size="sm" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
+                  {automergeButton}
                   {source.canWrite && !pr.mergeQueueEnabled && mergeMenu(row, "sm", !!working || loading || !fresh || !ready.ok)}
                 </div>
               </div>
@@ -854,20 +886,22 @@ function reviewLine(reviewers: PrReviewer[]): string | null {
  * state pill, title and number; its branch into the base, commits and size;
  * who reviews it and its open threads.
  */
-function PrHeader({ pr, commits, summary, linked, onOpen, onUnlink, unlinkDisabled }: { pr: PullRequest; commits?: number | null; summary?: PrSummary; linked?: boolean; onOpen?: () => void; onUnlink?: () => void; unlinkDisabled: boolean }) {
+function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPrTarget = "github", onUnlink, unlinkDisabled }: { pr: PullRequest; commits?: number | null; summary?: PrSummary; linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; onUnlink?: () => void; unlinkDisabled: boolean }) {
   const review = summary ? reviewLine(summary.reviewers) : null;
   const threads = summary?.unresolvedThreads ?? 0;
+  const externalAction = onOpenExternal ?? (() => void openExternalWebUrl(pr.url));
+  const externalLabel = openPrTargetLabel(openPrTarget);
   return (
     <div className="flex min-w-0 flex-col gap-1.5 border-b border-hairline p-3" data-testid="pr-header">
       <div className="flex min-w-0 items-center gap-2">
         <StatePill pr={pr} />
-        <button type="button" onClick={() => void openExternalWebUrl(pr.url)} className="min-w-0 truncate text-left text-xs font-medium text-foreground hover:underline" title={pr.title}>{pr.title}</button>
+        <button type="button" onClick={externalAction} className="min-w-0 truncate text-left text-xs font-medium text-foreground hover:underline" title={pr.title}>{pr.title}</button>
         <span className="shrink-0 font-mono text-xs text-faint">#{pr.number}</span>
         {linked && <LinkedTag />}
         <span className="ml-auto flex shrink-0 items-center">
           {onOpen && <WithTooltip label={`Open PR #${pr.number} in centre tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in centre tab`} onClick={onOpen}><Maximize2 /></Button></WithTooltip>}
           {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={unlinkDisabled} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
-          <WithTooltip label="Open on GitHub"><Button size="icon-xs" variant="ghost" aria-label={`Open #${pr.number} on GitHub`} onClick={() => void openExternalWebUrl(pr.url)}><ExternalLink /></Button></WithTooltip>
+          <WithTooltip label={externalLabel}><Button size="icon-xs" variant="ghost" aria-label={`${externalLabel.replace(/^Open/, `Open #${pr.number}`)}`} onClick={externalAction}><ExternalLink /></Button></WithTooltip>
         </span>
       </div>
       <div className="min-w-0 truncate text-xs text-muted-foreground" data-testid="pr-branch-line">
@@ -906,11 +940,11 @@ function StatusCard({ pr, ready, actions }: { pr: PullRequest; ready: ReturnType
   );
 }
 
-function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, onUnlink, unlinkDisabled = false, commits, summary }: { linked?: boolean; onOpen?: () => void; onUnlink?: () => void; unlinkDisabled?: boolean; pr: PullRequest; ready: ReturnType<typeof mergeReadiness>; held: boolean; actions: ReactNode; checks: ReactNode; reviews: ReactNode; commits?: number | null; summary?: PrSummary }) {
+function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, onOpenExternal, openPrTarget, onUnlink, unlinkDisabled = false, commits, summary }: { linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; onUnlink?: () => void; unlinkDisabled?: boolean; pr: PullRequest; ready: ReturnType<typeof mergeReadiness>; held: boolean; actions: ReactNode; checks: ReactNode; reviews: ReactNode; commits?: number | null; summary?: PrSummary }) {
   const failing = pr.checks.some(isFailingCheck);
   return (
     <div className="flex min-w-0 flex-col" data-testid="branch-pr">
-      <PrHeader pr={pr} commits={commits} summary={summary} linked={linked} onOpen={onOpen} onUnlink={onUnlink} unlinkDisabled={unlinkDisabled} />
+      <PrHeader pr={pr} commits={commits} summary={summary} linked={linked} onOpen={onOpen} onOpenExternal={onOpenExternal} openPrTarget={openPrTarget} onUnlink={onUnlink} unlinkDisabled={unlinkDisabled} />
       {/* With a check failing, the red band under it is the status; the card stays only for what can be done besides (Mark ready). */}
       {pr.state === "OPEN" && !held && (!failing || actions) && <StatusCard pr={pr} ready={ready} actions={actions || undefined} />}
       {pr.state === "OPEN" && held && pr.mergeQueueEntry && <p className="px-3 pt-2 text-xs text-muted-foreground">{ready.label}</p>}

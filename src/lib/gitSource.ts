@@ -87,7 +87,7 @@ export interface GitSource {
   prAccess?(association: PrAssociation): {
     read(): Promise<PullRequest>;
     ready(): Promise<void>;
-    merge(method: "merge" | "squash" | "rebase" | "queue"): Promise<void>;
+    merge(method: "merge" | "squash" | "rebase" | "queue", head?: string): Promise<void>;
   };
   conversation?(pr: PullRequest, association?: PrAssociation): PrConversationAccess;
   createPr(input: RemotePrCreateInput): Promise<string | null>;
@@ -95,6 +95,7 @@ export interface GitSource {
   readyPr(number: number): Promise<void>;
   /** `head`, where given, pins the merge to that commit (a machine's or workspace's `git.prMerge`). */
   mergePr(number: number, method: "merge" | "squash" | "rebase" | "queue", head?: string): Promise<void>;
+  setAutoMerge?(number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string): Promise<void>;
   /** "Delete the branch after merge": only a local checkout can ask for it today. */
   deleteMergedBranch?(number: number, url?: string): Promise<void>;
   errorMessage(error: unknown): string;
@@ -160,7 +161,7 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
       return {
         read: () => gh.details(cwd, association.number, association.url, authority),
         ready: () => gh.ready(cwd, association.number, association.url),
-        merge: (method) => gh.merge(cwd, association.number, method, association.url),
+        merge: (method, head) => gh.merge(cwd, association.number, method, association.url, head),
       };
     },
     conversation: (pr, association) => {
@@ -169,7 +170,8 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
     },
     createPr: ({ title, body, base, draft, sessionId }) => gh.create(cwd, title, body, base, draft, sessionId).then(() => null),
     readyPr: (number) => gh.ready(cwd, number),
-    mergePr: (number, method) => gh.merge(cwd, number, method),
+    mergePr: (number, method, head) => gh.merge(cwd, number, method, undefined, head),
+    setAutoMerge: (number, enable, method, url) => gh.setAutoMerge(cwd, number, enable, method, url),
     deleteMergedBranch: (number, url) => gh.deleteBranch(cwd, number, url),
     errorMessage,
   };
