@@ -4800,6 +4800,21 @@ pub async fn pr_set_auto_merge(cwd: String, number: u64, enable: bool, method: O
 }
 
 #[tauri::command]
+pub async fn pr_stack(cwd: String, number: u64) -> CmdResult<Option<crate::github::stack::PrStack>> {
+    github_work(move || crate::github::stack::read_stack(Path::new(&cwd), number).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_merge_stack(
+    cwd: String,
+    entries: Vec<crate::github::stack::StackMergeEntry>,
+    root_base: String,
+    method: String,
+) -> CmdResult<crate::github::stack::MergeStackResult> {
+    github_work(move || crate::github::stack::merge_stack(Path::new(&cwd), &entries, &root_base, &method).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn pr_delete_branch(cwd: String, number: u64, url: Option<String>) -> CmdResult<()> {
     github_work(move || crate::github::delete_merged_branch(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
 }

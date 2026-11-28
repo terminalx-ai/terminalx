@@ -1251,6 +1251,8 @@ pub fn run() {
             commands::pr_create,
             commands::pr_merge,
             commands::pr_set_auto_merge,
+            commands::pr_stack,
+            commands::pr_merge_stack,
             commands::pr_delete_branch,
             commands::pr_ready,
             commands::pr_check_authority,

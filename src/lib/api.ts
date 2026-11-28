@@ -3268,10 +3268,55 @@ export const gh = {
     invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}), ...(headSha ? { headSha } : {}) }),
   setAutoMerge: (cwd: string, number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string) =>
     invoke<void>("pr_set_auto_merge", { cwd, number, enable, ...(method ? { method } : {}), ...(url ? { url } : {}) }),
+  stack: (cwd: string, number: number) => invoke<PrStack | null>("pr_stack", { cwd, number }),
+  mergeStack: (cwd: string, entries: StackMergeEntry[], rootBase: string, method: "merge" | "squash" | "rebase") =>
+    invoke<MergeStackResult>("pr_merge_stack", { cwd, entries, rootBase, method }),
   /** After a merge: the head branch on GitHub, only when merged, in this repository and still at the merged head. */
   deleteBranch: (cwd: string, number: number, url?: string) => invoke<void>("pr_delete_branch", { cwd, number, ...(url ? { url } : {}) }),
   ready: (cwd: string, number: number, url?: string) => invoke<void>("pr_ready", { cwd, number, ...(url ? { url } : {}) }),
 };
+
+export interface StackItem {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  isDraft: boolean;
+  base: string;
+  head: string;
+  headSha: string;
+  isCurrent: boolean;
+  blockedBy?: number | null;
+  needsRebase: boolean;
+  retargetedTo?: string | null;
+  position: number;
+}
+
+export interface PrStack {
+  rootBase: string;
+  items: StackItem[];
+  openCount: number;
+  currentNumber: number;
+  nextOpenNumber?: number | null;
+  source: "github" | "graphite";
+  stackUrl?: string | null;
+}
+
+export interface StackMergeEntry {
+  number: number;
+  headSha: string;
+}
+
+export interface StackMergeFailure {
+  number: number;
+  reason: string;
+}
+
+export interface MergeStackResult {
+  merged: number[];
+  retargeted: number[];
+  failed?: StackMergeFailure | null;
+}
 
 // ---- built-in browser pages
 /** One tab of the app-managed Chromium, as the page store describes it. */

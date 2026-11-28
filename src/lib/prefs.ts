@@ -128,6 +128,8 @@ export interface Prefs {
   renameSessionWithBranch: boolean;
   /** Show a GitHub Automerge toggle button in the PR panel (PRO-255). */
   showAutomergeButton: boolean;
+  /** Tell agents they may split work into stacked pull requests (PRO-257). */
+  useStackedPrs: boolean;
   /** Prompts saved from a turn's menu (PRO-379), offered by name under / in the composer. */
   promptSnippets: PromptSnippet[];
   /** Favourite model slots (PRO-154): five places, slot 1 the default for new chats. */
@@ -305,6 +307,7 @@ const DEFAULTS: Prefs = {
   nameBranchesFromFirstMessage: false,
   renameSessionWithBranch: false,
   showAutomergeButton: false,
+  useStackedPrs: false,
   promptSnippets: [],
   favouriteSlots: [],
   actionPrompts: {},

@@ -186,6 +186,17 @@ export function GitSettingsTab() {
       />
 
       <RegisteredSetting
+        setting="git.useStackedPrs"
+        control={
+          <Switch
+            aria-label="Use stacked pull requests"
+            checked={prefs.useStackedPrs}
+            onCheckedChange={(on) => setPrefs({ useStackedPrs: on })}
+          />
+        }
+      />
+
+      <RegisteredSetting
         setting="git.nameBranchesFromFirstMessage"
         control={
           <Switch

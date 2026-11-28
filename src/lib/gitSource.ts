@@ -2,7 +2,7 @@ import { reviewFileReader } from "./reviewThreads";
 import { cloudWorkspaceKey, machineProjectKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { WorkspaceRpcError, type WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { RemoteGit, gitErrorMessage, type GitAuthor, type PrConversationAccess, type RemotePrCreateInput } from "@terminalx/portable/workspaceGit";
-import { api, errorMessage, gh, git, type CheckAuthority, type GitHubConnectionStatus, type CheckLog, type PullRequest, type PrAssociation, type PrScope } from "@/lib/api";
+import { api, errorMessage, gh, git, type CheckAuthority, type GitHubConnectionStatus, type CheckLog, type MergeStackResult, type PrStack, type PullRequest, type PrAssociation, type PrScope, type StackMergeEntry } from "@/lib/api";
 import type { BranchInfo, ChangedFile, CommitInfo, ConflictChoice, ConflictFile, UnfinishedMerge, WorkStatus } from "@/types/session";
 
 /** A workspace's Git status, with what is left in progress in it. */
@@ -96,6 +96,9 @@ export interface GitSource {
   /** `head`, where given, pins the merge to that commit (a machine's or workspace's `git.prMerge`). */
   mergePr(number: number, method: "merge" | "squash" | "rebase" | "queue", head?: string): Promise<void>;
   setAutoMerge?(number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string): Promise<void>;
+  /** Stacked pull requests detected from PR base chains (PRO-257). */
+  prStack?(number: number): Promise<PrStack | null>;
+  mergeStack?(entries: StackMergeEntry[], rootBase: string, method: "merge" | "squash" | "rebase"): Promise<MergeStackResult>;
   /** "Delete the branch after merge": only a local checkout can ask for it today. */
   deleteMergedBranch?(number: number, url?: string): Promise<void>;
   errorMessage(error: unknown): string;
@@ -172,6 +175,8 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
     readyPr: (number) => gh.ready(cwd, number),
     mergePr: (number, method, head) => gh.merge(cwd, number, method, undefined, head),
     setAutoMerge: (number, enable, method, url) => gh.setAutoMerge(cwd, number, enable, method, url),
+    prStack: (number) => gh.stack(cwd, number),
+    mergeStack: (entries, rootBase, method) => gh.mergeStack(cwd, entries, rootBase, method),
     deleteMergedBranch: (number, url) => gh.deleteBranch(cwd, number, url),
     errorMessage,
   };

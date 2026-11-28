@@ -3,6 +3,7 @@
 
 pub mod conversation;
 pub mod reviews;
+pub mod stack;
 
 use std::path::{Path, PathBuf};
 use std::collections::BTreeSet;

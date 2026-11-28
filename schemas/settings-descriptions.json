@@ -227,6 +227,7 @@
   "preferences.treatOptionalChecksAsBlocking": "Hide Merge while any check has failed, including ones GitHub calls optional.",
   "preferences.turnChanges": "Under each finished turn, the files the agent changed with the lines it added and removed. Click a file to open it.",
   "preferences.updateChannel": "Beta gets builds earlier. Either way nothing installs without your say-so.",
+  "preferences.useStackedPrs": "Tell agents they may use gh stack to split work into stacked PRs.",
   "preferences.useWorktree": "Each session gets its own git worktree so agents never step on each other. Off runs sessions in the project's own checkout.",
   "quitBehavior": "Keep agents running in the background or stop them when quitting.",
   "removeWorkspaceBehavior": "The default in the remove dialog. Unpushed commits and open PRs still ask first.",

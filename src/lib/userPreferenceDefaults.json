@@ -33,6 +33,7 @@
   "nameBranchesFromFirstMessage": false,
   "renameSessionWithBranch": false,
   "showAutomergeButton": false,
+  "useStackedPrs": false,
   "promptMap": true,
   "autocorrect": false,
   "longPasteAsAttachment": true,

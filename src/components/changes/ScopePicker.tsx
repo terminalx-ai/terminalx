@@ -28,6 +28,7 @@ const short = (sha: string) => sha.slice(0, 7);
 export function scopeName(choice: ChangesChoice, checkpoint: TurnCheckpoint | undefined, live: boolean): string {
   switch (choice.scope) {
     case "all": return "All changes";
+    case "stack": return "Stack changes";
     case "uncommitted": return "Uncommitted changes";
     case "turn": return live ? "This turn" : "Latest turn";
     case "checkpoint": return checkpoint ? checkpoint.label.split(" · ")[0] : "Unavailable turn";
@@ -142,6 +143,10 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
         <div className="my-1 border-t border-hairline" />
         <Option icon={<Layers />} name="All changes" chosen={choice.scope === "all"} onSelect={() => pick({ ...choice, scope: "all" })}
           detail={all ? <><Totals value={all} /> against {against}</> : `Against ${against}`} />
+        {choice.stackBase && (
+          <Option icon={<Layers />} name="Stack changes" chosen={choice.scope === "stack"} onSelect={() => pick({ ...choice, scope: "stack", target: choice.stackBase ?? choice.target })}
+            detail={`Only this PR over ${choice.stackBase}`} />
+        )}
         <Option icon={<CircleDot />} name="Uncommitted changes" chosen={choice.scope === "uncommitted"} onSelect={() => pick({ ...choice, scope: "uncommitted" })}
           detail={uncommitted ? `${files(uncommitted.count)} changed` : "Against the last commit"} />
         {(showTurn || checkpoints.length > 0 || (choice.scope === "checkpoint" && !checkpoint)) && <Heading>Turns in this session</Heading>}

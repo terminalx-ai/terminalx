@@ -22,6 +22,7 @@ import { RepoPanel } from "./RepoPanel";
 import { gitErrorLine, showCompareSwitchFailed } from "@/lib/branchToasts";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
 import { buildPullLatestPrompt } from "@/lib/gitPrompts";
+import { onStackChangesScope } from "@/lib/stackScope";
 import { useAgentTab } from "./useAgentTab";
 import { onThreadJump, onThreadJumpFallback, pendingThreadJump, setPendingThreadJump, threadCounts, threadFile, type ThreadView } from "@/lib/reviewThreads";
 import { useSessionThreads } from "./ReviewThreads";
@@ -110,6 +111,9 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     setLoading(true);
     saveChangesChoice(source.key, next);
   };
+  useEffect(() => onStackChangesScope(source.key, (baseBranch) => {
+    choose({ ...latestChoice.current, scope: "stack", target: baseBranch, stackBase: baseBranch, commit: null });
+  }), [source.key]);
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
@@ -171,6 +175,10 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         }
         range = turn.head ? turn : { base: turn.base, head: (await source.reviewRange(null, true)).head };
         target = `Turn snapshot ${range.base.slice(0, 7)}`;
+      } else if (choice.scope === "stack") {
+        const review = await source.reviewRange(choice.stackBase ?? choice.target, false);
+        range = review;
+        target = review.target;
       } else {
         const review = await source.reviewRange(choice.target, choice.scope === "uncommitted");
         range = review;
@@ -201,7 +209,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       if (!cancelled) { setResult(null); setError(source.errorMessage(e)); }
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [source, choice.scope, choice.target, choice.commit, choice.checkpoint, checkpoint?.base, checkpoint?.head, choice.scope === "turn" ? turnRange?.base : null, choice.scope === "turn" ? turnRange?.head : null, active, tick, workingTree, live, reads, hideWhitespace]);
+  }, [source, choice.scope, choice.target, choice.stackBase, choice.commit, choice.checkpoint, checkpoint?.base, checkpoint?.head, choice.scope === "turn" ? turnRange?.base : null, choice.scope === "turn" ? turnRange?.head : null, active, tick, workingTree, live, reads, hideWhitespace]);
   // A comparison branch is tried before it is switched to (PRO-295): one that cannot be used leaves the comparison
   // where it was, and a toast says why, what it still compares against, and git's own words.
   const applyTarget = async (target: string | null) => {
@@ -267,7 +275,9 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   const commitSubject = choice.scope === "commit" && result?.target ? result.target.split(" · ").slice(1).join(" · ") : "";
   const emptyState = choice.scope === "all"
     ? <EmptyState icon={<Layers />} title="No file changes yet">This branch has no changes against <span className="font-mono">{result?.target ?? "its base branch"}</span>.</EmptyState>
-    : choice.scope === "uncommitted"
+    : choice.scope === "stack"
+      ? <EmptyState icon={<Layers />} title="No stack changes yet" actions={backButton}>This pull request has no changes over <span className="font-mono">{choice.stackBase ?? result?.target ?? "its base PR"}</span>.</EmptyState>
+      : choice.scope === "uncommitted"
       ? <EmptyState icon={<CircleDot />} title="No uncommitted changes" actions={backButton}>Everything in this workspace is committed.</EmptyState>
       : choice.scope === "commit"
         ? <EmptyState icon={<GitCommitHorizontal />} title={`No file changes in ${choice.commit?.slice(0, 7) ?? "this commit"}`}

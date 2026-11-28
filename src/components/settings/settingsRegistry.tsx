@@ -203,6 +203,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.showAutomergeButton" },
   }),
   defineSetting({
+    id: "git.useStackedPrs", section: "git", title: "Use stacked pull requests",
+    description: "Tell agents they may use gh stack to split work into stacked PRs.",
+    searchTerms: ["git", "pr", "stack", "stacked", "pull request"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.useStackedPrs" },
+  }),
+  defineSetting({
     id: "git.nameBranchesFromFirstMessage", section: "git", title: "Name branches from the first message",
     description: "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
     searchTerms: ["git", "branch", "rename", "first message", "placeholder", "naming"], scope: "user",

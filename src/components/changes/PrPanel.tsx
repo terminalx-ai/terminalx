@@ -3,7 +3,7 @@ import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch
 import type { PrConversation as Conversation } from "@terminalx/portable/workspaceGit";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
-import { api, fs, type GitHubConnectionStatus, type PullRequest, type PrAssociation } from "@/lib/api";
+import { api, fs, type GitHubConnectionStatus, type PrStack, type PullRequest, type PrAssociation, type StackItem } from "@/lib/api";
 import { openCheckLog, openPr, useEditors } from "@/lib/editors";
 import { showError } from "@/lib/errorToasts";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
@@ -37,7 +37,10 @@ import { noteSessionPrs } from "@/lib/reviewThreads";
 import { buildCreatePrPrompt, githubCompareUrl } from "@/lib/gitPrompts";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { openPrTargetLabel, prExternalUrl, type OpenPrTarget } from "@/lib/prUrl";
+import { showPanelTab } from "@/lib/panelTab";
+import { buildSyncStackPrompt, requestStackChangesScope } from "@/lib/stackScope";
 import { withActionPrompt } from "@/lib/sharedSetups";
+import { PrStackCard } from "./PrStackCard";
 import { useAgentTab } from "./useAgentTab";
 
 type WorkspaceCleanup = {
@@ -186,6 +189,7 @@ export function PrPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [working, setWorking] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [prStack, setPrStack] = useState<PrStack | null>(null);
   /** Each PR's reviewers and open threads, as its conversation read them, for its header line. */
   const [summaries, setSummaries] = useState<Record<string, PrSummary>>({});
   /** The repository's pull request template, filled into a new PR's description (PRO-394, design 05.06). */
@@ -304,7 +308,23 @@ export function PrPanel({
     setTitle("");
     setBody("");
     setWorking(null);
+    setPrStack(null);
   }, [selection]);
+
+  // Detect stacked PRs from PR base chains when a primary PR is loaded (PRO-257).
+  const primaryPrNumber = visibleRows.find((row) => row.current && row.pr)?.pr?.number ?? visibleRows[0]?.pr?.number ?? null;
+  useEffect(() => {
+    if (!active || !available || !primaryPrNumber || !source.prStack || source.cloud) {
+      setPrStack(null);
+      return;
+    }
+    let cancelled = false;
+    void source.prStack(primaryPrNumber).then(
+      (next) => { if (!cancelled) setPrStack(next); },
+      () => { if (!cancelled) setPrStack(null); },
+    );
+    return () => { cancelled = true; };
+  }, [active, available, primaryPrNumber, source, tick]);
 
   // A new pull request's description starts from the repository's template, as GitHub's own form does.
   const wantsTemplate = !!(cwd && !source.cloud && !selectedPr && inline && status && status.branch && status.branch !== status.defaultBranch);
@@ -440,12 +460,29 @@ export function PrPanel({
     }).then(async (done) => {
       if (!done) return;
       await requestMergedSweep();
-      // "Archive this session after merge": where clean-up archives merged workspaces, unticking keeps this one;
-      // where it does not, ticking opens the archive dialog, which says what would be lost first.
+      // Keep the session when merging a lower stack PR while upper PRs still build on it (PRO-257, design 05.18).
+      const hasUpperOpenInStack = !!prStack && prStack.items.some((item) => item.state === "OPEN" && item.number !== row.pr!.number);
       if (!workspace || !cwd) return;
+      if (row.current && hasUpperOpenInStack) {
+        await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
+        return;
+      }
       const next = afterMerge(row.current, choices, mergedCleanupOn(getMergedCleanup().settings, workspace.projectPath));
       if (next === "hold") await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
       else if (next === "archive") workspace.onDelete();
+    });
+  const mergeStack = (method: "merge" | "squash" | "rebase") =>
+    void act("merge", async () => {
+      if (!source.mergeStack || !prStack) throw new Error("Merge stack is unavailable here.");
+      const entries = prStack.items
+        .filter((item) => item.state === "OPEN")
+        .map((item) => ({ number: item.number, headSha: item.headSha }));
+      const result = await source.mergeStack(entries, prStack.rootBase, method);
+      if (result.failed) {
+        const mergedNote = result.merged.length > 0 ? `Merged ${result.merged.map((n) => `#${n}`).join(", ")}. ` : "";
+        throw new Error(`${mergedNote}Stopped at #${result.failed.number}: ${result.failed.reason}`);
+      }
+      return `Merged stack (${result.merged.map((n) => `#${n}`).join(", ")}).`;
     });
   const toggleAutomerge = (row: SessionPr) =>
     void act("automerge", async () => {
@@ -460,8 +497,13 @@ export function PrPanel({
   const mergeMenu = (row: SessionPr, size: "xs" | "sm", disabled: boolean) => {
     const pr = row.pr!;
     const read = conversations[row.identity];
+    const openInStack = prStack && source.mergeStack && prStack.items.some((item) => item.number === pr.number)
+      ? prStack.items.filter((item) => item.state === "OPEN").map((item) => item.number)
+      : [];
+    const stackProp = openInStack.length >= 2 ? { openNumbers: openInStack, onMergeStack: mergeStack } : null;
     return <MergeMenu url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size} disabled={disabled} working={working === "merge"}
       archive={archiveDefault(row)} canDeleteBranch={!!source.deleteMergedBranch && !source.cloud} shortcutMethod={row.current ? shortcutMethod : null}
+      stack={stackProp}
       onMerge={(method, choices) => merge(row, method, choices)} />;
   };
 
@@ -575,6 +617,31 @@ export function PrPanel({
           (GitHub unreachable, say), it stands on its own here. */}
       {inline && cwd && !source.cloud && !visibleRows.some((row) => row.current && row.pr?.state === "MERGED") && <div className="px-3"><MergedWorkspaceStep cwd={cwd} /></div>}
       {loading && prs.length === 0 && !inline && <div className="px-3 py-3 text-xs text-faint">Loading…</div>}
+      {prStack && (
+        <PrStackCard
+          stack={prStack}
+          syncing={working === "sync-stack"}
+          onStackChanges={(baseBranch) => {
+            requestStackChangesScope(source.key, baseBranch);
+            showPanelTab("changes");
+          }}
+          onSyncStack={!agentTab.unavailable && currentBranch ? () => void act("sync-stack", async () => {
+            const prompt = buildSyncStackPrompt(prStack, currentBranch);
+            const sent = await agentTab.send(prompt);
+            return sent.queued ? "Sync stack prompt queued in the active agent tab." : "Asked agent to rebase and sync the stack.";
+          }, false) : undefined}
+          onOpenPr={(item: StackItem) => {
+            if (!source.cloud && cwd) {
+              openPr(sessionId ?? `checkout:${cwd}`, cwd, { url: item.url, number: item.number, head: item.head, scope: { kind: "local", cwd } });
+            } else {
+              void openPrExternally(item.url).catch((e) => showError("Open pull request", e));
+            }
+          }}
+          onOpenGraphite={prStack.stackUrl ? () => void openExternalWebUrl(prStack.stackUrl!).catch((e) => showError("Open in Graphite", e)) : undefined}
+          showSessionKept={!!workspace}
+          onArchiveAnyway={workspace?.onDelete}
+        />
+      )}
       {visibleRows.map((row) => {
         const pr = row.pr;
         const onUnlink = unlink(row);
