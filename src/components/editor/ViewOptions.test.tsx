@@ -61,7 +61,7 @@ it("lists the four items in order, in Preview and in Source", async () => {
     const menu = openMenu();
     expect(within(menu).getByText("View options")).toBeTruthy();
     const items = [...menu.querySelectorAll("[role^=menuitem]")].map((item) => item.textContent?.trim());
-    expect(items).toEqual(["Wrap lines", "Show whitespace", expect.stringMatching(/^Copy file contents.+C$/), "Download"]);
+    expect(items).toEqual(["Wrap lines", "Show whitespace", expect.stringMatching(/^Copy file contents.+F$/), "Download"]);
     fireEvent.keyDown(menu, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   }
@@ -90,7 +90,7 @@ it("wraps lines and shows whitespace at once, and the next file opens the same w
   expect(getPrefs().diffWrap).toBe(true);
 });
 
-it("copies the buffer, unsaved edits included, from the menu and with ⌥⌘C", async () => {
+it("copies the buffer, unsaved edits included, from the menu and with ⌥⌘F", async () => {
   const { container } = await mount();
   act(() => view(container).dispatch({ changes: { from: 0, insert: "new " } }));
   fireEvent.click(within(openMenu()).getByRole("menuitem", { name: /Copy file contents/ }));
@@ -100,7 +100,7 @@ it("copies the buffer, unsaved edits included, from the menu and with ⌥⌘C", 
   vi.mocked(copyText).mockClear();
   view(container).focus();
   // Mod is Ctrl off macOS, as in jsdom.
-  fireEvent.keyDown(view(container).contentDOM, { key: "c", code: "KeyC", altKey: true, ctrlKey: true });
+  fireEvent.keyDown(view(container).contentDOM, { key: "f", code: "KeyF", altKey: true, ctrlKey: true });
   await waitFor(() => expect(copyText).toHaveBeenCalledWith(`new ${TEXT}`));
 });
 

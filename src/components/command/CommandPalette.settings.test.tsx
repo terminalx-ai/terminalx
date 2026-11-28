@@ -189,7 +189,7 @@ describe("settings in the command palette", () => {
     expect(input.getAttribute("aria-activedescendant")).toBe(results[0].id);
     fireEvent.keyDown(input, { key: "Enter" });
     // PRO-401: the pages are in design 07.05's order, General first.
-    expect(pages.slice(0, 10).map((row) => row.id.replace("palette:settings-page:", ""))).toEqual(["general", "account", "appearance", "shortcuts", "integrations", "devices", "machines", "stats", "agents", "environment"]);
+    expect(pages.slice(0, 10).map((row) => row.id.replace("palette:settings-page:", ""))).toEqual(["general", "account", "appearance", "shortcuts", "integrations", "devices", "machines", "stats", "agents", "defaultModels"]);
     await waitFor(() => expect(onOpenSettings).toHaveBeenCalledWith("general"));
   });
 

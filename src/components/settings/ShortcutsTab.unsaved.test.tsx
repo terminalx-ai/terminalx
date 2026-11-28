@@ -99,8 +99,8 @@ describe("PRO-302 keep unsaved shortcut and offer Try again when settings.json i
     fireEvent.click(within(row()).getAllByRole("button", { name: /Change$/ })[0]);
     const editor = screen.getByTestId("shortcut-editor");
     fireEvent.keyDown(within(editor).getByRole("button", { name: /^New keys for/ }), {
-      key: "V",
-      code: "KeyV",
+      key: "Q",
+      code: "KeyQ",
       ctrlKey: true,
       shiftKey: true,
     });
@@ -108,7 +108,7 @@ describe("PRO-302 keep unsaved shortcut and offer Try again when settings.json i
 
     // Row stays visible with "not saved", "Still works: Ctrl+B", inline alert, and group heading count.
     await waitFor(() => expect(row().dataset.unsavedShortcut).toBe("true"));
-    expect(row().textContent).toContain("Ctrl+Shift+V");
+    expect(row().textContent).toContain("Ctrl+Shift+Q");
     expect(row().textContent).toContain("not saved");
     expect(row().textContent).toContain("Still works: Ctrl+B");
     expect(screen.getByTestId("unsaved-shortcut-alert-app.toggleSidebar").textContent).toContain("Couldn't save the shortcut");
@@ -123,7 +123,7 @@ describe("PRO-302 keep unsaved shortcut and offer Try again when settings.json i
     // Old keys STILL work while new keys do not.
     fireEvent.keyDown(document.body, { key: "b", code: "KeyB", ctrlKey: true });
     expect(sidebarHandler).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(document.body, { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     expect(sidebarHandler).toHaveBeenCalledTimes(1);
 
     // Reveal settings.json calls revealItemInDir with the settings path.
@@ -139,7 +139,7 @@ describe("PRO-302 keep unsaved shortcut and offer Try again when settings.json i
       </>,
     );
     expect(row().dataset.unsavedShortcut).toBe("true");
-    expect(row().textContent).toContain("Ctrl+Shift+V");
+    expect(row().textContent).toContain("Ctrl+Shift+Q");
     expect(screen.getByTestId("shortcut-group-unsaved-App").textContent).toContain("1 not saved");
 
     // Make settings.json writable and click Try again.
@@ -149,10 +149,10 @@ describe("PRO-302 keep unsaved shortcut and offer Try again when settings.json i
     await waitFor(() => expect(row().dataset.unsavedShortcut).toBeUndefined());
     expect(screen.queryByTestId("shortcut-group-unsaved-App")).toBeNull();
     expect(screen.queryByTestId("shortcut-save-toast")).toBeNull();
-    expect(shortcuts.bindingsOf("app.toggleSidebar")).toEqual(["mod+shift+v"]);
+    expect(shortcuts.bindingsOf("app.toggleSidebar")).toEqual(["mod+shift+q"]);
 
     // New keys now work!
-    fireEvent.keyDown(document.body, { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     expect(sidebarHandler).toHaveBeenCalledTimes(2);
     unbind();
   });
@@ -167,8 +167,8 @@ describe("PRO-302 keep unsaved shortcut and offer Try again when settings.json i
     fireEvent.click(within(row()).getAllByRole("button", { name: /Change$/ })[0]);
     const editor = screen.getByTestId("shortcut-editor");
     fireEvent.keyDown(within(editor).getByRole("button", { name: /^New keys for/ }), {
-      key: "V",
-      code: "KeyV",
+      key: "Q",
+      code: "KeyQ",
       ctrlKey: true,
       shiftKey: true,
     });

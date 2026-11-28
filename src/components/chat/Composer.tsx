@@ -330,7 +330,7 @@ export function Composer({
   const commandSource = useMemo(() => givenCommands ?? (cwd ? localCommands(cwd, tab.harness) : null), [givenCommands?.key, cwd, tab.harness]);
   const [commandList, setCommandList] = useState<ComposerCommandList>(() => commandSource?.known() ?? NO_COMMANDS);
   const firstLoad = useRef<ComposerCommands | null>(null);
-  const commands: SlashCommand[] = commandList.commands;
+  const commands: SlashCommand[] = Array.isArray(commandList?.commands) ? commandList.commands : [];
   const fileSource = useMemo<ComposerFiles | null>(
     () => givenFiles ?? (cwd ? { key: cwd, search: (query, limit) => filesApi.search(cwd, query, limit) } : null),
     [givenFiles?.key, cwd],
@@ -525,7 +525,7 @@ export function Composer({
       ? (!!fileSource || !!mentionExtras)
       : token.kind === "snippet"
         ? snippets.length > 0
-        : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList.note);
+        : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList?.note);
 
   // Reset terminal output drill-down when the `@` token closes or changes.
   useEffect(() => {
@@ -1027,7 +1027,7 @@ export function Composer({
             onHover={setHighlighted}
             title={token?.kind === "slash" ? "Commands" : token?.kind === "snippet" ? "Snippets" : terminalMenuExpanded ? "Attach what a shell printed" : "Files"}
             empty={token?.kind === "slash" ? "No matching command" : token?.kind === "snippet" ? `No snippets match ;${token.query}` : terminalMenuExpanded ? "No terminal output in this session yet" : "No matching file"}
-            note={token?.kind === "slash" ? commandList.note : null}
+            note={token?.kind === "slash" ? (commandList?.note ?? null) : null}
             footer={terminalMenuExpanded && items.length === 0 ? (
               <div className="space-y-2 px-2 py-2 text-xs text-muted-foreground" data-testid="terminal-output-empty">
                 <div>No terminal output in this session yet.</div>

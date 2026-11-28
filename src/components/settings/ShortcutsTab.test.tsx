@@ -59,27 +59,27 @@ describe("Settings → Shortcuts", () => {
     fireEvent.click(chip("app.toggleSidebar"));
     // The recorder takes the focus, so the keys can be pressed straight away.
     expect(document.activeElement).toBe(recorder());
-    fireEvent.keyDown(recorder(), { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(recorder(), { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     // Nothing is stored until it is saved; Save has the focus, so Return saves.
     expect(getPrefs().shortcuts).toEqual({});
     const save = within(editor()).getByRole("button", { name: "Save" });
     expect(document.activeElement).toBe(save);
     fireEvent.click(save);
-    expect(getPrefs().shortcuts).toEqual({ "app.toggleSidebar": ["mod+shift+v"] });
+    expect(getPrefs().shortcuts).toEqual({ "app.toggleSidebar": ["mod+shift+q"] });
     expect(screen.queryByTestId("shortcut-editor")).toBeNull();
-    expect(within(row("app.toggleSidebar")).getByRole("button", { name: "Toggle sidebar: Ctrl+Shift+V. Change" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("Toggle sidebar is now Ctrl+Shift+V.");
+    expect(within(row("app.toggleSidebar")).getByRole("button", { name: "Toggle sidebar: Ctrl+Shift+Q. Change" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Toggle sidebar is now Ctrl+Shift+Q.");
   });
 
   it("applies the change to a live binding without a restart", () => {
     const handler = vi.fn();
     const unregister = registerShortcut("app.toggleSidebar", handler);
     render(<ShortcutsTab />);
-    record("app.toggleSidebar", { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    record("app.toggleSidebar", { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     fireEvent.click(within(editor()).getByRole("button", { name: "Save" }));
     fireEvent.keyDown(document.body, { key: "b", code: "KeyB", ctrlKey: true });
     expect(handler).not.toHaveBeenCalled();
-    fireEvent.keyDown(document.body, { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     expect(handler).toHaveBeenCalledTimes(1);
     unregister();
   });
@@ -152,7 +152,7 @@ describe("Settings → Shortcuts", () => {
   });
 
   it("resets one row, and all of them after asking", () => {
-    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+v"], "app.issues": [] } });
+    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+q"], "app.issues": [] } });
     render(<ShortcutsTab />);
     // Reset is offered only on a row that was changed.
     expect(within(row("app.newSession")).queryByRole("button", { name: "Reset New session" })).toBeNull();
@@ -168,11 +168,11 @@ describe("Settings → Shortcuts", () => {
   });
 
   it("asks before a reset takes keys another action uses now", () => {
-    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+v"], "app.issues": ["mod+b"] } });
+    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+q"], "app.issues": ["mod+b"] } });
     render(<ShortcutsTab />);
     fireEvent.click(within(row("app.toggleSidebar")).getByRole("button", { name: "Reset Toggle sidebar" }));
     expect(within(row("app.toggleSidebar")).getByRole("alert").textContent).toContain("Ctrl+B is used by “Issues” now");
-    expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+shift+v"]);
+    expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+shift+q"]);
     fireEvent.click(within(row("app.toggleSidebar")).getByRole("button", { name: "Replace" }));
     expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+b"]);
     expect(bindingsOf("app.issues")).toEqual([]);
@@ -187,7 +187,7 @@ describe("Settings → Shortcuts", () => {
     fireEvent.click(save);
     expect(getPrefs().shortcuts).toEqual({});
     // The recorder is still there for other keys.
-    fireEvent.keyDown(recorder(), { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(recorder(), { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     expect(within(editor()).queryByRole("alert")).toBeNull();
     expect(within(editor()).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
   });

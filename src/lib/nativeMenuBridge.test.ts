@@ -57,8 +57,8 @@ describe("native menu integration", () => {
     cleanups.push(startNativeMenu());
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
     expect(settingsItem().accelerator).toBe("CmdOrCtrl+Comma");
-    saveShortcut("app.settings", ["mod+shift+v"]);
-    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+V"));
+    saveShortcut("app.settings", ["mod+shift+q"]);
+    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+Q"));
     saveShortcut("app.settings", []);
     await waitFor(() => expect(settingsItem().accelerator).toBeNull());
     setPrefs({ shortcuts: {} });
@@ -70,14 +70,14 @@ describe("native menu integration", () => {
     cleanups.push(startNativeMenu());
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
     // The preferences store listens to storage events from the other webview.
-    saveShortcut("app.settings", ["mod+shift+v"]);
-    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+V"));
+    saveShortcut("app.settings", ["mod+shift+q"]);
+    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+Q"));
     const key = Object.keys(localStorage).find((key) => localStorage.getItem(key)?.includes('"shortcuts"'))!;
     const prefs = JSON.parse(localStorage.getItem(key)!);
-    prefs.shortcuts = { "app.settings": ["mod+shift+g"] };
+    prefs.shortcuts = { "app.settings": ["mod+shift+a"] };
     localStorage.setItem(key, JSON.stringify(prefs));
     window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
-    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+G"));
+    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+A"));
   });
 
   it("serializes updates while an older native replacement is still in flight", async () => {
@@ -85,7 +85,7 @@ describe("native menu integration", () => {
     mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     cleanups.push(startNativeMenu());
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
-    saveShortcut("app.settings", ["mod+shift+v"]);
+    saveShortcut("app.settings", ["mod+shift+q"]);
     saveShortcut("app.settings", []);
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
     finish();
@@ -125,20 +125,20 @@ describe("native menu integration", () => {
 
   it.each(["floating", "chat-test"] as const)("forwards all main-window bindings from %s and follows rebinding", async (label) => {
     setAppWindowForTest(label);
-    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+v"] } });
+    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+q"] } });
     cleanups.push(startNativeMenu());
     await Promise.resolve();
     const press = (key: string) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-    press("v");
+    press("q");
     expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("forward_menu_action", { action: "app.settings" });
-    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+g"] } });
-    press("v");
+    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+a"] } });
+    press("q");
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
-    press("g");
+    press("a");
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
     const resume = suspendHotkeys();
     cleanups.push(resume);
-    press("g");
+    press("a");
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
   });
 

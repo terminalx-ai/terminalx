@@ -1379,7 +1379,7 @@ export function TabView({
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
-            onAppSlashCommand: local ? handleAppSlashCommand : undefined,
+            onAppSlashCommand: local && ptyFirst ? handleAppSlashCommand : undefined,
             mentionExtras,
           }}
         />

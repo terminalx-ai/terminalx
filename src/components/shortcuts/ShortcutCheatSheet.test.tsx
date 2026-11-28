@@ -27,7 +27,7 @@ afterEach(cleanup);
 
 describe("PRO-138 ShortcutCheatSheet", () => {
   it("shows grouped current bindings, filters by query, shows empty state, and closes on Esc", () => {
-    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+v"] } });
+    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+q"] } });
     const onOpenChange = vi.fn();
     const onOpenSettings = vi.fn();
 
@@ -38,7 +38,7 @@ describe("PRO-138 ShortcutCheatSheet", () => {
     expect(within(dialog).getByTestId("cheatsheet-customized").textContent).toContain("1 changed by you");
     // Shows user's custom keys for Toggle sidebar.
     const toggleRow = dialog.querySelector('[data-cheatsheet-shortcut="app.toggleSidebar"]')!;
-    expect(toggleRow.textContent).toContain("Ctrl+Shift+V");
+    expect(toggleRow.textContent).toContain("Ctrl+Shift+Q");
 
     // Filter for "tab".
     const input = within(dialog).getByLabelText("Filter shortcuts");
