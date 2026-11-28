@@ -1,11 +1,10 @@
 import { revealInFileManager } from "@/lib/platform";
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AppWindow, AtSign, ChevronDown, ChevronRight, Copy, ExternalLink, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
+  AtSign, ChevronDown, ChevronRight, Copy, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
   ListFilter, Search, Undo2, X,
 } from "@/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { fs } from "@/lib/api";
 import { useWorkingChanges } from "@/lib/changes";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { openDiff, openFile, useEditors } from "@/lib/editors";
@@ -17,8 +16,10 @@ import { fileErrorText, localFileSource, StaleRequestError, type FileSource, typ
 import { cn } from "@/lib/cn";
 import { isContextMenuKey, openContextMenu } from "@/lib/contextMenu";
 import {
-  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
 } from "@/components/ui/menu";
+import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
+import { openInDefaultExternalApp } from "@/lib/externalApps";
 import type { ChangeStatus } from "@/types/session";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { copyText } from "@/lib/clipboard";
@@ -425,6 +426,14 @@ function RootedFileTreeView({
       copy(abs(row.path));
       return;
     }
+    // ⌘O opens the focused file or folder in the default external app (PRO-247).
+    if ((isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === "KeyO") {
+      if (source || row.escapes) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void openInDefaultExternalApp({ path: abs(row.path), line: row.isDir ? undefined : 1 });
+      return;
+    }
     const go = (j: number) => {
       const target = rows[Math.max(0, Math.min(rows.length - 1, j))];
       if (target) setFocus(target.path);
@@ -502,7 +511,6 @@ function RootedFileTreeView({
       showError("Couldn’t open the diff", error);
     }
   };
-  const openInDefaultApp = (rel: string) => void fs.openPath(abs(rel)).catch((error) => showError(`Couldn’t open ${rel || rootName}`, error));
 
   const clearFilter = () => {
     setFilter("");
@@ -827,17 +835,12 @@ function RootedFileTreeView({
                       </span>
                     </span>
                   </ContextMenuItem>
-                  {!source && (
-                    <ContextMenuSub>
-                      <ContextMenuSubTrigger>
-                        <ExternalLink /> Open in
-                      </ContextMenuSubTrigger>
-                      <ContextMenuSubContent>
-                        <ContextMenuItem onSelect={() => openInDefaultApp(row.path)}>
-                          <AppWindow /> Default app
-                        </ContextMenuItem>
-                      </ContextMenuSubContent>
-                    </ContextMenuSub>
+                  {!source && !row.escapes && (
+                    <OpenInContextSubmenu
+                      path={abs(row.path)}
+                      line={row.isDir ? undefined : 1}
+                      label="Open in"
+                    />
                   )}
                   {!source && (
                     <ContextMenuItem onSelect={() => copy(abs(row.path))}>

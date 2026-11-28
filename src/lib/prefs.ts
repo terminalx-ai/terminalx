@@ -150,6 +150,10 @@ export interface Prefs {
   favouriteModelSlots: (FavouriteModelSlot | null)[];
   /** Model used by on-demand Review and second-opinion actions (PRO-242); null follows the default model. */
   reviewModel: ReviewModelChoice | null;
+  /** Default external editor/IDE/terminal id for Open in (PRO-247). */
+  defaultExternalApp: string | null;
+  /** Most recently used external app ids, newest first (PRO-247). */
+  recentExternalApps: string[];
   /**
    * The permission mode new chats start in: the last one the reader picked,
    * and Ask every time on a profile where they never picked one.
@@ -305,6 +309,8 @@ const DEFAULTS: Prefs = {
   lastEffort: {},
   favouriteModelSlots: emptyFavouriteSlots(),
   reviewModel: null,
+  defaultExternalApp: null,
+  recentExternalApps: [],
   lastMode: FIRST_RUN_PERMISSION_MODE,
   prActivityOrder: "newest",
   issueProvider: "github",
@@ -480,6 +486,12 @@ function load(legacyOnly = false): Prefs {
               : null,
           }
         : null;
+    prefs.defaultExternalApp = typeof prefs.defaultExternalApp === "string" && prefs.defaultExternalApp.trim()
+      ? prefs.defaultExternalApp.trim()
+      : null;
+    prefs.recentExternalApps = Array.isArray(prefs.recentExternalApps)
+      ? [...new Set(prefs.recentExternalApps.filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0))]
+      : [];
     prefs.favouriteSlots = Array.isArray(prefs.favouriteSlots) ? prefs.favouriteSlots.slice(0, 5).map((slot: Partial<FavouriteSlot> | null) =>
       slot && typeof slot.agent === "string" && typeof slot.model === "string"
         ? { agent: slot.agent, model: slot.model, effort: typeof slot.effort === "string" ? slot.effort : null, mode: typeof slot.mode === "string" ? slot.mode : null, fast: slot.fast === true }

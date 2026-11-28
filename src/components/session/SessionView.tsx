@@ -83,6 +83,7 @@ import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
 import { useFixCheckErrors } from "@/lib/fixCheckErrors";
 import { SessionMenu, type SessionMenuTerminalView } from "./SessionMenu";
 import { BranchGitButton } from "./BranchGitButton";
+import { OpenInSplitButton } from "@/components/external/OpenInButton";
 import { MachineBranchButton, MachineDiffSize, useMachineBranch } from "./MachineBranchButton";
 import { SessionCost } from "./SessionCost";
 import { RunMenu, RunRestartOffer, offersRunMenu } from "./RunMenu";
@@ -1062,6 +1063,10 @@ export const SessionView = memo(function SessionView({
             {runOffered && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
+            {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal. */}
+            {local && !cloud && !compact && !session.worktreeRemoved && (
+              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant="header" enableMenuShortcut={!runOffered} />
+            )}
             {/* The project's saved actions and preview URLs (PRO-363); a cloud session's are its runtime's, so it has none here. */}
             {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}
             {/* A machine session's are the machine's, run there (PRO-403). */}
