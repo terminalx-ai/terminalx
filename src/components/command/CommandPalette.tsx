@@ -3,12 +3,18 @@ import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessi
 import { thisComputer } from "@/lib/platform";
 import { ManualStatusIcon } from "@/components/session/ManualStatus";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { archiveSession, conversationTitle, deleteSession, renameConversation, setActiveTab } from "@/lib/sessions";
+import { archiveSession, conversationTitle, deleteSession, renameConversation, setActiveTab, setShowArchived } from "@/lib/sessions";
 import { archiveWithUndo } from "@/lib/archiveNotices";
+import { branchStep, type BranchSnapshot } from "@/lib/branchStep";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
+import { openExternalWebUrl } from "@/lib/externalUrl";
+import { copyShareLink } from "@/lib/localSharing";
+import { showPanelTab } from "@/lib/panelTab";
 import { isUnread } from "@/lib/dashboard";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { setSelectedAgent } from "@/lib/terminal";
 import { editLocalSection, openSectionDialog, useLocalSections, type LocalSectionEdit } from "@/lib/localSections";
+import { deriveSessionActionState, SESSION_GATED_SHORTCUT_IDS } from "@/lib/commandPaletteSessionActions";
 import {
   buildSessionFilterChips,
   loadPaletteFilters,
@@ -40,8 +46,12 @@ import {
   AtSign,
   BookOpen,
   CornerDownRight,
+  ExternalLink,
   EyeOff,
   FileDiff,
+  GitCommitHorizontal,
+  GitMerge,
+  Link2,
   Pencil,
   RefreshCw,
   SquarePen,
@@ -151,7 +161,7 @@ import {
   upsertSession,
   useSessionStore,
 } from "@/lib/sessions";
-import { SHORTCUT_ACTIONS, joinKeycaps, keycaps, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
+import { SHORTCUT_ACTIONS, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
 import { openCloudSession, useCloudDashboard } from "@/lib/cloudDashboard";
 import { updateCloudSession, useCloudSessionForStatus } from "@/lib/cloudSessions";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
@@ -163,7 +173,7 @@ import { setStatusSettings, useStatusSelector } from "@/lib/status";
 import { THEMES, setMode, setTheme, useTheme } from "@/lib/theme";
 import { relativeTime } from "@/lib/time";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
-import { openWorktreeCleanup } from "@/lib/dialogs";
+import { openLinkIssue, openWorktreeCleanup } from "@/lib/dialogs";
 import { openPairPhone } from "@/lib/pairing";
 import type { Project, SessionEntry } from "@/types/session";
 import { offersRunMenu, openPreview, startAction } from "@/components/session/RunMenu";
@@ -216,12 +226,16 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
  */
 const SESSION_ACTIONS_FIRST = [
   "command:shortcut:session.fixErrors",
+  "command:session:open-pr",
+  "command:session:mark-ready",
   "command:shortcut:git.createPr",
   "command:shortcut:git.merge",
   "command:shortcut:git.commitPush",
-  "command:shortcut:git.pull",
   "command:shortcut:panel.changes",
+  "command:shortcut:git.pull",
   "command:shortcut:panel.pullRequests",
+  "command:shortcut:session.linkIssue",
+  "command:shortcut:session.copyLink",
   "command:session-status",
   "command:local-section:move",
   "command:shortcut:session.archive",
@@ -243,15 +257,17 @@ const APP_ACTIONS_FIRST = [
   "command:shortcut:app.skills",
   "command:shortcut:app.settings",
   "command:settings:search",
-  "command:shortcut:app.shortcuts",
   "command:shortcut:app.shortcutCheatSheet",
+  "command:shortcut:app.shortcuts",
   "command:shortcut:app.toggleSidebar",
   "command:shortcut:app.togglePanel",
   "command:shortcut:app.zenMode",
+  "command:shortcut:app.nextAttention",
+  "command:view-archived",
   "command:shortcut:nav.back",
   "command:shortcut:nav.forward",
 ];
-const APP_ACTIONS_LAST = ["command:shortcut:app.checkUpdates", "command:shortcut:app.docs", "command:shortcut:app.reportIssue", "command:shortcut:app.about"];
+const APP_ACTIONS_LAST = ["command:shortcut:app.checkUpdates", "command:open-changelog", "command:shortcut:app.reportIssue", "command:shortcut:app.about"];
 
 /** A binding as one keycap (design 07.04): ⇧⌘X on the Mac, Ctrl+Shift+X elsewhere. */
 const chordCap = (binding: string) => joinKeycaps(keycaps(binding));
@@ -679,6 +695,25 @@ export function CommandPalette({
     [],
   );
   const keymap = useKeymap();
+  const privacy = useDataPrivacy();
+  // Live row facts for local sessions so both session rows (PRO-197) and state-gated session actions (PRO-201) stay in sync with the sidebar.
+  const localRowFacts = useSessionRowFacts(open ? store.sessions : []);
+  // Lightweight local branch snapshot for the open session's PR URL, failing check count and branch actions (PRO-201).
+  const [branchSnapshot, setBranchSnapshot] = useState<BranchSnapshot | null>(null);
+  useEffect(() => {
+    if (!open || !selectedSession || store.selectedCloudWorkspace) {
+      setBranchSnapshot(null);
+      return;
+    }
+    let live = true;
+    setBranchSnapshot(null);
+    void branchStep
+      .refresh(selectedSession.id, "local")
+      .then((snap) => { if (live && snap?.sessionId === selectedSession.id) setBranchSnapshot(snap); })
+      .catch(() => { if (live) setBranchSnapshot(null); });
+    return () => { live = false; };
+  }, [open, selectedSession?.id, store.selectedCloudWorkspace]);
+
   // What of the cloud this account is offered from here: its live organizations' sessions, and a new workspace in the default one.
   const { status: account } = useAccount();
   const cloud = useMemo(() => {
@@ -692,22 +727,222 @@ export function CommandPalette({
   }, [account]);
 
   const commandEntries = useMemo<CommandEntry[]>(() => {
+    const hasLocalSession = !!selectedSession && !store.selectedCloudWorkspace;
+    const selectedSessionProject = hasLocalSession
+      ? store.projects.find((project) => project.path === selectedSession.projectPath) ?? null
+      : null;
+    const sessionActionState = hasLocalSession
+      ? deriveSessionActionState({
+          session: selectedSession,
+          project: selectedSessionProject,
+          facts: localRowFacts[selectedSession.id] ?? selectedSession.rowStatus ?? null,
+          branchSnapshot: branchSnapshot?.sessionId === selectedSession.id ? branchSnapshot : null,
+          privacyEnabled: privacy.enabled,
+        })
+      : null;
+
+    // Display labels aligned with design 07.02 / 07.04 while keeping original shortcut names searchable as keywords.
+    const shortcutLabel = (shortcut: ShortcutAction): string => {
+      if (shortcut.id === "app.shortcutCheatSheet") return "Keyboard shortcuts";
+      if (shortcut.id === "app.shortcuts") return "Keyboard shortcuts settings";
+      if (shortcut.id === "app.reportIssue") return "Send feedback";
+      if (shortcut.id === "app.nextAttention") return "Go to next unread";
+      return shortcut.label;
+    };
+    const shortcutKeywords = (shortcut: ShortcutAction): string[] => {
+      const extra: string[] = [];
+      if (shortcut.id === "app.addProject") extra.push("add repository");
+      if (shortcut.id === "app.shortcutCheatSheet") extra.push("shortcut cheat sheet", "keybindings", "hotkeys");
+      if (shortcut.id === "app.shortcuts") extra.push("keyboard shortcuts", "customize shortcuts", "edit shortcuts");
+      if (shortcut.id === "app.reportIssue") extra.push("report an issue", "feedback", "bug", "github");
+      if (shortcut.id === "app.nextAttention") extra.push("go to next session needing attention", "next attention", "unread", "needs you");
+      return extra;
+    };
+
     // An action behind an Experimental switch that is off (Bots) is not offered.
-    const shortcutEntries = SHORTCUT_ACTIONS.filter((shortcut) => !shortcut.requires || switches?.[shortcut.requires] === true).map((shortcut, index) =>
-      indexPaletteItem({
-        id: `command:shortcut:${shortcut.id}`,
-        group: "commands" as const,
-        primary: shortcut.label,
-        // One line each: an action says more than its name only when it has something to say (design 07.04).
-        secondary: shortcut.id === "app.home" ? "Open the welcome screen" : "",
-        recentAt: SHORTCUT_ACTIONS.length - index,
-        icon: shortcutIcon(shortcut),
-        shortcut: true,
-        session: shortcut.group !== "App" && shortcut.group !== "Navigation",
-        chord: keymap[shortcut.id][0],
-        run: () => runAction(shortcut),
-      }, [...keymap[shortcut.id], `${shortcut.group} shortcut`, ...(shortcut.id === "app.addProject" ? ["add repository"] : [])]),
-    );
+    // When a local session is open, state-gated session actions replace the raw shortcut rows so inapplicable actions stay hidden (PRO-201).
+    const shortcutEntries = SHORTCUT_ACTIONS
+      .filter((shortcut) => (!shortcut.requires || switches?.[shortcut.requires] === true) && (!hasLocalSession || !SESSION_GATED_SHORTCUT_IDS.has(shortcut.id)))
+      .map((shortcut, index) =>
+        indexPaletteItem({
+          id: `command:shortcut:${shortcut.id}`,
+          group: "commands" as const,
+          primary: shortcutLabel(shortcut),
+          // One line each: an action says more than its name only when it has something to say (design 07.04).
+          secondary: shortcut.id === "app.home" ? "Open the welcome screen" : "",
+          recentAt: SHORTCUT_ACTIONS.length - index,
+          icon: shortcutIcon(shortcut),
+          shortcut: true,
+          session: shortcut.group !== "App" && shortcut.group !== "Navigation",
+          chord: keymap[shortcut.id][0],
+          run: () => runAction(shortcut),
+        }, [...keymap[shortcut.id], `${shortcut.group} shortcut`, ...shortcutKeywords(shortcut)]),
+      );
+
+    // Context-aware, state-gated "This session" entries (PRO-201).
+    const gatedSessionEntries: CommandEntry[] = [];
+    if (hasLocalSession && sessionActionState) {
+      const currentSession = selectedSession;
+      if (sessionActionState.showChanges) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:panel.changes",
+          group: "commands" as const,
+          primary: "Show changes",
+          secondary: "",
+          recentAt: 40,
+          icon: FileDiff,
+          session: true,
+          chord: keymap["panel.changes"][0],
+          run: () => showPanelTab("changes"),
+        }, [...keymap["panel.changes"], "Panel shortcut", "view changes", "diff", "changes"]));
+      }
+      if (sessionActionState.commit) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:git.commitPush",
+          group: "commands" as const,
+          primary: "Commit",
+          secondary: "",
+          recentAt: 39,
+          icon: GitCommitHorizontal,
+          shortcut: true,
+          session: true,
+          chord: keymap["git.commitPush"][0],
+          run: () => runAction(shortcutAction("git.commitPush")),
+        }, [...keymap["git.commitPush"], "Session shortcut", "commit and push", "git commit", "push"]));
+      }
+      if (sessionActionState.createPr) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:git.createPr",
+          group: "commands" as const,
+          primary: "Create PR",
+          secondary: "",
+          recentAt: 38,
+          icon: GitPullRequest,
+          shortcut: true,
+          session: true,
+          chord: keymap["git.createPr"][0],
+          run: () => runAction(shortcutAction("git.createPr")),
+        }, [...keymap["git.createPr"], "Session shortcut", "create pull request", "new pr"]));
+      }
+      if (sessionActionState.openPr) {
+        const { number, url } = sessionActionState.openPr;
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:session:open-pr",
+          group: "commands" as const,
+          primary: `Open pull request #${number}`,
+          secondary: "",
+          recentAt: 38,
+          icon: ExternalLink,
+          session: true,
+          run: () => {
+            if (url) void openExternalWebUrl(url).catch(console.error);
+            else showPanelTab("branch");
+          },
+        }, ["open pr", "view pull request", `pr #${number}`, "github"]));
+      }
+      if (sessionActionState.markReady) {
+        const { number, url } = sessionActionState.markReady;
+        const snap = branchSnapshot?.sessionId === currentSession.id ? branchSnapshot : null;
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:session:mark-ready",
+          group: "commands" as const,
+          primary: "Mark ready for review",
+          secondary: `PR #${number}`,
+          recentAt: 37,
+          icon: GitPullRequest,
+          session: true,
+          run: async () => {
+            try {
+              if (snap && snap.actions.includes("markReady")) {
+                const authority = await gh.checkAuthority();
+                await branchStep.run(currentSession.id, { action: "markReady", expected: snap, authority });
+              } else {
+                await gh.ready(currentSession.cwd, number, url ?? undefined);
+              }
+            } catch (cause) {
+              console.error("mark ready failed", cause);
+            }
+          },
+        }, ["ready for review", "undraft", "draft pull request", `pr #${number}`]));
+      }
+      if (sessionActionState.fixFailingChecks) {
+        const { number, failingCount } = sessionActionState.fixFailingChecks;
+        const detail = failingCount && number
+          ? `${failingCount} failing on #${number}`
+          : failingCount
+            ? `${failingCount} failing`
+            : number
+              ? `PR #${number}`
+              : "";
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.fixErrors",
+          group: "commands" as const,
+          primary: "Fix failing checks",
+          secondary: detail,
+          recentAt: 41,
+          icon: Wrench,
+          shortcut: true,
+          session: true,
+          chord: keymap["session.fixErrors"][0],
+          run: () => runAction(shortcutAction("session.fixErrors")),
+        }, [...keymap["session.fixErrors"], "Session shortcut", "fix failing ci checks", "fix errors", "ci"]));
+      }
+      if (sessionActionState.mergePr) {
+        const { number } = sessionActionState.mergePr;
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:git.merge",
+          group: "commands" as const,
+          primary: "Merge PR",
+          secondary: `PR #${number}`,
+          recentAt: 38,
+          icon: GitMerge,
+          shortcut: true,
+          session: true,
+          chord: keymap["git.merge"][0],
+          run: () => runAction(shortcutAction("git.merge")),
+        }, [...keymap["git.merge"], "Session shortcut", "merge pull request", "ship", `pr #${number}`]));
+      }
+      if (sessionActionState.linkIssue) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.linkIssue",
+          group: "commands" as const,
+          primary: "Link issue",
+          secondary: "",
+          recentAt: 27,
+          icon: CircleDot,
+          session: true,
+          chord: keymap["session.linkIssue"][0],
+          run: () => openLinkIssue(currentSession.id),
+        }, [...keymap["session.linkIssue"], "Session shortcut", "link an issue to the session", "github issue", "linear"]));
+      }
+      if (sessionActionState.copyLink) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.copyLink",
+          group: "commands" as const,
+          primary: "Copy link",
+          secondary: "",
+          recentAt: 26,
+          icon: Link2,
+          session: true,
+          chord: keymap["session.copyLink"][0],
+          run: () => { void copyShareLink(currentSession.id).catch(console.error); },
+        }, [...keymap["session.copyLink"], "Session shortcut", "copy a link to the session", "share link", "url"]));
+      }
+      if (sessionActionState.archiveSession) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.archive",
+          group: "commands" as const,
+          primary: "Archive session",
+          secondary: "",
+          recentAt: 24,
+          icon: Archive,
+          session: true,
+          chord: keymap["session.archive"][0],
+          run: () => { void archiveWithUndo(currentSession.id).catch(console.error); },
+        }, [...keymap["session.archive"], "Session shortcut", "archive"]));
+      }
+    }
+
     const inSection = selectedSession ? sections.find((section) => section.sessions.includes(selectedSession.id)) : undefined;
     const extras: CommandEntry[] = [
       ...(statusTarget ? [indexPaletteItem({
@@ -716,6 +951,24 @@ export function CommandPalette({
         recentAt: 25, icon: CircleDot, keepOpen: true, session: true,
         run: () => enterSubview({ kind: "status", sessionId: statusTarget.key, returnScope: "actions", returnQuery: "" }),
       }, [statusTarget.title, "session backlog progress review done canceled workflow"])] : []),
+      indexPaletteItem({
+        id: "command:open-changelog",
+        group: "commands" as const,
+        primary: "Open changelog",
+        secondary: "",
+        recentAt: 1,
+        icon: BookOpen,
+        run: () => onOpenSettings("about.changelog"),
+      }, ["changelog", "what's new", "release notes", "releases"]),
+      indexPaletteItem({
+        id: "command:view-archived",
+        group: "commands" as const,
+        primary: "View archived sessions",
+        secondary: store.showArchived ? "Currently shown in sidebar" : "Show archived sessions in the sidebar",
+        recentAt: 12,
+        icon: Archive,
+        run: () => setShowArchived(!store.showArchived),
+      }, ["archived", "show archived", "archive"]),
       indexPaletteItem({
         id: "command:status-toggle",
         group: "commands" as const,
@@ -803,8 +1056,8 @@ export function CommandPalette({
           }, ["open preview url browser"])),
         ]
       : [];
-    return [...runEntries, ...shortcutEntries, ...extras];
-  }, [sections, store.projects, selectedSession, statusTarget, store.selectedCloudWorkspace, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches]);
+    return [...runEntries, ...gatedSessionEntries, ...shortcutEntries, ...extras];
+  }, [sections, store.projects, store.showArchived, selectedSession, statusTarget, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches]);
 
   const fileEntries = useMemo<FileEntry[]>(
     () => fileHits.map((hit, index) => indexPaletteItem({
@@ -889,8 +1142,6 @@ export function CommandPalette({
   // Cloud sessions of every live organization sit among the sessions (PRO-23 CS-19).
   const cloudSessions = useCloudDashboard();
   const { visibleIds } = useOrganizationVisibility();
-  // Live row facts for local sessions so palette rows match sidebar status marks (PRO-197).
-  const localRowFacts = useSessionRowFacts(open ? store.sessions : []);
   // Saved filter chips on the Sessions tab, remembered per account (PRO-197).
   const filterOwner = paletteFilterOwner(account);
   const [filterState, setFilterState] = useState<AccountPaletteFilterState>(() => loadPaletteFilters(filterOwner));
