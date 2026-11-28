@@ -1176,7 +1176,10 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"graphiteStacks":false}));
+        assert!(!legacy.experimental.graphite_stacks);
+        let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
+        assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);
         assert!(legacy.experimental.agent_tools_mcp);
         let mcp_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentToolsMcp":false}})).unwrap();
         assert!(!mcp_off.experimental.agent_tools_mcp);
