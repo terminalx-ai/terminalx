@@ -2202,11 +2202,14 @@ fn claude_turn_usage_combines_transcript_occupancy_with_the_status_line_window()
 
     // A changed window can arrive after the transcript reading, without a model or effort change.
     rig.hook("StatusLine", json!({"context_window": {"context_window_size": 200_000}}));
-    assert_eq!(updates.try_iter().last().unwrap().context_max, Some(200_000));
+    let windows = || rig.events().into_iter().filter_map(|e| match e.payload {
+        Payload::ContextWindowChanged { context_max } => Some(context_max),
+        _ => None,
+    }).collect::<Vec<_>>();
     rig.hook("StatusLine", json!({"context_window": {"context_window_size": 200_000}}));
     rig.hook("StatusLine", json!({"context_window": {"context_window_size": 0}}));
     rig.hook("StatusLine", json!({}));
-    assert!(updates.try_recv().is_err());
+    assert_eq!(windows(), [1_000_000, 200_000]);
     rig.end_turn_in_transcript();
     rig.hook("Stop", json!({}));
     let usage = rig.events().into_iter().find_map(|event| match event.payload {
@@ -2214,6 +2217,10 @@ fn claude_turn_usage_combines_transcript_occupancy_with_the_status_line_window()
         _ => None,
     }).expect("the turn's usage is available on reload");
     assert_eq!((usage.context_used, usage.context_max), (Some(44_455), Some(200_000)));
+    // Once the turn has closed, a fresh view still needs a later change at its place in the log.
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 1_000_000}}));
+    assert!(matches!(rig.events().last().map(|event| &event.payload),
+        Some(Payload::ContextWindowChanged { context_max: 1_000_000 })));
 }
 
 /// What a tab says it is on: the model and effort every view draws, then

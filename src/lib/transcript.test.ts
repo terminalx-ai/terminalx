@@ -555,6 +555,18 @@ describe("buildTranscript", () => {
     expect(t.contextMax).toBe(200000);
   });
 
+  it("replays a context window change after a completed turn", () => {
+    const usage = { contextUsed: 44_455, contextMax: 1_000_000 };
+    const t = buildTranscript([
+      ev({ type: "turn_completed", status: "ok", authFailed: false, usage }),
+      ev({ type: "context_window_changed", contextMax: 200_000 }),
+    ], false);
+    expect(t.contextUsed).toBe(44_455);
+    expect(t.contextMax).toBe(200_000);
+    expect(t.turns).toHaveLength(1);
+    expect(t.turns[0].usage).toEqual(usage);
+  });
+
   it("keeps the model the agent last said it ran", () => {
     const events = [
       ev({ type: "user_message", text: "go", queued: false }),

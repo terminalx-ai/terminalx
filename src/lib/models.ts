@@ -75,6 +75,25 @@ export function modelLabel(harness: string, id: string): string {
   return m?.label ?? prettyModelId(id);
 }
 
+// A CLI started in the shell can report the model that answered without reporting its window.
+// Claude Code's defaults: https://code.claude.com/docs/en/model-config#extended-context
+const claudeContextWindows: Readonly<Partial<Record<string, number>>> = {
+  "claude-fable-5": 1_000_000, "claude-fable-5-1": 1_000_000, "claude-fable-5-2": 1_000_000,
+  "claude-mythos-5": 1_000_000, "claude-mythos-5-1": 1_000_000, "claude-mythos-5-2": 1_000_000,
+  "claude-opus-5": 1_000_000, "claude-opus-5-5": 1_000_000,
+  "claude-opus-4-7": 1_000_000, "claude-opus-4-8": 1_000_000,
+  "claude-sonnet-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000,
+  "claude-opus-4": 200_000, "claude-opus-4-1": 200_000, "claude-opus-4-5": 200_000, "claude-opus-4-6": 200_000,
+  "claude-sonnet-4": 200_000, "claude-sonnet-4-5": 200_000, "claude-sonnet-4-6": 200_000,
+  "claude-haiku-4-5": 200_000,
+};
+
+export function claudeDefaultContextWindow(model: string): number | undefined {
+  if (model.endsWith("[1m]")) return 1_000_000;
+  const id = model.replace(/-\d{8}$/, "");
+  return Object.hasOwn(claudeContextWindows, id) ? claudeContextWindows[id] : undefined;
+}
+
 // Module state lives here; a hot update would lose it, so edits reload the page.
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());
 

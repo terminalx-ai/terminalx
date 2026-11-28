@@ -31,6 +31,23 @@ async function openContext() {
 }
 
 describe("context popover", () => {
+  it("estimates usage for a shell-started Claude from the model that answered until its window is reported", async () => {
+    const byHand = { ...base, tab: { ...tab, front: "by_hand" as const }, used: 44_455, max: undefined };
+    const view = render(<ContextPopover {...byHand} reportedModel="claude-opus-5-5" />);
+    expect(screen.getByRole("button", { name: "Context about 4% used" }).textContent).toBe("≈4%");
+    const dialog = await openContext();
+    expect(dialog.textContent).toContain("Estimated from the model’s default context window.");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    view.rerender(<ContextPopover {...byHand} reportedModel="claude-haiku-4-5-20251001" />);
+    expect(screen.getByRole("button", { name: "Context about 22% used" }).textContent).toBe("≈22%");
+    view.rerender(<ContextPopover {...byHand} reportedModel="claude-sonnet-4-6[1m]" />);
+    expect(screen.getByRole("button", { name: "Context about 4% used" }).textContent).toBe("≈4%");
+    view.rerender(<ContextPopover {...byHand} reportedModel="custom-model" />);
+    expect(screen.getByRole("button", { name: "Context details" }).textContent).toBe("");
+    view.rerender(<ContextPopover {...byHand} reportedModel="claude-opus-5-5" max={200_000} />);
+    expect(screen.getByRole("button", { name: "Context 22% used" }).textContent).toBe("22%");
+  });
+
   it("leads with the context and its bar, names the model and plan, and shows only this agent's windows (PRO-379)", async () => {
     render(<ContextPopover {...base} />);
     const dialog = await openContext();

@@ -451,6 +451,10 @@ export class TranscriptReducer {
   push(event: AgentEvent): void {
     this.version++;
     const payload: Payload = event.payload;
+    if (payload.type === "context_window_changed") {
+      if (!event.subagent) this.contextMax = payload.contextMax;
+      return;
+    }
     const followsCompaction = this.afterCompaction;
     const previousTs = this.lastTs;
     const eventAt = Date.parse(event.ts);

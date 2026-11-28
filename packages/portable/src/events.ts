@@ -268,6 +268,7 @@ export type Payload =
   | { type: "permission_denied"; toolName: string; toolUseId?: string; message: string }
   | { type: "model_request_started" }
   | ({ type: "usage_update" } & Usage)
+  | { type: "context_window_changed"; contextMax: number }
   | { type: "context_compaction_started" }
   /** Additive scoped evidence. Only an admitted after-gates start is confirmed.
    * persisted=false reports append uncertainty, never restart-recoverable success. */

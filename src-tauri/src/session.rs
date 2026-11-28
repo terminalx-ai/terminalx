@@ -9225,7 +9225,7 @@ impl SessionManager {
             cli.status_names_model |= matches!(&signal, Some(Signal::Current { model: Some(_), .. }));
             if let Some(max) = claude::transcript::status_context_max(&frame.payload).filter(|max| Some(*max) != cli.status_context_max) {
                 cli.status_context_max = Some(max);
-                self.publish(&mut rt, Payload::UsageUpdate(Usage { context_max: Some(max), ..Default::default() }), None);
+                self.publish(&mut rt, Payload::ContextWindowChanged { context_max: max }, None);
             }
             // The same frame names the model and effort in force, and the
             // CLI sends it again whenever either changes, from either side.
