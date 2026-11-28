@@ -1,12 +1,18 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "@/lib/api";
+import { dismissErrorKey, showError } from "@/lib/errorToasts";
+import { setDefaultGuestsMayApprove } from "@/lib/localSharing";
 import type { PairingConnectionMode, PairingStatus } from "@/types/pairing";
+
+const REMOTE_CONTROL_ERROR_KEY = "pairing.remoteControl";
 
 interface PairingState {
   status: PairingStatus;
   ready: boolean;
   busy: boolean;
+  remoteControlPending: boolean;
+  remoteControlError: string | null;
   relayRetrying: boolean;
   relayRetryError: string | null;
   generationError: { connectionMode: PairingConnectionMode; message: string } | null;
@@ -20,12 +26,24 @@ const emptyStatus: PairingStatus = {
   devices: [],
   activePairing: null,
   pendingApproval: null,
+  remoteControl: false,
   keepAwake: true,
+  guestsMayApprovePermissions: false,
   lastError: null,
   accountListing: { state: "off" },
 };
 
-let state: PairingState = { status: emptyStatus, ready: false, busy: false, relayRetrying: false, relayRetryError: null, generationError: null, dialogOpen: false };
+let state: PairingState = {
+  status: emptyStatus,
+  ready: false,
+  busy: false,
+  remoteControlPending: false,
+  remoteControlError: null,
+  relayRetrying: false,
+  relayRetryError: null,
+  generationError: null,
+  dialogOpen: false,
+};
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
@@ -35,7 +53,14 @@ function set(patch: Partial<PairingState>) {
 }
 
 function applyStatus(status: PairingStatus) {
-  set({ status, ready: true, ...(status.relay.phase === "connected" ? { relayRetryError: null } : {}) });
+  if (status.remoteControl) dismissErrorKey(REMOTE_CONTROL_ERROR_KEY);
+  setDefaultGuestsMayApprove(status.guestsMayApprovePermissions === true);
+  set({
+    status,
+    ready: true,
+    ...(status.remoteControl ? { remoteControlError: null } : {}),
+    ...(status.relay.phase === "connected" ? { relayRetryError: null } : {}),
+  });
 }
 
 /** The store as it is now, outside React. */
@@ -111,6 +136,48 @@ export function disconnectDevice(deviceId: string): Promise<void> {
   return command(() => api.pairingDisconnect(deviceId));
 }
 
+/** Turn phone remote control on or off (PRO-303). Returns true if the requested change succeeded. */
+export async function setRemoteControl(enabled: boolean): Promise<boolean> {
+  if (state.remoteControlPending) return false;
+  set({ remoteControlPending: true, remoteControlError: null, status: { ...state.status, lastError: null } });
+  try {
+    const next = await api.pairingSetRemoteControl(enabled);
+    dismissErrorKey(REMOTE_CONTROL_ERROR_KEY);
+    applyStatus(next);
+    return true;
+  } catch (error) {
+    const message = errorMessage(error);
+    if (enabled) {
+      set({
+        status: { ...state.status, remoteControl: false },
+        remoteControlError: message,
+      });
+      showError(
+        "Paired phones stay paired and reconnect once remote control is on",
+        message,
+        {
+          key: REMOTE_CONTROL_ERROR_KEY,
+          title: "Couldn't turn remote control on",
+          tone: "error",
+          actions: [
+            {
+              label: "Try again",
+              icon: "retry",
+              primary: true,
+              run: () => setRemoteControl(true),
+            },
+          ],
+        },
+      );
+    } else {
+      set({ status: { ...state.status, lastError: message } });
+    }
+    return false;
+  } finally {
+    set({ remoteControlPending: false });
+  }
+}
+
 /** Keep this Mac awake while a phone is connected. The switch moves at once and returns if the Mac refuses. */
 export async function setKeepAwake(enabled: boolean): Promise<void> {
   const previous = state.status.keepAwake;
@@ -119,6 +186,17 @@ export async function setKeepAwake(enabled: boolean): Promise<void> {
     applyStatus(await api.pairingSetKeepAwake(enabled));
   } catch (error) {
     set({ status: { ...state.status, keepAwake: previous, lastError: errorMessage(error) } });
+  }
+}
+
+/** Set the default for "Guests may approve permissions" when sharing a session (PRO-303). */
+export async function setGuestsMayApprove(enabled: boolean): Promise<void> {
+  const previous = state.status.guestsMayApprovePermissions;
+  set({ status: { ...state.status, guestsMayApprovePermissions: enabled, lastError: null } });
+  try {
+    applyStatus(await api.pairingSetGuestsMayApprove(enabled));
+  } catch (error) {
+    set({ status: { ...state.status, guestsMayApprovePermissions: previous, lastError: errorMessage(error) } });
   }
 }
 

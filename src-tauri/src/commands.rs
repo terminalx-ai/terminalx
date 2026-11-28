@@ -1923,6 +1923,32 @@ pub async fn pairing_set_keep_awake(
     tauri::async_runtime::spawn_blocking(move || pairing.set_keep_awake(enabled)).await.map_err(err)?.map_err(err)
 }
 
+/// Allow or disallow paired phones controlling this Mac (PRO-303).
+#[tauri::command]
+pub async fn pairing_set_remote_control(
+    window: tauri::WebviewWindow,
+    enabled: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::pairing::PairingStatus> {
+    require_main_window(&window)?;
+    state.pairing.set_remote_control(enabled).await.map_err(err)
+}
+
+/// Default for "Guests may approve permissions" when sharing a session (PRO-303).
+#[tauri::command]
+pub async fn pairing_set_guests_may_approve(
+    window: tauri::WebviewWindow,
+    enabled: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::pairing::PairingStatus> {
+    require_main_window(&window)?;
+    let pairing = state.pairing.clone();
+    tauri::async_runtime::spawn_blocking(move || pairing.set_guests_may_approve_permissions(enabled))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
 /// This Mac's name as the user's other devices show it (#686).
 #[tauri::command]
 pub async fn machine_name(state: tauri::State<'_, crate::AppState>) -> CmdResult<crate::pairing::MachineName> {

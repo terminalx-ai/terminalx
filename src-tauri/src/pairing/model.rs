@@ -209,8 +209,12 @@ pub struct PairingStatus {
     pub devices: Vec<DeviceEntry>,
     pub active_pairing: Option<PairingCode>,
     pub pending_approval: Option<PairingApprovalRequest>,
+    /// Allow paired phones to control this Mac (PRO-303).
+    pub remote_control: bool,
     /// Keep this Mac awake while a phone is connected (default on).
     pub keep_awake: bool,
+    /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
+    pub guests_may_approve_permissions: bool,
     pub last_error: Option<String>,
     /// Whether this Mac is on its account's machine list, where the
     /// account's other computers and phones find it (PRO-598).

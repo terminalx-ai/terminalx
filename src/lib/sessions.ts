@@ -1,6 +1,7 @@
 import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { keepMessageTime } from "@/lib/messageActivity";
+import { syncSessionActivity } from "@/lib/idleUpdate";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -195,7 +196,10 @@ function set(patch: Partial<State>) {
   state = next;
   if (shownChanged) reportShownSession(next.selectedSessionId);
   if (removedTabs.length) forgetClosedTabViews(removedTabs);
-  if (patch.sessions) setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+  if (patch.sessions) {
+    setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+    syncSessionActivity(next.sessions);
+  }
   for (const l of listeners) l();
 }
 

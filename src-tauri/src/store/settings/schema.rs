@@ -80,17 +80,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     one_of("preferences.branchSessions", &["tabs", "sidebar"]),
     one_of("preferences.updateChannel", &["stable", "beta"]),
     one_of("preferences.sendKey", &["enter", "mod+enter"]),
-    one_of("preferences.completionSound", &[
-        "none",
-        "soft-chime",
-        "two-tone",
-        "glass-tap",
-        "typewriter-bell",
-        "shutter-click",
-        "raccoon-chirp",
-        "bubble-pop",
-        "wood-block",
-    ]),
+    one_of("preferences.completionSound", &["none", "soft-chime", "two-tone", "glass-tap", "typewriter-bell", "shutter-click", "raccoon-chirp", "bubble-pop", "wood-block"]),
     one_of("preferences.fontScale", &["sm", "md", "lg"]),
     one_of("preferences.transcriptLayout", &["wide", "chat"]),
     one_of("preferences.sidebarLayout", &["simple", "list", "status"]),
@@ -129,6 +119,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     // PRO-487: where a machine listens, and whether public callers are answered. Unset until someone chooses.
     Constraint { key: "machines.listen", rule: Rule::KnownWords(&["relay", "tailscale", "lan", "all"]), why: "expected one of relay, tailscale, lan or all" },
     Constraint { key: "machines.allowPublic", rule: Rule::BoolOrNull, why: "expected true or false" },
+    Constraint { key: "pairing.remoteControl", rule: Rule::BoolOrNull, why: "expected true or false" },
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {

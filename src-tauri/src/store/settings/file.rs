@@ -133,6 +133,7 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
     for key in ["listen", "allowPublic"] {
         value["machines"][key] = Value::Null;
     }
+    value["pairing"]["remoteControl"] = Value::Null;
     value["preferences"] = PREFERENCE_DEFAULTS.clone();
     value
 });

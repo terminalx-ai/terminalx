@@ -1,16 +1,21 @@
-import { getSessions, subscribeSessions } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 
 /**
- * Tracks whether any tab is currently holding queued follow-up messages so
- * "Restart to update when idle" (PRO-147 / PRO-304) never fires while a tab
- * is working or holding a queued message.
+ * Tracks live session activity and queued follow-up counts so
+ * "Restart to update when idle" (PRO-147 / PRO-304) and agent keep-awake (PRO-151)
+ * react immediately without coupling callers to `@/lib/sessions`.
  */
+let trackedSessions: readonly SessionEntry[] = [];
 const heldCounts = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function notify() {
   for (const listener of listeners) listener();
+}
+
+export function syncSessionActivity(sessions: readonly SessionEntry[]): void {
+  trackedSessions = sessions;
+  notify();
 }
 
 export function noteTabHeldCount(tabKey: string, count: number): void {
@@ -38,7 +43,7 @@ export function totalHeldMessageCount(): number {
   return total;
 }
 
-export function hasWorkingTabs(sessions: readonly SessionEntry[] = getSessions().sessions): boolean {
+export function hasWorkingTabs(sessions: readonly SessionEntry[] = trackedSessions): boolean {
   for (const session of sessions) {
     if (session.archived) continue;
     for (const tab of session.tabs) {
@@ -52,15 +57,13 @@ export function hasWorkingTabs(sessions: readonly SessionEntry[] = getSessions()
 }
 
 /** True only when no tab is working and no tab holds a queued follow-up message. */
-export function isAppIdleForUpdate(sessions: readonly SessionEntry[] = getSessions().sessions): boolean {
+export function isAppIdleForUpdate(sessions: readonly SessionEntry[] = trackedSessions): boolean {
   return !hasWorkingTabs(sessions) && totalHeldMessageCount() === 0;
 }
 
 export function subscribeIdleActivity(listener: () => void): () => void {
   listeners.add(listener);
-  const unsubSessions = subscribeSessions(listener);
   return () => {
     listeners.delete(listener);
-    unsubSessions();
   };
 }

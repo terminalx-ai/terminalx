@@ -101,17 +101,27 @@ pub struct MachinesSettings {
     pub allow_public: Option<bool>,
 }
 
-/// Paired phones and this Mac (docs/PAIRING-APPROVAL.md).
+/// Paired phones and this Mac (docs/PAIRING-APPROVAL.md, PRO-303).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PairingSettings {
-    /// Keep this Mac from idle sleep while a phone is connected.
+    /// Allow paired phones to control this Mac (PRO-303).
+    /// Absent until chosen: defaults on if paired phones already exist, off otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<bool>,
+    /// Keep this Mac from idle sleep while a phone is connected on AC power.
     pub keep_awake: bool,
+    /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
+    pub guests_may_approve_permissions: bool,
 }
 
 impl Default for PairingSettings {
     fn default() -> Self {
-        Self { keep_awake: true }
+        Self {
+            remote_control: None,
+            keep_awake: true,
+            guests_may_approve_permissions: false,
+        }
     }
 }
 

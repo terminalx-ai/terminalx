@@ -349,7 +349,7 @@ impl PairingManager {
         let settings = self.clone();
         sink.listen("settings_file_changed", Box::new(move |_| {
             settings.phone.mobile.broadcast_settings_changed();
-            settings.reload_keep_awake();
+            settings.reload_settings();
         }));
         let machine = Arc::downgrade(self);
         sink.listen(
@@ -371,12 +371,12 @@ impl PairingManager {
                 }
             }),
         );
-        if !self.registry.list()?.is_empty() {
+        if !self.registry.list()?.is_empty() && self.remote_control_enabled() {
             // Tauri setup runs outside Tokio. Restore the listener on the
             // runtime so saved LAN pairings work without a new code or Relay.
             let manager = self.clone();
             tauri::async_runtime::spawn(async move {
-                if manager.is_stopped() {
+                if manager.is_stopped() || !manager.remote_control_enabled() {
                     return;
                 }
                 if let Err(error) = manager.ensure_direct_listener() {
@@ -466,6 +466,9 @@ impl PairingManager {
         connection_mode: PairingConnectionMode,
     ) -> Result<PairingStatus> {
         crate::data_privacy::require_network()?;
+        if !self.remote_control_enabled() {
+            bail!("Turn on remote control first.");
+        }
         let previous = self.inner.lock().unwrap().pending_pairing_device.clone();
         if let Some(previous) = previous {
             self.discard_unclaimed_pairing(&previous)?;
@@ -732,6 +735,9 @@ impl PairingManager {
 
     pub(super) fn relay_permitted(&self, context: &AccountContext) -> bool {
         if crate::data_privacy::enabled() { return false; }
+        if !self.remote_control_enabled() && !crate::store::settings::load().machines.allow_operating {
+            return false;
+        }
         let mut suspended = self.suspended_account_token.lock().unwrap();
         if suspended.as_deref() == Some(&context.access_token) {
             return false;
@@ -1294,6 +1300,9 @@ impl PairingManager {
     }
 
     fn ensure_direct_listener(self: &Arc<Self>) -> std::io::Result<()> {
+        if !self.remote_control_enabled() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Remote control is turned off."));
+        }
         // Serialize binding; only listener lifetime is cached, never interface addresses.
         let mut inner = self.inner.lock().unwrap();
         inner.direct_wanted = true;
@@ -1458,6 +1467,9 @@ impl PairingManager {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        if !self.remote_control_enabled() {
+            return;
+        }
         // Judged again as it is noted: the setting may have changed since
         // the listener admitted it.
         let Some((_open, mut closed)) = self.direct_callers.open(peer.ip()) else { return };
@@ -1497,6 +1509,9 @@ impl PairingManager {
         keypair: HostKeypair,
         connection: ConnectionOpen,
     ) -> Result<crate::phone::Ended> {
+        if !self.remote_control_enabled() {
+            bail!("Remote control is turned off.");
+        }
         if keypair.host_id() != relay_host_id {
             return Err(anyhow!("relay connection named a different host key")
                 .context(diagnostics::Stage::PhoneAttach));
@@ -1537,6 +1552,9 @@ impl PairingManager {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        if !self.remote_control_enabled() {
+            bail!("Remote control is turned off.");
+        }
         let hello = socket
             .next()
             .await
@@ -1862,6 +1880,8 @@ impl PairingManager {
         let live = self.live_connections();
         let host_public = *self.host_public.lock().unwrap();
         let keep_awake = self.keep_awake_enabled();
+        let remote_control = self.remote_control_enabled();
+        let guests_may_approve_permissions = self.guests_may_approve_permissions();
         let inner = self.inner.lock().unwrap();
         PairingStatus {
             relay: inner.relay_status.clone(),
@@ -1887,7 +1907,9 @@ impl PairingManager {
                 pairing
             }),
             pending_approval: inner.pending_approval.as_ref().map(|pending| pending.request.clone()),
+            remote_control,
             keep_awake,
+            guests_may_approve_permissions,
             last_error: inner.last_error.clone(),
             account_listing: account_listing(
                 inner.host.is_some(),
@@ -2206,6 +2228,133 @@ impl PairingManager {
         *keep_awake.enabled.get_or_insert_with(|| crate::store::settings::load().pairing.keep_awake)
     }
 
+    /// Whether phone remote control is currently active (PRO-303).
+    /// Always off in data privacy mode; defaults on if paired devices exist, off otherwise.
+    pub fn remote_control_enabled(&self) -> bool {
+        if crate::data_privacy::enabled() {
+            return false;
+        }
+        match crate::store::settings::load().pairing.remote_control {
+            Some(explicit) => explicit,
+            None => !self.registry.list().unwrap_or_default().is_empty(),
+        }
+    }
+
+    /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
+    pub fn guests_may_approve_permissions(&self) -> bool {
+        crate::store::settings::load().pairing.guests_may_approve_permissions
+    }
+
+    pub fn set_guests_may_approve_permissions(&self, enabled: bool) -> Result<PairingStatus> {
+        let mut settings = crate::store::settings::load();
+        settings.pairing.guests_may_approve_permissions = enabled;
+        crate::store::settings::save(&settings)?;
+        self.emit();
+        Ok(self.snapshot())
+    }
+
+    /// Turn phone remote control on or off (PRO-303).
+    ///
+    /// Turning it off closes active Relay and LAN phone connections without
+    /// revoking pairings. Turning it on reconnects paired phones; when signed
+    /// in, waits up to `relay_timeout` for Relay to answer and leaves the switch
+    /// off with an actionable error if Relay cannot connect in time.
+    pub async fn set_remote_control(self: &Arc<Self>, enabled: bool) -> Result<PairingStatus> {
+        self.set_remote_control_with_timeout(enabled, std::time::Duration::from_secs(5)).await
+    }
+
+    pub async fn set_remote_control_with_timeout(
+        self: &Arc<Self>,
+        enabled: bool,
+        relay_timeout: std::time::Duration,
+    ) -> Result<PairingStatus> {
+        if !enabled {
+            let mut settings = crate::store::settings::load();
+            settings.pairing.remote_control = Some(false);
+            crate::store::settings::save(&settings)?;
+            self.disconnect_all_phones();
+            self.close_direct_listener();
+            {
+                let mut inner = self.inner.lock().unwrap();
+                inner.active_pairing = None;
+                inner.pending_approval = None;
+                inner.direct_wanted = false;
+                if !settings.machines.allow_operating {
+                    if let Some(relay) = inner.relay.take() {
+                        relay.shutdown();
+                    }
+                    inner.relay_status = RelayStatus::default();
+                }
+            }
+            self.refresh_keep_awake();
+            self.emit();
+            return Ok(self.snapshot());
+        }
+
+        crate::data_privacy::require_network()?;
+        let previous = crate::store::settings::load().pairing.remote_control;
+        {
+            let mut settings = crate::store::settings::load();
+            settings.pairing.remote_control = Some(true);
+            crate::store::settings::save(&settings)?;
+        }
+
+        if self.account_context().is_some() {
+            {
+                let mut inner = self.inner.lock().unwrap();
+                if inner.relay_status.phase == RelayPhase::Offline {
+                    inner.relay_status.phase = RelayPhase::Connecting;
+                }
+            }
+            self.relay_retry.notify_one();
+            let deadline = tokio::time::Instant::now() + relay_timeout;
+            loop {
+                let relay_status = self.inner.lock().unwrap().relay_status.clone();
+                match relay_status.phase {
+                    RelayPhase::Connected => break,
+                    RelayPhase::Offline => {
+                        let reason = relay_status
+                            .message
+                            .unwrap_or_else(|| "TerminalX Relay could not connect.".into());
+                        let mut settings = crate::store::settings::load();
+                        settings.pairing.remote_control = previous.or(Some(false));
+                        let _ = crate::store::settings::save(&settings);
+                        self.emit();
+                        bail!("{reason}");
+                    }
+                    RelayPhase::Off | RelayPhase::Connecting => {
+                        if tokio::time::Instant::now() >= deadline {
+                            let mut settings = crate::store::settings::load();
+                            settings.pairing.remote_control = previous.or(Some(false));
+                            let _ = crate::store::settings::save(&settings);
+                            self.emit();
+                            bail!("TerminalX Relay did not answer in time.");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        }
+
+        if !self.registry.list().unwrap_or_default().is_empty() {
+            if let Err(error) = self.ensure_direct_listener() {
+                log::debug!("remote control direct listener unavailable: {error}");
+                self.retry_direct_listener();
+            }
+        }
+        self.emit();
+        Ok(self.snapshot())
+    }
+
+    fn disconnect_all_phones(&self) {
+        let all: Vec<Vec<LiveConnection>> = self.connections.lock().unwrap().drain().map(|(_, list)| list).collect();
+        for connections in all {
+            for connection in connections {
+                let _ = connection.signal.send(ConnectionSignal::Disconnect);
+            }
+        }
+    }
+
     pub fn set_keep_awake(&self, enabled: bool) -> Result<PairingStatus> {
         let mut settings = crate::store::settings::load();
         settings.pairing.keep_awake = enabled;
@@ -2223,6 +2372,20 @@ impl PairingManager {
             self.refresh_keep_awake();
             self.emit();
         }
+    }
+
+    /// The settings file changed, perhaps by hand or via data privacy mode.
+    fn reload_settings(&self) {
+        self.reload_keep_awake();
+        if !self.remote_control_enabled() {
+            self.disconnect_all_phones();
+            self.close_direct_listener();
+            let mut inner = self.inner.lock().unwrap();
+            inner.active_pairing = None;
+            inner.pending_approval = None;
+            inner.direct_wanted = false;
+        }
+        self.emit();
     }
 
     /// Hold the power assertion exactly while the setting is on, a phone

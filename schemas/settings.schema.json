@@ -463,8 +463,20 @@
     "pairing": {
       "additionalProperties": false,
       "properties": {
-        "keepAwake": {
+        "guestsMayApprovePermissions": {
+          "description": "Off by default.",
           "type": "boolean"
+        },
+        "keepAwake": {
+          "description": "Only while this Mac is plugged in.",
+          "type": "boolean"
+        },
+        "remoteControl": {
+          "description": "Paired phones can control this Mac. Connections are end-to-end encrypted; the relay only passes sealed messages.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"

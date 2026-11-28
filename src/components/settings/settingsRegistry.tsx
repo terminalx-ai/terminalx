@@ -33,7 +33,7 @@ export const SETTINGS_SECTIONS = {
   account: { title: "Account", group: "Personal", entry: "account.identity", subtitle: `Your TerminalX account, ${thisComputer}’s name and what it shares.` },
   appearance: { title: "Appearance", group: "Personal", entry: "appearance.theme", subtitle: "Theme, text size, the sidebar and the status bar." },
   shortcuts: { title: "Keyboard shortcuts", group: "Personal", entry: "shortcuts.systemWide", subtitle: "Keys for every action. Change one by recording a new key." },
-  devices: { title: "Devices", group: "Personal", entry: "devices.pairing", subtitle: `Phones paired with ${thisComputer}.` },
+  devices: { title: "Devices", group: "Personal", entry: "devices.remoteControl", subtitle: `Phones paired with ${thisComputer}.` },
   machines: { title: "Machines", group: "Personal", entry: "machines.allowOperating", subtitle: `Operate TerminalX on your other computers from ${thisComputer}, and let them operate it. Sessions, terminals and files stay on the machine that runs them.` },
   // PRO-463, design 09.44: reference information, looked at now and then, so a page of Settings rather than a view of the main window.
   stats: { title: "Stats & usage", group: "Personal", entry: "stats.activity", subtitle: "TerminalX activity plus local Claude and Codex token analytics. Cloud histories are not scanned here." },
@@ -420,6 +420,24 @@ export const SETTINGS_ROWS = [
     storage: { kind: "service", location: "TerminalX runtime: local transcript scan" }, layout: "content",
   }),
   defineSetting({
+    id: "devices.remoteControl", section: "devices", title: "Allow remote control",
+    description: `Paired phones can control ${thisComputer}. Connections are end-to-end encrypted; the relay only passes sealed messages.`,
+    searchTerms: ["devices", "remote", "control", "phone", "relay", "lan", "pairing"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.remoteControl" },
+  }),
+  defineSetting({
+    id: "devices.keepAwake", section: "devices", title: `Keep ${thisComputer} awake while a phone is connected`,
+    description: `Only while ${thisComputer} is plugged in.`,
+    searchTerms: ["devices", "keep", "awake", "sleep", "phone", "power", "plugged in"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.keepAwake" },
+  }),
+  defineSetting({
+    id: "devices.guestsMayApprove", section: "devices", title: "Guests may approve permissions",
+    description: "Off by default.",
+    searchTerms: ["devices", "guests", "approve", "permissions", "share", "session"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.guestsMayApprovePermissions" },
+  }),
+  defineSetting({
     id: "devices.pairing", section: "devices", title: "Pair a phone",
     description: "Choose Relay or LAN and create a one-time pairing code.",
     searchTerms: ["devices", "pair", "a", "phone"], scope: "user",
@@ -633,9 +651,9 @@ export const SETTINGS_ROWS = [
     linkable: { enable: async () => { await setDesktopNotifications(true); } },
   }),
   defineSetting({
-    id: "general.sounds", section: "general", title: "Completion sound",
+    id: "general.sounds", section: "general", title: "Sounds",
     description: "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
-    searchTerms: ["general", "sounds", "completion", "sound", "chime", "tone", "audio", "bell"], scope: "user",
+    searchTerms: ["general", "sounds", "completion", "sound", "chime", "audio", "bell"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sounds" },
     // Linkable: an in-app tone on this Mac; off again with the same switch.
     linkable: { enable: async () => setPrefs({ sounds: true, completionSound: DEFAULT_COMPLETION_SOUND }) },

@@ -1,9 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { hasWorkingTabs } from "@/lib/idleUpdate";
+import { hasWorkingTabs, subscribeIdleActivity } from "@/lib/idleUpdate";
 import { isMac } from "@/lib/platform";
-import { subscribeSessions } from "@/lib/sessions";
 
 export interface KeepAwakeStatus {
   supported: boolean;
@@ -97,7 +96,7 @@ export function bootKeepAwake(): Promise<void> {
     } catch {
       /* event bus unavailable in unit tests */
     }
-    subscribeSessions(() => {
+    subscribeIdleActivity(() => {
       void syncAgentsWorking(hasWorkingTabs());
     });
     await loadKeepAwakeStatus();

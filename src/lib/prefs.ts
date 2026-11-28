@@ -5,7 +5,7 @@ import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { SHORTCUTS_VERSION, migrateShortcuts, shortcutsVersionOf } from "@/lib/shortcutMigration";
 import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
-import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId, type CompletionSoundId } from "@/lib/completionSounds";
+import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
 
 /**
@@ -59,7 +59,7 @@ export interface Prefs {
   restartToUpdateWhenIdle: boolean;
   sounds: boolean;
   /** Completion tone played when a turn finishes (PRO-147). */
-  completionSound: CompletionSoundId;
+  completionSound: "none" | "soft-chime" | "two-tone" | "glass-tap" | "typewriter-bell" | "shutter-click" | "raccoon-chirp" | "bubble-pop" | "wood-block";
   /** Composer send key preference; kept in sync with composer.send / composer.newLine (PRO-147). */
   sendKey: "enter" | "mod+enter";
   /** Hide the stock "You're absolutely right!" opener in agent replies (PRO-147). */

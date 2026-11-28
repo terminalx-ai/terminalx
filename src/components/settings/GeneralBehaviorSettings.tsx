@@ -140,6 +140,7 @@ export function CompletionSoundRow() {
   return (
     <RegisteredSetting
       setting="general.sounds"
+      label="Completion sound"
       control={
         <div className="flex items-center gap-2">
           <select

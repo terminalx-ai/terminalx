@@ -884,6 +884,8 @@ pub fn run() {
             commands::pairing_decline,
             commands::pairing_disconnect,
             commands::pairing_set_keep_awake,
+            commands::pairing_set_remote_control,
+            commands::pairing_set_guests_may_approve,
             commands::machine_name,
             commands::set_machine_name,
             commands::add_project,
@@ -1554,6 +1556,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "set_notifications_enabled"
             | "set_keep_awake_agents"
             | "open_full_disk_access_settings"
+            | "pairing_set_remote_control"
+            | "pairing_set_guests_may_approve"
             | "environment_save"
             | "environment_delete"
             | "agent_login_save_key"
