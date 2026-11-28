@@ -49,6 +49,8 @@ import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSl
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
+import { FavouriteModelsMenu } from "./FavouriteModelsMenu";
+import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
@@ -133,6 +135,7 @@ export function Composer({
   onCycleMode,
   onSetFastMode,
   onDismissFastModeNotice,
+  onApplyFavouriteSlot,
   agentHandoff,
   hasConversation = false,
   contextUsed,
@@ -211,6 +214,8 @@ export function Composer({
   onSetFastMode?: (enabled: boolean) => void;
   /** Dismiss a Fast mode credit warning notice (PRO-216). */
   onDismissFastModeNotice?: () => void;
+  /** Apply a favourite model slot from the model picker (PRO-219). */
+  onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /**
    * Hand the conversation off to another agent in a new tab. With `unavailable`
    * (a remote session that cannot take it yet, #1327) the item is shown off, with why.
@@ -943,6 +948,16 @@ export function Composer({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-[15rem]">
+              {onApplyFavouriteSlot && (
+                <FavouriteModelsMenu
+                  currentHarness={tab.harness}
+                  currentModel={model?.id ?? tab.model}
+                  currentEffort={tab.effort ?? model?.defaultEffort ?? null}
+                  currentFast={tab.fastMode === true}
+                  disabled={!!modelLock}
+                  onApplySlot={onApplyFavouriteSlot}
+                />
+              )}
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-agent">
                   <span className="flex-1">Agent</span>

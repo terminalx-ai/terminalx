@@ -1269,6 +1269,8 @@ pub fn run() {
             agent_config_commands::opencode_remove_model,
             agent_config_commands::opencode_open_logs,
             commands::set_read_only_commands,
+            commands::set_claude_output_style,
+            commands::set_codex_personality,
             commands::diagnostics_settings,
             commands::set_recovery_incidents,
             commands::recovery_incidents_summary,

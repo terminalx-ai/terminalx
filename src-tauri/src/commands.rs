@@ -6666,6 +6666,42 @@ pub async fn set_read_only_commands(window: tauri::WebviewWindow, enabled: bool)
     .map_err(err)?
 }
 
+/// Default output style for new Claude Code chats (PRO-219).
+#[tauri::command]
+pub async fn set_claude_output_style(window: tauri::WebviewWindow, style: String) -> CmdResult<crate::store::settings::AgentSettings> {
+    require_main_window(&window)?;
+    let normalized = style.trim().to_ascii_lowercase();
+    if !store::settings::CLAUDE_OUTPUT_STYLES.contains(&normalized.as_str()) {
+        return Err(err(anyhow::anyhow!("unknown Claude output style: {style}")));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.agents.claude_output_style = normalized;
+        store::settings::save(&settings).map_err(err)?;
+        Ok(settings.agents)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Default personality for new Codex chats (PRO-219).
+#[tauri::command]
+pub async fn set_codex_personality(window: tauri::WebviewWindow, personality: String) -> CmdResult<crate::store::settings::AgentSettings> {
+    require_main_window(&window)?;
+    let normalized = personality.trim().to_ascii_lowercase();
+    if !store::settings::CODEX_PERSONALITIES.contains(&normalized.as_str()) {
+        return Err(err(anyhow::anyhow!("unknown Codex personality: {personality}")));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.agents.codex_personality = normalized;
+        store::settings::save(&settings).map_err(err)?;
+        Ok(settings.agents)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Settings → About: whether recovery incidents are recorded (#815).
 #[tauri::command]
 pub async fn diagnostics_settings() -> CmdResult<crate::store::settings::DiagnosticsSettings> {

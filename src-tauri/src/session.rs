@@ -7662,6 +7662,11 @@ impl SessionManager {
         }
         // A session acting for a bot runs no skill's inline command, which no hook would see (PRO-494).
         crate::bots::access::claude_settings(rt.acting_bot.as_deref(), &mut settings);
+        // Default output style for new Claude chats via `--settings` `outputStyle` (PRO-219).
+        let agent_settings = store::settings::load().agents;
+        if let Some(style) = store::settings::claude_output_style_setting_value(&agent_settings.claude_output_style) {
+            settings["outputStyle"] = serde_json::Value::String(style.to_string());
+        }
         // A route that names its model runs on it: the endpoint may serve no
         // model of the tab's name.
         let route_model = route.and_then(|route| route.model.clone());
@@ -7806,12 +7811,14 @@ impl SessionManager {
             crate::orchestration::guard::write_codex_rules(Path::new(&entry.cwd)).context("write the run worker's deny rules")?;
         }
         let added_dirs = tab.added_dirs();
+        let codex_personality = store::settings::load().agents.codex_personality;
         let command = launcher.command(codex::pty::LaunchOptions {
             resume: resume.as_deref(),
             model: &model,
             effort: tab.effort.as_deref(),
             permission_mode: &tab.permission_mode,
             added_dirs: &added_dirs,
+            personality: Some(codex_personality.as_str()),
         });
         // The route's model provider, as user-level overrides.
         let command = format!("{command}{}", route.map(|route| route.codex_args.as_str()).unwrap_or_default());

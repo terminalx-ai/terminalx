@@ -550,6 +550,12 @@ pub struct AgentSettings {
     /// for that alone.
     #[serde(deserialize_with = "idle_stop_minutes")]
     pub idle_stop_minutes: u32,
+    /// Output style passed to new Claude Code chats via `--settings` `outputStyle` (PRO-219).
+    #[serde(deserialize_with = "claude_output_style")]
+    pub claude_output_style: String,
+    /// Personality passed to Codex chats via `-c personality=...` (PRO-219).
+    #[serde(deserialize_with = "codex_personality")]
+    pub codex_personality: String,
     /// The CLI each agent runs as, by harness id, when the person chose one
     /// in Settings → Agents (PRO-157). An agent with no entry is looked up on
     /// the PATH (`binpath`). Each path was checked with `--version` when it
@@ -559,9 +565,27 @@ pub struct AgentSettings {
 
 /// The idle limits the settings control offers; 0 is "never".
 pub const IDLE_STOP_MINUTES: [u32; 7] = [0, 30, 60, 120, 240, 480, 1440];
+/// Output styles offered for Claude Code chats (PRO-219, design 09.21).
+pub const CLAUDE_OUTPUT_STYLES: [&str; 5] = ["default", "proactive", "concise", "explanatory", "learning"];
+/// Personalities offered for Codex chats (PRO-219, design 09.21).
+pub const CODEX_PERSONALITIES: [&str; 3] = ["pragmatic", "friendly", "none"];
 /// An hour: by then a model's prompt cache has gone cold, so resuming the
 /// conversation costs what keeping the agent up would have saved nothing on.
 const DEFAULT_IDLE_STOP_MINUTES: u32 = 60;
+const DEFAULT_CLAUDE_OUTPUT_STYLE: &str = "default";
+const DEFAULT_CODEX_PERSONALITY: &str = "pragmatic";
+
+/// Map the stored Claude output style key to the `--settings` `outputStyle` value.
+/// Returns `None` for `"default"` so Claude uses its own default style.
+pub fn claude_output_style_setting_value(style: &str) -> Option<&'static str> {
+    match style.trim().to_ascii_lowercase().as_str() {
+        "proactive" => Some("Proactive"),
+        "concise" => Some("Concise"),
+        "explanatory" => Some("Explanatory"),
+        "learning" => Some("Learning"),
+        _ => None,
+    }
+}
 
 /// A hand-edited or damaged value falls back to the default rather than
 /// stopping agents at a pace nobody chose.
@@ -570,9 +594,28 @@ fn idle_stop_minutes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::
     Ok(minutes.filter(|value| IDLE_STOP_MINUTES.contains(value)).unwrap_or(DEFAULT_IDLE_STOP_MINUTES))
 }
 
+fn claude_output_style<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = raw.as_str().map(str::trim).unwrap_or(DEFAULT_CLAUDE_OUTPUT_STYLE);
+    Ok(if CLAUDE_OUTPUT_STYLES.contains(&value) { value } else { DEFAULT_CLAUDE_OUTPUT_STYLE }.to_string())
+}
+
+fn codex_personality<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = raw.as_str().map(str::trim).unwrap_or(DEFAULT_CODEX_PERSONALITY);
+    Ok(if CODEX_PERSONALITIES.contains(&value) { value } else { DEFAULT_CODEX_PERSONALITY }.to_string())
+}
+
 impl Default for AgentSettings {
     fn default() -> Self {
-        Self { idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES, read_only_commands: true, keep_awake: true, executables: Default::default() }
+        Self {
+            idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES,
+            read_only_commands: true,
+            keep_awake: true,
+            claude_output_style: DEFAULT_CLAUDE_OUTPUT_STYLE.to_string(),
+            codex_personality: DEFAULT_CODEX_PERSONALITY.to_string(),
+            executables: Default::default(),
+        }
     }
 }
 

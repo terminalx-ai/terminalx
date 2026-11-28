@@ -956,4 +956,27 @@ mod tests {
         assert!(cmd.contains("--add-dir '/code/shared'"), "{cmd}");
         assert!(cmd.contains("--add-dir '/code/my libs'"), "{cmd}");
     }
+
+    #[test]
+    fn launch_command_includes_output_style_in_settings_json() {
+        let _program = claude_program_for_tests(std::path::PathBuf::from("/opt/claude"));
+        let mut settings = json!({});
+        if let Some(style) = crate::store::settings::claude_output_style_setting_value("concise") {
+            settings["outputStyle"] = json!(style);
+        }
+        assert_eq!(crate::store::settings::claude_output_style_setting_value("default"), None);
+        let cmd = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &[],
+        })
+        .unwrap();
+        assert!(cmd.contains(r#""outputStyle":"Concise""#), "{cmd}");
+    }
 }

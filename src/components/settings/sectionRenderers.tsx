@@ -22,6 +22,7 @@ const EnvironmentsTab = lazy(() => import("@/components/localVm/EnvironmentsTab"
 const ProjectTemplatesSettings = lazy(() => import("./ProjectTemplatesSettings").then((m) => ({ default: m.ProjectTemplatesSettings })));
 const MachinesSettings = lazy(() => import("@/components/machines/MachinesSettings").then((m) => ({ default: m.MachinesSettings })));
 const StatsUsageView = lazy(() => import("@/components/stats/StatsUsageView").then((m) => ({ default: m.StatsUsageView })));
+const DefaultModelsSettings = lazy(() => import("./DefaultModelsSettings").then((m) => ({ default: m.DefaultModelsSettings })));
 
 interface SectionContext {
   onOpenSkills?: () => void;
@@ -46,6 +47,7 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   appearance: () => <AppearanceTab />,
   organizations: ({ organizationId, organizationPage, onOpenOrganization }) => <OrganizationsTab organizationId={organizationId} page={organizationPage} onOpenOrganization={onOpenOrganization} />,
   agents: ({ onOpenSkills }) => <AgentsTab onOpenSkills={onOpenSkills} showIntroduction={false} />,
+  defaultModels: () => <DefaultModelsSettings />,
   orchestrator: () => <OrchestratorTab />,
   environment: () => <EnvironmentSettings />,
   localVms: () => <RegisteredSetting setting="localVms.tasks"><section><EnvironmentsTab /></section></RegisteredSetting>,

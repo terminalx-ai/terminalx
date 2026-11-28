@@ -167,6 +167,7 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
   general: Settings,
   appearance: Palette,
   agents: Bot,
+  defaultModels: Sparkles,
   orchestrator: Workflow,
   environment: KeyRound,
   localVms: Monitor,

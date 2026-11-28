@@ -34,6 +34,7 @@ import { useAttachmentDraft } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
+import { getFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
@@ -775,6 +776,51 @@ export function TabView({
   useShortcut("session.interrupt", () => (takesKey() ? (actions.pressedWith("shortcut"), interrupt(), true) : false), {
     enabled: focused && active && !continuationOpen && !terminalMode && interrupts,
   });
+  // Apply a favourite model slot (PRO-219): switches live on matching agent, opens a new tab otherwise.
+  const applyFavouriteSlot = useCallback(async (slot: FavouriteModelSlot) => {
+    if (blockedRef.current || !local) return;
+    if (gate && !gate.mayConfigure) return;
+    if (slot.agent === tab.harness) {
+      try {
+        if (slot.model !== tab.model) {
+          await backend.setModel(tab.id, slot.model);
+        }
+        if ((slot.effort ?? null) !== (tab.effort ?? null)) {
+          await backend.setEffort(tab.id, slot.effort ?? null);
+        }
+        if (slot.agent === "claude" && backend.setFastMode && (slot.fast === true) !== (tab.fastMode === true)) {
+          await backend.setFastMode(tab.id, slot.fast === true);
+        }
+      } catch (e) {
+        setError(safeError(e));
+      }
+      return;
+    }
+    const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
+    try {
+      const created = await addTab(session.id, slot.agent, slot.model, slot.effort ?? null, mode);
+      if (slot.agent === "claude" && slot.fast && backend.setFastMode && created?.id) {
+        void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+      }
+    } catch (e) {
+      setError(safeError(e));
+    }
+  }, [backend, gate, local, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
+
+  const applyFavouriteByIndex = useCallback((index: number) => {
+    const slot = getFavouriteSlots()[index];
+    if (!slot) return false;
+    void applyFavouriteSlot(slot);
+    return true;
+  }, [applyFavouriteSlot]);
+
+  const favEnabled = focused && active && local && !continuationOpen && !terminalMode;
+  useShortcut("composer.favouriteModel1", () => applyFavouriteByIndex(0), { global: true, enabled: favEnabled });
+  useShortcut("composer.favouriteModel2", () => applyFavouriteByIndex(1), { global: true, enabled: favEnabled });
+  useShortcut("composer.favouriteModel3", () => applyFavouriteByIndex(2), { global: true, enabled: favEnabled });
+  useShortcut("composer.favouriteModel4", () => applyFavouriteByIndex(3), { global: true, enabled: favEnabled });
+  useShortcut("composer.favouriteModel5", () => applyFavouriteByIndex(4), { global: true, enabled: favEnabled });
+
   // The hard stop has no keys unless the reader gives it some. A cloud tab's terminal view passes those through too.
   useShortcut("session.stop", () => (takesKey() ? (actions.pressedWith("shortcut"), stop("chat"), true) : false), {
     enabled: focused && active && !continuationOpen && !(remoteTerminal && terminalMode),
@@ -1252,6 +1298,7 @@ export function TabView({
             onDismissFastModeNotice: local && backend.dismissFastModeNotice ? () => {
               void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(safeError(e)));
             } : undefined,
+            onApplyFavouriteSlot: local ? (slot) => { void applyFavouriteSlot(slot); } : undefined,
             reportedModel: transcript.model,
             turns: transcript.turns,
             compacting: transcript.compacting,

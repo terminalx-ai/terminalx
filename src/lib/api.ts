@@ -3328,11 +3328,15 @@ export interface WorkCloudSession {
   modified: string;
 }
 
-/** When an agent nobody is using is stopped (#696). */
+/** When an agent nobody is using is stopped (#696) and default model styles (PRO-219). */
 export interface AgentSettings {
   readOnlyCommands: boolean;
   /** Minutes an agent may sit idle before it is stopped; 0 is never. */
   idleStopMinutes: number;
+  /** Output style passed to new Claude Code chats via `--settings` `outputStyle` (PRO-219). */
+  claudeOutputStyle?: string;
+  /** Personality passed to Codex chats via `-c personality=...` (PRO-219). */
+  codexPersonality?: string;
 }
 
 /** The idle limits Settings → Agents offers, as the Rust side accepts them; 0 is never. */
@@ -3342,6 +3346,8 @@ export const agentSettings = {
   get: () => invoke<AgentSettings>("agent_settings"),
   setReadOnlyCommands: (enabled: boolean) => invoke<AgentSettings>("set_read_only_commands", { enabled }),
   setIdleStopMinutes: (minutes: number) => invoke<AgentSettings>("set_agent_idle_stop_minutes", { minutes }),
+  setClaudeOutputStyle: (style: string) => invoke<AgentSettings>("set_claude_output_style", { style }),
+  setCodexPersonality: (personality: string) => invoke<AgentSettings>("set_codex_personality", { personality }),
 };
 
 /** The program an agent runs as (PRO-157): the one chosen in Settings, else the PATH's. */

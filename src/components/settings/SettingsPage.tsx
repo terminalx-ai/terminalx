@@ -8,7 +8,7 @@ import { BadgeLegend, CantSaveToast, OpenSettingsFileButton } from "./SettingSou
 import { useSettingsFile } from "@/lib/settingsFile";
 import type { SourceBadgeKind } from "@/lib/settingSources";
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ArrowLeft, BarChart3, Bot, Wrench, Building2, ChevronDown, ChevronRight, FlaskConical, FolderPlus, Folders, GitBranch, HardDrive, Info, Keyboard, KeyRound, Laptop, Mic, Monitor, Network, Palette, Plug, Plus, Return, Search, Settings, Smartphone, UserRound, X } from "@/icons";
+import { ArrowLeft, BarChart3, Bot, Wrench, Building2, ChevronDown, ChevronRight, FlaskConical, FolderPlus, Folders, GitBranch, HardDrive, Info, Keyboard, KeyRound, Laptop, Mic, Monitor, Network, Palette, Plug, Plus, Return, Search, Settings, Smartphone, Sparkles, UserRound, X } from "@/icons";
 import type { LucideIcon } from "lucide-react";
 import { ProjectGlyph } from "@/components/layout/ProjectRail";
 import { OrgMark } from "@/components/layout/OrgMark";
@@ -54,6 +54,7 @@ const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   general: Settings,
   appearance: Palette,
   agents: Bot,
+  defaultModels: Sparkles,
   orchestrator: Network,
   environment: KeyRound,
   localVms: Monitor,

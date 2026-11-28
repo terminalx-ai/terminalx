@@ -40,8 +40,10 @@ pub fn parse_version(output: &str) -> Option<CodexVersion> {
     None
 }
 
-fn version_cache() -> &'static Mutex<Option<(Instant, Option<CodexVersion>)>> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Option<CodexVersion>)>>> = OnceLock::new();
+type VersionCacheEntry = (Instant, Option<CodexVersion>);
+
+fn version_cache() -> &'static Mutex<Option<VersionCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Option<VersionCacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 

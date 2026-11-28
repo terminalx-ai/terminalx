@@ -17,8 +17,8 @@ function claudeTab(overrides: Partial<TabEntry> = {}): TabEntry {
     effort: "high",
     permissionMode: "default",
     status: "waiting",
-    unread: false,
-    createdAt: "2026-11-28T00:00:00Z",
+    created: "2026-11-28T00:00:00Z",
+    modified: "2026-11-28T00:00:00Z",
     ...overrides,
   };
 }
