@@ -2664,8 +2664,8 @@ export const agent = {
   changeHeldQueue: (sessionId: string, tabId: string, change: import("@/lib/heldQueue").HeldQueueChange) =>
     invoke<SendOutcome>("change_held_queue", { sessionId, tabId, change }),
   listQueued: (sessionId: string, tabId: string) => invoke<QueuedMessage[]>("list_queued", { sessionId, tabId }),
-  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string) =>
-    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId }),
+  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string, message?: string) =>
+    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId, ...(message !== undefined ? { message } : {}) }),
   answerQuestions: (sessionId: string, tabId: string, requestId: string, answers: Record<string, string>) =>
     invoke<void>("answer_questions", { sessionId, tabId, requestId, answers }),
   /** A question the agent's CLI drew in its own terminal (PRO-460): an option's index, or null for its Escape. */

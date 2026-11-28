@@ -276,7 +276,16 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "heldQueue" => serde_json::to_value(manager.change_held(session, tab, serde_json::from_value(params["change"].clone())?)?)?,
         "sendQueuedNow" => { manager.send_queued_now(session, tab, params["seq"].as_u64().context("seq is required")?)?; Value::Null }
         "cancelQueued" => serde_json::to_value(manager.cancel_queued(session, tab, string(&params, "messageId")?)?)?,
-        "permission" => { manager.respond_permission(session, tab, string(&params, "requestId")?, string(&params, "optionId")?)?; Value::Null }
+        "permission" => {
+            manager.respond_permission_with_message(
+                session,
+                tab,
+                string(&params, "requestId")?,
+                string(&params, "optionId")?,
+                params.get("message").and_then(|v| v.as_str()),
+            )?;
+            Value::Null
+        }
         "questions" => { manager.answer_questions(session, tab, string(&params, "requestId")?, serde_json::from_value(params["answers"].clone())?)?; Value::Null }
         "terminalPrompt" => {
             let choice = match &params["choice"] {

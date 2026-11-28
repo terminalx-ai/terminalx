@@ -9,6 +9,7 @@ import type { ChatLinkContext } from "@/lib/chatLinks";
 import { useDisclosure, useSearchRevealed, useSearchSection } from "./disclosures";
 import { editLineCounts } from "@/lib/turnChanges";
 import { ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
+import { extractCodexPlan, extractPlanText, ReadOnlyPlanCard } from "./PlanCard";
 
 export function iconFor(toolType: string) {
   switch (toolType) {
@@ -210,6 +211,12 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
 
   const comment = reviewComment(call);
   if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
+  if (call.name === "update_plan" && extractCodexPlan(call.input)) {
+    return <ReadOnlyPlanCard input={call.input} label="Plan" linkContext={linkContext} />;
+  }
+  if (call.name === "ExitPlanMode" && extractPlanText(call.input).trim()) {
+    return <ReadOnlyPlanCard input={call.input} label="Proposed plan" linkContext={linkContext} />;
+  }
 
   return (
     <div className="group/tool">

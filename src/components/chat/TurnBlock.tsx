@@ -20,6 +20,7 @@ import { Markdown } from "./Markdown";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
+import { AnsweredAskRow } from "./AskCards";
 import { ShellBlock } from "./ShellBlock";
 import { usePrefs } from "@/lib/prefs";
 import { turnFileChanges } from "@/lib/turnChanges";
@@ -590,11 +591,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, linkContext, onSendQueuedNow,
     case "media":
       return linkContext ? <div className="mb-3"><ChatMedia paths={item.paths} context={linkContext} /></div> : null;
     case "decision":
-      return (
-        <div className={cn("-mx-1.5 px-1.5 py-0.5 text-xs", item.allowed ? "text-faint" : "text-destructive/80")}>
-          <LinkedText text={item.label} context={linkContext} />
-        </div>
-      );
+      return <AnsweredAskRow item={item} linkContext={linkContext} />;
   }
 });
 

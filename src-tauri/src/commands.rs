@@ -3296,9 +3296,21 @@ pub async fn list_queued(state: State<'_, AppState>, session_id: String, tab_id:
 }
 
 #[tauri::command]
-pub async fn respond_permission(state: State<'_, AppState>, session_id: String, tab_id: String, request_id: String, option_id: String) -> CmdResult<()> {
+pub async fn respond_permission(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    request_id: String,
+    option_id: String,
+    message: Option<String>,
+) -> CmdResult<()> {
     let m = state.sessions().map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || m.respond_permission(&session_id, &tab_id, &request_id, &option_id).map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        m.respond_permission_with_message(&session_id, &tab_id, &request_id, &option_id, message.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]

@@ -4615,7 +4615,7 @@ mod tests {
 
     fn question(text: &str, options: &[&str], multi_select: bool) -> crate::events::Question {
         crate::events::Question {
-            question: text.into(), header: None, multi_select, free_text: false,
+            question: text.into(), header: None, multi_select, free_text: false, secret: false,
             options: options.iter().map(|label| crate::events::QuestionOption { label: label.to_string(), description: None }).collect(),
         }
     }
@@ -4623,7 +4623,7 @@ mod tests {
     fn permission(request_id: &str, title: Option<&str>) -> Payload {
         Payload::PermissionRequested {
             request_id: request_id.into(), tool_use_id: "tool".into(), tool_name: "Bash".into(), input: json!({"command": "ls"}),
-            cwd: None, title: title.map(str::to_string), description: None, reason: None,
+            cwd: None, title: title.map(str::to_string), description: None, reason: None, agent_id: None, agent_type: None,
             options: vec![
                 crate::events::PermissionOption { id: "allow".into(), label: "Allow".into(), kind: crate::events::PermissionOptionKind::AllowOnce },
                 crate::events::PermissionOption { id: "deny".into(), label: "Deny".into(), kind: crate::events::PermissionOptionKind::Deny },
@@ -4693,7 +4693,7 @@ mod tests {
         // Allow and Deny only where the notice shows all that is allowed.
         let asking = |id: &str, input: Value, title: Option<&str>, options: Vec<crate::events::PermissionOption>| {
             let Payload::PermissionRequested { tool_use_id, tool_name, cwd, description, reason, .. } = permission(id, None) else { unreachable!() };
-            Payload::PermissionRequested { request_id: id.into(), tool_use_id, tool_name, input, cwd, title: title.map(str::to_string), description, reason, options }
+            Payload::PermissionRequested { request_id: id.into(), tool_use_id, tool_name, input, cwd, title: title.map(str::to_string), description, reason, agent_id: None, agent_type: None, options }
         };
         let Payload::PermissionRequested { options: allow_deny, .. } = permission("p0", None) else { unreachable!() };
         let long = "x".repeat(200);

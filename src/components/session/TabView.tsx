@@ -435,10 +435,24 @@ export function TabView({
     for (const event of out.events) applyEvent(event);
     if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
   }, [backend, tab, heldQueue, local, session.cwd]);
+  const openPlanAsk = useMemo(
+    () => (!recovery && tab.status === "waiting" ? transcript.pendingAsks.find((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode") ?? null : null),
+    [recovery, tab.status, transcript.pendingAsks],
+  );
+  const openPlanAskRef = useRef(openPlanAsk);
+  openPlanAskRef.current = openPlanAsk;
+  const answerPermissionRef = useRef<(requestId: string, optionId: string, message?: string) => Promise<void>>(async () => {});
   const send = useCallback(
     async (text: string, images: ImageInput[], alternate = false, files?: FileInput[]) => {
       // A viewer, or someone else holds this tab's lease (PRO-30): nothing is queued.
       if (blockedRef.current) throw new Error(blockedRef.current);
+      // Composer text while an ExitPlanMode plan card is open rejects the plan with that feedback message (PRO-221).
+      const planAsk = openPlanAskRef.current;
+      if (planAsk && text.trim() && !images.length && !files?.length) {
+        setError(null);
+        await answerPermissionRef.current(planAsk.requestId, "deny", text.trim());
+        return;
+      }
       currentLogin.current.cancelled = true;
       setLoginPending(null);
       setError(null);
@@ -690,11 +704,11 @@ export function TabView({
   });
 
   const answerPermission = useCallback(
-    async (requestId: string, optionId: string) => {
+    async (requestId: string, optionId: string, message?: string) => {
       setPermissionNotice(null);
       try {
         const outcome = await respondPermissionOnce(backend.logSessionId, tab.id, requestId,
-          () => backend.respondPermission(tab.id, requestId, optionId));
+          () => backend.respondPermission(tab.id, requestId, optionId, message));
         if (outcome === "already_answered") setPermissionNotice("This request was already answered or is no longer open.");
       } catch (e) {
         setError(local ? safeError(e) : commandError(e));
@@ -702,6 +716,7 @@ export function TabView({
     },
     [backend, local, tab.id],
   );
+  answerPermissionRef.current = answerPermission;
 
   const answerQuestions = useCallback(
     async (requestId: string, answers: Record<string, string>) => {
@@ -710,6 +725,7 @@ export function TabView({
         await backend.answerQuestions(tab.id, requestId, answers);
       } catch (e) {
         setError(local ? safeError(e) : commandError(e));
+        throw e;
       } finally {
         setAnswering(false);
       }
@@ -997,6 +1013,22 @@ export function TabView({
     if (remoteCounterpart && handoff) setRemoteHandoff({ agent: remoteCounterpart.id, purpose: { kind: "review", prompt: secondOpinionPrompt(turn) }, actions: handoff });
   }, [remoteCounterpart, handoff]);
   const onSecondOpinion = counterpart ? handleLocalSecondOpinion : remoteCounterpart && handoff ? handleRemoteSecondOpinion : undefined;
+  const handleHandOffPlan = useCallback((plan: string) => {
+    openAgentHandoff(session, tab, tab.harness, plan, true);
+  }, [session, tab]);
+  const handleSavePlan = useCallback(async (filename: string, content: string): Promise<string | null> => {
+    if (!backend.storeFiles) return null;
+    const bytes = new TextEncoder().encode(content);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const data = btoa(binary);
+    const stored = await backend.storeFiles([{ name: filename, data, mediaType: "text/markdown" }]);
+    return stored[0]?.name ?? filename;
+  }, [backend]);
+  const handleLeavePlanMode = useCallback(() => {
+    if (gate && !gate.mayConfigure) return;
+    void backend.setPermissionMode(tab.id, "manual").catch((e) => setError(local ? safeError(e) : commandError(e)));
+  }, [backend, gate, local, tab.id]);
   const handleFork = useCallback((endSeq: number, into: "tab" | "session") => {
     if (!turnActions) return;
     void turnActions.fork(tab.id, endSeq, into).then(
@@ -1041,6 +1073,10 @@ export function TabView({
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}
       onAnswerQuestions={answerQuestions}
+      onCancelAsk={interrupts ? interrupt : undefined}
+      onHandOffPlan={local && mayHandOff ? handleHandOffPlan : undefined}
+      onSavePlan={backend.storeFiles ? handleSavePlan : undefined}
+      onLeavePlanMode={handleLeavePlanMode}
       onSendQueuedNow={backend.sendQueuedNow && !gate?.blocked ? sendQueuedNow : undefined}
       sending={sending}
       pending={outbox && chatPending.length > 0 && (

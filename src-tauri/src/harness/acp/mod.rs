@@ -871,6 +871,8 @@ impl Acp {
                     title: tc["title"].as_str().map(String::from),
                     description: None,
                     reason: None,
+                    agent_id: None,
+                    agent_type: None,
                     options,
                 }));
                 out
@@ -934,6 +936,8 @@ impl Acp {
                         title: Some(format!("Write {path}")),
                         description: Some("ACP agent requested fs/write_text_file".into()),
                         reason: None,
+                        agent_id: None,
+                        agent_type: None,
                         options,
                     }));
                     return out;
