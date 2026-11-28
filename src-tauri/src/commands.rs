@@ -3539,6 +3539,14 @@ pub async fn list_slash_commands(cwd: String, harness: String) -> CmdResult<Vec<
     tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err)).await.map_err(err)?
 }
 
+#[tauri::command]
+pub async fn mcp_status(cwd: String, harness: String, refresh: Option<bool>) -> CmdResult<crate::mcp::McpStatusSnapshot> {
+    let force = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || crate::mcp::status(Path::new(&cwd), &harness, force))
+        .await
+        .map_err(err)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageFile {

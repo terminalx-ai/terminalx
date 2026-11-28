@@ -2722,6 +2722,31 @@ export const files = {
   slashCommands: (cwd: string, harness: string) => invoke<SlashCommand[]>("list_slash_commands", { cwd, harness }),
 };
 
+export type McpServerState = "connected" | "error" | "needs_auth" | "pending" | "disabled";
+
+export interface McpServerInfo {
+  name: string;
+  state: McpServerState;
+  toolCount?: number;
+  target?: string;
+  transport?: string;
+  error?: string;
+}
+
+export interface McpStatusSnapshot {
+  harness: string;
+  cwd: string;
+  servers: McpServerInfo[];
+  checkedAt: string;
+  source: string;
+  probeError?: string;
+}
+
+export const mcp = {
+  status: (cwd: string, harness: string, refresh = false) =>
+    invoke<McpStatusSnapshot>("mcp_status", { cwd, harness, refresh }),
+};
+
 export const skills = {
   list: (projectPath?: string | null, refresh = false) =>
     invoke<DiscoveredSkill[]>("list_skills", { projectPath: projectPath ?? null, refresh }),

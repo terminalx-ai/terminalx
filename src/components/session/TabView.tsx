@@ -32,6 +32,7 @@ import { Chat } from "@/components/chat/Chat";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
+import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -1051,6 +1052,14 @@ export function TabView({
 
   // What the worktree's branch changes, over the composer: a local chat on its own branch.
 
+  const openMcpInTerminal = useCallback(async () => {
+    if (!local || !ptyFirst) return;
+    await enterTerminalView(session, tab);
+    await pty.write(paneId, "/mcp");
+    await new Promise((done) => setTimeout(done, 120));
+    await pty.write(paneId, "\r");
+  }, [local, ptyFirst, session, tab, paneId]);
+
   const chat = (
     <RecoveryReports.Provider value={reporter}>
     <Chat
@@ -1142,6 +1151,13 @@ export function TabView({
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
             attachmentDraft,
+            mcpStatus: local && session.cwd && (tab.harness === "claude" || tab.harness === "codex") ? (
+              <McpStatusControl
+                cwd={session.cwd}
+                harness={tab.harness}
+                onSignIn={ptyFirst ? openMcpInTerminal : undefined}
+              />
+            ) : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local && tab.harness === "claude" ? localAiEditor(session.id, tab.id) : null,
             aiEditorUnavailable: local ? "The AI Editor works in Claude Code tabs for now" : "The AI Editor works in local tabs for now",

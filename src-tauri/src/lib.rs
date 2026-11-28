@@ -187,6 +187,7 @@ mod direct_endpoints;
 pub mod listen;
 mod pairing_fingerprint;
 mod memory_baseline;
+mod mcp;
 mod merged_cleanup;
 mod models;
 mod names;
@@ -1079,6 +1080,7 @@ pub fn run() {
             commands::count_files,
             commands::list_files,
             commands::list_slash_commands,
+            commands::mcp_status,
             commands::read_image_file,
             drag_text::dropped_text,
             drag_text::terminal_quote_style,

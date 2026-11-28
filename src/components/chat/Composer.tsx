@@ -149,10 +149,13 @@ export function Composer({
   autoFocus,
   onOpenCodexTab,
   beforeSend,
+  mcpStatus,
   aiEditor = null,
   aiEditorUnavailable = null,
 }: {
   attachmentDraft?: AttachmentDraft;
+  /** Optional MCP status popover trigger rendered in the toolbar (PRO-224). */
+  mcpStatus?: ReactNode;
   /** Fixes, restyles or translates the draft. Null where this tab can't use it. */
   aiEditor?: AiEditorBackend | null;
   /** Why this tab has no AI Editor. */
@@ -891,6 +894,7 @@ export function Composer({
           />
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {mcpStatus}
             <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
