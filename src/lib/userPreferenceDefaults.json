@@ -26,5 +26,7 @@
   "shortcutsVersion": 2,
   "theme": "den",
   "mode": "system",
-  "accent": "default"
+  "accent": "default",
+  "colourVision": "default",
+  "lowContrast": false
 }

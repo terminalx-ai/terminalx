@@ -20,6 +20,7 @@ export function ExperimentalTab() {
   const [localVmTasks, setLocalVmTasks] = useState<boolean | null>(null);
   const [openCode, setOpenCode] = useState<boolean | null>(null);
   const [bots, setBots] = useState<boolean | null>(null);
+  const [matrixWorkingIndicator, setMatrixWorkingIndicator] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState<{ localVmTasks?: string; bots?: string }>({});
 
@@ -49,6 +50,7 @@ export function ExperimentalTab() {
         setLocalVmTasks(settings?.localVmTasks ?? false);
         setOpenCode(settings?.opencode ?? false);
         setBots(settings?.bots ?? false);
+        setMatrixWorkingIndicator(settings?.matrixWorkingIndicator ?? false);
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -57,6 +59,7 @@ export function ExperimentalTab() {
         setOrchestratorRuns(false);
         setLocalVmTasks(false);
         setBots(false);
+        setMatrixWorkingIndicator(false);
         setError(errorMessage(e));
       });
     return () => {
@@ -67,13 +70,14 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; bots?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
       if (live && typeof event.payload?.sessionCost === "boolean") setSessionCost(event.payload.sessionCost);
       if (live && typeof event.payload?.orchestratorRuns === "boolean") setOrchestratorRuns(event.payload.orchestratorRuns);
       if (live && typeof event.payload?.localVmTasks === "boolean") setLocalVmTasks(event.payload.localVmTasks);
+      if (live && typeof event.payload?.matrixWorkingIndicator === "boolean") setMatrixWorkingIndicator(event.payload.matrixWorkingIndicator);
     }).catch(() => null);
     return () => {
       live = false;
@@ -170,6 +174,20 @@ export function ExperimentalTab() {
     }
   };
 
+  const changeMatrixWorkingIndicator = async (on: boolean) => {
+    const before = matrixWorkingIndicator;
+    setMatrixWorkingIndicator(on);
+    setError(null);
+    try {
+      const saved = await experimental.setMatrixWorkingIndicator(on);
+      setMatrixWorkingIndicator(saved.matrixWorkingIndicator ?? false);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setMatrixWorkingIndicator(before);
+      setError(errorMessage(e));
+    }
+  };
+
   const vmOff = unsupported.localVmTasks;
   const botsOff = unsupported.bots;
 
@@ -192,6 +210,9 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.bots"
         control={<Switch aria-label="Bots" checked={!botsOff && (bots ?? false)} disabled={!!botsOff || bots === null} onCheckedChange={(on) => void changeBots(on)} />}
+      />
+      <RegisteredSetting setting="experimental.matrixWorkingIndicator"
+        control={<Switch aria-label="Matrix working indicator" checked={matrixWorkingIndicator ?? false} disabled={matrixWorkingIndicator === null} onCheckedChange={(on) => void changeMatrixWorkingIndicator(on)} />}
       />
       {(vmOff || botsOff) && <p data-testid="experimental-unsupported-note" className="pb-2 text-xs text-muted-foreground">{[vmOff, botsOff].filter(Boolean).join(" ")}</p>}
       {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}

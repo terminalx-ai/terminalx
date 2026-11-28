@@ -5,6 +5,7 @@
 @import "@fontsource-variable/geist-mono";
 @import "./tokens.css";
 @import "./accents.css";
+@import "./accessibility.css";
 
 @custom-variant dark ([data-mode="dark"] &);
 

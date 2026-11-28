@@ -637,6 +637,9 @@ pub struct ExperimentalSettings {
     /// nothing of them, its bot commands refuse, and `terminalx bots` says
     /// the feature is off.
     pub bots: bool,
+    /// Matrix working indicator (PRO-172): animated status grid for working
+    /// sessions in the sidebar and Overview, still under reduced motion.
+    pub matrix_working_indicator: bool,
 }
 
 /// Local VM tasks run their guests on a Mac with Apple silicon, or on 64-bit

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   setOrchestratorRuns: vi.fn(),
   setOpenCode: vi.fn(),
   setBots: vi.fn(),
+  setMatrixWorkingIndicator: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -16,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -39,6 +40,7 @@ beforeEach(() => {
   mocks.setOrchestratorRuns.mockReset();
   mocks.setOpenCode.mockReset();
   mocks.setBots.mockReset();
+  mocks.setMatrixWorkingIndicator.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();

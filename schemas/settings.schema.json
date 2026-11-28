@@ -79,6 +79,10 @@
           "description": "Settings → Local VMs, picking the computer a tab’s agent uses, and Local VM task cards in a conversation.",
           "type": "boolean"
         },
+        "matrixWorkingIndicator": {
+          "description": "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
+          "type": "boolean"
+        },
         "nativeCodex": {
           "description": "New Codex sessions connect to Codex directly, so the chat shows when it compacts. Needs Codex 0.164.0 or newer; opening the terminal view moves a session to Codex’s own terminal.",
           "type": "boolean"
@@ -501,6 +505,15 @@
           ],
           "type": "string"
         },
+        "colourVision": {
+          "description": "Remaps additions, removals, success and warning colours, including diffs.",
+          "enum": [
+            "default",
+            "red-green",
+            "blue-yellow"
+          ],
+          "type": "string"
+        },
         "foldToolCalls": {
           "description": "Once an agent has answered, the tool calls it made fold under one line; opened, they read in the order it made them. On by default. Off keeps every step in view.",
           "type": "boolean"
@@ -536,6 +549,10 @@
         },
         "linkBrowserChosen": {
           "description": "Choose a browser for website links, or ask each time.",
+          "type": "boolean"
+        },
+        "lowContrast": {
+          "description": "Softer text and borders in dark palettes.",
           "type": "boolean"
         },
         "mode": {

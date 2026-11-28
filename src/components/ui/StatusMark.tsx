@@ -1,5 +1,7 @@
 import { cn } from "@/lib/cn";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useReducedMotion } from "@/lib/reducedMotion";
+import { MatrixWorkingIndicator } from "./MatrixWorkingIndicator";
 
 /**
  * TerminalX's own "working" sign: three bars that rise and fall in turn,
@@ -9,6 +11,8 @@ import { useReducedMotion } from "@/lib/reducedMotion";
 export function Working({ className, label = "Working" }: { className?: string; label?: string }) {
   // The bars move while the work goes on; only the system's Reduce motion stills them (not the Pixel raccoon switch).
   const animated = !useReducedMotion();
+  const matrix = useExperimentalSettings()?.matrixWorkingIndicator === true;
+  if (matrix) return <MatrixWorkingIndicator className={className} label={label} />;
   // Each bar breathes between a short and a tall state; the three are a third of a beat apart.
   const bars = [
     { x: 4.5, begin: "0s" },

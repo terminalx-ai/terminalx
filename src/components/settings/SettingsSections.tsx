@@ -38,6 +38,7 @@ import { QuickChatSettings } from "./FloatingWindowSettings";
 import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
 import { AppearanceAccentRow } from "./AppearanceAccentRow";
+import { AppearanceAccessibilityRows } from "./AppearanceAccessibilityRows";
 
 export function GeneralTab() {
   const prefs = usePrefs();
@@ -328,6 +329,7 @@ export function AppearanceTab() {
         control={<ModeSelect value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
       />
       <AppearanceAccentRow />
+      <AppearanceAccessibilityRows />
       <RegisteredSetting setting="appearance.colourLineCounts"
         control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
       />

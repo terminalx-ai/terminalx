@@ -5,6 +5,15 @@ export type Mode = "system" | "light" | "dark";
 export type ResolvedMode = "light" | "dark";
 export type AccentId = "default" | "amber" | "blue" | "emerald" | "coral" | "violet" | "teal" | "rose";
 export type AccentSwatchId = Exclude<AccentId, "default">;
+export type ColourVisionMode = "default" | "red-green" | "blue-yellow";
+
+export const COLOUR_VISION_MODES: readonly { id: ColourVisionMode; label: string; hint?: string }[] = [
+  { id: "default", label: "Default" },
+  { id: "red-green", label: "Red-green", hint: "Deuteranopia and protanopia" },
+  { id: "blue-yellow", label: "Blue-yellow", hint: "Tritanopia" },
+];
+
+export const DEFAULT_COLOUR_VISION: ColourVisionMode = "default";
 
 export interface AccentInfo {
   id: AccentSwatchId;
@@ -53,16 +62,22 @@ export const DEFAULT_THEME: ThemeId = "den";
 const THEME_KEY = "raccoon.theme";
 const MODE_KEY = "raccoon.mode";
 const ACCENT_KEY = "raccoon.accent";
+const COLOUR_VISION_KEY = "raccoon.colourVision";
+const LOW_CONTRAST_KEY = "raccoon.lowContrast";
 let fileWriter: ((patch: Record<string, unknown>) => void) | null = null;
 
 export function legacyThemePreferences(): Record<string, unknown> {
   const theme = readStorage(THEME_KEY);
   const mode = readStorage(MODE_KEY);
   const accent = readStorage(ACCENT_KEY);
+  const colourVision = readStorage(COLOUR_VISION_KEY);
+  const lowContrast = readStorage(LOW_CONTRAST_KEY);
   return {
     ...(theme ? { theme: coerceTheme(theme) } : {}),
     ...(mode ? { mode: coerceMode(mode) } : {}),
     ...(accent ? { accent: coerceAccent(accent) } : {}),
+    ...(colourVision ? { colourVision: coerceColourVision(colourVision) } : {}),
+    ...(lowContrast !== null ? { lowContrast: lowContrast === "true" } : {}),
   };
 }
 
@@ -72,9 +87,17 @@ export function applyFileTheme(values: Record<string, unknown>, clearLegacy = tr
   const theme = coerceTheme(values.theme);
   const mode = coerceMode(values.mode);
   const accent = coerceAccent(values.accent);
-  state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent };
+  const colourVision = coerceColourVision(values.colourVision);
+  const lowContrast = values.lowContrast === true;
+  state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, lowContrast };
   if (clearLegacy) {
-    try { localStorage.removeItem(THEME_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(ACCENT_KEY); } catch { /* storage unavailable */ }
+    try {
+      localStorage.removeItem(THEME_KEY);
+      localStorage.removeItem(MODE_KEY);
+      localStorage.removeItem(ACCENT_KEY);
+      localStorage.removeItem(COLOUR_VISION_KEY);
+      localStorage.removeItem(LOW_CONTRAST_KEY);
+    } catch { /* storage unavailable */ }
   }
   emit();
 }
@@ -89,6 +112,10 @@ export function coerceMode(value: unknown): Mode {
 
 export function coerceAccent(value: unknown): AccentId {
   return value === "default" || ACCENTS.some((a) => a.id === value) ? (value as AccentId) : DEFAULT_ACCENT;
+}
+
+export function coerceColourVision(value: unknown): ColourVisionMode {
+  return value === "red-green" || value === "blue-yellow" ? value : DEFAULT_COLOUR_VISION;
 }
 
 /** The swatch colour currently active for `theme` and `accent` ("default" resolves to the theme's own accent). */
@@ -121,6 +148,8 @@ interface ThemeState {
   mode: Mode;
   resolvedMode: ResolvedMode;
   accent: AccentId;
+  colourVision: ColourVisionMode;
+  lowContrast: boolean;
 }
 
 const media =
@@ -141,7 +170,9 @@ let state: ThemeState = (() => {
   const theme = coerceTheme(readStorage(THEME_KEY));
   const mode = coerceMode(readStorage(MODE_KEY));
   const accent = coerceAccent(readStorage(ACCENT_KEY));
-  return { theme, mode, resolvedMode: resolveMode(theme, mode), accent };
+  const colourVision = coerceColourVision(readStorage(COLOUR_VISION_KEY));
+  const lowContrast = readStorage(LOW_CONTRAST_KEY) === "true";
+  return { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, lowContrast };
 })();
 
 const listeners = new Set<() => void>();
@@ -153,6 +184,10 @@ function apply() {
   root.setAttribute("data-mode", state.resolvedMode);
   if (state.accent === "default") root.removeAttribute("data-accent");
   else root.setAttribute("data-accent", state.accent);
+  if (state.colourVision === "default") root.removeAttribute("data-colour-vision");
+  else root.setAttribute("data-colour-vision", state.colourVision);
+  if (state.lowContrast) root.setAttribute("data-low-contrast", "true");
+  else root.removeAttribute("data-low-contrast");
 }
 
 let nativeTheme: ((t: "light" | "dark" | null) => void) | null = null;
@@ -201,6 +236,20 @@ export function setAccent(accent: AccentId) {
   emit();
 }
 
+export function setColourVision(colourVision: ColourVisionMode) {
+  const next = coerceColourVision(colourVision);
+  state = { ...state, colourVision: next };
+  if (fileWriter) fileWriter({ colourVision: next }); else writeStorage(COLOUR_VISION_KEY, next);
+  emit();
+}
+
+export function setLowContrast(lowContrast: boolean) {
+  const next = Boolean(lowContrast);
+  state = { ...state, lowContrast: next };
+  if (fileWriter) fileWriter({ lowContrast: next }); else writeStorage(LOW_CONTRAST_KEY, String(next));
+  emit();
+}
+
 /** Light if the window shows dark now, dark if light; a dark-only theme stays as it is. */
 export function toggleMode() {
   if (!hasLightMode(state.theme)) return;
@@ -215,17 +264,19 @@ media?.addEventListener("change", () => {
 
 if (typeof document !== "undefined") apply();
 
-// Another window of the app changed the theme, mode, or accent: take it here too,
+// Another window of the app changed the theme, mode, accent, or vision settings: take them here too,
 // so the floating window never sits in one palette beside the main one in another.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (fileWriter) return;
-    if ((e.key !== THEME_KEY && e.key !== MODE_KEY && e.key !== ACCENT_KEY) || e.storageArea !== localStorage) return;
+    if ((e.key !== THEME_KEY && e.key !== MODE_KEY && e.key !== ACCENT_KEY && e.key !== COLOUR_VISION_KEY && e.key !== LOW_CONTRAST_KEY) || e.storageArea !== localStorage) return;
     const theme = coerceTheme(readStorage(THEME_KEY));
     const mode = coerceMode(readStorage(MODE_KEY));
     const accent = coerceAccent(readStorage(ACCENT_KEY));
-    if (theme === state.theme && mode === state.mode && accent === state.accent) return;
-    state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent };
+    const colourVision = coerceColourVision(readStorage(COLOUR_VISION_KEY));
+    const lowContrast = readStorage(LOW_CONTRAST_KEY) === "true";
+    if (theme === state.theme && mode === state.mode && accent === state.accent && colourVision === state.colourVision && lowContrast === state.lowContrast) return;
+    state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, lowContrast };
     emit();
   });
 }

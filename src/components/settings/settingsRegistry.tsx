@@ -292,6 +292,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.accent" },
   }),
   defineSetting({
+    id: "appearance.lowContrast", section: "appearance", title: "Low contrast",
+    description: "Softer text and borders in dark palettes.",
+    searchTerms: ["appearance", "low contrast", "dim", "soft", "dark", "accessibility"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.lowContrast" },
+  }),
+  defineSetting({
+    id: "appearance.colourVision", section: "appearance", title: "Colour vision",
+    description: "Remaps additions, removals, success and warning colours, including diffs.",
+    searchTerms: ["appearance", "colour vision", "color vision", "colorblind", "colourblind", "deuteranopia", "protanopia", "tritanopia", "accessibility"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.colourVision" },
+  }),
+  defineSetting({
     id: "general.textSize", section: "general", title: "Text size",
     description: "Scales the transcript and composer. Chrome stays the same size.",
     searchTerms: ["text", "size", "font", "font size", "zoom", "bigger", "smaller"], scope: "user",
@@ -464,6 +476,12 @@ export const SETTINGS_ROWS = [
     description: BOTS_DESCRIPTION,
     searchTerms: ["experimental", "bots", "bot", "employees", "roles", "cto", "watcher", "hire"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.bots" },
+  }),
+  defineSetting({
+    id: "experimental.matrixWorkingIndicator", section: "experimental", title: "Matrix working indicator",
+    description: "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
+    searchTerms: ["experimental", "matrix", "working", "indicator", "grid", "animation", "sidebar", "overview"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.matrixWorkingIndicator" },
   }),
   defineSetting({
     id: "orchestrator.requireApproval", section: "orchestrator", title: "Ask before a run starts",

@@ -86,6 +86,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     one_of("preferences.theme", &["den", "slate", "moss", "ember"]),
     one_of("preferences.mode", &["system", "light", "dark"]),
     one_of("preferences.accent", &["default", "amber", "blue", "emerald", "coral", "violet", "teal", "rose"]),
+    one_of("preferences.colourVision", &["default", "red-green", "blue-yellow"]),
     one_of("orchestrator.workerMode", &super::WORKER_MODES),
     one_of("orchestrator.projects.*.workerMode", &super::WORKER_MODES),
     intervals("agents.idleStopMinutes", &super::IDLE_STOP_MINUTES),
