@@ -624,6 +624,10 @@
           "description": "Choose a browser for website links, or ask each time.",
           "type": "boolean"
         },
+        "longPasteAsAttachment": {
+          "description": "Text pasted over 5,000 characters becomes a session attachment with an @path mention instead of filling the composer.",
+          "type": "boolean"
+        },
         "lowContrast": {
           "description": "Softer text and borders in dark palettes.",
           "type": "boolean"

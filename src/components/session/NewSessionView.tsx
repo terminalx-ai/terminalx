@@ -896,6 +896,11 @@ export function NewSessionView({
                     picked.clear();
                     return;
                   }
+                  if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+                    e.preventDefault();
+                    void attach.pasteCopiedPaths();
+                    return;
+                  }
                   if (matchesShortcut(e.nativeEvent, "composer.send")) {
                     e.preventDefault();
                     void create();

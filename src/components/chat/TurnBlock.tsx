@@ -172,7 +172,7 @@ function TurnBody({
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
     <div className="transcript-turn group/turn flow-root pb-8" data-turn={turn.key}>
       {/* What TerminalX put in a bot's chat is a card on the left, never the reader's bubble (PRO-539, PRO-518). */}
-      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-4" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-4" onSendAgain={onSendAgain} />)}
+      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-4" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-4" onSendAgain={onSendAgain} onSaveSnippet={onSaveSnippet} />)}
 
       {foldable ? (
         <div className="mb-3">
@@ -770,6 +770,7 @@ function ReaderMessage({
   linkContext,
   className,
   onSendAgain,
+  onSaveSnippet,
   steered,
 }: {
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
@@ -779,6 +780,7 @@ function ReaderMessage({
   linkContext?: { sessionId: string; cwd: string };
   className: string;
   onSendAgain?: (seq: number) => void;
+  onSaveSnippet?: (text: string) => void;
 }) {
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
@@ -858,24 +860,43 @@ function ReaderMessage({
             )}
           </div>
         )}
-        <BubbleTime ts={message.messageTs} />
+        <div className="mt-1 flex items-center justify-end gap-2 whitespace-normal">
+          {onSaveSnippet && message.text.trim() && (
+            <button
+              type="button"
+              aria-label="Save as snippet"
+              title="Save as snippet"
+              onClick={() => onSaveSnippet(message.text.trim())}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-faint opacity-0 transition-opacity hover:bg-veil-raised hover:text-foreground focus-visible:opacity-100 group-hover/msg:opacity-100"
+              data-testid="prompt-save-snippet"
+            >
+              <Bookmark aria-hidden className="size-3" />
+              Save as snippet
+            </button>
+          )}
+          <BubbleTime ts={message.messageTs} inline />
+        </div>
       </div>
     </div>
   );
 }
 
 /** The reader's message time, in the bubble's bottom-right corner: the time today, with the day before that. */
-function BubbleTime({ ts }: { ts?: string }) {
+function BubbleTime({ ts, inline = false }: { ts?: string; inline?: boolean }) {
   const time = messageTime(ts);
   if (!time) return null;
   const at = new Date(time.iso);
   const now = new Date();
   const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  const el = (
+    <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
+      {today ? time.short : dividerLabel(at, now)}
+    </time>
+  );
+  if (inline) return el;
   return (
     <div className="mt-1 flex justify-end whitespace-normal">
-      <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
-        {today ? time.short : dividerLabel(at, now)}
-      </time>
+      {el}
     </div>
   );
 }

@@ -750,6 +750,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.restartToUpdateWhenIdle" },
   }),
   defineSetting({
+    id: "general.longPasteAsAttachment", section: "general", title: "Long pastes become attachments",
+    description: "Text pasted over 5,000 characters becomes a session attachment with an @path mention instead of filling the composer.",
+    searchTerms: ["general", "paste", "long", "attachment", "clipboard", "composer", "5000"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.longPasteAsAttachment" },
+  }),
+  defineSetting({
     id: "general.animations", section: "general", title: "Pixel raccoon",
     description: "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
     searchTerms: ["general", "pixel", "raccoon"], scope: "user",

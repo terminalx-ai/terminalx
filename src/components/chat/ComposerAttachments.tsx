@@ -53,6 +53,7 @@ export function AttachmentChips({ attach, className }: { attach: Attachments; cl
                   size={a.size}
                   thumbnail={a.previewUrl}
                   text={a.text}
+                  note={a.note}
                   onView={a.previewUrl ? () => view(a.id) : undefined}
                   onRemove={() => attach.remove(a.id)}
                 />

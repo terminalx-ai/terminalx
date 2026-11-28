@@ -47,8 +47,10 @@ import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
+import { SnippetPickerDialog } from "./SnippetPickerDialog";
 import { SnippetVariablesDialog } from "./SnippetVariablesDialog";
 import { snippetVariables } from "@/lib/snippetVariables";
+import { loadSnippets, matchSnippets, useSnippets, type Snippet } from "@/lib/snippets";
 import type { AiEditorBackend } from "@/lib/aiEdit";
 import { beginComposerSend, finishComposerSend, returnToDraft, useComposerSend, withReturned } from "@/lib/composerSends";
 import { useComposerHistory } from "./useComposerHistory";
@@ -69,7 +71,6 @@ export function insertNewLine(el: HTMLTextAreaElement) {
 }
 // Matches the textarea's max-h-60: about ten lines before it scrolls.
 const MAX_HEIGHT = 240;
-const savedSnippets = () => getPrefs().promptSnippets;
 const aiEditorOn = () => getPrefs().aiEditor;
 /** A picker row that is a saved snippet, not an agent command: its id follows. */
 const SNIPPET = "snippet:";
@@ -413,9 +414,20 @@ export function Composer({
   // A remote tab's `#` list is its runtime's: a picked pull request's context file is read there and attached as a file.
   const prSource = remote ? (attach.imagesOnly ? null : prs) : (cwd ?? null);
   const prMention = usePrMention(!disabled && dismissedToken !== tokenKey ? prSource : null, draft, caret, onDraftChange, ref, setCaret, { onAttachFile: (file) => void attach.addInputs([file]) });
-  // Prompts kept from a turn's menu (PRO-379), offered beside the agent's commands.
-  const snippets = useSyncExternalStore(subscribePrefs, savedSnippets, savedSnippets);
-  const pickerOpen = !!token && token.kind !== "pr" && dismissedToken !== tokenKey && (token.kind === "mention" ? !!fileSource : commands.length > 0 || snippets.length > 0 || !!commandList.note);
+  // Local prompt snippets under $TERMINALX_HOME/snippets (PRO-238 / PRO-379), offered via `;keyword`, `/keyword`, and `⌘;`.
+  const snippets = useSnippets();
+  useEffect(() => {
+    void loadSnippets();
+  }, []);
+  const pickerOpen =
+    !!token &&
+    token.kind !== "pr" &&
+    dismissedToken !== tokenKey &&
+    (token.kind === "mention"
+      ? !!fileSource
+      : token.kind === "snippet"
+        ? snippets.length > 0
+        : commands.length > 0 || snippets.length > 0 || !!commandList.note);
 
   // File hits follow the query, lightly debounced.
   useEffect(() => {
@@ -435,11 +447,20 @@ export function Composer({
 
   const items: PickerItem[] = useMemo(() => {
     if (!token) return [];
+    if (token.kind === "snippet") {
+      return matchSnippets(snippets, token.query).map((snippet) => ({
+        id: `${SNIPPET}${snippet.id}`,
+        label: `;${snippet.keyword}`,
+        detail: snippet.body.split("\n")[0],
+        hint: snippet.name !== snippet.keyword ? snippet.name : "Snippet",
+        icon: <Bookmark className="size-3.5" />,
+      }));
+    }
     if (token.kind === "slash") {
       const q = token.query.toLowerCase();
       const saved = snippets
-        .filter((snippet) => snippet.name.includes(q))
-        .map((snippet) => ({ id: `${SNIPPET}${snippet.id}`, label: `/${snippet.name}`, detail: snippet.text.split("\n")[0], hint: "Snippet", icon: <Bookmark className="size-3.5" /> }));
+        .filter((snippet) => snippet.keyword.includes(q) || snippet.name.toLowerCase().includes(q))
+        .map((snippet) => ({ id: `${SNIPPET}${snippet.id}`, label: `/${snippet.keyword}`, detail: snippet.body.split("\n")[0], hint: "Snippet", icon: <Bookmark className="size-3.5" /> }));
       return [...saved, ...commands
         .filter((c) => c.name.toLowerCase().includes(q))
         .slice(0, 30)
@@ -465,6 +486,7 @@ export function Composer({
 
   // A snippet with `{{values}}` to ask for, and the part of the draft it replaces.
   const [filling, setFilling] = useState<{ text: string; start: number; end: number } | null>(null);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const placeInDraft = useCallback((next: string, position: number) => {
     onDraftChange(next);
@@ -477,15 +499,29 @@ export function Composer({
     });
   }, [onDraftChange]);
 
+  const insertSnippet = useCallback((snippet: Snippet, replaceStart?: number, replaceEnd?: number) => {
+    const start = replaceStart ?? ref.current?.selectionStart ?? caret;
+    const end = replaceEnd ?? ref.current?.selectionEnd ?? start;
+    if (snippetVariables(snippet.body).length) {
+      setFilling({ text: snippet.body, start, end });
+      return;
+    }
+    const before = draft.slice(0, start);
+    const after = draft.slice(end);
+    placeInDraft(before + snippet.body + after, before.length + snippet.body.length);
+  }, [caret, draft, placeInDraft]);
+
   const complete = useCallback(
     (item: PickerItem) => {
       if (!token) return;
-      const snippet = token.kind === "slash" && item.id.startsWith(SNIPPET) ? snippets.find((saved) => `${SNIPPET}${saved.id}` === item.id) : undefined;
-      if (snippet && snippetVariables(snippet.text).length) {
-        setFilling({ text: snippet.text, start: token.start, end: caret });
+      const snippet = (token.kind === "slash" || token.kind === "snippet") && item.id.startsWith(SNIPPET)
+        ? snippets.find((saved) => `${SNIPPET}${saved.id}` === item.id)
+        : undefined;
+      if (snippet) {
+        insertSnippet(snippet, token.start, caret);
         return;
       }
-      const replacement = snippet ? snippet.text : token.kind === "slash" ? `/${item.id} ` : `@${item.id} `;
+      const replacement = token.kind === "slash" ? `/${item.id} ` : `@${item.id} `;
       const before = draft.slice(0, token.start);
       const after = draft.slice(caret);
       const next = before + replacement + after;
@@ -500,7 +536,7 @@ export function Composer({
         }
       });
     },
-    [token, draft, caret, onDraftChange, snippets],
+    [token, draft, caret, onDraftChange, snippets, insertSnippet],
   );
 
   const [reviewReceiptError, setReviewReceiptError] = useState<{ message: string; retry: () => Promise<void> } | null>(null);
@@ -515,6 +551,7 @@ export function Composer({
     setAiEditorOpen(false);
     setAiApplied(null);
     setHistoryOpen(false);
+    setSnippetsOpen(false);
     setFilling(null);
   }, [tab.id]);
   // `override`: the text to send when the draft state has not caught up with it yet.
@@ -617,6 +654,16 @@ export function Composer({
     if (!dictation.dictating && matchesShortcut(e.nativeEvent, "composer.historySearch")) {
       e.preventDefault();
       setHistoryOpen(true);
+      return;
+    }
+    if (!disabled && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.snippets")) {
+      e.preventDefault();
+      setSnippetsOpen(true);
+      return;
+    }
+    if (!disabled && matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+      e.preventDefault();
+      void attach.pasteCopiedPaths();
       return;
     }
     if (matchesShortcut(e.nativeEvent, "composer.send")) {
@@ -723,8 +770,8 @@ export function Composer({
             highlighted={highlighted}
             onPick={complete}
             onHover={setHighlighted}
-            title={token?.kind === "slash" ? "Commands" : "Files"}
-            empty={token?.kind === "slash" ? "No matching command" : "No matching file"}
+            title={token?.kind === "slash" ? "Commands" : token?.kind === "snippet" ? "Snippets" : "Files"}
+            empty={token?.kind === "slash" ? "No matching command" : token?.kind === "snippet" ? `No snippets match ;${token.query}` : "No matching file"}
             note={token?.kind === "slash" ? commandList.note : null}
           />
         )}
@@ -996,6 +1043,16 @@ export function Composer({
           <button type="button" className="underline-offset-2 hover:text-muted-foreground hover:underline" onClick={() => openSettingRow("agents.followUps")}>Settings › Agents › Follow-ups</button>
         </div>
       ) : null}
+      {snippetsOpen && (
+        <SnippetPickerDialog
+          lastPrompt={history[history.length - 1] ?? null}
+          onClose={() => setSnippetsOpen(false)}
+          onInsert={(snippet) => {
+            setSnippetsOpen(false);
+            insertSnippet(snippet);
+          }}
+        />
+      )}
       {filling && (
         <SnippetVariablesDialog
           text={filling.text}

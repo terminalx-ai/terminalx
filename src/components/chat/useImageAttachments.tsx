@@ -10,6 +10,19 @@ import { announceAdmission } from "@/lib/attachmentNotices";
 import { showError } from "@/lib/errorToasts";
 import { registerWindowDraft } from "@/lib/windowDrafts";
 import { registerFileDropTarget } from "@/lib/fileDrop";
+import { getPrefs } from "@/lib/prefs";
+import { readClipboardFilePaths } from "@/lib/clipboard";
+import {
+  extractClipboardPaths,
+  formatPathMentions,
+  htmlTableToTsv,
+  LONG_PASTE_THRESHOLD,
+  longPasteLabel,
+  makeLongPasteFile,
+  reencodeImageIfNeeded,
+  reencodedLabel,
+  type ImageEncoder,
+} from "@/lib/smartPaste";
 
 /**
  * One file on the draft, drawn as a chip (PRO-290). Exactly one of `image`,
@@ -34,6 +47,8 @@ export interface Attachment {
   size?: number;
   /** A text file's first lines, its preview. */
   text?: string | null;
+  /** Optional smart-paste annotation shown on the card (e.g. re-encoded MB or pasted char count). */
+  note?: string;
   /** Stored with `attachments.store` on send; its `FileRef` goes with the message. */
   file?: FileInput;
   /** Why it was not attached. It takes no place in the 10. */
@@ -69,12 +84,10 @@ export interface Attachments {
   fileRef: RefObject<HTMLInputElement | null>;
   /** Queue browser `File`s (from paste, the DOM drop path, or the hidden picker). */
   addFiles: (list: File[], verb?: OfferVerb) => Promise<void>;
-  /**
-   * Queue files already read into memory, by the same rules as any other
-   * (a pull request's context file read on a runtime, #1329). On a composer
-   * that takes images only they are left out, and it says so.
-   */
-  addInputs: (list: FileInput[]) => Promise<void>;
+  /** Queue files already read into memory, by the same rules as any other */
+  addInputs: (list: FileInput[], notes?: readonly (string | undefined)[]) => Promise<void>;
+  /** Paste copied Finder/OS files as `@path` mentions at the caret (⌘⇧V, PRO-238). */
+  pasteCopiedPaths: () => Promise<boolean>;
   /** Open the native picker, or the hidden browser picker outside Tauri. */
   chooseFiles: () => Promise<void>;
   remove: (id: string) => void;
@@ -126,17 +139,31 @@ async function headText(f: File): Promise<string | null> {
 }
 
 /** A pasted or DOM-dropped `File`: its bytes go with it, as an image or as a file. */
-function browserCandidate(f: File): Candidate {
+function browserCandidate(f: File, note?: string, encoder?: ImageEncoder | null): Candidate {
   return {
     name: f.name,
     size: f.size,
     read: async () => {
-      const data = await readBase64(f);
-      if (takenAsImage(f.type, f.size)) return { image: { mediaType: f.type, data, name: f.name }, previewUrl: URL.createObjectURL(f) };
-      const file: FileInput = { name: f.name, data, ...(f.type ? { mediaType: f.type } : {}) };
-      if (f.type.startsWith("image/") || isDrawableImage(f.name)) return { file, previewUrl: URL.createObjectURL(f) };
-      if (hasTextPreview(f.name)) return { file, text: await headText(f) };
-      return { file };
+      const processed = await reencodeImageIfNeeded(f, encoder);
+      const actual = processed.file;
+      const resolvedNote = processed.reencoded ? reencodedLabel(processed.reencoded) : note;
+      const data = await readBase64(actual);
+      if (takenAsImage(actual.type, actual.size)) {
+        return {
+          image: { mediaType: actual.type, data, name: actual.name },
+          previewUrl: URL.createObjectURL(actual),
+          size: actual.size,
+          ...(resolvedNote ? { note: resolvedNote } : {}),
+        };
+      }
+      const file: FileInput = { name: actual.name, data, ...(actual.type ? { mediaType: actual.type } : {}) };
+      if (actual.type.startsWith("image/") || isDrawableImage(actual.name)) {
+        return { file, previewUrl: URL.createObjectURL(actual), size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
+      }
+      if (hasTextPreview(actual.name)) {
+        return { file, text: await headText(actual), size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
+      }
+      return { file, size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
     },
   };
 }
@@ -235,6 +262,7 @@ export function useAttachments({
   onDraftChange,
   mentionFiles = true,
   anyFile = mentionFiles,
+  imageEncoder,
 }: {
   sharedDraft?: AttachmentDraft;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -252,6 +280,8 @@ export function useAttachments({
    * tab sets it without `mentionFiles`.
    */
   anyFile?: boolean;
+  /** Optional custom image encoder for re-encoding oversized images (used by tests). */
+  imageEncoder?: ImageEncoder | null;
 }): Attachments {
   const imagesOnly = !anyFile;
   const localDraft = useAttachmentDraft(sharedDraft === undefined);
@@ -274,6 +304,33 @@ export function useAttachments({
     const sep = now && !/\s$/.test(now) ? " " : "";
     change(now + sep + paths.map((p) => `@${p}`).join(" ") + " ");
   }, []);
+
+  const insertAtCaret = useCallback((text: string) => {
+    const el = textareaRef.current;
+    const { draft: now, onDraftChange: change } = latest.current;
+    const start = el?.selectionStart ?? now.length;
+    const end = el?.selectionEnd ?? start;
+    const next = now.slice(0, start) + text + now.slice(end);
+    change(next);
+    const pos = start + text.length;
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(pos, pos);
+    });
+  }, [textareaRef]);
+
+  const pasteCopiedPaths = useCallback(async (): Promise<boolean> => {
+    const paths = await readClipboardFilePaths();
+    if (!paths.length) return false;
+    const formatted = formatPathMentions(paths);
+    if (!formatted) return false;
+    const { draft: now } = latest.current;
+    const start = textareaRef.current?.selectionStart ?? now.length;
+    const needsLeadingSpace = start > 0 && !/\s$/.test(now.slice(0, start));
+    insertAtCaret(`${needsLeadingSpace ? " " : ""}${formatted} `);
+    return true;
+  }, [insertAtCaret, textareaRef]);
 
   /** Admit an offer by the rules, read what was admitted, and put every chip up in the order offered. */
   const offer = useCallback(async (items: Candidate[], verb: OfferVerb) => {
@@ -311,24 +368,40 @@ export function useAttachments({
     setNotice(skipped.length ? notAttached(skipped) : null);
   }, [setAttachments, setNotice]);
 
-  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped") => readInput(async () => {
-    if (!imagesOnly) return offer(list.map(browserCandidate), verb);
+  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped", notes?: readonly (string | undefined)[]) => readInput(async () => {
+    if (!imagesOnly) return offer(list.map((f, index) => browserCandidate(f, notes?.[index], imageEncoder)), verb);
     const skipped: string[] = [];
     const images: Omit<Attachment, "id">[] = [];
     for (const f of list) {
-      if (!f.type.startsWith("image/") || f.size > MAX_IMAGE_BYTES) {
+      if (!f.type.startsWith("image/")) {
         skipped.push(f.name);
         continue;
       }
-      const data = await readBase64(f);
-      images.push({ name: f.name, size: f.size, image: { mediaType: f.type, data, name: f.name }, previewUrl: URL.createObjectURL(f) });
+      const processed = await reencodeImageIfNeeded(f, imageEncoder);
+      const actual = processed.file;
+      if (actual.size > MAX_IMAGE_BYTES) {
+        skipped.push(f.name);
+        continue;
+      }
+      const data = await readBase64(actual);
+      images.push({
+        name: actual.name,
+        size: actual.size,
+        image: { mediaType: actual.type, data, name: actual.name },
+        previewUrl: URL.createObjectURL(actual),
+        ...(processed.reencoded ? { note: reencodedLabel(processed.reencoded) } : {}),
+      });
     }
     await addCloudImages(images, skipped);
-  }), [imagesOnly, offer, addCloudImages, readInput]);
+  }), [imagesOnly, offer, addCloudImages, readInput, imageEncoder]);
 
-  const addInputs = useCallback((list: FileInput[]) => readInput(async () => {
+  const addInputs = useCallback((list: FileInput[], notes?: readonly (string | undefined)[]) => readInput(async () => {
     if (imagesOnly) return addCloudImages([], list.map((file) => file.name));
-    await offer(list.map((file): Candidate => ({ name: file.name, size: base64Bytes(file.data ?? ""), read: async () => ({ file }) })), "picked");
+    await offer(list.map((file, index): Candidate => ({
+      name: file.name,
+      size: base64Bytes(file.data ?? ""),
+      read: async () => ({ file, ...(notes?.[index] ? { note: notes[index] } : {}) }),
+    })), "picked");
   }), [imagesOnly, offer, addCloudImages, readInput]);
 
   const addPaths = useCallback(
@@ -449,6 +522,18 @@ export function useAttachments({
     };
   }, [aside, current, setAttachments, setNotAdded]);
 
+  const pasteCount = useRef(0);
+  const attachLongText = useCallback((text: string) => {
+    pasteCount.current += 1;
+    const file = makeLongPasteFile(text, pasteCount.current);
+    const note = longPasteLabel(text.length);
+    void addFiles([file], "pasted", [note]);
+    const { draft: now } = latest.current;
+    const start = textareaRef.current?.selectionStart ?? now.length;
+    const needsLeadingSpace = start > 0 && !/\s$/.test(now.slice(0, start));
+    insertAtCaret(`${needsLeadingSpace ? " " : ""}@${file.name} `);
+  }, [addFiles, insertAtCaret, textareaRef]);
+
   const dropZoneProps = useMemo<Attachments["dropZoneProps"]>(
     () => ({
       onPaste: (e) => {
@@ -456,6 +541,33 @@ export function useAttachments({
         if (list.length) {
           e.preventDefault();
           void addFiles(list, "pasted");
+          return;
+        }
+        const html = e.clipboardData.getData?.("text/html") ?? "";
+        const plain = e.clipboardData.getData?.("text/plain") ?? "";
+        const tsv = html ? htmlTableToTsv(html) : null;
+        if (tsv !== null) {
+          e.preventDefault();
+          if (!imagesOnly && getPrefs().longPasteAsAttachment && tsv.length > LONG_PASTE_THRESHOLD) {
+            attachLongText(tsv);
+          } else {
+            insertAtCaret(tsv);
+          }
+          return;
+        }
+        if (!imagesOnly && getPrefs().longPasteAsAttachment && plain.length > LONG_PASTE_THRESHOLD) {
+          e.preventDefault();
+          attachLongText(plain);
+          return;
+        }
+        // Fallback: if clipboard carries file URIs without plain text, paste them as `@path`s.
+        if (!plain) {
+          const uriPaths = extractClipboardPaths(e.clipboardData);
+          if (uriPaths.length) {
+            e.preventDefault();
+            const formatted = formatPathMentions(uriPaths);
+            if (formatted) insertAtCaret(`${formatted} `);
+          }
         }
       },
       onDragEnter: (e) => {
@@ -481,14 +593,14 @@ export function useAttachments({
         void addFiles(list, "dropped");
       },
     }),
-    [addFiles],
+    [addFiles, attachLongText, imagesOnly, insertAtCaret],
   );
 
   // One stable object per change, so a composer's send callback can list it
   // as a dependency without being rebuilt on every render.
   return useMemo(
-    () => ({ attachments, notAdded, imagesOnly, dragging, fileRef, addFiles, addInputs, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps }),
-    [attachments, notAdded, imagesOnly, dragging, addFiles, addInputs, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps],
+    () => ({ attachments, notAdded, imagesOnly, dragging, fileRef, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps }),
+    [attachments, notAdded, imagesOnly, dragging, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps],
   );
 }
 
