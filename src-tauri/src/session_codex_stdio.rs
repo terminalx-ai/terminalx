@@ -662,8 +662,8 @@ impl SessionManager {
                 engine.hook_token = token.clone();
             }
         }
-        let scoped_token = self.mint_tab_control_token(session, tab, &token, None);
         let launch_token = token.clone();
+        let scoped_token = self.mint_tab_control_token(session, tab, &token, None);
         env.extend([
             ("RACCOON_SESSION_ID".into(), session.to_owned()), ("RACCOON_TAB_ID".into(), tab.to_owned()),
             ("RACCOON_HOOK_TOKEN".into(), token),

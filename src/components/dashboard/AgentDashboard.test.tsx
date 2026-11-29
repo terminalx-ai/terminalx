@@ -330,7 +330,16 @@ it("isolates this Mac's multi-person By preference by account and organization",
   localStorage.removeItem(a);
 });
 
-it("yields hotkeys to open dialogs", () => {
+it("keeps the legacy owner preference when presence is held", () => {
+  setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["another-account"] } });
+  state.sessions = [session("Local task")];
+  render(<AgentDashboard />);
+  expect(screen.queryByRole("button", { name: "By Anyone" })).toBeNull();
+  expect(screen.getByRole("button", { name: /^People:/ })).toBeTruthy();
+  expect(screen.queryByText("Local task")).toBeNull();
+});
+
+it("renders a single owner filter without duplicate By Anyone controls and yields hotkeys to open dialogs", () => {
   state.sessions = [session("Alpha"), session("Beta")];
   render(<AgentDashboard />);
 
@@ -344,13 +353,4 @@ it("yields hotkeys to open dialogs", () => {
   } finally {
     dialog.remove();
   }
-});
-
-it("keeps the legacy owner preference when presence is held", () => {
-  setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["another-account"] } });
-  state.sessions = [session("Local task")];
-  render(<AgentDashboard />);
-  expect(screen.getAllByRole("button", { name: "By Anyone" })).toHaveLength(1);
-  expect(screen.getByRole("button", { name: /^People:/ })).toBeTruthy();
-  expect(screen.queryByText("Local task")).toBeNull();
 });

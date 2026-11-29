@@ -210,7 +210,9 @@ export function AgentDashboard() {
     const id = cloudOwners.get(row.id)?.userId ?? row.ownerId;
     return id && owners.has(id) ? [[id, owners.get(id)!] as const] : [];
   })) : owners;
-  const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness);
+  const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness, {
+    ownerFilter: teamPresenceReady ? "internal" : "external",
+  });
   const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation);
   const scoped = !!query.trim() || hasFilters(filters) || (showLegacyPeople && preferences.owners.length > 0) || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
   const clearScope = () => {
@@ -235,9 +237,9 @@ export function AgentDashboard() {
       if (!id) return [];
       const theirs = legacySessions.filter((session) => (cloudOwners.get(session.id)?.userId ?? session.ownerId) === id && !session.archived);
       const activeAt = theirs.map((session) => session.lastMessageAt ?? session.modified).sort().at(-1) ?? null;
-      return [{ id, name: owners.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) }];
+      return [{ id, name: owners.get(id) ?? team.owners?.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) }];
     }).sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name));
-  }, [owners, legacySessions, cloudOwners, localOwner]);
+  }, [owners, team.owners, legacySessions, cloudOwners, localOwner]);
   const legacyOrgs = JSON.stringify([...new Set(visibleCloud.filter(usesLegacyPeople).map((session) => session.orgId))].sort());
   useEffect(() => {
     for (const orgId of JSON.parse(legacyOrgs) as string[]) void loadRosterIn(orgId).catch(() => undefined);
@@ -466,7 +468,6 @@ export function AgentDashboard() {
         </FilterChip>
         <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 @min-[1100px]:shrink-0 @min-[1100px]:flex-nowrap">
           {[...visibleIds].map((orgId) => <PresenceFaces key={orgId} orgId={orgId} />)}
-          {!teamPresenceReady && team.controls}
           {showLegacyPeople && <ActiveNow people={people} />}
           <NewSessionButton onClick={() => openNewSession()} />
         </div>

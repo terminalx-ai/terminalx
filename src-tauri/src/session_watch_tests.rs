@@ -384,6 +384,7 @@ impl Rig {
                 settings_asked_at: None,
                 launched_for: None,
                 status_names_model: false,
+                status_context_max: None,
                 settings_command_is_ours: false,
                 ready: Arc::new(tui::Ready::new(kind == CliKind::Claude)),
                 recorded: false,
@@ -424,6 +425,8 @@ impl Rig {
             turn_usage: Default::default(),
             turn_by_command: false,
             signed_out_in_turn: false,
+            pending_api_error: None,
+            provider_diagnostics: HashMap::new(),
             last_activity: now,
             recovery: None,
             incidents: Default::default(),
@@ -2192,6 +2195,43 @@ const STATUS_FRAMES: &str = include_str!("harness/claude/fixtures/status_line.js
 const CLAUDE_COMMANDS: &str = include_str!("harness/claude/fixtures/model_and_effort_commands.jsonl");
 const CODEX_SETTINGS: &str = include_str!("harness/codex/fixtures/settings.jsonl");
 
+#[test]
+fn claude_turn_usage_combines_transcript_occupancy_with_the_status_line_window() {
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    let (sent, updates) = std::sync::mpsc::channel();
+    rig.manager.sink.listen("agent_event", Box::new(move |payload| {
+        if let Payload::UsageUpdate(usage) = serde_json::from_str::<AgentEvent>(payload).unwrap().payload {
+            sent.send(usage).unwrap();
+        }
+    }));
+    rig.hook("StatusLine", serde_json::from_str(STATUS_FRAMES.lines().next().unwrap()).unwrap());
+    rig.start_turn();
+    let live = updates.try_iter().find(|usage| usage.context_used.is_some()).unwrap();
+    assert_eq!((live.context_used, live.context_max), (Some(44_455), Some(1_000_000)));
+
+    // A changed window can arrive after the transcript reading, without a model or effort change.
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 200_000}}));
+    let windows = || rig.events().into_iter().filter_map(|e| match e.payload {
+        Payload::ContextWindowChanged { context_max } => Some(context_max),
+        _ => None,
+    }).collect::<Vec<_>>();
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 200_000}}));
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 0}}));
+    rig.hook("StatusLine", json!({}));
+    assert_eq!(windows(), [1_000_000, 200_000]);
+    rig.end_turn_in_transcript();
+    rig.hook("Stop", json!({}));
+    let usage = rig.events().into_iter().find_map(|event| match event.payload {
+        Payload::TurnCompleted { usage, .. } => usage,
+        _ => None,
+    }).expect("the turn's usage is available on reload");
+    assert_eq!((usage.context_used, usage.context_max), (Some(44_455), Some(200_000)));
+    // Once the turn has closed, a fresh view still needs a later change at its place in the log.
+    rig.hook("StatusLine", json!({"context_window": {"context_window_size": 1_000_000}}));
+    assert!(matches!(rig.events().last().map(|event| &event.payload),
+        Some(Payload::ContextWindowChanged { context_max: 1_000_000 })));
+}
+
 /// What a tab says it is on: the model and effort every view draws, then
 /// whatever was asked for and is still waiting.
 type Shown = (String, Option<String>, Option<String>, Option<String>);
@@ -2603,6 +2643,146 @@ fn a_turn_whose_last_tool_failed_and_then_completes_is_completed() {
     }
 }
 
+#[test]
+fn an_open_turn_recovers_on_its_next_tool_or_reasoning_event() {
+    for kind in [CliKind::Claude, CliKind::Codex] {
+        let rig = Rig::working(kind);
+        let error = Payload::Error { message: "request failed".into(), fatal: true, detail: None };
+        rig.manager.apply(&mut rig.rt.lock().unwrap(), error.clone(), None);
+        assert_eq!(rig.banner(), Some(RecoveryKind::Failed));
+        // Claude's Bash call and result are separate records. Codex records both
+        // in the completed CommandExecution item.
+        let (recording, id) = match kind {
+            CliKind::Claude => (include_str!("harness/claude/fixtures/manual_compact.jsonl"), "toolu_01BXosKC2nTwJrCZeceJvtnj"),
+            CliKind::Codex => (include_str!("harness/codex/fixtures/rollout.jsonl"), "exec-8ca17072-f1b8-478f-9b7e-0ad92dd95dd9"),
+        };
+        for record in recording.lines().filter(|record| record.contains(id)) {
+            rig.append(&format!("{record}\n"));
+        }
+        let events = rig.events();
+        assert!(events.iter().any(|e| matches!(&e.payload, Payload::ToolCallStarted { call_id, .. } if call_id == id)));
+        assert!(events.iter().any(|e| matches!(&e.payload, Payload::ToolCallCompleted { call_id, result } if call_id == id && !result.is_error)));
+        assert_eq!((rig.recovery(), rig.banner(), rig.status()), (None, None, TabStatus::InProgress));
+
+        let completed = Payload::ToolCallCompleted { call_id: "call-1".into(), result: ToolResult { exit_code: Some(0), ..Default::default() } };
+        let mut rt = rig.rt.lock().unwrap();
+        for progress in [completed.clone(), Payload::Reasoning { text: "Checking the output".into(), block: None }, Payload::ModelRequestStarted] {
+            rig.manager.apply(&mut rt, error.clone(), None);
+            assert_eq!(rt.recovery, Some(RecoveryKind::Failed));
+            rig.manager.apply(&mut rt, progress, None);
+            assert!(rt.turn_open);
+            assert_eq!((rt.recovery, rt.status), (None, TabStatus::InProgress), "{kind:?}");
+        }
+        rig.manager.apply(&mut rt, Payload::Error { message: "brief problem".into(), fatal: false, detail: None }, None);
+        assert_eq!(rt.recovery, None, "a repeated nonfatal report stays in the transcript");
+        rig.manager.apply(&mut rt, error, None);
+        rig.manager.apply(&mut rt, Payload::PermissionRequested { cwd: None, request_id: "ask".into(), tool_use_id: "call-2".into(),
+            tool_name: "Bash".into(), input: json!({}), title: None, description: None, reason: None, options: vec![], agent_id: None, agent_type: None }, None);
+        let child = Some(SubagentRef { id: "child".into(), label: None });
+        rig.manager.apply(&mut rt, completed, child);
+        assert!(rt.pending.contains_key("ask"));
+        assert_eq!((rt.recovery, rt.status), (None, TabStatus::Waiting));
+        drop(rt);
+        assert_eq!(rig.banner(), None);
+    }
+}
+
+#[test]
+fn claude_api_error_at_the_pty_turn_boundary() {
+    for (resumed, stop_hook) in [(false, false), (true, false), (false, true)] {
+        let rig = Rig::working(CliKind::Claude);
+        let message = "Provider could not finish this response";
+        let record = json!({ "type": "assistant", "uuid": "api-error", "isApiErrorMessage": true,
+            "message": { "role": "assistant", "content": [{"type": "text", "text": message}] } });
+        rig.append(&format!("{record}\n"));
+        assert_eq!(rig.banner(), None, "the turn may still recover");
+        if resumed {
+            rig.append(&agent_text(CliKind::Claude, "resumed"));
+        }
+        if stop_hook {
+            rig.hook("Stop", json!({ "last_assistant_message": message }));
+        } else {
+            rig.append(&first_turn().1);
+            rig.advance(PATIENCE.settle);
+            rig.tick();
+        }
+        let status = rig.events().into_iter().find_map(|ev| match ev.payload {
+            Payload::TurnCompleted { status, .. } => Some(status), _ => None,
+        }).expect("the PTY turn ended");
+        assert_eq!(status, if resumed { TurnStatus::Ok } else { TurnStatus::Error });
+        assert_eq!(rig.banner(), (!resumed).then_some(RecoveryKind::Failed));
+        assert_eq!(rig.observer.completed.lock().unwrap().len(), usize::from(resumed));
+        assert_eq!(rig.observer.failed.lock().unwrap().len(), usize::from(!resumed));
+        assert_eq!(rig.status(), if resumed { TabStatus::Completed } else { TabStatus::Waiting });
+    }
+}
+
+#[test]
+fn pty_provider_failures_have_one_outcome_for_chat_and_automation() {
+    for (kind, child, capacity) in [
+        (CliKind::Claude, true, false),
+        (CliKind::Claude, false, true),
+        (CliKind::Codex, false, false),
+    ] {
+        let rig = Rig::working(kind);
+        let provider_error = |id: &str, message: &str| match kind {
+            CliKind::Claude => json!({ "type": "assistant", "uuid": id, "isApiErrorMessage": true,
+                "message": { "role": "assistant", "content": [{"type": "text", "text": message}] } }),
+            CliKind::Codex => json!({ "type": "event_msg", "payload": { "type": "error", "message": message } }),
+        };
+        if capacity {
+            rig.append(&format!("{}\n", provider_error("capacity", "at capacity")));
+            assert_eq!(rig.banner(), Some(RecoveryKind::Capacity));
+        }
+        let message = "Provider could not finish this response";
+        rig.append(&format!("{}\n", provider_error("api-error", message)));
+        if child {
+            rig.hook("SubagentStop", json!({ "agent_id": "worker" }));
+            assert!(rig.events().iter().any(|ev| matches!(&ev.payload, Payload::SubagentCompleted { agent_id, .. } if agent_id == "worker")));
+        }
+        match kind {
+            CliKind::Claude => rig.hook("Stop", json!({ "last_assistant_message": message })),
+            CliKind::Codex => {
+                let ended = json!({ "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "turn-1" } });
+                rig.append(&format!("{ended}\n"));
+                rig.advance(PATIENCE.settle);
+                rig.tick();
+            }
+        }
+        let expected = if capacity { RecoveryKind::Capacity } else { RecoveryKind::Failed };
+        assert!(rig.events().iter().all(|ev| !matches!(&ev.payload, Payload::AssistantText { text, .. } if text == message)));
+        assert!(rig.events().iter().any(|ev| matches!(&ev.payload,
+            Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some(text), .. } if text == expected.message())));
+        assert!(rig.observer.completed.lock().unwrap().is_empty());
+        assert_eq!(*rig.observer.failed.lock().unwrap(), [expected.message()]);
+        rig.hook("PostToolUse", json!({ "tool_name": "Bash" }));
+        assert_eq!((rig.turn_open(), rig.status(), rig.banner()), (false, TabStatus::Waiting, Some(expected)));
+    }
+}
+
+#[test]
+fn codex_quota_rejection_survives_a_command_completion_record() {
+    let rig = Rig::working(CliKind::Codex);
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::RateLimited {
+        status: Some("rejected".into()), resets_at: None, window: None, message: None,
+    }, None);
+    let command = include_str!("harness/codex/fixtures/rollout.jsonl").lines()
+        .find(|line| line.contains("exec-8ca17072-f1b8-478f-9b7e-0ad92dd95dd9")).unwrap();
+    rig.append(&format!("{command}\n"));
+    assert_eq!((rig.banner(), rig.status()), (Some(RecoveryKind::UsageLimit), TabStatus::Waiting));
+    rig.append(&agent_text(CliKind::Codex, "back"));
+    assert_eq!((rig.banner(), rig.status()), (None, TabStatus::InProgress));
+}
+
+#[test]
+fn a_claude_subagent_stop_hook_clears_a_running_turn_error() {
+    let rig = Rig::working(CliKind::Claude);
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::Error { message: "request failed".into(), fatal: true, detail: None }, None);
+    rig.hook("SubagentStop", json!({ "agent_id": "worker", "agent_type": "Explore" }));
+    assert!(rig.turn_open());
+    assert_eq!((rig.banner(), rig.status()), (None, TabStatus::InProgress));
+}
+
 /// A turn that ends in an error is the reader's to look at, failed tools
 /// before it or not.
 fn a_turn_that_ends_in_an_error_asks_for_attention() {
@@ -2617,6 +2797,8 @@ fn a_turn_that_ends_in_an_error_asks_for_attention() {
         assert_eq!(rig.status(), TabStatus::Waiting, "{kind:?}");
         assert_eq!(rig.recovery(), Some(RecoveryKind::Failed));
         assert_eq!(rig.banner(), Some(RecoveryKind::Failed));
+        rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::ToolCallCompleted { call_id: "late".into(), result: ToolResult::default() }, None);
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Failed), "late output cannot reopen a failed turn");
     }
 }
 
@@ -3926,6 +4108,26 @@ fn prompt_told(rig: &Rig) -> Option<Option<tui::ScreenPrompt>> {
     rig.events().iter().filter_map(|e| match &e.payload { Payload::TerminalPrompt { prompt } => Some(prompt.clone()), _ => None }).next_back()
 }
 
+#[test]
+fn progress_clears_recovery_but_keeps_a_claude_terminal_question_waiting() {
+    let Some((rig, _dir, _chosen)) = offer_rig() else { return };
+    rig.start_turn();
+    rig.pane_draws();
+    rig.tick();
+    rig.advance(Duration::from_secs(1));
+    rig.tick();
+    let prompt = prompt_told(&rig).flatten().expect("the terminal is waiting on a choice");
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::Error { message: "request failed".into(), fatal: true, detail: None }, None);
+    let result = json!({ "type": "user", "uuid": "tool-result", "message": { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "in-flight", "content": "ok" }
+    ] } });
+    rig.append(&format!("{result}\n"));
+    assert_eq!((rig.banner(), rig.status()), (None, TabStatus::Waiting));
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())));
+    rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    assert_eq!(rig.status(), TabStatus::InProgress);
+}
+
 fn a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat() {
     let Some((rig, _dir, chosen)) = offer_rig() else { return };
 
@@ -4165,170 +4367,6 @@ fn wait_for_card(rig: &Rig, worker: &std::thread::JoinHandle<HookReply>) -> Stri
         assert!(Instant::now() < deadline, "the call must publish a card");
         std::thread::sleep(MOMENT);
     }
-}
-
-#[test]
-fn session_watch_batch_1() {
-    automation_completion_waits_for_a_followup_turn_already_open();
-    automation_completion_holds_the_tab_lock_through_the_transition();
-    deferred_automation_keeps_tab_working_until_reconciled();
-    row_status_distinguishes_live_permission_question_and_plan_and_clears_after_answer();
-    row_status_keeps_a_failed_launch_through_completion_and_idle_until_work_restarts();
-    a_shared_session_may_switch_to_bypass_at_the_hosts_choice();
-    a_shared_session_takes_a_bypass_tab_at_the_hosts_choice();
-    codex_pretool_reports_acknowledge_without_overriding_the_provider_policy();
-    a_pretool_report_from_a_replaced_launch_is_not_acknowledged();
-    permission_context_survives_the_hook_without_changing_tool_input();
-}
-
-#[test]
-fn session_watch_batch_2() {
-    a_command_run_again_while_it_waits_on_its_card_files_no_second_card();
-    a_command_run_again_while_it_waits_to_leave_the_sandbox_files_no_second_card();
-    a_command_run_again_with_a_reworded_justification_files_no_second_card();
-    a_codex_command_asked_about_runs_outside_the_sandbox_only_when_that_is_allowed_too();
-    a_denied_codex_command_run_again_is_asked_about_again();
-    a_provider_sandbox_that_could_narrow_reads_keeps_discovery_on_the_card();
-    codex_normalized_input_never_reuses_unguarded_turn_answers();
-    execution_directory_never_falls_back_to_a_codex_session_directory();
-    session_allowance_matches_the_exact_input_directory_and_tab_across_turns();
-    a_codex_cmd_approval_cannot_authorize_a_different_write_in_the_same_turn();
-}
-
-#[test]
-fn session_watch_batch_3() {
-    claude_read_only_safety_requests_in_bypass_still_ask();
-    a_claude_card_in_bypass_mode_says_claudes_safety_check_asked();
-    a_prompt_sent_to_an_idle_cli_counts_as_activity_before_the_pane_draws();
-    the_watcher_completes_an_automation_with_the_last_assistant_message_once();
-    the_watcher_can_complete_a_turn_without_an_assistant_message();
-    a_stop_hook_still_notifies_automation_when_only_a_hook_opened_the_turn();
-    the_watcher_runs_a_pending_settings_restart_after_closing_the_turn();
-    a_long_step_with_live_terminal_output_is_not_a_stall();
-    a_hung_agent_with_no_output_and_no_events_still_raises_the_warning();
-    completed_compaction_never_becomes_a_stall();
-}
-
-#[test]
-fn session_watch_batch_4() {
-    compaction_does_not_hide_a_real_hung_turn();
-    compact_after_a_command_or_unsettled_turn_completes();
-    a_repeated_compact_record_does_not_reopen_a_completed_command();
-    a_queued_compact_echo_preserves_command_classification();
-    completed_compaction_does_not_consume_the_next_turns_end();
-    a_new_compact_request_needs_its_own_completion();
-    an_unfinished_compact_command_still_warns();
-    real_work_after_manual_compaction_still_warns();
-    working_status_without_an_open_turn_is_not_stall_evidence();
-    stall_diagnostics_identify_the_opener_without_its_content();
-}
-
-#[test]
-fn session_watch_batch_5() {
-    a_silent_live_turn_keeps_counting_after_the_warning();
-    a_silence_warning_does_not_keep_a_dead_process_awake();
-    cloud_counts_distinguish_silence_from_errors_and_unconfirmed_delivery();
-    a_cli_tab_is_asked_about_its_launch_under_its_pane();
-    a_silent_turn_waiting_for_approval_is_counted_separately();
-    a_pane_that_never_drew_does_not_hold_the_warning_back();
-    a_turn_the_transcript_completed_is_closed_instead_of_warned_about();
-    a_transcript_end_waits_out_the_hooks_before_the_watcher_closes_it();
-    clear_ends_its_turn_as_a_command_that_ran();
-    a_transcript_end_is_acted_on_exactly_when_the_hooks_time_is_up();
-}
-
-#[test]
-fn session_watch_batch_6() {
-    a_raised_warning_clears_itself_when_the_terminal_shows_progress();
-    a_raised_warning_clears_itself_when_the_transcript_completes_the_turn();
-    a_raised_warning_does_not_outlive_a_completed_turn();
-    terminal_output_does_not_clear_a_timeout_the_provider_reported();
-    a_turn_a_hook_opened_is_closed_by_the_transcript_s_end_whatever_the_latch_says();
-    the_last_turn_s_late_end_record_does_not_close_the_turn_after_it();
-    opening_a_turn_forgets_what_the_transcript_said_about_the_one_before();
-    what_a_real_pane_draws_is_what_holds_the_warning_back();
-    dropping_the_last_manager_releases_its_background_watcher();
-    a_model_or_effort_changed_in_the_claude_terminal_reaches_the_tab();
-}
-
-#[test]
-fn session_watch_batch_7() {
-    a_change_from_the_chat_is_pending_until_claude_says_it_is_running();
-    claude_taking_the_command_settles_a_change_the_status_line_never_named();
-    a_model_command_typed_in_the_terminal_does_not_settle_the_apps_request();
-    taking_one_change_back_leaves_the_other_its_deadline();
-    an_effort_the_cli_set_to_something_else_is_not_shown_as_the_one_asked_for();
-    a_change_claude_turns_down_reverts_with_its_reason();
-    a_change_claude_never_answers_is_taken_back();
-    the_model_an_assistant_record_names_stands_in_for_a_silent_status_line();
-    a_model_or_effort_changed_in_the_codex_terminal_reaches_the_tab();
-    a_change_to_codex_mid_turn_is_pending_until_the_restart_that_applies_it();
-}
-
-#[test]
-fn session_watch_batch_8() {
-    a_change_a_headless_agent_never_answered_is_settled_when_it_exits();
-    a_restart_that_did_not_put_codex_on_the_model_asked_for_says_so();
-    a_restarted_tab_on_the_default_model_is_not_told_it_missed();
-    clearing_codex_effort_mid_turn_still_schedules_the_restart();
-    a_change_to_a_tab_that_is_not_running_is_current_at_once();
-    an_agent_with_no_effort_setting_refuses_one();
-    a_failed_command_in_a_running_turn_does_not_ask_for_attention();
-    a_turn_whose_last_tool_failed_and_then_completes_is_completed();
-    a_turn_that_ends_in_an_error_asks_for_attention();
-    a_pending_permission_still_waits_for_input_after_a_failed_command();
-}
-
-#[test]
-fn session_watch_batch_9() {
-    a_mode_cycled_in_the_claude_terminal_reaches_the_tab_with_the_next_prompt();
-    a_mode_changed_mid_turn_reaches_the_tab_with_the_next_tool_call();
-    a_mode_the_app_has_no_entry_for_is_shown_as_reported();
-    a_stance_changed_in_the_codex_terminal_reaches_the_tab();
-    a_codex_tab_keeps_its_own_mode_under_a_stance_that_mode_launches();
-    authenticated_codex_non_gating_hooks_acknowledge_without_overriding_native_policy();
-    a_mode_from_the_chat_mid_turn_is_pending_until_the_restart_that_applies_it();
-    asking_for_the_mode_the_tab_is_in_takes_a_waiting_change_back();
-    a_mode_for_a_tab_that_is_not_running_is_current_at_once();
-    bypass_chosen_in_the_terminal_is_shown_when_nothing_forbids_it();
-}
-
-#[test]
-fn session_watch_batch_10() {
-    a_shared_session_takes_a_switch_to_bypass_in_the_terminal_as_reported();
-    no_enter_is_written_while_the_cli_is_asking_something_an_enter_would_answer();
-    send_now_keeps_pending_identities_and_echo_order_after_interrupt();
-    message_timestamps_preserve_source_and_first_stream_chunk_on_disk();
-    transcript_message_timestamps_survive_tailing();
-    compaction_admission_fences_replacement_and_reconciles_lost_owner();
-    compaction_append_failure_emits_uncertainty_and_latches_admission();
-    compaction_reconciliation_preserves_old_provider_after_conversation_switch();
-    wait_tells_a_permission_ask_from_an_agent_that_stopped_on_an_error();
-    the_observer_hears_the_readers_prompts_and_answers_and_not_the_clis_own_turns();
-}
-
-#[test]
-fn session_watch_batch_11() {
-    deleting_session_preserves_history_when_detached_ownership_is_unconfirmed();
-    stop_retry_keeps_its_detached_launch_and_does_not_stop_a_replacement();
-    relocation_refuses_unconfirmed_agent_exit_and_retains_workspace_metadata();
-    startup_refuses_only_itself_while_detached_ownership_is_unconfirmed();
-    restart_stop_retains_unconfirmed_launch_during_wait_and_after_failed_completion();
-    restart_completion_retires_only_its_exact_current_handle();
-    later_pty_confirmation_resolves_only_the_captured_batch_failure();
-    confirmed_pty_stop_preserves_unrelated_tab_failure();
-    a_shell_command_typed_in_the_terminal_opens_no_turn();
-    a_prompt_shaped_like_a_shell_record_is_a_prompt();
-}
-
-#[test]
-fn session_watch_batch_12() {
-    a_shell_command_from_the_composer_settles_at_its_output();
-    a_prompt_with_the_pending_commands_input_tags_is_not_its_echo();
-    a_shell_command_the_agent_answers_ends_with_the_agents_turn();
-    a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat();
-    a_question_read_the_same_on_two_passes_is_shown_while_the_pane_keeps_drawing();
-    a_question_goes_with_the_cli_and_waits_behind_a_hooks_request();
 }
 
 // ------------------------------------------------- organization routes (PRO-310)
@@ -4689,4 +4727,168 @@ fn deleting_a_held_stand_in_withdraws_its_message() {
     rig.manager.change_held(SESSION, TAB, held::Change::Delete { id }).unwrap();
     assert!(rig.rt.lock().unwrap().held_queue.items.is_empty());
     assert!(rig.events().iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, .. } if prompt_seq == seq)));
+}
+
+#[test]
+fn session_watch_batch_1() {
+    automation_completion_waits_for_a_followup_turn_already_open();
+    automation_completion_holds_the_tab_lock_through_the_transition();
+    deferred_automation_keeps_tab_working_until_reconciled();
+    row_status_distinguishes_live_permission_question_and_plan_and_clears_after_answer();
+    row_status_keeps_a_failed_launch_through_completion_and_idle_until_work_restarts();
+    a_shared_session_may_switch_to_bypass_at_the_hosts_choice();
+    a_shared_session_takes_a_bypass_tab_at_the_hosts_choice();
+    codex_pretool_reports_acknowledge_without_overriding_the_provider_policy();
+    a_pretool_report_from_a_replaced_launch_is_not_acknowledged();
+    permission_context_survives_the_hook_without_changing_tool_input();
+}
+
+#[test]
+fn session_watch_batch_2() {
+    a_command_run_again_while_it_waits_on_its_card_files_no_second_card();
+    a_command_run_again_while_it_waits_to_leave_the_sandbox_files_no_second_card();
+    a_command_run_again_with_a_reworded_justification_files_no_second_card();
+    a_codex_command_asked_about_runs_outside_the_sandbox_only_when_that_is_allowed_too();
+    a_denied_codex_command_run_again_is_asked_about_again();
+    a_provider_sandbox_that_could_narrow_reads_keeps_discovery_on_the_card();
+    codex_normalized_input_never_reuses_unguarded_turn_answers();
+    execution_directory_never_falls_back_to_a_codex_session_directory();
+    session_allowance_matches_the_exact_input_directory_and_tab_across_turns();
+    a_codex_cmd_approval_cannot_authorize_a_different_write_in_the_same_turn();
+}
+
+#[test]
+fn session_watch_batch_3() {
+    claude_read_only_safety_requests_in_bypass_still_ask();
+    a_claude_card_in_bypass_mode_says_claudes_safety_check_asked();
+    a_prompt_sent_to_an_idle_cli_counts_as_activity_before_the_pane_draws();
+    the_watcher_completes_an_automation_with_the_last_assistant_message_once();
+    the_watcher_can_complete_a_turn_without_an_assistant_message();
+    a_stop_hook_still_notifies_automation_when_only_a_hook_opened_the_turn();
+    the_watcher_runs_a_pending_settings_restart_after_closing_the_turn();
+    a_long_step_with_live_terminal_output_is_not_a_stall();
+    a_hung_agent_with_no_output_and_no_events_still_raises_the_warning();
+    completed_compaction_never_becomes_a_stall();
+}
+
+#[test]
+fn session_watch_batch_4() {
+    compaction_does_not_hide_a_real_hung_turn();
+    compact_after_a_command_or_unsettled_turn_completes();
+    a_repeated_compact_record_does_not_reopen_a_completed_command();
+    a_queued_compact_echo_preserves_command_classification();
+    completed_compaction_does_not_consume_the_next_turns_end();
+    a_new_compact_request_needs_its_own_completion();
+    an_unfinished_compact_command_still_warns();
+    real_work_after_manual_compaction_still_warns();
+    working_status_without_an_open_turn_is_not_stall_evidence();
+    stall_diagnostics_identify_the_opener_without_its_content();
+}
+
+#[test]
+fn session_watch_batch_5() {
+    a_silent_live_turn_keeps_counting_after_the_warning();
+    a_silence_warning_does_not_keep_a_dead_process_awake();
+    cloud_counts_distinguish_silence_from_errors_and_unconfirmed_delivery();
+    a_cli_tab_is_asked_about_its_launch_under_its_pane();
+    a_silent_turn_waiting_for_approval_is_counted_separately();
+    a_pane_that_never_drew_does_not_hold_the_warning_back();
+    a_turn_the_transcript_completed_is_closed_instead_of_warned_about();
+    a_transcript_end_waits_out_the_hooks_before_the_watcher_closes_it();
+    clear_ends_its_turn_as_a_command_that_ran();
+    a_transcript_end_is_acted_on_exactly_when_the_hooks_time_is_up();
+}
+
+#[test]
+fn session_watch_batch_6() {
+    a_raised_warning_clears_itself_when_the_terminal_shows_progress();
+    a_raised_warning_clears_itself_when_the_transcript_completes_the_turn();
+    a_raised_warning_does_not_outlive_a_completed_turn();
+    terminal_output_does_not_clear_a_timeout_the_provider_reported();
+    a_turn_a_hook_opened_is_closed_by_the_transcript_s_end_whatever_the_latch_says();
+    the_last_turn_s_late_end_record_does_not_close_the_turn_after_it();
+    opening_a_turn_forgets_what_the_transcript_said_about_the_one_before();
+    what_a_real_pane_draws_is_what_holds_the_warning_back();
+    dropping_the_last_manager_releases_its_background_watcher();
+    a_model_or_effort_changed_in_the_claude_terminal_reaches_the_tab();
+}
+
+#[test]
+fn session_watch_batch_7() {
+    a_change_from_the_chat_is_pending_until_claude_says_it_is_running();
+    claude_taking_the_command_settles_a_change_the_status_line_never_named();
+    a_model_command_typed_in_the_terminal_does_not_settle_the_apps_request();
+    taking_one_change_back_leaves_the_other_its_deadline();
+    an_effort_the_cli_set_to_something_else_is_not_shown_as_the_one_asked_for();
+    a_change_claude_turns_down_reverts_with_its_reason();
+    a_change_claude_never_answers_is_taken_back();
+    the_model_an_assistant_record_names_stands_in_for_a_silent_status_line();
+    a_model_or_effort_changed_in_the_codex_terminal_reaches_the_tab();
+    a_change_to_codex_mid_turn_is_pending_until_the_restart_that_applies_it();
+}
+
+#[test]
+fn session_watch_batch_8() {
+    a_change_a_headless_agent_never_answered_is_settled_when_it_exits();
+    a_restart_that_did_not_put_codex_on_the_model_asked_for_says_so();
+    a_restarted_tab_on_the_default_model_is_not_told_it_missed();
+    clearing_codex_effort_mid_turn_still_schedules_the_restart();
+    a_change_to_a_tab_that_is_not_running_is_current_at_once();
+    an_agent_with_no_effort_setting_refuses_one();
+    a_failed_command_in_a_running_turn_does_not_ask_for_attention();
+    a_turn_whose_last_tool_failed_and_then_completes_is_completed();
+    a_turn_that_ends_in_an_error_asks_for_attention();
+    a_pending_permission_still_waits_for_input_after_a_failed_command();
+}
+
+#[test]
+fn session_watch_batch_9() {
+    a_mode_cycled_in_the_claude_terminal_reaches_the_tab_with_the_next_prompt();
+    a_mode_changed_mid_turn_reaches_the_tab_with_the_next_tool_call();
+    a_mode_the_app_has_no_entry_for_is_shown_as_reported();
+    a_stance_changed_in_the_codex_terminal_reaches_the_tab();
+    a_codex_tab_keeps_its_own_mode_under_a_stance_that_mode_launches();
+    authenticated_codex_non_gating_hooks_acknowledge_without_overriding_native_policy();
+    a_mode_from_the_chat_mid_turn_is_pending_until_the_restart_that_applies_it();
+    asking_for_the_mode_the_tab_is_in_takes_a_waiting_change_back();
+    a_mode_for_a_tab_that_is_not_running_is_current_at_once();
+    bypass_chosen_in_the_terminal_is_shown_when_nothing_forbids_it();
+}
+
+#[test]
+fn session_watch_batch_10() {
+    a_shared_session_takes_a_switch_to_bypass_in_the_terminal_as_reported();
+    no_enter_is_written_while_the_cli_is_asking_something_an_enter_would_answer();
+    send_now_keeps_pending_identities_and_echo_order_after_interrupt();
+    message_timestamps_preserve_source_and_first_stream_chunk_on_disk();
+    transcript_message_timestamps_survive_tailing();
+    compaction_admission_fences_replacement_and_reconciles_lost_owner();
+    compaction_append_failure_emits_uncertainty_and_latches_admission();
+    compaction_reconciliation_preserves_old_provider_after_conversation_switch();
+    wait_tells_a_permission_ask_from_an_agent_that_stopped_on_an_error();
+    the_observer_hears_the_readers_prompts_and_answers_and_not_the_clis_own_turns();
+}
+
+#[test]
+fn session_watch_batch_11() {
+    deleting_session_preserves_history_when_detached_ownership_is_unconfirmed();
+    stop_retry_keeps_its_detached_launch_and_does_not_stop_a_replacement();
+    relocation_refuses_unconfirmed_agent_exit_and_retains_workspace_metadata();
+    startup_refuses_only_itself_while_detached_ownership_is_unconfirmed();
+    restart_stop_retains_unconfirmed_launch_during_wait_and_after_failed_completion();
+    restart_completion_retires_only_its_exact_current_handle();
+    later_pty_confirmation_resolves_only_the_captured_batch_failure();
+    confirmed_pty_stop_preserves_unrelated_tab_failure();
+    a_shell_command_typed_in_the_terminal_opens_no_turn();
+    a_prompt_shaped_like_a_shell_record_is_a_prompt();
+}
+
+#[test]
+fn session_watch_batch_12() {
+    a_shell_command_from_the_composer_settles_at_its_output();
+    a_prompt_with_the_pending_commands_input_tags_is_not_its_echo();
+    a_shell_command_the_agent_answers_ends_with_the_agents_turn();
+    a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat();
+    a_question_read_the_same_on_two_passes_is_shown_while_the_pane_keeps_drawing();
+    a_question_goes_with_the_cli_and_waits_behind_a_hooks_request();
 }

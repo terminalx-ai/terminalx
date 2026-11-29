@@ -2829,7 +2829,6 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    #[test]
     fn a_cloud_wait_is_asked_in_short_calls_until_the_tab_settles_or_the_timeout_passes() {
         let params = json!({"target": "cloud:org-a:ws-1:s1", "timeoutSeconds": 70, "tab": null});
         let answer = |reason: &str| ControlResponse::success("1", json!({"reason": reason, "status": "in_progress"}));

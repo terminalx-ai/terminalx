@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { getDraft, setDraft } from "./drafts";
+import { requestRefusalNotice } from "./recovery";
 import type { AgentEvent } from "@/types/events";
 
 /** Connection generations govern attachment, not an unresolved mailbox enqueue. */
@@ -31,10 +32,13 @@ export interface SendingMessage {
 export interface ComposerSend {
   /** What is being sent, for the chat to draw meanwhile. */
   message: SendingMessage | null;
+  superseded?: boolean;
 }
 interface Snapshot {
   pending: ComposerSend | null;
   error: unknown;
+  /** Where the failed send began, including when its composer has since unmounted. */
+  failedAfterSeq?: number;
 }
 const EMPTY: Snapshot = { pending: null, error: null };
 const states = new Map<string, Snapshot>();
@@ -64,7 +68,21 @@ export function beginComposerSend(key: string, message: SendingMessage | null = 
   return operation;
 }
 export function finishComposerSend(key: string, operation: ComposerSend, error: unknown = null) {
-  if (states.get(key)?.pending === operation) publish(key, { pending: null, error });
+  if (states.get(key)?.pending !== operation) return;
+  if (operation.superseded && !requestRefusalNotice(error)) error = null;
+  publish(key, { pending: null, error, failedAfterSeq: operation.message?.afterSeq });
+}
+
+/** Retire a local send failure at its owner, even when its composer is unmounted.
+ * A late rejection still returns the draft. A command-specific refusal remains actionable. */
+export function noteLocalComposerProgress(sessionId: string, tabId: string, seq: number) {
+  if (!states.size) return;
+  const key = composerSendScope({ kind: "local", key: sessionId, logSessionId: sessionId }, tabId);
+  const state = states.get(key);
+  if (state?.pending?.message && state.pending.message.afterSeq < seq) state.pending.superseded = true;
+  if (state?.error != null && (state.failedAfterSeq ?? 0) < seq && !requestRefusalNotice(state.error)) {
+    clearComposerSendError(key);
+  }
 }
 
 /** An explicit successful recovery supersedes the prior send failure. */
