@@ -1,5 +1,51 @@
 # TerminalX changelog
 
+## 0.2.44
+
+This release brings Phases 2 to 5 of the product roadmap into the app (#1719).
+
+- Composer: an options menu, model search, favourite model slots, default
+  output styles, live Plan and Fast mode switches, local prompt snippets,
+  smarter paste, and an optional rich composer with inline chips. The `@` menu
+  includes terminal output, sub-agents and linked directories, the `/` menu
+  lists Codex commands and skills, and the composer shows MCP server status.
+- Chat: plans are approved from a plan card, question cards answer from the
+  keyboard, tool calls and sub-agent runs have their own cards, a chat can be
+  forked into a new tab or workspace or renamed in its tab, and messages gain
+  copy, retry, read aloud, transcript export and expand all.
+- Command palette: richer session rows, tab results, saved filters and the
+  session's Git and pull request actions.
+- Git and pull requests: agents can create pull requests, commit and push, and
+  pull the latest changes. The app follows the repository's merge methods,
+  shows and merges stacked pull requests (Graphite stacks are experimental),
+  and adds diff navigation keys and an on-demand review with its own model.
+- Projects: per-repository base branch, remote and agent prompts, a repository
+  icon picker, and a choice of worktree folder and branch removal defaults.
+- Appearance: accent colour, nine code themes, a Tufte Markdown style, app
+  zoom, code font ligatures, terminal typography, colour vision modes, low
+  contrast and reduced motion.
+- Settings and app: send key, follow-up, notification and sound settings,
+  keeping the Mac awake while agents work, Full Disk Access guidance, a remote
+  control switch for paired devices, shortcut search and a cheat sheet, back
+  and forward navigation, zen mode, a diagnostics page with redacted export,
+  and clearer update failures with retry and manual download.
+- Tools: TerminalX workspace tools over MCP for new Claude Code and Codex tabs
+  (on by default), session artifacts, screenshot annotation in browser tabs,
+  Open in menus for installed editors and terminals, a configurable terminal
+  scrollback limit, new-tab presets, GitHub token sign-in and Linear sign-in.
+- Teams and cloud (each appears only where the server enables it for the
+  organization): plans and billing, organization sign-in, invitations,
+  presence, mentions and nudges, shared setups and MCP servers, team
+  artifacts, workspace sharing and access, organization automations, Amazon
+  Bedrock and organization model routes, managed compute, cloud desktop and
+  browser, SSH editor access, preview links, mirrored-folder sync, moving a
+  cloud workspace to this Mac, and workspace links.
+- Bots (experimental): short windows keep the chat readable, and custom bot
+  chat titles survive new turns.
+- Fixes: the composer's context ring shows the percentage once on Codex and
+  shows it on Claude (#1717), and the "Needs attention" card no longer stays
+  on screen while the agent keeps working (#1718).
+
 ## 0.2.43
 
 - Security: a whole-codebase audit's 60 security findings are fixed. Agent
