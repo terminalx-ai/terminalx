@@ -219,9 +219,25 @@ export async function throughPanel(page, panel) {
   const box = await panel.evaluate(async (node) => {
     await Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {})));
     node.setAttribute("data-panel-probe", "");
-    const rect = node.getBoundingClientRect();
+    const raw = node.getBoundingClientRect();
+    let left = raw.left, top = raw.top, right = raw.right, bottom = raw.bottom;
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (/^(auto|scroll|hidden|clip)$/.test(style.overflowX)) {
+        const pr = parent.getBoundingClientRect();
+        const bl = parseFloat(style.borderLeftWidth) || 0;
+        left = Math.max(left, pr.left + bl);
+        right = Math.min(right, pr.left + bl + parent.clientWidth);
+      }
+      if (/^(auto|scroll|hidden|clip)$/.test(style.overflowY)) {
+        const pr = parent.getBoundingClientRect();
+        const bt = parseFloat(style.borderTopWidth) || 0;
+        top = Math.max(top, pr.top + bt);
+        bottom = Math.min(bottom, pr.top + bt + parent.clientHeight);
+      }
+    }
     const inset = Math.max(8, parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0);
-    return { x: rect.x + inset, y: rect.y + inset, width: Math.max(1, rect.width - inset * 2), height: Math.max(1, rect.height - inset * 2) };
+    return { x: left + inset, y: top + inset, width: Math.max(1, right - left - inset * 2), height: Math.max(1, bottom - top - inset * 2) };
   });
   const style = await page.addStyleTag({ content: "[data-panel-probe] * { visibility: hidden !important; }" });
   const png = await page.screenshot({ clip: box, animations: "disabled", scale: "css" });

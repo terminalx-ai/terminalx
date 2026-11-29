@@ -1,19 +1,14 @@
 name: Workspace OpenSSH payload
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/workspace-openssh.yml'
-      - 'scripts/release/*workspace-openssh*'
-      - 'scripts/release/test_workspace_openssh.py'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: workspace-openssh-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: workspace-openssh-${{ github.event_name }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   linux-amd64:

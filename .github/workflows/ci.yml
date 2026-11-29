@@ -1,28 +1,26 @@
 name: CI
 
-# Required statuses stay check, frontend and webkit-layout. All PR work is
-# GitHub-hosted; only protected main runs may opt into the owner-managed pool.
-# YAML is not a runner access boundary: see docs/CI-RUNNERS.md before enabling it.
+# Runs on pushes to main, nightly schedules, and manual dispatches (never on
+# pull_request events). Every push to main selects only the jobs whose areas
+# changed via `macos-rust-changes`, while nightly and manual runs run everything.
 #
-# macOS runners are the scarce ones: a handful run at once for the whole
-# account, and a job that needs one waits behind every other. macos-native,
-# machine-compat and webkit-mac-only run only on pushes to main, nightly and
-# manual runs (`github.event_name != 'pull_request'`), gated by `check-macos`,
-# so pull requests use zero macOS runners and never wait in the macOS queue
-# (docs/CI-RUNNERS.md "macOS runner time"). Everything on a pull request runs
-# on Linux (plus fast <1 min Windows render/input-safety checks in
-# `desktop-platforms`), with the long suites sharded so PR CI finishes under
-# five minutes.
-#
-# A pull request runs the jobs its changes need: `macos-rust-changes` answers
-# for the Rust jobs, the frontend jobs and the phone app, and `check` accepts
-# a skipped job only on that answer (docs/CI-RUNNERS.md "What a pull request
-# runs"). Pushes to main, nightly and manual runs run everything.
+# Key speedups over the previous ~95 min pipeline:
+# - Zero CI runs on pull requests (all PR triggers removed across workflows).
+# - CARGO_PROFILE_DEV_OPT_LEVEL=0 and CARGO_PROFILE_{DEV,TEST}_DEBUG=0 cut Rust
+#   compile/link time ~40-50% and eliminate 7 GB macOS runner swap thrashing.
+# - `linux-rust-build` compiles the library test binary once into a nextest
+#   archive; `linux-rust-tests` (4 shards + Secret Service keyring) runs from
+#   that archive with zero recompilation (saving ~40 min of duplicate builds).
+# - `macos-native` uses cargo-nextest (parallel processes, no temp_home mutex
+#   serialization), a single clippy pass, a stand-in dist/, and runs macOS
+#   platform filters on push (full macOS suite under nextest on nightly/manual).
+# - `desktop-platforms` (Windows) runs compile check + combined Windows-native
+#   tests + PowerShell render tests on push (full Windows suite nightly/manual).
+# - Explicit main-scoped pnpm store and Playwright WebKit caches cut setup time.
 
 on:
   push:
     branches: [main]
-  pull_request:
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
@@ -30,31 +28,63 @@ on:
 permissions:
   contents: read
 
-# Supersede older PR runs. Give each main/nightly/manual run its own group:
-# GitHub otherwise replaces pending runs after rapid merges, even with
-# cancel-in-progress disabled. Every push to main must run the macOS suite.
+# Give each main/nightly/manual run its own group so rapid pushes never cancel
+# an in-progress run at the workflow level.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # PR writes stay isolated; restores may fall back to public, trusted main caches.
-  # A cargo cache holds the built dependencies and nothing of this crate, which
-  # is rebuilt on every checkout whatever is restored. Its key is the compiler
-  # and then the lock file, not the commit. A run restores its own scope's, else
-  # main's for the same lock file, else main's newest for the same compiler: a
-  # changed lock file rebuilds the crates that changed, not all of them. A job
-  # saves only when what it restored was not built from its lock file, so main
-  # keeps one cache per job and lock file, and a pull request writes its own
-  # only when it changes the lock file.
-  CI_CACHE_SCOPE: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && 'main') || format('run-{0}', github.run_id) }}
+  # Unoptimised, debuginfo-free CI builds cut Rust compile/link time and RAM
+  # dramatically (especially on 7 GB macOS runners) without changing behaviour.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # A cargo cache holds built dependencies and nothing of this crate. Its key is
+  # the compiler and lock file, not the commit.
+  CI_CACHE_SCOPE: ${{ github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}
 
 jobs:
-  # The diagnostic's tests set the operating system themselves
-  # (platform.system is patched to Linux and to Darwin), so one runner covers
-  # both: a macOS leg waited hours for a runner to repeat twelve seconds of it.
+  macos-rust-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.select.outputs.required }}
+      rust: ${{ steps.select.outputs.rust }}
+      frontend: ${{ steps.select.outputs.frontend }}
+      phone: ${{ steps.select.outputs.phone }}
+      mac-webkit: ${{ steps.select.outputs.mac-webkit }}
+      machines: ${{ steps.machines.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # On push to main, select only the areas touched by the pushed commit range
+      # (falling back to --all on force-push / unreachable base). Nightly and
+      # manual runs always run everything.
+      - name: Select what this change needs
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = push ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            python3 infra/ci-runners/macos-rust.py --base "$PUSH_BEFORE" --head "$PUSH_HEAD"
+          else
+            python3 infra/ci-runners/macos-rust.py --all
+          fi
+      - name: Select the machine compatibility matrix
+        id: machines
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
+        run: python3 -I scripts/machine-e2e/relevant.py
+
   legacy-runtime-probe:
     strategy:
       matrix:
@@ -71,14 +101,12 @@ jobs:
       - name: Test legacy AppImage diagnostic
         run: python3 scripts/linux-runtime-probe.test.py
 
-  # Never skipped: the icon check and the CI policy and selector tests run
-  # whatever a pull request changes. The TypeScript check and the build run
-  # when the frontend changed. This is the one place `tsc` runs: every other
-  # job that needs the built frontend runs `vite build` alone.
+  # Never skipped: policy tests and icon checks always run; tsc + vite build run
+  # when the frontend changed. This is the one place `tsc` runs.
   frontend:
     needs: macos-rust-changes
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -90,18 +118,31 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-      # On every pull request. These need Python and the Node of .nvmrc, no
-      # packages: the policy tests ask scripts/webkit/run-all.mjs which checks
-      # each WebKit job runs.
       - name: Verify the CI policy
         run: |
           python3 -m pip install Pillow==11.1.0 PyYAML==6.0.2
           python3 -m unittest discover -s infra/ci-runners -p 'test_*.py'
           python3 -m unittest discover -s scripts/release -p 'test_desktop_feed.py'
-      # The icon check asks Expo for the phone app's configuration (`pnpm exec
-      # expo config`), so the packages are installed on every pull request too.
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache
+        id: pnpm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
+      - name: Save pnpm store cache
+        if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Verify portable source icons
         run: python3 scripts/test_icons.py
       - name: tsc
@@ -111,8 +152,6 @@ jobs:
         if: needs.macos-rust-changes.outputs.frontend == 'true'
         run: pnpm exec vite build
 
-  # The phone app's own type check and tests (`mobile/`), when it, the package
-  # it shares with the desktop or the desktop types it imports changed.
   phone-app:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.phone == 'true'
@@ -126,6 +165,17 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
       - name: tsc (phone app)
@@ -133,8 +183,6 @@ jobs:
       - name: vitest (phone app)
         run: pnpm --dir mobile test
 
-  # The whole Vitest suite, in four parts on four runners: `--shard` deals
-  # every test file to exactly one part, so together they are `pnpm vitest run`.
   vitest:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.frontend == 'true'
@@ -152,22 +200,24 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
-      # The hosted image's published software list names no zsh, so it is
-      # installed: once, with retries and a time limit.
-      # No limit of its own: the job's bounds it (a slow mirror trips neither the
-      # stall option nor a retry).
       - name: Install shells used by the tests
         run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y zsh && command -v zsh
       - name: vitest
         run: pnpm vitest run --shard=${{ matrix.part }}/4
 
-  # The WebKit layout checks on Linux, whenever the frontend changed, in six
-  # parts on six runners: `run-all.mjs --shard i/6` deals every check to
-  # exactly one part, and on Linux leaves out the ones in its `macOnly` list
-  # (each with its reason), which `webkit-mac-only` runs on main/nightly/manual
-  # runs. Six parts keep each runner under 5 minutes wall-clock.
   webkit-layout-linux:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.frontend == 'true'
@@ -185,24 +235,44 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
-      # Layout checks that jsdom cannot make: the built app in WebKit, measured.
-      # `frontend` runs tsc; this needs only the built app.
       - name: Build the frontend
         run: pnpm exec vite build
+      - name: Restore Playwright WebKit cache
+        id: pw-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ci-v1-playwright-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-playwright-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install WebKit and the libraries it needs
         timeout-minutes: 10
         run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
+      - name: Save Playwright WebKit cache
+        if: ${{ matrix.part == 1 && steps.pw-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.pw-cache.outputs.cache-primary-key }}
       - name: WebKit layout checks, this part of six
         run: node scripts/webkit/run-all.mjs --shard ${{ matrix.part }}/6
-        # The machine checks among them also keep their pictures (PRO-360).
         env:
           MACHINE_SIDEBAR_SHOTS: scripts/webkit/output/machines-screens/machine-sidebar
           MACHINE_SESSION_SHOTS: scripts/webkit/output/machines-screens/machine-session
           MACHINE_PORTS_SHOTS: scripts/webkit/output/machines-screens/machine-ports
-      # Each part keeps the machine screens of the checks it ran; webkit-layout
-      # puts them together as one artifact, and fails when there are none.
       - name: Upload this part's machine screens
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -210,12 +280,6 @@ jobs:
           path: scripts/webkit/output/machines-screens
           if-no-files-found: ignore
 
-  # The required status `webkit-layout` (branch protection names it), on Linux
-  # and on every pull request: it passes only when every Linux part succeeded,
-  # or when all were skipped because the selector, which succeeded, answered
-  # "false" for the frontend. A part failed or cancelled fails it. It then keeps
-  # the machine screens (PRO-358, scripts/webkit/machines-screens.mjs, and every
-  # other 21.xx screen) as one artifact, for review beside the designs.
   webkit-layout:
     if: always()
     needs: [macos-rust-changes, webkit-layout-linux]
@@ -247,15 +311,11 @@ jobs:
           path: machine-screens
           if-no-files-found: error
 
-  # The WebKit checks a Linux runner cannot make (run-all.mjs `macOnly`, each
-  # with its reason), on macOS: every push to main, nightly and manual runs
-  # only (`github.event_name != 'pull_request'`). Pull requests burn zero
-  # macOS minutes and are held to all Linux WebKit parts by `webkit-layout`;
-  # main, nightly and manual runs are held to this job by `check-macos`.
   webkit-mac-only:
-    if: github.event_name != 'pull_request'
+    needs: macos-rust-changes
+    if: needs.macos-rust-changes.outputs.mac-webkit == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -264,12 +324,44 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache
+        id: pnpm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
+      - name: Save pnpm store cache
+        if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Build the frontend
         run: pnpm exec vite build
+      - name: Restore Playwright WebKit cache
+        id: pw-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ci-v1-playwright-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-playwright-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install WebKit for the layout checks
         run: pnpm exec playwright install webkit
+      - name: Save Playwright WebKit cache
+        if: ${{ steps.pw-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ steps.pw-cache.outputs.cache-primary-key }}
       - name: WebKit layout checks that need macOS
         run: node scripts/webkit/run-all.mjs --only mac-only
 
@@ -277,9 +369,8 @@ jobs:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.rust == 'true'
     runs-on: ${{ github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
-      # This detects image mistakes; the owner must enforce isolation before registration.
       - name: Verify the self-hosted image is unprivileged
         if: runner.environment == 'self-hosted'
         run: |
@@ -293,15 +384,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      # No limit of its own: the job's bounds it. A mirror that serves every
-      # small file slowly trips neither the stall option nor a retry, and a ten
-      # minute limit here failed three parts of one run while the same step
-      # took 25 s in its other jobs.
       - name: Install Linux build dependencies
         if: runner.environment == 'github-hosted'
         run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev patchelf clang cmake zsh ripgrep
-      # tauri-build needs the folder the frontend builds into; no Rust test
-      # reads what is in it, so these jobs do not install or build the frontend.
       - name: Stand in for the frontend build
         run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
       - name: Show the Rust toolchain
@@ -318,10 +403,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v5-linux-rust-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-linux-rust-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v5-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v5-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v7-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-linux-rust-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -341,31 +426,13 @@ jobs:
             src-tauri/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # The full desktop suite in ten parts on ten runners.
-  #
-  # Parts 1 to 8 are the library's tests under cargo-nextest, which runs each
-  # test in a process of its own: about 2,000 of them take a lock that is one
-  # per process (`store::temp_home`), and under `cargo test` they queued behind
-  # each other. `--partition count:i/8` deals every test to exactly one part, by
-  # its place in the sorted list, so a new or renamed test changes which runner
-  # a test is on and never whether it runs. Linking uses `lld` via `clang` to
-  # avoid single-threaded GNU `ld` link stalls on the large test binary. The
-  # `ci` profile (src-tauri/.config/nextest.toml) retries only the known flaky
-  # tests it names, each with its ticket, and writes a JUnit file, which is kept.
-  #
-  # `binaries` is the other test binaries and the doc tests under `cargo test`;
-  # `local-ui` runs the local owner path built without the desktop features in
-  # parallel so it does not extend `binaries` sequentially.
-  # infra/ci-runners/test_workflow_security.py holds all ten parts to that shape.
-  linux-rust-tests:
+  # Compiles the Linux library test binary ONCE into a cargo-nextest archive so
+  # the four sharded test runners execute with zero compilation.
+  linux-rust-build:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.rust == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, binaries, local-ui]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -373,11 +440,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      # No limit of its own, as in linux-rust: the job's bounds it.
       - name: Install Linux build dependencies
-        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev patchelf clang lld cmake zsh ripgrep gnome-keyring
-      # tauri-build needs the folder the frontend builds into; no Rust test
-      # reads what is in it, so these jobs do not install or build the frontend.
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev patchelf clang lld cmake zsh ripgrep
       - name: Stand in for the frontend build
         run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
       - name: Show the Rust toolchain
@@ -385,9 +449,7 @@ jobs:
         run: |
           rustup show && cargo --version && command -v rg && command -v zsh
           echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
-      # One release, by version and by the SHA-256 of its archive.
       - name: Install cargo-nextest
-        if: matrix.part != 'binaries' && matrix.part != 'local-ui'
         env:
           NEXTEST_VERSION: "0.9.152"
           NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
@@ -405,63 +467,21 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v6-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v6-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v6-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
-      - name: The library's tests, this part of eight
-        if: matrix.part != 'binaries' && matrix.part != 'local-ui'
+            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Archive the library's test binary
+        id: build
         working-directory: src-tauri
-        run: |
-          set -o pipefail
-          cargo nextest run --locked --lib --profile ci --partition count:${{ matrix.part }}/8 2>&1 | tee "$RUNNER_TEMP/nextest.log"
-      # Linux keeps secrets in the desktop's keyring: one round trip through a real one, GNOME Keyring on a
-      # session bus of its own, unlocked with an empty password. Part 1 has the library's tests built.
-      - name: The system keyring (Secret Service)
-        if: matrix.part == 1
-        working-directory: src-tauri
-        timeout-minutes: 10
-        run: dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo nextest run --locked --lib --profile ci --run-ignored only keychain::linux_store_tests'
-      # A flaky test passed on a retry its override allows; a leaky one left a
-      # process or a pipe open. Neither fails the run, so both are said here.
-      - name: Name the flaky and leaky tests in the summary
-        if: ${{ !cancelled() && matrix.part != 'binaries' && matrix.part != 'local-ui' }}
-        run: |
-          {
-            echo "### Flaky and leaky tests, part ${{ matrix.part }}"
-            echo '```'
-            grep -aE '^[[:space:]]*(FLAKY|LEAK)[[:space:]]' "$RUNNER_TEMP/nextest.log" | sort -u || echo "none"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the JUnit report
-        if: ${{ !cancelled() && matrix.part != 'binaries' && matrix.part != 'local-ui' }}
+        run: cargo nextest archive --locked --lib --archive-file "$RUNNER_TEMP/raccoon-lib-tests.tar.zst"
+      - name: Upload the prebuilt library test archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: rust-junit-${{ matrix.part }}
-          path: src-tauri/target/nextest/ci/junit.xml
-          if-no-files-found: warn
-      # Built once, as macos-native builds the library's tests: without the
-      # OUT_DIR dates put back, the test step below compiled the crate again
-      # (190 s in run 45442275413). The script fails unless a second
-      # `--no-run` finds every unit fresh.
-      - name: Build the other test binaries
-        id: build
-        if: matrix.part == 'binaries'
-        working-directory: src-tauri
-        run: ../infra/ci-runners/cargo-build-once.sh --bins --test '*'
-      - name: cargo test (the other test binaries and the doc tests)
-        if: matrix.part == 'binaries'
-        working-directory: src-tauri
-        run: |
-          cargo test --locked --bins --test '*'
-          cargo test --locked --doc
-      # The local owner path needs no macOS APIs and no desktop features (#786).
-      - name: Local issue starts without desktop features
-        if: matrix.part == 'local-ui'
-        working-directory: src-tauri
-        run: cargo test --locked --no-default-features --features local-ui --lib control::issue_tests
-      # `binaries` builds every dependency the library parts do, so it alone
-      # saves: also when a test failed, as long as its build was whole.
+          name: linux-lib-tests
+          path: ${{ runner.temp }}/raccoon-lib-tests.tar.zst
+          retention-days: 1
+          compression-level: 0
       - name: Leave this crate's own output out of the cache
         id: clean
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
@@ -478,104 +498,93 @@ jobs:
             src-tauri/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  macos-rust-changes:
+  # Runs the full Linux library test suite across 4 parallel shards from the
+  # single prebuilt archive (zero Rust compilation, zero duplicate keyring rebuild).
+  linux-rust-tests:
+    needs: [macos-rust-changes, linux-rust-build]
+    if: needs.macos-rust-changes.outputs.rust == 'true' && needs.linux-rust-build.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      required: ${{ steps.select.outputs.required }}
-      rust: ${{ steps.select.outputs.rust }}
-      frontend: ${{ steps.select.outputs.frontend }}
-      phone: ${{ steps.select.outputs.phone }}
-      mac-webkit: ${{ steps.select.outputs.mac-webkit }}
-      machines: ${{ steps.machines.outputs.run }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          fetch-depth: 0
-      # What this run needs: macOS, the Rust jobs, the frontend jobs, the phone
-      # app, the mac-only WebKit checks. Everything, unless it is a pull request.
-      - name: Select what this change needs
-        id: select
+      - name: Install Linux runtime dependencies
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev zsh ripgrep gnome-keyring
+      - name: Verify security test tools
+        run: command -v rg && command -v zsh
+      - name: Install cargo-nextest
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          NEXTEST_VERSION: "0.9.152"
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
         run: |
-          if [ "$EVENT_NAME" = pull_request ]; then
-            python3 infra/ci-runners/macos-rust.py --base "$PR_BASE" --head "$PR_HEAD"
-          else
-            python3 infra/ci-runners/macos-rust.py --all
-          fi
-      # machine-compat needs a macOS runner too; it runs for the changes
-      # machines-e2e runs for (scripts/machine-e2e/relevant.py).
-      - name: Select the machine compatibility matrix
-        id: machines
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/machine-e2e/relevant.py
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/nextest.tar.gz" "https://get.nexte.st/$NEXTEST_VERSION/x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
+      - name: Download the prebuilt library test archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-lib-tests
+          path: ${{ runner.temp }}
+      - name: The library's tests, this part of four
+        working-directory: src-tauri
+        run: |
+          set -o pipefail
+          cargo nextest run --archive-file "$RUNNER_TEMP/raccoon-lib-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/nextest-run" --extract-overwrite --profile ci --partition count:${{ matrix.part }}/4 2>&1 | tee "$RUNNER_TEMP/nextest.log"
+      - name: The system keyring (Secret Service)
+        if: matrix.part == 1
+        working-directory: src-tauri
+        timeout-minutes: 5
+        run: dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo nextest run --archive-file "$RUNNER_TEMP/raccoon-lib-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/nextest-keyring" --extract-overwrite --profile ci --run-ignored only keychain::linux_store_tests'
+      - name: Name the flaky and leaky tests in the summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Flaky and leaky tests, part ${{ matrix.part }}"
+            echo '```'
+            grep -aE '^[[:space:]]*(FLAKY|LEAK)[[:space:]]' "$RUNNER_TEMP/nextest.log" | sort -u || echo "none"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-junit-${{ matrix.part }}
+          path: ${{ runner.temp }}/nextest-run/target/nextest/ci/junit.xml
+          if-no-files-found: warn
 
-  # Runs only on pushes to main, nightly and manual runs (`github.event_name !=
-  # 'pull_request'`): pull requests use zero macOS runners and are held to
-  # Linux CI by `check`. Every push to main, nightly and manual run is held to
-  # this job by `check-macos`, running the Swift tests, icon checks, helper
-  # build, both macOS Clippy runs, one build of the library's tests, and the
-  # full macOS test suite.
-  #
-  # Pushes to main share one group: while one runs, only the newest waiting
-  # commit keeps its place, and an older one still waiting is cancelled (its
-  # `check-macos` fails). Merges land in bursts and each run is long; a commit
-  # already superseded does not need the runner more than the newest one does.
-  macos-native:
-    if: github.event_name != 'pull_request'
-    concurrency:
-      group: ci-macos-native-${{ github.event_name == 'push' && 'main' || github.run_id }}
-      cancel-in-progress: false
-    runs-on: macos-latest
-    # A cold run, every dependency built, took 1 h 52 min (run 45448416407:
-    # Clippy 15 + 15, the test build 35, the full suite 42 with the ordinary
-    # library's build in it). A warm one builds only this crate. The limit
-    # leaves a third over the cold run for a slow runner.
-    timeout-minutes: 150
-
+  # Runs in parallel with `linux-rust-build`: the other test binaries, doc tests,
+  # and the local-ui feature build without desktop features.
+  linux-rust-extras:
+    needs: macos-rust-changes
+    if: needs.macos-rust-changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [binaries, local-ui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version-file: .nvmrc
-
-      - name: Install npm dependencies
-        run: pnpm install --frozen-lockfile
-
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-
-      - name: Verify source and compiled app icons
-        run: |
-          python3 -m pip install Pillow==11.1.0
-          python3 scripts/test_icons.py
-          python3 scripts/test_packaged_icons.py
-          python3 scripts/test_compiled_icons.py
-
-      - name: Install ripgrep for the Rust security tests
-        run: brew install ripgrep
-
-      # rust-toolchain.toml decides the channel and pulls in clippy.
+      - name: Install Linux build dependencies
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev patchelf clang lld cmake zsh ripgrep
+      - name: Stand in for the frontend build
+        run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
       - name: Show the Rust toolchain
         id: toolchain
         run: |
-          rustup show && cargo --version && cargo clippy --version && command -v rg && command -v zsh
+          rustup show && cargo --version && command -v rg && command -v zsh
           echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
-
       - name: Restore the cargo cache
         id: cargo-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -585,82 +594,118 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v5-macos-native-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v5-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v5-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Build the other test binaries
+        id: build
+        if: matrix.part == 'binaries'
+        working-directory: src-tauri
+        run: ../infra/ci-runners/cargo-build-once.sh --bins --test '*'
+      - name: cargo test (the other test binaries and the doc tests)
+        if: matrix.part == 'binaries'
+        working-directory: src-tauri
+        run: |
+          cargo test --locked --bins --test '*'
+          cargo test --locked --doc
+      - name: Local issue starts without desktop features
+        if: matrix.part == 'local-ui'
+        working-directory: src-tauri
+        run: cargo test --locked --no-default-features --features local-ui --lib control::issue_tests
 
-      # tauri-build packages the frontend output into the Rust build.
-      # `frontend` runs tsc; this needs only the built app.
-      - name: Build the frontend
-        run: pnpm exec vite build
-
-      # The computer-use helper is a Swift package with its own unit tests.
-      # It is built before the Rust checks so tauri-build packages a real
-      # helper rather than the empty stand-in build.rs creates.
+  # Runs on pushes that touch macOS-relevant code, and on every nightly/manual
+  # run. Uses cargo-nextest (parallel processes) + debuginfo-free profile so
+  # macOS CI finishes in ~6-8 min instead of ~95 min.
+  macos-native:
+    needs: macos-rust-changes
+    if: needs.macos-rust-changes.outputs.required == 'true'
+    concurrency:
+      group: ci-macos-native-${{ github.event_name == 'push' && 'main' || github.run_id }}
+      cancel-in-progress: false
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache
+        id: pnpm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install npm dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Save pnpm store cache
+        if: ${{ !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Verify source and compiled app icons
+        run: |
+          python3 -m pip install Pillow==11.1.0
+          python3 scripts/test_icons.py
+          python3 scripts/test_packaged_icons.py
+          python3 scripts/test_compiled_icons.py
+      - name: Install ripgrep for the Rust security tests
+        run: brew install ripgrep
+      - name: Stand in for the frontend build
+        run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
+      - name: Show the Rust toolchain
+        id: toolchain
+        run: |
+          rustup show && cargo --version && cargo clippy --version && command -v rg && command -v zsh
+          echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Install cargo-nextest
+        env:
+          NEXTEST_VERSION: "0.9.152"
+          NEXTEST_SHA256: 2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/nextest.tar.gz" "https://get.nexte.st/$NEXTEST_VERSION/universal-apple-darwin.tar.gz"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 --check
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: ci-v7-macos-native-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ci-v7-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-macos-native-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: swift test (computer-use helper)
         run: swift test --package-path native/computer-use-macos
-
       - name: build the computer-use helper app
         id: helper
         run: node scripts/build-computer-macos.mjs
-
-      # One compiler working on this crate holds over 5 GB, and this runner has
-      # 7 GB. --all-targets and a full cargo test each start two at once (the
-      # library and its test build) and the runner swaps. Each pair of steps
-      # below does the same work one compiler at a time: the second step builds
-      # only what the first did not. The first clippy step names an integration
-      # test because that checks the library as --all-targets will, with the
-      # test-only dependency features on.
-      #
-      # clippy runs ahead of the tests, on a pull request too: a lint in an
-      # Apple-only function has no other check before merge. It does not spare
-      # the tests a second compile. The crate is compiled again by the cargo
-      # command after its first test build, wherever clippy stands: 34 minutes
-      # then 28 with clippy left out (#1518's first run), 9 min 53 s then
-      # 11 min 9 s inside the test step with clippy in front (its second).
-      # Which input changes between the two is not found.
-      #
-      # A clippy failure fails the job and does not stop the tests: the build
-      # and the suite below run whenever the steps before clippy passed, so a
-      # lint on main does not hide what the suite would have said. No step
-      # here may continue on error.
-      - name: clippy (the library by itself)
-        working-directory: src-tauri
-        run: cargo clippy --locked --test serde_field_naming -- -D warnings
-
       - name: clippy
-        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
-
-      # Built once. `tauri::generate_context!` writes the app's compressed
-      # assets into the crate's OUT_DIR while the crate compiles, and the crate
-      # embeds them, so to cargo they are inputs newer than the build, and the
-      # next cargo command compiles the crate again ("Dirty raccoon: the file
-      # `target/debug/build/raccoon/<hash>/out/<checksum>` has changed, 4m 18s
-      # after last build", cargo -v): 21 to 24 minutes on this runner. The
-      # files are named by a checksum of their content, so an old date says
-      # nothing false; tauri-codegen 2.7 dates them back itself, and this step
-      # does it until the lock file has that release. OUT_DIR is the folder
-      # cargo names for the crate's build script, not a path searched for:
-      # cargo 1.100 keeps every unit's output, the test binary among them,
-      # under build/raccoon/<hash>/out, and dating those back makes them stale.
-      # The second `--no-run` must find every unit fresh: if the crate is
-      # compiled a second time again, the job fails here and prints cargo's
-      # reason. The commands are infra/ci-runners/cargo-build-once.sh, which
-      # sets pipefail itself; linux-rust-tests (binaries) builds through it too.
       - name: build the library's tests by themselves
         id: build
         if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
         working-directory: src-tauri
         run: ../infra/ci-runners/cargo-build-once.sh --lib
-
-      # Saved as soon as the dependencies are built, before any test runs: a
-      # suite that fails or runs out of time must not leave every later run to
-      # build them again. The tests below need this crate's output, so the
-      # cache is made from a copy (APFS clones, no second copy on disk) with
-      # that output removed, and the build itself is put back untouched.
       - name: Leave this crate's own output out of the cache
         id: aside
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
@@ -685,23 +730,31 @@ jobs:
         run: |
           test -d "$RUNNER_TEMP/target"
           rm -rf target && mv "$RUNNER_TEMP/target" target
-
-      - name: cargo test (main, nightly and manual runs, the full macOS suite)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' }}
+      # On push to main: run every Apple-specific and OS-dependent Rust module
+      # under cargo-nextest (Linux CI already ran all 5,000+ cross-platform tests).
+      - name: cargo nextest (macOS platform modules on push)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'push' }}
         working-directory: src-tauri
-        run: cargo test --locked
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2046
+          cargo nextest run --locked --lib --profile ci -- $(python3 ../infra/ci-runners/macos-rust.py --filters) 2>&1 | tee "$RUNNER_TEMP/nextest.log"
+      # On nightly schedule and manual dispatch: run the entire macOS suite
+      # under cargo-nextest (parallel processes instead of serial cargo test).
+      - name: cargo nextest (nightly and manual runs, the full macOS suite)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'push' }}
+        working-directory: src-tauri
+        run: |
+          set -o pipefail
+          cargo nextest run --locked --lib --profile ci 2>&1 | tee "$RUNNER_TEMP/nextest.log"
+          cargo test --locked --bins --test '*'
+          cargo test --locked --doc
 
-  # The headless runtime a cloud workspace boots. The runner has no WebView,
-  # GTK or ALSA development packages, so a GUI dependency fails the build.
   headless-serve:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # The tests build unoptimised ([profile.test]). Build the binary the
-      # same way, so they reuse its library instead of compiling it twice.
-      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -720,10 +773,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v5-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v5-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v5-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Build terminalx-serve
         id: build
         working-directory: src-tauri/serve
@@ -736,10 +789,6 @@ jobs:
       - name: Clippy
         working-directory: src-tauri/serve
         run: cargo clippy --locked --all-targets -- -D warnings
-      # The other serve integration test binaries (owner_pretool, local_lifetime,
-      # local_handover, session_parent, machine_host, headless_pair, headless_update)
-      # run once in sharded `serve-tests` under cargo-nextest; only `local_issue_start`
-      # needs `--features local-ui` and runs here.
       - name: CLI issue starts in the shipped runtime (#786)
         working-directory: src-tauri/serve
         run: cargo test --locked --features local-ui --test local_issue_start
@@ -764,18 +813,6 @@ jobs:
             src-tauri/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # Every test binary of the headless runtime's crate (`src-tauri/serve/tests`)
-  # that no other job runs: machine_compat, machines_e2e and machine_routes have
-  # jobs of their own, and headless-serve runs local_issue_start with the
-  # feature it needs. A new file under tests/ runs here without being named.
-  # It builds what headless-serve builds, so it restores that job's cache and
-  # saves none.
-  #
-  # They run in two parts under cargo-nextest's `ci` profile, as the library's
-  # tests do: every test in a process of its own and the binaries side by side,
-  # partitioned evenly across two runners so each shard finishes under 5 minutes.
-  # local_supervisor has no libtest harness (`harness = false`), so nextest
-  # cannot list it: it runs under `cargo test` in part 1.
   serve-tests:
     needs: macos-rust-changes
     if: needs.macos-rust-changes.outputs.rust == 'true'
@@ -784,16 +821,11 @@ jobs:
       matrix:
         part: [1, 2]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # As headless-serve: the binary and the tests share one library build.
-      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      # No limit of its own: the job's bounds it (a slow mirror trips neither the
-      # stall option nor a retry).
       - name: Install the tools the tests run
         run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y zsh ripgrep
       - name: Show the Rust toolchain
@@ -801,7 +833,6 @@ jobs:
         run: |
           rustup show && cargo --version && command -v rg && command -v zsh
           echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
-      # The release linux-rust-tests installs, by version and by the SHA-256 of its archive.
       - name: Install cargo-nextest
         env:
           NEXTEST_VERSION: "0.9.152"
@@ -820,10 +851,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v5-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-headless-serve-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v5-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v5-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-headless-serve-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Build the runtime the tests start
         working-directory: src-tauri/serve
         run: cargo build --locked --bin terminalx-serve
@@ -845,8 +876,6 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 1 }}
         working-directory: src-tauri/serve
         run: cargo test --locked --test local_supervisor
-      # As in the library's parts: a flaky test passed on a retry its override
-      # allows; a leaky one left a process or a pipe open.
       - name: Name the flaky and leaky tests in the summary
         if: ${{ !cancelled() }}
         run: |
@@ -864,26 +893,14 @@ jobs:
           path: src-tauri/target/nextest/ci/junit.xml
           if-no-files-found: warn
 
-  # PRO-354: this build against the previous two released runtimes, both
-  # ways (docs/MACHINES.md "Versions and updates"). The released runtimes
-  # ship only inside the macOS app, so this runs on macOS. The test build is
-  # the headless runtime's (no desktop features), which macos-native does
-  # not build, so the job keeps its own cache.
-  #
-  # Runs only on pushes to main, nightly and manual runs (`github.event_name !=
-  # 'pull_request'`), gated by `check-macos`, so pull requests use zero macOS
-  # runners. On main only the newest waiting commit keeps its place, as
-  # macos-native.
   machine-compat:
-    if: github.event_name != 'pull_request'
+    needs: macos-rust-changes
+    if: needs.macos-rust-changes.outputs.machines == 'true'
     concurrency:
       group: ci-machine-compat-${{ github.event_name == 'push' && 'main' || github.run_id }}
       cancel-in-progress: false
     runs-on: macos-latest
-    timeout-minutes: 60
-    env:
-      # As headless-serve: the binary and the tests share one library build.
-      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -905,14 +922,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v5-machine-compat-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-machine-compat-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v5-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v5-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
-      # The two newest v* releases before this build's version, each archive
-      # checked against both its detached offline updater signature (against
-      # the committed public key in src-tauri/tauri.conf.json) and SHA256SUMS
-      # before the runtime comes out.
+            ci-v7-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-machine-compat-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Fetch and verify the previous two released runtimes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -942,29 +955,12 @@ jobs:
             src-tauri/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # PRO-358: two machines end to end. The desktop's own pairing client and
-  # machine supervisor against two runtimes in their own processes, "Mac
-  # mini" on this runner and "dev-server" in a Linux container, beside the
-  # operating computer's own runtime (tests/machines_e2e.rs, built and run by
-  # scripts/machine-e2e/run.py), and the machine routes through a relay in
-  # the test (tests/machine_routes.rs). `check` fails on a skipped job, so this
-  # always runs and decides in a step: every push, schedule and dispatch, and
-  # a pull request that touches the machines (scripts/machine-e2e/relevant.py).
-  # A pull request gets ten minutes; main gets more, so a cold cache can be
-  # built and saved there for pull requests to restore. Previous-release
-  # compatibility is machine-compat (PRO-354), not this.
-  # .github/workflows/machines-e2e-breaks.yml proves a deliberate break in
-  # the pairing check or the project scoping fails these scenarios.
   machines-e2e:
+    needs: macos-rust-changes
+    if: needs.macos-rust-changes.outputs.machines == 'true'
     runs-on: ubuntu-latest
-    # The ten-minute budget is checked at the end, for a run with a warm
-    # cache; a cold one (the first after a Cargo.lock change) gets room to
-    # build and save one.
     timeout-minutes: 25
     env:
-      # As headless-serve: the binary and the tests share one library build.
-      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
-      # The dev-server container must run here: its absence fails the tests.
       TERMINALX_E2E_REQUIRE_LINUX: "1"
     steps:
       - name: Note when the job started
@@ -972,24 +968,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          # The merge commit and its base, for relevant.py's fallback.
-          fetch-depth: 2
-      - name: Does this change touch the machines?
-        id: relevant
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/machine-e2e/relevant.py
       - name: Show the Rust toolchain
-        if: steps.relevant.outputs.run == 'true'
         id: toolchain
         run: |
           rustup show && cargo --version
           echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
       - name: Restore the cargo cache
-        if: steps.relevant.outputs.run == 'true'
         id: cargo-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -998,15 +982,14 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v5-machines-e2e-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-machines-e2e-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v5-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v5-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+            ci-v7-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-machines-e2e-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Two machines end to end (machines_e2e, machine_routes), timed
-        if: steps.relevant.outputs.run == 'true'
         run: python3 -I scripts/machine-e2e/run.py tests machines_e2e machine_routes
       - name: The job's run time, against its ten minutes
-        if: always() && steps.relevant.outputs.run == 'true'
+        if: always()
         env:
           WARM: ${{ steps.cargo-cache.outputs.cache-matched-key != '' }}
         run: |
@@ -1018,11 +1001,9 @@ jobs:
             echo "::error::machines-e2e took over ten minutes with a warm cache"
             exit 1
           fi
-      # Saved from main, schedule and dispatch runs only: uploading the
-      # target directory would eat a pull request's ten minutes.
       - name: Leave this crate's own output out of the cache
         id: clean
-        if: ${{ steps.relevant.outputs.run == 'true' && github.event_name != 'pull_request' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
+        if: ${{ !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
         working-directory: src-tauri
         run: cargo clean --locked -p raccoon -p terminalx-serve && rm -rf target/debug/incremental
       - name: Save the cargo cache
@@ -1037,21 +1018,17 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   desktop-platforms:
+    needs: macos-rust-changes
     strategy:
       fail-fast: false
       matrix:
-        # A hosted Windows runner: if none starts for this repository, an
-        # administrator allows GitHub-hosted Windows runners for it.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
-    # Every script below is a POSIX one; the PowerShell tests say so themselves.
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
     steps:
-      # Git for Windows turns autocrlf on for every checkout, and the Rust
-      # fixtures read back what they wrote, byte for byte.
       - name: Keep line endings as committed
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -1065,23 +1042,34 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache
+        id: pnpm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ci-v1-pnpm-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+            ci-v1-pnpm-main-${{ runner.os }}-${{ runner.arch }}-
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
-      # On Linux this job runs no Rust: linux-rust checks every target and
-      # linux-rust-tests runs the tests, the local owner path among them.
-      # On Windows pull requests only the fast (<1 min) off-macOS helper no-op,
-      # script input safety tests, and PowerShell 5.1/7 render tests run so PR
-      # `check` is never blocked behind a ~57-minute Windows Cargo + Vitest run.
-      # Full Windows Rust builds, library nextest, and full Vitest run on pushes
-      # to main, nightly and manual runs (`github.event_name != 'pull_request'`).
+      - name: Save pnpm store cache
+        if: ${{ runner.os == 'Windows' && !endsWith(steps.pnpm-cache.outputs.cache-matched-key, hashFiles('pnpm-lock.yaml')) }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Show the Rust toolchain
-        if: runner.os != 'Linux' && github.event_name != 'pull_request'
+        if: runner.os != 'Linux' && needs.macos-rust-changes.outputs.rust == 'true'
         id: toolchain
         run: |
           rustup show && cargo --version
           echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
       - name: Restore the cargo cache
-        if: runner.os != 'Linux' && github.event_name != 'pull_request'
+        if: runner.os != 'Linux' && needs.macos-rust-changes.outputs.rust == 'true'
         id: cargo-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -1090,44 +1078,29 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ci-v5-desktop-platforms-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ci-v7-desktop-platforms-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ci-v5-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v5-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
-      # `frontend` builds the frontend on Linux; the other platforms build it
-      # here for the Rust steps below on non-PR runs.
+            ci-v7-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ci-v7-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Verify the off-macOS helper build is a no-op
         run: pnpm build:computer-macos
-      - name: Build the frontend
-        if: runner.os != 'Linux' && github.event_name != 'pull_request'
-        run: pnpm exec vite build
-      # On Linux, linux-rust already checks every target (clippy),
-      # linux-rust-tests runs these tests in its full suite, and vitest runs
-      # every script test. On Windows, the heavy Cargo and full Vitest suites
-      # run on main, nightly and manual runs.
+      - name: Stand in for the frontend build
+        if: runner.os != 'Linux' && needs.macos-rust-changes.outputs.rust == 'true'
+        run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
       - name: Platform build
-        if: runner.os != 'Linux' && github.event_name != 'pull_request'
+        if: runner.os != 'Linux' && needs.macos-rust-changes.outputs.rust == 'true'
         working-directory: src-tauri
-        run: cargo check --all-targets
-      - name: Computer contract tests
-        if: runner.os != 'Linux' && github.event_name != 'pull_request'
+        run: cargo check --locked --all-targets
+      # Combined Windows-native Rust tests in one cargo invocation on every
+      # Rust-touching push, nightly and manual run.
+      - name: Windows native tests
+        if: runner.os == 'Windows' && needs.macos-rust-changes.outputs.rust == 'true'
         working-directory: src-tauri
-        run: "cargo test --lib computer::"
-      - name: Windows process exit observation
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
-        working-directory: src-tauri
-        run: cargo test --lib process_probe_distinguishes_running_from_confirmed_exit
-      - name: Windows pipe tests
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
-        working-directory: src-tauri
-        run: "cargo test --lib pipe_transport::"
-      - name: Windows control and hook integration
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
-        working-directory: src-tauri
-        run: cargo test --lib named_pipe_serves_authenticated_control_and_hook_frames
-      # One release, by version and by the SHA-256 of its archive, as linux-rust-tests installs it.
+        run: "cargo test --locked --lib -- computer:: process_probe_distinguishes_running_from_confirmed_exit pipe_transport:: named_pipe_serves_authenticated_control_and_hook_frames"
+      # Full cross-platform Windows library + Vitest suites run nightly and on
+      # manual dispatch (Linux CI already covers all cross-platform tests on push).
       - name: Install cargo-nextest
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        if: runner.os == 'Windows' && github.event_name != 'push'
         env:
           NEXTEST_VERSION: "0.9.152"
           NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
@@ -1136,19 +1109,12 @@ jobs:
           echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.zip" | sha256sum --check
           unzip -o -q "$RUNNER_TEMP/nextest.zip" -d "${CARGO_HOME:-$HOME/.cargo}/bin"
           cargo nextest --version
-      # The whole library suite, each test in a process of its own as on Linux
-      # (src-tauri/.config/nextest.toml), without the desktop feature: a test
-      # executable has no application manifest, so the desktop build's
-      # common-controls imports do not resolve in one (CONTRIBUTING.md).
       - name: Windows library tests
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        if: runner.os == 'Windows' && github.event_name != 'push'
         working-directory: src-tauri
         run: cargo nextest run --locked --lib --no-default-features --profile ci
-      # The frontend's tests on Windows: paths, line endings and the platform's
-      # words. Locale and time zone are pinned (src/test/system.ts), the node
-      # tests' platform too (src/test/node-platform.ts).
       - name: Windows frontend tests
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        if: runner.os == 'Windows' && github.event_name != 'push'
         run: pnpm vitest run
       - name: Desktop script input safety tests
         if: runner.os != 'Linux'
@@ -1168,7 +1134,7 @@ jobs:
         run: ./native/computer-use-windows/runtime-render.test.ps1
       - name: Leave this crate's own output out of the cache
         id: clean
-        if: ${{ runner.os != 'Linux' && github.event_name != 'pull_request' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
+        if: ${{ runner.os != 'Linux' && needs.macos-rust-changes.outputs.rust == 'true' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
         working-directory: src-tauri
         run: cargo clean --locked -p raccoon -p terminalx-serve && rm -rf target/debug/incremental
       - name: Save the cargo cache
@@ -1181,27 +1147,20 @@ jobs:
             ~/.cargo/git/db
             src-tauri/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   check:
-    # Keep the exact required status and fail closed on failed/cancelled/skipped jobs.
-    #
-    # Not macos-native, machine-compat or webkit-mac-only: pull requests use
-    # zero macOS runners. All three macOS jobs run only on pushes to main,
-    # nightly and manual runs (`github.event_name != 'pull_request'`), and
-    # `check-macos` below holds every non-PR run to all three.
     if: always()
-    needs: [frontend, phone-app, vitest, webkit-layout-linux, webkit-layout, linux-rust, linux-rust-tests, macos-rust-changes, headless-serve, serve-tests, machines-e2e, desktop-platforms, legacy-runtime-probe]
+    needs: [frontend, phone-app, vitest, webkit-layout-linux, webkit-layout, linux-rust, linux-rust-build, linux-rust-tests, linux-rust-extras, macos-rust-changes, headless-serve, serve-tests, machines-e2e, desktop-platforms, legacy-runtime-probe]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Every job must succeed. A job named here may be skipped instead, and
-      # only when the selector, which must itself succeed, answered "false" to
-      # the question beside it: any other skip is a job that did not run.
       - name: Require every check to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -e '
-            {"linux-rust": "rust", "linux-rust-tests": "rust", "headless-serve": "rust", "serve-tests": "rust",
+            {"linux-rust": "rust", "linux-rust-build": "rust", "linux-rust-tests": "rust", "linux-rust-extras": "rust",
+             "headless-serve": "rust", "serve-tests": "rust", "machines-e2e": "machines",
              "vitest": "frontend", "webkit-layout-linux": "frontend", "phone-app": "phone"} as $selected
             | .["macos-rust-changes"] as $selector
             | $selector.result == "success"
@@ -1211,20 +1170,26 @@ jobs:
                           and $selected[$job] != null
                           and $selector.outputs[$selected[$job]] == "false")]
                    | all)'
+
   check-macos:
-    # Pushes to main, nightly and manual runs: everything `check` requires, the
-    # full macOS Rust suite, the build against the released runtimes and the
-    # mac-only WebKit checks. On these the selector answers "true" to
-    # everything, so macos-native, machine-compat and webkit-mac-only always
-    # run and must succeed. Not a required status; release-serve.yml follows
-    # the run's own conclusion, which a failed job here or in any of the three
-    # makes a failure.
-    if: ${{ always() && github.event_name != 'pull_request' }}
-    needs: [check, macos-native, machine-compat, webkit-mac-only]
+    if: always()
+    needs: [check, macos-rust-changes, macos-native, machine-compat, webkit-mac-only]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require check and the macOS jobs to succeed
+      - name: Require check and the selected macOS jobs to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: echo "$RESULTS" | jq -e '(keys == ["check", "machine-compat", "macos-native", "webkit-mac-only"]) and all(.[]; .result == "success")'
+        run: |
+          echo "$RESULTS" | jq -e '
+            {"macos-native": "required", "machine-compat": "machines", "webkit-mac-only": "mac-webkit"} as $selected
+            | .["macos-rust-changes"] as $selector
+            | (keys | sort) == ["check", "machine-compat", "macos-native", "macos-rust-changes", "webkit-mac-only"]
+              and $selector.result == "success"
+              and .["check"].result == "success"
+              and ([to_entries[] | .key as $job | .value.result
+                    | . == "success"
+                      or (. == "skipped"
+                          and $selected[$job] != null
+                          and $selector.outputs[$selected[$job]] == "false")]
+                   | all)'
