@@ -25,7 +25,7 @@ vi.mock("./protocol", () => ({
   refreshSession: mocks.refresh,
   parseStoredSession: (value: string) => JSON.parse(value),
 }));
-const { beginSignIn, forgetStoredSession, refreshStoredSession, resetSessionCacheForTests } = await import("./native");
+const { beginSignIn, forgetStoredSession, readSession, refreshStoredSession, resetSessionCacheForTests, signOut } = await import("./native");
 
 const SESSION_KEY = "terminalx.cloud.session.v1";
 const MOCK_STATE = "BwcHBwcHBwcHBwcHBwcHBw";
@@ -155,4 +155,32 @@ it("forgets the stored session without asking the server", async () => {
   await forgetStoredSession();
   expect(mocks.store.has(SESSION_KEY)).toBe(false);
   expect(mocks.revoke).not.toHaveBeenCalled();
+});
+
+it("keeps the stored session in Keychain when refresh fails with a network or 5xx error (PRO-600)", async () => {
+  mocks.store.set(SESSION_KEY, JSON.stringify(old));
+  mocks.refresh.mockResolvedValueOnce({ status: "unavailable", reason: "refresh_failed_503" });
+  expect(await refreshStoredSession()).toEqual({ status: "unavailable", session: old, reason: "refresh_failed_503" });
+  expect(JSON.parse(mocks.store.get(SESSION_KEY)!)).toEqual(old);
+  expect(await readSession()).toEqual(old);
+});
+
+it("leaves the stored cloud session intact when WebBrowser.openAuthSessionAsync is canceled or throws (PRO-600)", async () => {
+  const fresh = { ...ada, accessToken: "a-stay", refreshToken: "r-stay", expiresAt: Date.now() + 10 * 60_000 };
+  mocks.store.set(SESSION_KEY, JSON.stringify(fresh));
+  mocks.open.mockResolvedValueOnce({ type: "cancel" });
+  expect(await beginSignIn({ fresh: true, expectUserId: "user-ada" })).toBeNull();
+  expect(JSON.parse(mocks.store.get(SESSION_KEY)!)).toEqual(fresh);
+
+  mocks.open.mockRejectedValueOnce(new Error("sheet_failed"));
+  await expect(beginSignIn({ fresh: true, expectUserId: "user-ada" })).rejects.toThrow("sheet_failed");
+  expect(JSON.parse(mocks.store.get(SESSION_KEY)!)).toEqual(fresh);
+});
+
+it("revokes the current stored session on signOut even when a caller passes a stale copy (PRO-600)", async () => {
+  const latest = { ...ada, accessToken: "a-latest", refreshToken: "r-latest", expiresAt: Date.now() + 10 * 60_000 };
+  mocks.store.set(SESSION_KEY, JSON.stringify(latest));
+  await signOut(old);
+  expect(mocks.revoke).toHaveBeenCalledWith({}, latest);
+  expect(mocks.store.has(SESSION_KEY)).toBe(false);
 });

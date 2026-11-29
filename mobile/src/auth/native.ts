@@ -229,6 +229,12 @@ async function settleRefresh(session: CloudSession, started: number, outcome: Re
   if (outcome.status === "refreshed") {
     cachedSession = null;
     await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(outcome.session), OPTIONS);
+    // A sign-in, sign-out, or forget ran while writing: never cache the superseded session over it.
+    if (generation !== started) {
+      cachedSession = null;
+      const current = await readSession();
+      return current ? { status: "fresh", session: current } : { status: "rejected" };
+    }
     cachedSession = isFreshSession(outcome.session) ? outcome.session : null;
     return outcome;
   }
@@ -241,7 +247,9 @@ async function settleRefresh(session: CloudSession, started: number, outcome: Re
 }
 
 export async function signOut(session: CloudSession): Promise<void> {
-  await revokeSession(AUTH_CONFIG, session);
+  // Revoke the stored session when present so a refresh elsewhere does not leave sign-out sending a stale copy (PRO-600).
+  const current = (await readSession()) ?? session;
+  await revokeSession(AUTH_CONFIG, current);
   await clearSession();
 }
 
