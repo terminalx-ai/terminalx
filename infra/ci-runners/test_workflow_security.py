@@ -54,6 +54,7 @@ RUST_LIB_PARTS = ["1", "2", "3", "4"]
 RUST_EXTRA_PARTS = ["binaries", "local-ui"]
 LIBRARY_PART = (
     'set -o pipefail\n'
+    'mkdir -p "$RUNNER_TEMP/nextest-run"\n'
     'cargo nextest run --archive-file "$RUNNER_TEMP/raccoon-lib-tests.tar.zst" '
     '--workspace-remap . --extract-to "$RUNNER_TEMP/nextest-run" --extract-overwrite '
     '--profile ci --partition count:${{ matrix.part }}/4 2>&1 | tee "$RUNNER_TEMP/nextest.log"\n'

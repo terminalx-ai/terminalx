@@ -312,12 +312,29 @@ def source_at(repo: str, tag: str, path: str) -> str | None:
     fail(f"reading {path} at {tag} failed: {done.stderr.decode(errors='replace').strip()}")
 
 
-def string_array(source: str, name: str) -> list[str]:
+def string_array(source: str, name: str, consts: dict[str, str] | None = None) -> list[str]:
     # An array (`[&str; N] = [`) until 0.2.36, a slice (`&[&str] = &[`) since 0.2.37.
     match = re.search(rf"pub const {name}: (?:\[&str; \d+\] = |&\[&str\] = &)\[(.*?)\];", source, re.S)
     if not match:
         fail(f"no {name} array")
-    return re.findall(r'"([^"]+)"', match.group(1))
+    body = re.sub(r"//[^\n]*", "", match.group(1))
+    resolved = dict(consts or {})
+    resolved.update(re.findall(r'pub const (\w+): &str = "([^"]+)";', source))
+    values: list[str] = []
+    for raw in body.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        literal = re.fullmatch(r'"([^"]+)"', item)
+        if literal:
+            values.append(literal.group(1))
+            continue
+        ident = item.rsplit("::", 1)[-1]
+        if ident in resolved:
+            values.append(resolved[ident])
+        else:
+            fail(f"{name}: cannot resolve element {item!r}")
+    return values
 
 
 def desktop_contract(repo: str, tag: str) -> dict:
@@ -328,7 +345,8 @@ def desktop_contract(repo: str, tag: str) -> dict:
     name = re.search(r'pub const PROTOCOL: &str = "([^"]+)";', protocol)
     if not name:
         fail(f"{tag}: no PROTOCOL")
-    capabilities = string_array(protocol, "CAPABILITIES")
+    protocol_consts = dict(re.findall(r'pub const (\w+): &str = "([^"]+)";', protocol))
+    capabilities = string_array(protocol, "CAPABILITIES", protocol_consts)
     table = re.search(r"pub const METHODS: &\[Method\] = &\[(.*?)\n\];", protocol, re.S)
     if not table:
         fail(f"{tag}: no METHODS table")
@@ -342,7 +360,7 @@ def desktop_contract(repo: str, tag: str) -> dict:
         fail(f"{tag}: METHODS lists no method")
     machine_source = source_at(repo, tag, "src-tauri/src/remote/machine.rs") or ""
     machine = sorted(set(re.findall(r'pub const MACHINE(?:_\d+)?: &str = "(machine/\d+)";', machine_source)), key=lambda ns: int(ns.split("/")[1]))
-    withheld = string_array(machine_source, "WITHHELD") if machine else []
+    withheld = string_array(machine_source, "WITHHELD", protocol_consts) if machine else []
     wire = source_at(repo, tag, "src-tauri/src/machine_wire.rs") or ""
     return {
         "protocol": name.group(1),
