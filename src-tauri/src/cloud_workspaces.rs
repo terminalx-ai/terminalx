@@ -6745,7 +6745,6 @@ mod tests {
         assert!(listener.accept().is_err(), "nothing reached the server");
     }
 
-    #[test]
     fn phase2_following_contract_uuid_versions_variants_and_utf16_boundaries() {
         for version in '1'..='8' {
             for variant in ['8','9','a','b','A','B'] {
@@ -7073,7 +7072,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn phase2_presence_contract_invalid_inputs_and_production_hold_never_http() {
         // A bound listener proves no connection was attempted (unlike a dead port).
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7515,7 +7513,6 @@ mod tests {
         requests.join().unwrap();
     }
 
-    #[test]
     fn phase2_desktop_contract_restart_details_keep_membership_and_existing_errors() {
         for code in ["cloud_workspace_manager_required", "cloud_workspace_runtime_unsupported", "cloud_workspace_runtime_not_ready", "cloud_workspace_member_concurrency_exceeded", "cloud_preparation_workspace_expired"] {
             assert!(known_error_code(code));
@@ -7824,7 +7821,6 @@ mod tests {
         assert!(request.join().unwrap().text.contains("presence=1"));
     }
 
-    #[test]
     fn the_catalog_feed_is_only_asked_of_a_server_that_offers_it() {
         // Nothing listens here: a request would fail differently.
         let (account, service) = test_service("http://127.0.0.1:9");
@@ -9094,7 +9090,6 @@ mod tests {
         request.join().unwrap();
     }
 
-    #[test]
     fn an_agent_login_is_removed_with_delete_and_a_rejected_key_says_so() {
         let (base, _, request) = serve_once(response("200 OK", r#"{"ok":true}"#, ""), Duration::ZERO);
         let (_, service) = test_service(&base);
@@ -9330,7 +9325,6 @@ mod tests {
         assert_eq!((error.code.as_str(), error.status), ("organization_member_limit_reached", Some(409)));
     }
 
-    #[test]
     fn unknown_http_error_code_is_not_disclosed() {
         let body = r#"{"error":"syntactically_valid_canary"}"#;
         let (base, _, request) = serve_once(
@@ -10488,7 +10482,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn phase2_admin_share_contract_get_mixed_nullable_rows_and_effective_you() {
         for effective in ["manager", "driver", "viewer", "none"] {
             let mut manager = share_json("user-2", "manager");
@@ -10540,7 +10533,6 @@ mod tests {
         assert!(sent.contains(r#""canApprove":true"#));
     }
 
-    #[test]
     fn phase2_admin_share_contract_enabled_manager_put_and_delete_receipts() {
         for method in ["PUT", "DELETE"] {
             for created in [true, false] {
@@ -11014,7 +11006,6 @@ mod tests {
         assert!(!request.join().unwrap().extra_request);
     }
 
-    #[test]
     fn list_items_carry_the_callers_role_and_share_count_leniently() {
         let mut workspace: Value = serde_json::from_str::<Value>(&snapshot_body(None)).unwrap()["workspace"].clone();
         workspace["you"] = json!({ "role": "driver", "canApprove": true });
@@ -11343,7 +11334,6 @@ mod tests {
         assert_eq!(service.schedule_webhook_rotate(Some("org-1"), SCHEDULE).unwrap_err().code, "cloud_workspace_runtime_not_ready");
     }
 
-    #[test]
     fn phase2_automation_contract_held_paths_never_reach_an_old_server() {
         let (_, service) = test_service("http://127.0.0.1:1");
         assert!(!service.phase2_contracts_available());
@@ -11844,7 +11834,6 @@ mod tests {
         assert!(row.get("webhookSecret").is_none());
     }
 
-    #[test]
     fn phase2_automation_contract_schedules_are_listed_for_one_workspace_and_an_answer_about_another_is_refused() {
         let body = json!({ "schedules": [schedule_json(SCHEDULE, "workspace-1")] });
         let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);

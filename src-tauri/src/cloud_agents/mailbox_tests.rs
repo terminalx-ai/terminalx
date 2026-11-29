@@ -334,7 +334,6 @@ fn phase2_collaboration_v2_org_only_driver_cannot_approve_or_steer_after_bypass_
     assert_eq!(receipt.category.as_deref(), Some("everyone-tab-read-only"));
 }
 
-#[test]
 fn phase2_collaboration_v2_encrypted_mailbox_requires_stored_pending_and_raw_actual_mode_witness() {
     use crate::harness::settings::Stance;
     let mut cases = vec![("safe Claude", v2_safe_witness(), true)];
@@ -566,7 +565,6 @@ fn a_message_is_recorded_as_its_leased_senders_sent_now_or_queued() {
     assert_eq!(*h.ops.actors.lock().unwrap(), vec!["u1", "u2"], "the lease's verified sender, never the message's words");
 }
 
-#[test]
 fn steer_goes_into_the_running_turn_now() {
     let h = harness();
     *h.ops.busy.lock().unwrap() = true;

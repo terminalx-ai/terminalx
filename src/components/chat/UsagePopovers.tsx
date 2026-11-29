@@ -12,7 +12,7 @@ import { useAgentAccounts, useLaunchAccountChoice } from "@/lib/useSessionAgent"
 import { tabAccount, type UsageWindow } from "@/lib/api";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { cn } from "@/lib/cn";
-import { EFFORT_LABEL, modelLabel, pickerMode } from "@/lib/models";
+import { EFFORT_LABEL, estimatedClaudeContextWindow, modelLabel, pickerMode } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import type { Turn } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
@@ -146,7 +146,7 @@ function ModelName({ harness, id }: { harness: string; id: string }) {
   return <span className="inline-flex min-w-0 items-baseline gap-1.5"><span>{name}</span>{name !== id && <span className="truncate font-mono text-faint">{id}</span>}</span>;
 }
 
-export function ContextPopover({ tab, used, max, reportedModel, local, turns, compacting, compactDisabled, onCompact }: {
+export function ContextPopover({ tab, used, max: reportedMax, reportedModel, local, turns, compacting, compactDisabled, onCompact }: {
   tab: TabEntry;
   used?: number;
   max?: number;
@@ -162,7 +162,10 @@ export function ContextPopover({ tab, used, max, reportedModel, local, turns, co
   const pending = useRef(false);
   const [error, setError] = useState(false);
   const estimate = useMemo(() => sessionEstimate(turns), [turns]);
+  const max = reportedMax ?? (used != null && tab.harness === "claude" ? estimatedClaudeContextWindow(reportedModel || tab.model, used, tab.model) : undefined);
   const percent = used != null && max != null && max > 0 ? Math.min(100, Math.max(0, Math.round(used / max * 100))) : null;
+  const estimated = percent != null && reportedMax == null;
+  const percentText = percent == null ? null : `${estimated ? "≈" : ""}${percent}%`;
   const ring = (percent ?? 0) > 85 ? "var(--destructive)" : (percent ?? 0) > 65 ? "var(--warning)" : "var(--ink-muted)";
   const model = reportedModel || tab.requestedModel || tab.model;
   const effort = tab.requestedEffort ?? tab.effort;
@@ -186,22 +189,23 @@ export function ContextPopover({ tab, used, max, reportedModel, local, turns, co
   </>;
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger asChild>
-      <button type="button" aria-label={percent == null ? "Context details" : `Context ${percent}% used`} title={percent == null ? "No context data yet · Context and session details" : "Context and session details"}
+      <button type="button" aria-label={percent == null ? "Context details" : `Context ${estimated ? "about " : ""}${percent}% used`} title={percent == null ? "No context data yet · Context and session details" : "Context and session details"}
         className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs tabular-nums text-muted-foreground hover:bg-veil-raised focus-visible:outline focus-visible:outline-ring data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
         <svg viewBox="0 0 16 16" className="size-4 -rotate-90" aria-hidden="true">
           <circle cx="8" cy="8" r="6" fill="none" stroke="var(--hairline-strong)" strokeWidth="2" />
           <circle cx="8" cy="8" r="6" fill="none" stroke={ring} strokeWidth="2" strokeDasharray={`${((percent ?? 0) / 100) * 37.7} 37.7`} strokeLinecap="round" />
         </svg>
-        {percent != null && <span aria-hidden="true">{percent}%</span>}
+        {percentText && <span aria-hidden="true">{percentText}</span>}
       </button>
     </Popover.Trigger>
     <Popover.Portal><Popover.Content side="top" align="end" sideOffset={8} className={cn(panelBase, "w-[390px]")} aria-label="Context and session details">
       <section className="px-4 py-3 text-xs" aria-label="Context">
         <div className="mb-2 flex items-baseline justify-between gap-3">
           <span className="font-medium">Context</span>
-          <span className="font-mono tabular-nums text-muted-foreground">{used != null && max != null ? `${compact(used)} of ${compact(max)}${percent != null ? ` · ${percent}%` : ""}` : "No context data yet"}</span>
+          <span className="font-mono tabular-nums text-muted-foreground">{used != null && max != null ? `${compact(used)} of ${compact(max)}${percentText ? ` · ${percentText}` : ""}` : "No context data yet"}</span>
         </div>
         <Bar percent={percent ?? 0} high={(percent ?? 0) > 85} label="Context used" />
+        {estimated && max != null && <p className="mt-1 text-faint">This estimate assumes a {compact(max)}-token context window.</p>}
         {used != null && max != null && <p className="sr-only">{count(used)} of {count(max)} tokens</p>}
         {(tab.harness === "claude" || tab.harness === "codex") && <div className="mt-3 flex items-center gap-2.5">
           <Button size="sm" disabled={compactDisabled || compacting || sending} onClick={() => void runCompact()}><Shrink />{compacting ? "Compacting…" : sending ? "Sending…" : "Compact now"}</Button>

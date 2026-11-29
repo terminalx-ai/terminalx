@@ -247,11 +247,11 @@ export function openTeamArtifact(next: OpenArtifact | null) {
   for (const listener of [...openListeners]) listener();
 }
 
-const subscribeOpenArtifact = (listener: () => void) => {
+const subscribeOpenTeamArtifact = (listener: () => void) => {
   openListeners.add(listener);
   return () => { openListeners.delete(listener); };
 };
 
 export function useOpenTeamArtifact(): OpenArtifact | null {
-  return useSyncExternalStore(subscribeOpenArtifact, () => opened);
+  return useSyncExternalStore(subscribeOpenTeamArtifact, () => opened);
 }

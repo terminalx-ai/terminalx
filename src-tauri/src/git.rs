@@ -439,7 +439,7 @@ fn capture_limited(mut command: Command, input: Option<Vec<u8>>, cancel: Option<
     {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let child = command.spawn()?;
-        capture_unix(child, input, cancel, timeout, &cancelled, limit)
+        capture_unix(child, input, cancel, timeout, limit, &cancelled)
     }
     #[cfg(windows)]
     {
@@ -451,7 +451,7 @@ fn capture_limited(mut command: Command, input: Option<Vec<u8>>, cancel: Option<
         } else {
             command.spawn()?
         };
-        capture_windows(child, tied, input, cancel, timeout, &cancelled, limit)
+        capture_windows(child, tied, input, cancel, timeout, limit, &cancelled)
     }
 }
 
@@ -463,8 +463,8 @@ fn capture_unix(
     input: Option<Vec<u8>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     timeout: std::time::Duration,
-    cancelled: &dyn Fn() -> bool,
     limit: Option<usize>,
+    cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<std::process::Output> {
     use std::io::{Read, Write};
     use std::os::unix::io::AsRawFd;
@@ -591,6 +591,7 @@ fn capture_unix(
             }
         }
 
+        let max_bytes = limit.map(|l| l.saturating_add(1));
         let drain_fd = |pipe: &mut Option<std::process::ChildStdout>, out: &mut Vec<u8>, revents: libc::c_short, buf: &mut [u8]| {
             if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0 {
                 return;
@@ -598,18 +599,21 @@ fn capture_unix(
             let mut closed = false;
             if let Some(ref mut p) = pipe {
                 loop {
-                    match p.read(buf) {
+                    let read_len = match max_bytes {
+                        Some(max) => {
+                            let rem = max.saturating_sub(out.len());
+                            if rem == 0 { closed = true; break; }
+                            rem.min(buf.len())
+                        }
+                        None => buf.len(),
+                    };
+                    match p.read(&mut buf[..read_len]) {
                         Ok(0) => { closed = true; break; }
                         Ok(n) => {
-                            if let Some(max) = limit {
-                                let take = (max + 1).saturating_sub(out.len()).min(n);
-                                out.extend_from_slice(&buf[..take]);
-                                if out.len() > max {
-                                    closed = true;
-                                    break;
-                                }
-                            } else {
-                                out.extend_from_slice(&buf[..n]);
+                            out.extend_from_slice(&buf[..n]);
+                            if max_bytes.is_some_and(|max| out.len() >= max) {
+                                closed = true;
+                                break;
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -632,18 +636,21 @@ fn capture_unix(
                 let mut closed = false;
                 if let Some(ref mut p) = stderr_pipe {
                     loop {
-                        match p.read(&mut buf) {
+                        let read_len = match max_bytes {
+                            Some(max) => {
+                                let rem = max.saturating_sub(stderr.len());
+                                if rem == 0 { closed = true; break; }
+                                rem.min(buf.len())
+                            }
+                            None => buf.len(),
+                        };
+                        match p.read(&mut buf[..read_len]) {
                             Ok(0) => { closed = true; break; }
                             Ok(n) => {
-                                if let Some(max) = limit {
-                                    let take = (max + 1).saturating_sub(stderr.len()).min(n);
-                                    stderr.extend_from_slice(&buf[..take]);
-                                    if stderr.len() > max {
-                                        closed = true;
-                                        break;
-                                    }
-                                } else {
-                                    stderr.extend_from_slice(&buf[..n]);
+                                stderr.extend_from_slice(&buf[..n]);
+                                if max_bytes.is_some_and(|max| stderr.len() >= max) {
+                                    closed = true;
+                                    break;
                                 }
                             }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -689,8 +696,8 @@ fn capture_windows(
     input: Option<Vec<u8>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     timeout: std::time::Duration,
-    cancelled: &dyn Fn() -> bool,
     limit: Option<usize>,
+    cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<std::process::Output> {
     use std::io::{Read, Write};
     use std::os::windows::io::AsRawHandle;

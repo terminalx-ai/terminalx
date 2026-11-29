@@ -176,6 +176,9 @@ impl SessionManager {
         };
         self.observer.agent_event(&event);
         self.sink.emit("agent_event", &event);
+        if committed {
+            self.agent_progress(rt, &event.payload, event.subagent.is_none());
+        }
         Ok(if committed { Publication::Committed(event) } else { Publication::Uncertain(event) })
     }
 

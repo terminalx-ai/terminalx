@@ -691,6 +691,10 @@ pub fn status_fast_mode(frame: &Value) -> Option<Signal> {
     frame["fast_mode"].as_bool().map(|enabled| Signal::FastMode { enabled })
 }
 
+pub fn status_context_max(frame: &Value) -> Option<u64> {
+    frame["context_window"]["context_window_size"].as_u64().filter(|&size| size > 0)
+}
+
 /// The permission mode a hook frame says the CLI is in (#417).
 ///
 /// Nothing is sent when the reader cycles the mode with Shift+Tab: the status

@@ -451,7 +451,7 @@ it("preserves the base dashboard toolbar and named owners while presence is held
   prefs.setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["amy"] } });
   render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
   expect(screen.getByRole("button", { name: "People: Amy" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "By Anyone" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "By Anyone" })).toBeNull();
   expect(screen.getByRole("group", { name: "Active now: Amy" })).toBeTruthy();
   const row = await screen.findByRole("row", { name: /Fix login redirect/ });
   expect(within(row).getByRole("button", { name: "View profile: Amy" })).toBeTruthy();
@@ -489,9 +489,9 @@ it("preserves each organisation’s people presentation and saved owner filters 
   expect(within(held).getByText("Zoe", { exact: true })).toBeTruthy();
   expect(screen.queryByRole("row", { name: /Exclude by saved owner/ })).toBeNull();
 
-  localStorage.setItem(ownerStorageKey("a", OTHER), JSON.stringify(["zoe"]));
-  act(() => prefs.setPrefs({ selectedOrganization: OTHER, dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table" } }));
-  expect(screen.getByRole("button", { name: "By 1 person" })).toBeTruthy();
+  act(() => prefs.setPrefs({ selectedOrganization: OTHER, dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["zoe"] } }));
+  expect(screen.queryByRole("button", { name: /^By / })).toBeNull();
+  expect(screen.getByRole("button", { name: "People: Zoe" })).toBeTruthy();
   expect(screen.getByRole("row", { name: /Fix login redirect/ })).toBeTruthy();
   expect(screen.getByRole("row", { name: /Landing page copy/ })).toBeTruthy();
   expect(screen.queryByRole("row", { name: /Exclude by saved owner/ })).toBeNull();

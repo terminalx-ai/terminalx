@@ -1068,7 +1068,6 @@ export function Composer({
     setSwitched(null);
   }, [tab.id]);
   const modelRowValue = noModels ? (noModelsFound ? NONE_FOUND : "Loading…") : modelName;
-  const percent = contextUsed != null && contextMax != null && contextMax > 0 ? Math.min(100, Math.max(0, Math.round(contextUsed / contextMax * 100))) : null;
 
   // Review comments added from a diff wait in the draft (PRO-392): said above the box until they are sent or removed.
   const reviewsReady = pendingReviewCount(tab.id, draft);
@@ -1430,7 +1429,6 @@ export function Composer({
             <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
-            {percent != null && <span aria-hidden className="-ml-1 pr-1 text-xs tabular-nums text-muted-foreground" data-testid="context-percent">{percent}%</span>}
             {!isNarrow && (fileSource || mentioning) && (
               <WithTooltip label={mentioning ? "Mention a person or file" : "Mention a file"} keys={["@"]}>
                 <Button
