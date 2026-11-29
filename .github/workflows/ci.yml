@@ -702,9 +702,23 @@ jobs:
       - name: build the computer-use helper app
         id: helper
         run: node scripts/build-computer-macos.mjs
-      - name: clippy
+      # A 7 GB macOS runner swaps heavily if `clippy --all-targets` compiles
+      # `raccoon` lib and `raccoon` test in parallel. On push, check `--lib`
+      # alone (one compiler, zero swap; `linux-rust` checks `--all-targets`).
+      # On nightly/manual runs, prime the library with `--test serde_field_naming`
+      # then run `--all-targets -j 1` so only one `clippy-driver` runs at a time.
+      - name: clippy (library on push)
+        if: github.event_name == 'push'
         working-directory: src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --lib -- -D warnings
+      - name: clippy (the library by itself)
+        if: github.event_name != 'push'
+        working-directory: src-tauri
+        run: cargo clippy --locked --test serde_field_naming -- -D warnings
+      - name: clippy (all targets, single job to avoid 7 GB swap)
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && github.event_name != 'push' }}
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -j 1 -- -D warnings
       - name: build the library's tests by themselves
         id: build
         if: ${{ !cancelled() && steps.helper.outcome == 'success' }}

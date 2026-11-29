@@ -414,9 +414,15 @@ def validate(workflow):
     assert len(nextest_steps) == 2 and build < save - 1 and steps[save - 1].get("id") == "aside" and steps[save - 1]["if"].startswith("${{ !cancelled() && steps.build.outcome == 'success' && "), "the cache is saved right after the build"
     assert steps[save + 1].get("run") == PUT_BACK and steps[save + 1].get("if") == "${{ !cancelled() && steps.aside.outcome != 'skipped' }}" and steps[save + 1].get("working-directory") == "src-tauri", "the build is put back after the save"
     assert save + 1 < min(nextest_steps), "the cache is saved before the tests"
-    assert [names[i] for i in clippy] == ["cargo clippy --locked --all-targets -- -D warnings"] and max(clippy) < build, "single macOS Clippy pass ahead of the tests"
+    assert [names[i] for i in clippy] == [
+        "cargo clippy --locked --lib -- -D warnings",
+        "cargo clippy --locked --test serde_field_naming -- -D warnings",
+        "cargo clippy --locked --all-targets -j 1 -- -D warnings",
+    ] and max(clippy) < build, "non-swapping macOS Clippy passes ahead of the tests"
     after_helper = "${{ !cancelled() && steps.helper.outcome == 'success' }}"
-    assert "if" not in native["steps"][clippy[0]], "macOS Clippy runs ahead of the suite"
+    assert native["steps"][clippy[0]].get("if") == "github.event_name == 'push'", "push runs single-process lib clippy on macOS"
+    assert native["steps"][clippy[1]].get("if") == "github.event_name != 'push'", "nightly/manual primes lib clippy first"
+    assert native["steps"][clippy[2]].get("if") == "${{ !cancelled() && steps.helper.outcome == 'success' && github.event_name != 'push' }}", "nightly/manual runs all-targets clippy with -j 1"
     assert native["steps"][build].get("if") == after_helper and native["steps"][build].get("id") == "build", "macOS builds the library's tests whenever it runs, also after a lint"
     assert any(s.get("id") == "helper" and s.get("run") == "node scripts/build-computer-macos.mjs" for s in native["steps"][: clippy[0]]), "the step the build waits on"
     assert any("macos-rust.py --filters" in s.get("run", "") and s.get("if") == "${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'push' }}" for s in native["steps"]), "push runs macOS platform filters under nextest"
@@ -754,9 +760,9 @@ class WorkflowSecurity(unittest.TestCase):
         self.rejects(lambda w: w["jobs"]["macos-native"]["concurrency"].update({"cancel-in-progress": "true"}))
 
     def test_macos_clippy_stopping_the_suite_is_rejected(self):
-        self.rejects(lambda w: self.step(w, "macos-native", name="clippy").update({"continue-on-error": True}))
+        self.rejects(lambda w: self.step(w, "macos-native", name="clippy (library on push)").update({"continue-on-error": True}))
         self.rejects(lambda w: self.step(w, "macos-native", name="build the library").pop("if"))
-        self.rejects(lambda w: self.step(w, "macos-native", name="clippy").update({"if": "false"}))
+        self.rejects(lambda w: self.step(w, "macos-native", name="clippy (all targets").update({"if": "false"}))
         self.rejects(lambda w: self.step(w, "macos-native", run="swift test").update({"if": "github.event_name != 'push'"}))
 
     def test_serve_test_binary_run_by_no_job_is_rejected(self):
