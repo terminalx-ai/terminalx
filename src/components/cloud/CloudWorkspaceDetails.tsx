@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Popover } from "radix-ui";
 import { Info, Loader2, RotateCcw } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -86,7 +86,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
   const logUrl = d && provisioningLogUrl(d);
   const openLog = async () => {
     if (!logUrl || currentResult.current !== result || scope !== detailsScope()) return;
-    try { await openUrl(logUrl); }
+    try { await openExternalWebUrl(logUrl); }
     catch { if (currentResult.current === result && scope === detailsScope()) setLogError(true); }
   };
   const write = async (field: CopyField, initial = false) => {

@@ -10,7 +10,7 @@ import { Check, ChevronsUpDown, CircleAlert, ExternalLink, Loader2, Monitor, Moo
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { isMac, profile } from "@/lib/platform";
 import { getVersion } from "@tauri-apps/api/app";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { checkForUpdate, installUpdate, useUpdate } from "@/lib/updates";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
@@ -94,7 +94,7 @@ export function GeneralTab() {
       )}
       {/* Why the switch did not turn on (refused, not answered, or asked again too soon): never a silent no. */}
       {CLOUD_CONTROL_HAS_SETTING && cloudControlReason && (
-        <p role="status" data-testid="cloud-control-reason" className="pb-2 text-[11px] text-amber-600 dark:text-amber-400">
+        <p role="status" data-testid="cloud-control-reason" className="pb-2 text-[11px] text-warning">
           {cloudControlReason}
         </p>
       )}
@@ -554,9 +554,10 @@ export function IntegrationsTab() {
         <div className="mt-2 flex items-center gap-2">
           <input
             type="password"
+            aria-label="Linear API key"
             value={key}
             onChange={(e) => setKey(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && key.trim() && void save(key)}
+            onKeyDown={(e) => e.key === "Enter" && !busy && key.trim() && void save(key)}
             placeholder={linear?.connected ? "Paste a new key to replace" : "lin_api_…"}
             spellCheck={false}
             className="h-8 min-w-0 flex-1 rounded-md bg-well px-2 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -596,7 +597,7 @@ export function AboutTab() {
           <button
             type="button"
             className="inline-flex items-center gap-1 underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
-            onClick={() => void openUrl(repoFile("THIRD-PARTY-NOTICES.md"))}
+            onClick={() => void openExternalWebUrl(repoFile("THIRD-PARTY-NOTICES.md"))}
           >
             Third-party notices <ExternalLink className="size-3" />
           </button>
@@ -662,7 +663,7 @@ function Changelog() {
   return (
     <div className="flex flex-col gap-2">
       <div className="prose-chat rounded-lg bg-well px-3 py-2 text-[13px]">
-        <Markdown text={(all ? RELEASES : RELEASES.slice(0, FIRST_SHOWN)).join("\n")} />
+        <Markdown text={(all ? RELEASES : RELEASES.slice(0, FIRST_SHOWN)).join("\n")} webLinksOnly remoteImages={false} />
       </div>
       {!all && earlier > 0 && (
         <Button variant="ghost" size="sm" className="self-start" onClick={() => setAll(true)}>

@@ -115,13 +115,15 @@ it("removes the plan entry from an open account menu when privacy is enabled", a
   expect(screen.queryByText("free")).toBeNull();
 });
 
-it("logs out from the account menu", async () => {
+it("logs out from the account menu after confirmation", async () => {
   const { signOut } = await import("@/lib/account");
   publish(connected);
   render(<AccountSidebarEntry onOpenAccount={mocks.open} />);
   fireEvent.keyDown(screen.getByRole("button", { name: "Ada" }), { key: "Enter" });
   expect(await screen.findByText("ada@example.invalid")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "Log out" }));
+  expect(signOut).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
   expect(signOut).toHaveBeenCalledOnce();
   expect(mocks.open).not.toHaveBeenCalled();
 });

@@ -689,6 +689,8 @@ pub enum Payload {
     // ---- indicators
     ModelRequestStarted,
     UsageUpdate(Usage),
+    /// The reported capacity changed, possibly between turns. Replay needs this even without a new token reading.
+    ContextWindowChanged { context_max: u64 },
     ContextCompactionStarted,
     /// Additive lifecycle channel. No current provider emits confirmed starts.
     ContextCompactionLifecycle {

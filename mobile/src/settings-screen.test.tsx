@@ -41,7 +41,15 @@ vi.mock("react-native", () => {
   const flat = (style: unknown): Record<string, unknown> => Array.isArray(style) ? Object.assign({}, ...style.map(flat)) : style && typeof style === "object" ? style as Record<string, unknown> : {};
   const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: unknown }) => <div data-testid={testID} data-bg={flat(style).backgroundColor as string | undefined}>{children}</div>;
   return {
+    useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
     View, Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>, ScrollView: View,
+    FlatList: ({ data = [], renderItem, keyExtractor, ListHeaderComponent, ListEmptyComponent, ListFooterComponent }: any) => (
+      <div>
+        {ListHeaderComponent}
+        {data.length ? data.map((item: unknown, index: number) => <div key={keyExtractor ? keyExtractor(item, index) : index}>{renderItem({ item, index })}</div>) : ListEmptyComponent}
+        {ListFooterComponent}
+      </div>
+    ),
     TextInput: ({ accessibilityLabel, value, onChangeText }: any) => <input aria-label={accessibilityLabel} value={value} onChange={(event) => onChangeText(event.currentTarget.value)} />,
     Platform: { OS: "ios" }, Alert: { alert: mocks.alert }, useColorScheme: () => "dark",
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
@@ -197,6 +205,15 @@ it("shows the account as one row that opens the account screen, with Sign out on
   expect(container.textContent).toContain("Signed in asAlexalex@example.com");
   const signOut = [...container.querySelectorAll("button")].find((b) => b.textContent === "Sign out")!;
   await act(async () => signOut.click());
+  // U-58: destructive sign-out asks for confirmation before wiping session/keys.
+  expect(mocks.app.signOut).not.toHaveBeenCalled();
+  expect(mocks.alert).toHaveBeenCalledWith(
+    "Sign out?",
+    expect.stringContaining("Signing out removes"),
+    expect.arrayContaining([expect.objectContaining({ text: "Cancel", style: "cancel" }), expect.objectContaining({ text: "Sign out", style: "destructive" })]),
+  );
+  const confirm = (mocks.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[]).find((b) => b.text === "Sign out")!;
+  await act(async () => { confirm.onPress?.(); });
   expect(mocks.app.signOut).toHaveBeenCalledTimes(1);
   expect(mocks.back).toHaveBeenCalledTimes(1);
 });

@@ -1,4 +1,5 @@
 import type { AgentEvent, BackgroundTask, BotMessage, FileEdit, FileRef, Goal, HandoffNote, Payload, PermissionOption, Question, ScreenPrompt, ToolResult, Usage } from "./events";
+import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
 
@@ -451,6 +452,10 @@ export class TranscriptReducer {
   push(event: AgentEvent): void {
     this.version++;
     const payload: Payload = event.payload;
+    if (payload.type === "context_window_changed") {
+      if (!event.subagent) this.contextMax = payload.contextMax;
+      return;
+    }
     const followsCompaction = this.afterCompaction;
     const previousTs = this.lastTs;
     const eventAt = Date.parse(event.ts);
@@ -689,7 +694,7 @@ export class TranscriptReducer {
         if (payload.status !== "ok" && payload.detail) turn.detail = payload.detail;
         if (payload.usage) {
           if (payload.usage.contextUsed != null) this.contextUsed = payload.usage.contextUsed;
-          if (payload.usage.contextMax != null) this.contextMax = payload.usage.contextMax;
+          this.contextMax = contextMaxForUsage(event.harness, payload.usage, this.contextMax);
           if (payload.usage.model) this.model = payload.usage.model;
           turn.usage = payload.usage;
           turn.model = payload.usage.model ?? turn.model;
@@ -767,7 +772,7 @@ export class TranscriptReducer {
         break;
       case "usage_update":
         if (payload.contextUsed != null) this.contextUsed = payload.contextUsed;
-        if (payload.contextMax != null) this.contextMax = payload.contextMax;
+        this.contextMax = contextMaxForUsage(event.harness, payload, this.contextMax);
         if (payload.model) this.model = payload.model;
         break;
       case "context_compaction_started":
@@ -1153,14 +1158,31 @@ export function callTarget(call: ToolCall): string | undefined {
   return undefined;
 }
 
+const messageTimeFormatters = new Map<string, { short: Intl.DateTimeFormat; full: Intl.DateTimeFormat }>();
+
+function getMessageTimeFormatters(locales?: string, timeZone?: string) {
+  const key = `${locales ?? ""}\0${timeZone ?? ""}`;
+  let pair = messageTimeFormatters.get(key);
+  if (!pair) {
+    if (messageTimeFormatters.size >= 32) messageTimeFormatters.clear();
+    pair = {
+      short: new Intl.DateTimeFormat(locales, { timeStyle: "short", timeZone }),
+      full: new Intl.DateTimeFormat(locales, { dateStyle: "full", timeStyle: "long", timeZone }),
+    };
+    messageTimeFormatters.set(key, pair);
+  }
+  return pair;
+}
+
 /** Local display of an authoritative event time. Unzoned/invalid legacy values are unknown. */
 export function messageTime(ts?: string, locales?: string, timeZone?: string): { short: string; full: string; iso: string } | undefined {
   if (!ts || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(ts)) return undefined;
   const date = new Date(ts);
   if (!Number.isFinite(date.getTime())) return undefined;
+  const formatters = getMessageTimeFormatters(locales, timeZone);
   return {
-    short: new Intl.DateTimeFormat(locales, { timeStyle: "short", timeZone }).format(date),
-    full: new Intl.DateTimeFormat(locales, { dateStyle: "full", timeStyle: "long", timeZone }).format(date),
+    short: formatters.short.format(date),
+    full: formatters.full.format(date),
     iso: date.toISOString(),
   };
 }

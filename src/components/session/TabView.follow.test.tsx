@@ -155,6 +155,23 @@ describe("a tab that is a terminal", () => {
 });
 
 describe("a tab whose agent was started by hand", () => {
+  it.each(["live", "replay"] as const)("uses Haiku's window after resuming a managed Opus conversation (%s)", async (source) => {
+    const opus = { model: "claude-opus-5-5", contextUsed: 40_000, contextMax: 1_000_000 };
+    const haiku = { model: "claude-haiku-4-5-20251001", contextUsed: 150_000 };
+    const log = [event("claude", { type: "turn_completed", status: "ok", authFailed: false, usage: opus })];
+    if (source === "replay") log.push(event("claude", { type: "turn_completed", status: "ok", authFailed: false, usage: haiku }));
+    mocks.views.views = { [tabId()]: "chat" };
+    open({ front: "by_hand", contextMax: opus.contextMax }, log);
+    if (source === "live") {
+      await screen.findByRole("button", { name: "Context 4% used" });
+      act(() => applyEvent(event("claude", { type: "usage_update", ...haiku })));
+    }
+    expect((await screen.findByRole("button", { name: "Context about 75% used" })).textContent).toBe("≈75%");
+    become({ front: "agent" });
+    act(() => applyEvent(event("claude", { type: "context_window_changed", contextMax: 200_000 })));
+    expect((await screen.findByRole("button", { name: "Context 75% used" })).textContent).toBe("75%");
+  });
+
   it("opens on its terminal, in the shell's own pane", async () => {
     open({ front: "by_hand", pane: "session1:abc", status: "in_progress" });
     await waitFor(() => expect(screen.getByTestId("terminal-view-title").textContent).toBe("Terminal view · Working"));

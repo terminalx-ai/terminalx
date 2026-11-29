@@ -163,12 +163,14 @@ export function openSlotsLink(data: string, link: string) {
   setPending({ name: read.from, slots: read.slots, link });
 }
 
+const subscribePending = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
 export function SlotsLinkHost() {
   const offer = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribePending,
     () => pending,
     () => pending,
   );

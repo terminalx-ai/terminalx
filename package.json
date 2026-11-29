@@ -3,7 +3,7 @@
   "description": "TerminalX \u2014 a desktop workbench for coding agents",
   "private": true,
   "license": "MIT",
-  "version": "0.2.41",
+  "version": "0.2.43",
   "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=24"
@@ -94,7 +94,6 @@
     "@tauri-apps/plugin-notification": "^2.4.0",
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-process": "^2.3.1",
-    "@tauri-apps/plugin-shell": "^2.3.6",
     "@tauri-apps/plugin-updater": "^2.11.0",
     "@terminalx/portable": "workspace:*",
     "@xterm/addon-fit": "^0.11.0",

@@ -122,6 +122,7 @@ import { openOrganizationSettings } from "@/lib/settingsLinks";
 import { parseCloudWorkspaceKey } from "@/types/target";
 import { visiblePaletteSessions } from "@/lib/organizationSessions";
 import {
+  getPaletteIndex,
   openNewIssue,
   openWorkspace,
   refreshWorkspaces,
@@ -140,7 +141,7 @@ import { useAccount } from "@/lib/account";
 import { defaultOrgId, lastActivity, liveCloudOrgIds } from "@/lib/cloudCatalog";
 import { useCloudProjectChoices } from "@/components/session/CloudNewSession";
 import { mayStartCloudSessions } from "@/lib/multiOrg";
-import { setStatusSettings, useStatus } from "@/lib/status";
+import { setStatusSettings, useStatusSelector } from "@/lib/status";
 import { THEMES, setMode, setTheme, useTheme } from "@/lib/theme";
 import { relativeTime } from "@/lib/time";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
@@ -427,7 +428,7 @@ export function CommandPalette({
   onCreated: (sessionId: string, tabId: string, text: string) => void;
 }) {
   const store = useSessionStore();
-  const status = useStatus();
+  const statusSettings = useStatusSelector((s) => s.settings);
   const theme = useTheme();
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<PaletteScope>("all");
@@ -674,16 +675,16 @@ export function CommandPalette({
         id: "command:status-toggle",
         group: "commands" as const,
         primary: "Toggle status bar",
-        secondary: status.settings.visible ? "Currently shown" : "Currently hidden",
+        secondary: statusSettings.visible ? "Currently shown" : "Currently hidden",
         recentAt: 20,
         icon: Gauge,
-        run: () => void setStatusSettings({ visible: !status.settings.visible }),
+        run: () => void setStatusSettings({ visible: !statusSettings.visible }),
       }),
       indexPaletteItem({
         id: "command:usage-used",
         group: "commands" as const,
         primary: "Show usage as Used",
-        secondary: status.settings.percent === "used" ? "Current percentage display" : "Status bar percentage display",
+        secondary: statusSettings.percent === "used" ? "Current percentage display" : "Status bar percentage display",
         recentAt: 19,
         icon: BarChart3,
         run: () => void setStatusSettings({ percent: "used" }),
@@ -692,7 +693,7 @@ export function CommandPalette({
         id: "command:usage-remaining",
         group: "commands" as const,
         primary: "Show usage as Remaining",
-        secondary: status.settings.percent === "remaining" ? "Current percentage display" : "Status bar percentage display",
+        secondary: statusSettings.percent === "remaining" ? "Current percentage display" : "Status bar percentage display",
         recentAt: 18,
         icon: BarChart3,
         run: () => void setStatusSettings({ percent: "remaining" }),
@@ -758,7 +759,7 @@ export function CommandPalette({
         ]
       : [];
     return [...runEntries, ...shortcutEntries, ...extras];
-  }, [sections, store.projects, selectedSession, statusTarget, store.selectedCloudWorkspace, cloud.live, cloud.mayCreate, cloud.orgName, runAction, keymap, status.settings.percent, status.settings.visible, theme.mode, theme.theme, switches, introSlides]);
+  }, [sections, store.projects, selectedSession, statusTarget, store.selectedCloudWorkspace, cloud.live, cloud.mayCreate, cloud.orgName, runAction, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
 
   const fileEntries = useMemo<FileEntry[]>(
     () => fileHits.map((hit, index) => indexPaletteItem({
@@ -847,15 +848,20 @@ export function CommandPalette({
   const currentOrganization = (organizationDisplay === "one" ? selectedOrganization : null) ?? switchTargets[0]?.id;
   // And their projects among the projects, each named with its organization (a hidden organization's only when searched for, like its sessions).
   const cloudProjects = useCloudProjectChoices();
+  const basePaletteIndex = useMemo(
+    () => (open ? getPaletteIndex(store) : { sessions: [], workspaces: [], projects: [] }),
+    [open, store.sessions, store.projects, store.workspaces, store.harnesses],
+  );
   const paletteIndex = useMemo(() => {
+    if (!open) return basePaletteIndex;
     const projects = cloudProjects
       .filter((org) => deferredQuery.trim() || visibleIds.has(org.orgId))
       .flatMap((org) => org.projects.map((project) => ({ ...project, orgName: org.orgName, workspaces: project.workspaces.map((node) => ({ name: node.item.workspace.name, lastActivity: lastActivity(node.item.workspace) })) })));
     return withCloudProjects(
-      withCloudSessions(store.paletteIndex, buildCloudPaletteSessions(visiblePaletteSessions(cloudSessions, visibleIds, deferredQuery), store.harnesses)),
+      withCloudSessions(basePaletteIndex, buildCloudPaletteSessions(visiblePaletteSessions(cloudSessions, visibleIds, deferredQuery), store.harnesses)),
       buildCloudPaletteProjects(projects),
     );
-  }, [store.paletteIndex, cloudSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
+  }, [open, basePaletteIndex, cloudSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
 
   // The open session's title: what "This session" is, and what Move to section moves.
   const sessionTitle = selectedSession ? conversationTitle(selectedSession) : (statusTarget?.title ?? null);
@@ -1032,7 +1038,7 @@ export function CommandPalette({
 
     if (smartInput?.kind === "path") {
       const path = cleanPath(smartInput.path);
-      const match = store.paletteIndex.workspaces
+      const match = basePaletteIndex.workspaces
         .filter((item) => path === cleanPath(item.workspace.path) || path.startsWith(`${cleanPath(item.workspace.path)}/`))
         .sort((a, b) => b.workspace.path.length - a.workspace.path.length)[0];
       if (match) {
@@ -1173,7 +1179,7 @@ export function CommandPalette({
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
       ...(settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup]),
     ].filter((group) => paletteScopeShows(scope, group.id));
-  }, [moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, statusSessionId, statusTarget, settingStatus, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, store.paletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
+  }, [moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, statusSessionId, statusTarget, settingStatus, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
 
   const renderedGroups = useMemo(() => {
     let offset = 0;
@@ -1181,8 +1187,24 @@ export function CommandPalette({
       if (!group.rows.length && !group.note && !group.emptyText) return [];
       // The Actions tab is the whole list, scrolled (design 07.04); elsewhere a group shows its first few.
       const cap = expanded[group.id] || scope === "actions" || group.id === "organizations" ? group.rows.length : (GROUP_CAPS[group.id] ?? 8);
-      const rows = group.rows.slice(0, cap);
-      const rendered = { ...group, rows, offset, more: group.rows.length - rows.length };
+      const sliced = group.rows.slice(0, cap);
+      const more = group.rows.length - sliced.length;
+      const rows: PaletteRow[] = more > 0
+        ? [
+            ...sliced,
+            {
+              id: `palette:more:${group.id}`,
+              kind: "command",
+              primary: `${more} more`,
+              secondary: "",
+              primaryRanges: [],
+              secondaryRanges: [],
+              closeBefore: false,
+              run: () => setExpanded((current) => ({ ...current, [group.id]: true })),
+            },
+          ]
+        : sliced;
+      const rendered = { ...group, rows, offset, more };
       offset += rows.length;
       return rendered;
     });
@@ -1257,9 +1279,10 @@ export function CommandPalette({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
         showClose={false}
+        layout="pinned"
         width="max-w-[42.5rem]"
-        // A fixed top (design 07.04: 96px), not centred in what is left: the palette stays where it is whatever it lists.
-        className={cn("bottom-auto top-24 max-h-[calc(100dvh-7rem)] gap-0 overflow-hidden p-0", orgFooter && "flex flex-col")}
+        // Near the top of the window (design 07.04), clamped on short windows so the footer never clips.
+        className={cn("bottom-auto top-24 max-h-[min(42rem,calc(100dvh-7rem))] gap-0 overflow-hidden p-0", orgFooter && "flex flex-col")}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1276,6 +1299,10 @@ export function CommandPalette({
           <Search className="size-4 shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-haspopup="listbox"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onInputKeyDown}
@@ -1293,7 +1320,7 @@ export function CommandPalette({
 
         {subview ? (
           // A view of one action (design 07.13): the way back, and what it acts on.
-          <div className="flex h-10 items-center gap-2 border-b border-hairline px-3 text-[12.5px]">
+          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-[12.5px]">
             <button
               type="button"
               className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-veil-strong px-2 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -1331,13 +1358,9 @@ export function CommandPalette({
           </div>
         )}
 
-        {error && <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+        {error && <div role="alert" className="mx-3 mt-2 max-h-24 shrink-0 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
 
-        <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn(
-          "overflow-y-auto px-1.5 pb-1.5 scrollbar-thin",
-          orgFooter ? "h-[23.75rem] min-h-0" : "max-h-[min(35rem,calc(100dvh-15rem))]",
-          subview && "pt-1.5",
-        )}>
+        <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn("min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5 scrollbar-thin", orgFooter && "h-[23.75rem]", subview && "pt-1.5")}>
           {renderedGroups.map((group, at) => (
             <section key={group.id} role="group" {...(group.label ? { "aria-labelledby": `palette-group-${group.id}` } : { "aria-label": group.id === "sections" ? "Sections" : "More" })}>
               {group.note && (
@@ -1373,18 +1396,6 @@ export function CommandPalette({
                   />
                 );
               })}
-              {group.more > 0 && (
-                <button
-                  type="button"
-                  className="mx-2 mt-1 rounded-md px-2 py-1 text-xs text-faint outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                  onClick={() => {
-                    setExpanded((current) => ({ ...current, [group.id]: true }));
-                    inputRef.current?.focus();
-                  }}
-                >
-                  {group.more} more
-                </button>
-              )}
             </section>
           ))}
           {empty && (
@@ -1450,6 +1461,26 @@ function PaletteResultRow({
   onHover: (index: number) => void;
   onSelect: (row: PaletteRow) => void;
 }) {
+  if (row.id.startsWith("palette:more:")) {
+    return (
+      <button
+        id={row.id}
+        type="button"
+        role="option"
+        aria-selected={selected}
+        data-palette-index={index}
+        onMouseMove={() => onHover(index)}
+        onFocus={() => onHover(index)}
+        onClick={() => onSelect(row)}
+        className={cn(
+          "mt-1 flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs outline-none",
+          selected ? "bg-selected text-foreground shadow-button" : "text-faint hover:bg-veil-raised hover:text-foreground",
+        )}
+      >
+        {row.primary}
+      </button>
+    );
+  }
   const Icon = row.icon ?? (
     row.kind === "workspace" || row.kind === "smart-workspace" ? GitBranch
       : row.kind === "file" ? FileText

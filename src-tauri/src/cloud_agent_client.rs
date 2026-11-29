@@ -121,7 +121,7 @@ impl KeychainKeys {
         let _ = self.service.set(key_service_name(app_identifier, crate::account::dev_keychain_service().as_deref()));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop")))]
     fn service(&self) -> Result<&str> {
         self.service.get().map(String::as_str).ok_or_else(|| anyhow!("the key store is not configured"))
     }
@@ -131,28 +131,76 @@ fn key_account(organization_id: &str, workspace_id: &str, key_id: &str) -> Strin
     format!("{organization_id}/{workspace_id}/{key_id}")
 }
 
-// Through `crate::keychain`, which makes Keychain calls one at a time.
-#[cfg(target_os = "macos")]
+// Through `crate::keychain` (macOS Keychain, Windows DPAPI vault, Linux Secret Service).
+#[cfg(any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop")))]
 impl KeyStore for KeychainKeys {
     fn put(&self, organization_id: &str, workspace_id: &str, key_id: &str, key: &[u8; crypto::KEY_LEN]) -> Result<()> {
-        crate::keychain::set(self.service()?, &key_account(organization_id, workspace_id, key_id), key).with_context(|| crate::platform_profile::localize("save a workspace key to the Keychain"))
+        crate::keychain::set(self.service()?, &key_account(organization_id, workspace_id, key_id), key)
+            .with_context(|| crate::platform_profile::localize("save a workspace key to the Keychain"))?;
+        #[cfg(not(target_os = "macos"))]
+        let _ = remove_legacy_key_entry(organization_id, workspace_id, key_id);
+        Ok(())
     }
 
     fn get(&self, organization_id: &str, workspace_id: &str, key_id: &str) -> Result<Option<[u8; crypto::KEY_LEN]>> {
-        let Some(bytes) = crate::keychain::get(self.service()?, &key_account(organization_id, workspace_id, key_id)).with_context(|| crate::platform_profile::localize("read a workspace key from the Keychain"))? else {
-            return Ok(None);
-        };
-        let bytes = Zeroizing::new(bytes);
-        Ok(Some(bytes.as_slice().try_into().map_err(|_| anyhow!("a stored workspace key is not 32 bytes"))?))
+        if let Some(bytes) = crate::keychain::get(self.service()?, &key_account(organization_id, workspace_id, key_id))
+            .with_context(|| crate::platform_profile::localize("read a workspace key from the Keychain"))?
+        {
+            let bytes = Zeroizing::new(bytes);
+            return Ok(Some(bytes.as_slice().try_into().map_err(|_| anyhow!("a stored workspace key is not 32 bytes"))?));
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Ok(Some(legacy)) = take_legacy_key_entry(organization_id, workspace_id, key_id) {
+            let legacy = Zeroizing::new(legacy);
+            if crate::keychain::set(self.service()?, &key_account(organization_id, workspace_id, key_id), &*legacy).is_ok() {
+                let _ = remove_legacy_key_entry(organization_id, workspace_id, key_id);
+            }
+            return Ok(Some(*legacy));
+        }
+        Ok(None)
     }
 
     fn delete(&self, organization_id: &str, workspace_id: &str, key_id: &str) -> Result<()> {
-        crate::keychain::delete(self.service()?, &key_account(organization_id, workspace_id, key_id)).with_context(|| crate::platform_profile::localize("delete a workspace key from the Keychain"))
+        let res = crate::keychain::delete(self.service()?, &key_account(organization_id, workspace_id, key_id))
+            .with_context(|| crate::platform_profile::localize("delete a workspace key from the Keychain"));
+        #[cfg(not(target_os = "macos"))]
+        let _ = remove_legacy_key_entry(organization_id, workspace_id, key_id);
+        res
     }
 }
 
-/// Elsewhere: a 0600 file per workspace next to the index.
-#[cfg(not(target_os = "macos"))]
+/// Legacy plaintext file cleanup/migration for pre-vault non-macOS installs.
+#[cfg(all(not(target_os = "macos"), any(windows, all(target_os = "linux", feature = "desktop"))))]
+fn legacy_secret_file(organization_id: &str, workspace_id: &str) -> Result<PathBuf> {
+    if !valid_id(organization_id) || !valid_id(workspace_id) {
+        return Err(anyhow!("invalid cloud agent identifier"));
+    }
+    Ok(crate::store::root()?.join("cloud-agent-keys").join(format!("{organization_id}--{workspace_id}.json")))
+}
+
+#[cfg(all(not(target_os = "macos"), any(windows, all(target_os = "linux", feature = "desktop"))))]
+fn take_legacy_key_entry(organization_id: &str, workspace_id: &str, key_id: &str) -> Result<Option<[u8; crypto::KEY_LEN]>> {
+    let path = legacy_secret_file(organization_id, workspace_id)?;
+    let Some(keys) = read_json::<BTreeMap<String, String>>(&path)? else { return Ok(None) };
+    keys.get(key_id).map(|key| crypto::key_from_b64(key)).transpose()
+}
+
+#[cfg(all(not(target_os = "macos"), any(windows, all(target_os = "linux", feature = "desktop"))))]
+fn remove_legacy_key_entry(organization_id: &str, workspace_id: &str, key_id: &str) -> Result<()> {
+    let path = legacy_secret_file(organization_id, workspace_id)?;
+    let Some(mut keys) = read_json::<BTreeMap<String, String>>(&path)? else { return Ok(()) };
+    if keys.remove(key_id).is_some() {
+        if keys.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            write_atomic(&path, &serde_json::to_vec(&keys)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Headless fallback without an OS vault (e.g. non-desktop Unix).
+#[cfg(not(any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
 impl KeyStore for KeychainKeys {
     fn put(&self, organization_id: &str, workspace_id: &str, key_id: &str, key: &[u8; crypto::KEY_LEN]) -> Result<()> {
         let path = secret_file(organization_id, workspace_id)?;
@@ -170,14 +218,21 @@ impl KeyStore for KeychainKeys {
         let path = secret_file(organization_id, workspace_id)?;
         let mut keys: BTreeMap<String, String> = read_json(&path)?.unwrap_or_default();
         if keys.remove(key_id).is_some() {
-            write_atomic(&path, &serde_json::to_vec(&keys)?)?;
+            if keys.is_empty() {
+                let _ = std::fs::remove_file(&path);
+            } else {
+                write_atomic(&path, &serde_json::to_vec(&keys)?)?;
+            }
         }
         Ok(())
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
 fn secret_file(organization_id: &str, workspace_id: &str) -> Result<PathBuf> {
+    if !valid_id(organization_id) || !valid_id(workspace_id) {
+        return Err(anyhow!("invalid cloud agent identifier"));
+    }
     let dir = crate::store::root()?.join("cloud-agent-keys");
     crate::cloud_bootstrap::ensure_private_dir(&dir)?;
     Ok(dir.join(format!("{organization_id}--{workspace_id}.json")))
@@ -498,7 +553,15 @@ enum Reply {
 }
 
 fn valid_id(value: &str) -> bool {
-    (1..=128).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    if !(1..=128).contains(&value.len())
+        || value == "."
+        || value == ".."
+        || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        return false;
+    }
+    let mut components = Path::new(value).components();
+    matches!((components.next(), components.next()), (Some(std::path::Component::Normal(_)), None))
 }
 
 use crate::cloud_agents::now_ms;
@@ -562,18 +625,41 @@ impl CloudAgentClient {
 
     /// Whether a workspace directory (`<root>/<user>/<org>/<workspace>`) still
     /// belongs to the signed-in user and a reachable organization. Checked
-    /// under `self.lock` right before a write, the lock a purge holds.
+    /// under `self.lock` right before a write or purge, verifying strictly
+    /// three `Component::Normal` segments under `self.root`.
     fn writable(&self, dir: &Path) -> bool {
         let Ok(relative) = dir.strip_prefix(&self.root) else { return false };
-        let mut parts = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned());
-        match (parts.next(), parts.next()) {
-            (Some(user), Some(org)) => self.accounts.still_allowed(&user, &org),
+        let mut parts = relative.components();
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (
+                Some(std::path::Component::Normal(user)),
+                Some(std::path::Component::Normal(org)),
+                Some(std::path::Component::Normal(workspace)),
+                None,
+            ) => {
+                let (Some(user), Some(org), Some(workspace)) = (user.to_str(), org.to_str(), workspace.to_str()) else {
+                    return false;
+                };
+                valid_id(user) && valid_id(org) && valid_id(workspace) && self.accounts.still_allowed(user, org)
+            }
             _ => false,
         }
     }
 
     fn send_lock(&self, dir: &Path) -> Arc<Mutex<()>> {
-        self.send_locks.lock().unwrap().entry(dir.to_path_buf()).or_default().clone()
+        let mut locks = self.send_locks.lock().unwrap();
+        if locks.len() >= 128 && !locks.contains_key(dir) {
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        locks.entry(dir.to_path_buf()).or_default().clone()
+    }
+
+    fn prune_workspace_state(&self, dir: &Path) {
+        self.refused.lock().unwrap().remove(dir);
+        let mut locks = self.send_locks.lock().unwrap();
+        if locks.get(dir).is_some_and(|lock| Arc::strong_count(lock) == 1) {
+            locks.remove(dir);
+        }
     }
 
     fn dir(&self, ctx: &Ctx, workspace_id: &str) -> Result<PathBuf, String> {
@@ -1082,6 +1168,9 @@ impl CloudAgentClient {
         let send = self.send_lock(&dir);
         let _send = send.lock().unwrap();
         let _guard = self.lock.lock().unwrap();
+        if !self.writable(&dir) {
+            return Err("cloud_remote_organization_mismatch".into());
+        }
         if !dir.exists() {
             return Ok(Purged::default());
         }
@@ -1096,6 +1185,10 @@ impl CloudAgentClient {
             log::warn!("drop a deleted workspace's agent data: {error}");
             "cloud_agent_store_unwritable".to_string()
         })?;
+        drop(_guard);
+        drop(_send);
+        drop(send);
+        self.prune_workspace_state(&dir);
         Ok(Purged { removed: true, unsent_commands, cached_tabs })
     }
 
@@ -1152,6 +1245,20 @@ impl CloudAgentClient {
                 }
             }
         }
+        let org_root = &self.root;
+        self.refused.lock().unwrap().retain(|path, _| {
+            path.strip_prefix(org_root).ok().is_some_and(|rel| {
+                let mut comps = rel.components();
+                match (comps.next(), comps.next()) {
+                    (Some(std::path::Component::Normal(u)), Some(std::path::Component::Normal(o))) => {
+                        let (Some(u), Some(o)) = (u.to_str(), o.to_str()) else { return false };
+                        keep.is_some_and(|(ku, korgs)| ku == u && korgs.contains(o))
+                    }
+                    _ => false,
+                }
+            })
+        });
+        self.send_locks.lock().unwrap().retain(|_, lock| Arc::strong_count(lock) > 1);
     }
 
     // ------------------------------------------------------------ HTTP
@@ -1311,3 +1418,73 @@ pub async fn cloud_agent_purge_workspace(client: Client<'_>, organization_id: St
 #[cfg(test)]
 #[path = "cloud_agent_client_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod s14_path_traversal_tests {
+    use super::*;
+
+    struct StaticAccount {
+        user_id: String,
+        org_id: String,
+    }
+
+    impl AccountSource for StaticAccount {
+        fn context_in(&self, organization_id: &str) -> Result<Ctx, String> {
+            if organization_id != self.org_id {
+                return Err("cloud_remote_organization_mismatch".into());
+            }
+            Ok(Ctx {
+                user_id: self.user_id.clone(),
+                organization_id: self.org_id.clone(),
+                access_token: Zeroizing::new("tok".into()),
+            })
+        }
+
+        fn account_key(&self) -> Option<String> {
+            Some(self.user_id.clone())
+        }
+    }
+
+    #[test]
+    fn valid_id_rejects_dot_dotdot_empty_and_non_normal_segments() {
+        for bad in ["", ".", "..", "../other", "./ws", "a/b", "a\\b", "ws\0id", &"a".repeat(129)] {
+            assert!(!valid_id(bad), "must reject {bad:?}");
+        }
+        for good in ["ws_1", "org-1", "key.v1", "a:b", "user.name"] {
+            assert!(valid_id(good), "must accept {good:?}");
+        }
+    }
+
+    #[test]
+    fn writable_requires_strictly_three_normal_segments_and_purge_blocks_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cloud-agent");
+        let account = Arc::new(StaticAccount { user_id: "user_1".into(), org_id: "org_1".into() });
+        let client = CloudAgentClient::with(account, Arc::new(MemoryKeys::default()), Url::parse("http://127.0.0.1:1/").unwrap(), root.clone());
+
+        // Seed a legitimate sibling workspace under the org directory.
+        let sibling = root.join("user_1").join("org_1").join("ws_keep");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join("cache.json"), b"{}").unwrap();
+
+        assert!(client.writable(&sibling));
+        assert!(!client.writable(&root.join("user_1").join("org_1")));
+        assert!(!client.writable(&root.join("user_1").join("org_1").join(".")));
+        assert!(!client.writable(&root.join("user_1").join("org_1").join("..")));
+        assert!(!client.writable(&root.join("user_1").join("org_1").join("ws_keep").join("nested")));
+        assert!(!client.writable(&root.join("user_1").join("..").join("user_1").join("org_1").join("ws_keep")));
+
+        // Attempting to purge "." or ".." must fail and leave sibling intact.
+        assert_eq!(client.purge_workspace("org_1", ".").unwrap_err(), "cloud_agent_request_invalid");
+        assert_eq!(client.purge_workspace("org_1", "..").unwrap_err(), "cloud_agent_request_invalid");
+        assert!(sibling.join("cache.json").exists(), "parent org/user directories must never be deleted");
+
+        // All other workspace-scoped operations also reject "." and "..".
+        assert_eq!(client.has_key("org_1", ".").unwrap_err(), "cloud_agent_request_invalid");
+        assert_eq!(client.has_key("org_1", "..").unwrap_err(), "cloud_agent_request_invalid");
+        assert_eq!(client.outbox("org_1", "..", None).unwrap_err(), "cloud_agent_request_invalid");
+        assert_eq!(client.cache_load("user_1", "org_1", "..").unwrap_err(), "cloud_agent_request_invalid");
+        assert_eq!(client.cache_save("user_1", "org_1", ".", "tab_1", Some(json!({}))).unwrap_err(), "cloud_agent_request_invalid");
+        assert!(client.store_keys("user_1", "org_1", "..", &json!({"keys": []})).is_err());
+    }
+}

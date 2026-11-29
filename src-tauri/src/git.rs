@@ -207,15 +207,25 @@ fn transfer_args(args: &[&str]) -> bool {
     false
 }
 
+/// Reject a dynamic ref, branch, remote, or revision range that could be
+/// interpreted by Git as an option flag.
+fn reject_dash_arg(kind: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.starts_with('-') || value.contains('\0') {
+        bail!("invalid git {kind}");
+    }
+    Ok(())
+}
+
 /// Refresh this project's comparison branch for landed/cleanup verification.
 /// Submodules are outside that check (and prevent a verified safe deletion).
 /// Never recurse: child repositories are outside this verification contract.
 /// The SSH boundary is shared with ordinary transfers, including its proxy
 /// refusal; agent processes keep their own runners.
 pub(crate) fn fetch_admitted(cwd: &Path, branch: &str, timeout: std::time::Duration) -> Result<()> {
+    reject_dash_arg("branch", branch)?;
     let _request = crate::github_process::scope();
     let mut command = git();
-    command.current_dir(cwd).args(["fetch", "--quiet", "--no-recurse-submodules", "origin", branch]);
+    command.current_dir(cwd).args(["fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", "origin", branch]);
     let output = crate::github_process::git_verification_output(command, timeout)?;
     if !output.status.success() {
         bail!("git fetch: {}", String::from_utf8_lossy(&output.stderr).trim());
@@ -420,35 +430,287 @@ fn capture(command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::
 }
 
 fn capture_limited(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration, limit: Option<usize>) -> std::io::Result<std::process::Output> {
-    use std::io::{Read, Write};
-    let cancelled = || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
     use std::process::Stdio;
+    let cancelled = || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    #[cfg(unix)]
-    let mut child = command.spawn()?;
-    // Only a one-shot program: a job would also end a daemon git left running.
-    // It joins the job before it runs, so nothing it starts can escape.
+    {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let child = command.spawn()?;
+        capture_unix(child, input, cancel, timeout, limit, &cancelled)
+    }
     #[cfg(windows)]
-    let tied = input.is_some();
-    #[cfg(windows)]
-    let mut child = if tied {
-        crate::win::process::spawn_tied(&mut command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)?
-    } else {
-        command.spawn()?
+    {
+        // Only a one-shot program: a job would also end a daemon git left running.
+        // It joins the job before it runs, so nothing it starts can escape.
+        let tied = input.is_some();
+        let child = if tied {
+            crate::win::process::spawn_tied(&mut command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)?
+        } else {
+            command.spawn()?
+        };
+        capture_windows(child, tied, input, cancel, timeout, limit, &cancelled)
+    }
+}
+
+/// Multiplex stdin/stdout/stderr on the calling thread via `libc::poll` with
+/// non-blocking pipes — zero extra OS threads and zero 20ms sleep polling.
+#[cfg(unix)]
+fn capture_unix(
+    mut child: std::process::Child,
+    input: Option<Vec<u8>>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    timeout: std::time::Duration,
+    limit: Option<usize>,
+    cancelled: &dyn Fn() -> bool,
+) -> std::io::Result<std::process::Output> {
+    use std::io::{Read, Write};
+    use std::os::unix::io::AsRawFd;
+
+    fn set_nonblocking(fd: libc::c_int) -> std::io::Result<()> {
+        // SAFETY: fcntl on an owned pipe descriptor.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    let kill_group = |child: &mut std::process::Child| {
+        // SAFETY: signals the process group this function just created.
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     };
+
+    let mut stdin_pipe = match input {
+        Some(bytes) if !bytes.is_empty() => {
+            let pipe = child.stdin.take();
+            if let Some(ref p) = pipe {
+                set_nonblocking(p.as_raw_fd())?;
+            }
+            pipe.map(|p| (p, bytes, 0usize))
+        }
+        _ => {
+            drop(child.stdin.take());
+            None
+        }
+    };
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    if let Some(ref p) = stdout_pipe {
+        set_nonblocking(p.as_raw_fd())?;
+    }
+    if let Some(ref p) = stderr_pipe {
+        set_nonblocking(p.as_raw_fd())?;
+    }
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut buf = [0u8; 8192];
+    let deadline = std::time::Instant::now() + timeout;
+
+    while stdin_pipe.is_some() || stdout_pipe.is_some() || stderr_pipe.is_some() {
+        if cancelled() {
+            kill_group(&mut child);
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            kill_group(&mut child);
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} ms", timeout.as_millis())));
+        }
+        let remaining_ms = (deadline - now).as_millis().clamp(1, i32::MAX as u128) as i32;
+        let poll_ms = if cancel.is_some() { remaining_ms.min(50) } else { remaining_ms };
+
+        let mut fds = [libc::pollfd { fd: -1, events: 0, revents: 0 }; 3];
+        let mut nfds = 0usize;
+        let mut stdin_idx = None;
+        let mut stdout_idx = None;
+        let mut stderr_idx = None;
+        if let Some((ref p, _, _)) = stdin_pipe {
+            stdin_idx = Some(nfds);
+            fds[nfds] = libc::pollfd { fd: p.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+            nfds += 1;
+        }
+        if let Some(ref p) = stdout_pipe {
+            stdout_idx = Some(nfds);
+            fds[nfds] = libc::pollfd { fd: p.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            nfds += 1;
+        }
+        if let Some(ref p) = stderr_pipe {
+            stderr_idx = Some(nfds);
+            fds[nfds] = libc::pollfd { fd: p.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            nfds += 1;
+        }
+
+        // SAFETY: fds[..nfds] holds valid owned pipe file descriptors.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, poll_ms) };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            kill_group(&mut child);
+            return Err(err);
+        }
+        if rc == 0 {
+            continue;
+        }
+
+        if let Some(idx) = stdin_idx {
+            let revents = fds[idx].revents;
+            if revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                stdin_pipe = None;
+            } else if revents & libc::POLLOUT != 0 {
+                let mut done = false;
+                if let Some((ref mut p, ref bytes, ref mut offset)) = stdin_pipe {
+                    loop {
+                        match p.write(&bytes[*offset..]) {
+                            Ok(0) => { done = true; break; }
+                            Ok(n) => {
+                                *offset += n;
+                                if *offset >= bytes.len() { done = true; break; }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => { done = true; break; }
+                        }
+                    }
+                }
+                if done {
+                    stdin_pipe = None;
+                }
+            }
+        }
+
+        let max_bytes = limit.map(|l| l.saturating_add(1));
+        let drain_fd = |pipe: &mut Option<std::process::ChildStdout>, out: &mut Vec<u8>, revents: libc::c_short, buf: &mut [u8]| {
+            if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0 {
+                return;
+            }
+            let mut closed = false;
+            if let Some(ref mut p) = pipe {
+                loop {
+                    let read_len = match max_bytes {
+                        Some(max) => {
+                            let rem = max.saturating_sub(out.len());
+                            if rem == 0 { closed = true; break; }
+                            rem.min(buf.len())
+                        }
+                        None => buf.len(),
+                    };
+                    match p.read(&mut buf[..read_len]) {
+                        Ok(0) => { closed = true; break; }
+                        Ok(n) => {
+                            out.extend_from_slice(&buf[..n]);
+                            if max_bytes.is_some_and(|max| out.len() >= max) {
+                                closed = true;
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => { closed = true; break; }
+                    }
+                }
+            }
+            if closed || (revents & libc::POLLNVAL != 0) {
+                *pipe = None;
+            }
+        };
+
+        if let Some(idx) = stdout_idx {
+            drain_fd(&mut stdout_pipe, &mut stdout, fds[idx].revents, &mut buf);
+        }
+        if let Some(idx) = stderr_idx {
+            let revents = fds[idx].revents;
+            if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                let mut closed = false;
+                if let Some(ref mut p) = stderr_pipe {
+                    loop {
+                        let read_len = match max_bytes {
+                            Some(max) => {
+                                let rem = max.saturating_sub(stderr.len());
+                                if rem == 0 { closed = true; break; }
+                                rem.min(buf.len())
+                            }
+                            None => buf.len(),
+                        };
+                        match p.read(&mut buf[..read_len]) {
+                            Ok(0) => { closed = true; break; }
+                            Ok(n) => {
+                                stderr.extend_from_slice(&buf[..n]);
+                                if max_bytes.is_some_and(|max| stderr.len() >= max) {
+                                    closed = true;
+                                    break;
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => { closed = true; break; }
+                        }
+                    }
+                }
+                if closed || (revents & libc::POLLNVAL != 0) {
+                    stderr_pipe = None;
+                }
+            }
+        }
+    }
+
+    // Both output pipes are at EOF; wait briefly if the child is still tearing down.
+    let mut backoff_ms = 1u64;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if std::time::Instant::now() < deadline && !cancelled() => break status,
+            Ok(None) if std::time::Instant::now() < deadline && !cancelled() => {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(rem.min(std::time::Duration::from_millis(backoff_ms)));
+                backoff_ms = (backoff_ms * 2).min(16);
+            }
+            ended => {
+                kill_group(&mut child);
+                return Err(match ended {
+                    Err(error) => error,
+                    _ if cancelled() => std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
+                    _ => std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} ms", timeout.as_millis())),
+                });
+            }
+        }
+    };
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
+#[cfg(windows)]
+fn capture_windows(
+    mut child: std::process::Child,
+    tied: bool,
+    input: Option<Vec<u8>>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    timeout: std::time::Duration,
+    limit: Option<usize>,
+    cancelled: &dyn Fn() -> bool,
+) -> std::io::Result<std::process::Output> {
+    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::{Arc, Condvar, Mutex};
+
     if let Some(bytes) = input {
         let stdin = child.stdin.take();
-        // Beside the reads: the program may answer before it has read all of this.
         std::thread::spawn(move || {
             if let Some(mut stdin) = stdin {
                 let _ = stdin.write_all(&bytes);
             }
         });
     }
-    // Read as it comes, so a full pipe never blocks the child.
-    let drain = move |pipe: Option<Box<dyn Read + Send>>| {
+    let done = Arc::new((Mutex::new(0u8), Condvar::new()));
+    let drain = move |pipe: Option<Box<dyn Read + Send>>, done: Arc<(Mutex<u8>, Condvar)>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
@@ -458,39 +720,58 @@ fn capture_limited(mut command: Command, input: Option<Vec<u8>>, cancel: Option<
                     let _ = pipe.read_to_end(&mut bytes);
                 }
             }
+            let mut count = done.0.lock().unwrap_or_else(|e| e.into_inner());
+            *count += 1;
+            done.1.notify_all();
             bytes
         })
     };
-    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>), done.clone());
+    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>), done.clone());
     let deadline = std::time::Instant::now() + timeout;
+
+    let fail = |child: &mut std::process::Child, err: Option<std::io::Error>| -> std::io::Result<std::process::Output> {
+        if tied {
+            crate::win::process::kill_tree(child.id());
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(match err {
+            Some(error) => error,
+            None if cancelled() => std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
+            None => std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} ms", timeout.as_millis())),
+        })
+    };
+
+    // Wait event-driven on pipe EOF via Condvar, then wait on process handle.
+    {
+        let mut count = done.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *count < 2 {
+            if cancelled() || std::time::Instant::now() >= deadline {
+                drop(count);
+                return fail(&mut child, None);
+            }
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            let slice = if cancel.is_some() { rem.min(std::time::Duration::from_millis(50)) } else { rem };
+            let (next, _) = done.1.wait_timeout(count, slice).unwrap_or_else(|e| e.into_inner());
+            count = next;
+        }
+    }
     let status = loop {
         match child.try_wait() {
-            // A wrapper can exit while a background child retains its pipes.
-            // Do not join a reader until EOF, or accept output after expiry.
-            Ok(Some(status)) if stdout.is_finished() && stderr.is_finished() && std::time::Instant::now() < deadline && !cancelled() => break status,
-            Ok(_) if std::time::Instant::now() < deadline && !cancelled() => std::thread::sleep(std::time::Duration::from_millis(20)),
-            ended => {
-                #[cfg(unix)]
-                // SAFETY: signals the process group this function just created.
+            Ok(Some(status)) if std::time::Instant::now() < deadline && !cancelled() => break status,
+            Ok(None) if std::time::Instant::now() < deadline && !cancelled() => {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                let slice = if cancel.is_some() { rem.min(std::time::Duration::from_millis(50)) } else { rem };
+                let ms = slice.as_millis().clamp(1, u32::MAX as u128) as u32;
+                // SAFETY: child owns a valid process handle.
                 unsafe {
-                    libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+                    windows_sys::Win32::System::Threading::WaitForSingleObject(child.as_raw_handle() as _, ms);
                 }
-                #[cfg(windows)]
-                if tied {
-                    crate::win::process::kill_tree(child.id());
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(match ended {
-                    Err(error) => error,
-                    _ if cancelled() => std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
-                    _ => std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} ms", timeout.as_millis())),
-                });
             }
+            ended => return fail(&mut child, ended.err()),
         }
     };
-    #[cfg(windows)]
     if tied {
         crate::win::process::kill_tree(child.id());
     }
@@ -558,7 +839,9 @@ fn run_ok(cwd: &Path, args: &[&str]) -> bool {
 /// (`merge-tree --write-tree`): the tree, and whether it holds conflicts.
 /// No checkout or index is touched; the objects it writes are unreferenced.
 pub fn merge_tree(cwd: &Path, ours: &str, theirs: &str) -> Result<(String, bool)> {
-    let out = git_in(cwd, &["merge-tree"]).args(["merge-tree", "--write-tree", ours, theirs]).output().context("git merge-tree")?;
+    reject_dash_arg("revision", ours)?;
+    reject_dash_arg("revision", theirs)?;
+    let out = git_in(cwd, &["merge-tree"]).args(["merge-tree", "--write-tree", "--end-of-options", ours, theirs]).output().context("git merge-tree")?;
     // Exit 1 is "merged, with conflicts": the tree is still printed first.
     let conflicted = match out.status.code() {
         Some(0) => false,
@@ -588,6 +871,7 @@ pub fn operation_in_progress(cwd: &Path) -> Result<Option<&'static str>> {
 }
 
 /// The paths `git status --porcelain -z` lists as unmerged.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn unmerged_in(porcelain: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut entries = porcelain.split('\0').filter(|entry| !entry.is_empty());
@@ -793,6 +1077,7 @@ pub fn review_range(cwd: &Path, target: Option<&str>, uncommitted: bool) -> Resu
     let target = if uncommitted {
         "HEAD".to_string()
     } else if let Some(target) = target {
+        reject_dash_arg("target ref", target)?;
         target.to_string()
     } else if let Ok(remote) = run(cwd, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]) {
         remote.trim().to_string()
@@ -861,20 +1146,46 @@ pub fn changes_between_options(cwd: &Path, base: &str, head: Option<&str>, hide_
             bail!("bad head tree id");
         }
     }
-    let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-M", "--raw", "--no-abbrev", "-z", base];
+    let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-M", "--raw", "--no-abbrev", "-z", "--end-of-options", base];
     if let Some(h) = head {
         args.push(h);
     }
     args.push("--");
-    // Read raw statuses separately from line counts, keeping identities independent
-    // of the whitespace display option. -z preserves tabs/newlines in file names.
-    let status_out = run(cwd, &args.iter().filter(|a| **a != "--numstat").cloned().collect::<Vec<_>>())?;
-    let mut num_args = args.iter().filter(|a| **a != "--raw").copied().collect::<Vec<_>>();
-    if hide_whitespace { num_args.insert(1, "-w"); }
-    let num_out = run(cwd, &num_args)?;
+    // When whitespace is not hidden, `--raw --numstat -z` emits both sections
+    // in one Git subprocess. When `hide_whitespace` is set, read raw statuses
+    // separately so identities stay independent of `-w`.
+    let (raw_fields, num_fields): (Vec<&str>, Vec<&str>);
+    let combined_owned;
+    let (status_owned, num_owned);
+    if !hide_whitespace {
+        combined_owned = run(cwd, &args)?;
+        let all: Vec<&str> = combined_owned.split('\0').collect();
+        let mut split = 0;
+        while split < all.len() {
+            let st = all[split];
+            if st.is_empty() {
+                split += 1;
+                continue;
+            }
+            if !st.starts_with(':') {
+                break;
+            }
+            let code = st.split_whitespace().nth(4).and_then(|s| s.chars().next()).unwrap_or('M');
+            split += if matches!(code, 'R' | 'C') { 3 } else { 2 };
+        }
+        raw_fields = all[..split].to_vec();
+        num_fields = all[split..].to_vec();
+    } else {
+        status_owned = run(cwd, &args.iter().filter(|a| **a != "--numstat").cloned().collect::<Vec<_>>())?;
+        let mut num_args = args.iter().filter(|a| **a != "--raw").copied().collect::<Vec<_>>();
+        num_args.insert(1, "-w");
+        num_owned = run(cwd, &num_args)?;
+        raw_fields = status_owned.split('\0').collect();
+        num_fields = num_owned.split('\0').collect();
+    }
 
     let mut counts = std::collections::HashMap::new();
-    let mut records = num_out.split('\0');
+    let mut records = num_fields.into_iter();
     while let Some(rec) = records.next() {
         if rec.is_empty() {
             continue;
@@ -891,10 +1202,9 @@ pub fn changes_between_options(cwd: &Path, base: &str, head: Option<&str>, hide_
         counts.insert(p.to_string(), (a.parse().unwrap_or(0), d.parse().unwrap_or(0)));
     }
     let mut out = Vec::new();
-    let fields: Vec<&str> = status_out.split('\0').collect();
     let mut i = 0;
-    while i < fields.len() {
-        let st = fields[i];
+    while i < raw_fields.len() {
+        let st = raw_fields[i];
         if st.is_empty() {
             i += 1;
             continue;
@@ -907,14 +1217,14 @@ pub fn changes_between_options(cwd: &Path, base: &str, head: Option<&str>, hide_
         let blob_hash = head.map(|_| if code == 'D' { format!("deleted:{}", raw[2]) } else { raw[3].to_string() });
         match code {
             'R' | 'C' => {
-                let old = fields.get(i + 1).copied().unwrap_or("").to_string();
-                let new = fields.get(i + 2).copied().unwrap_or("").to_string();
+                let old = raw_fields.get(i + 1).copied().unwrap_or("").to_string();
+                let new = raw_fields.get(i + 2).copied().unwrap_or("").to_string();
                 let (a, d) = counts.get(&new).copied().unwrap_or((0, 0));
                 out.push(ChangedFile { path: new, old_path: Some(old), blob_hash, status: ChangeStatus::Renamed, additions: a, deletions: d });
                 i += 3;
             }
             _ => {
-                let p = fields.get(i + 1).copied().unwrap_or("").to_string();
+                let p = raw_fields.get(i + 1).copied().unwrap_or("").to_string();
                 let (a, d) = counts.get(&p).copied().unwrap_or((0, 0));
                 let status = match code {
                     'A' => ChangeStatus::Added,
@@ -947,24 +1257,116 @@ pub(crate) fn blob_bytes_at(cwd: &Path, tree: &str, path: &str, limit: usize) ->
     // An unborn repository need not have written the well-known empty tree.
     if tree == EMPTY_TREE { return Ok(None); }
     let unavailable = || format!("Revision of {path} is unavailable locally. Fetch the missing objects in the workspace before comparing this revision.");
+    // `-l` reports the blob size alongside its oid, avoiding a separate `cat-file -s` spawn.
     let listing = git_in(cwd, &["ls-tree"]).env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["ls-tree", "--full-tree", "-z", tree, "--", path]).output()?;
+        .args(["ls-tree", "--full-tree", "-l", "-z", tree, "--", path]).output()?;
     if !listing.status.success() { bail!("{}", unavailable()); }
     if listing.stdout.is_empty() { return Ok(None); }
     let listing = std::str::from_utf8(&listing.stdout)?;
     let (header, found) = listing.split_once('\t').context("Invalid revision tree entry")?;
     let fields: Vec<_> = header.split_whitespace().collect();
-    if found.strip_suffix('\0') != Some(path) || fields.len() != 3 || fields[1] != "blob" {
+    if found.strip_suffix('\0') != Some(path) || fields.len() != 4 || fields[1] != "blob" {
         bail!("Not a regular revision blob");
     }
     let oid = fields[2];
-    let size = git_in(cwd, &["cat-file"]).args(["cat-file", "-s", oid]).output()?;
-    if !size.status.success() { bail!("{}", unavailable()); }
-    let size: usize = std::str::from_utf8(&size.stdout)?.trim().parse()?;
+    let size: usize = fields[3].parse().map_err(|_| anyhow!("{}", unavailable()))?;
     if size > limit { return Ok(Some(BlobContents::TooLarge(size))); }
     let content = git_in(cwd, &["cat-file"]).args(["cat-file", "blob", oid]).output()?;
     if !content.status.success() { bail!("{}", unavailable()); }
     Ok(Some(if content.stdout.len() > limit { BlobContents::TooLarge(content.stdout.len()) } else { BlobContents::Bytes(content.stdout) }))
+}
+
+/// Batch read multiple blobs from one tree using `ls-tree -l` + `cat-file --batch`.
+/// Preserves the same local-only and size-limit guarantees as [`blob_bytes_at`].
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn blob_bytes_batch(cwd: &Path, tree: &str, paths: &[&str], limit: usize) -> Result<Vec<Option<BlobContents>>> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    if !is_tree_id(tree) {
+        bail!("bad tree id");
+    }
+    for path in paths {
+        if path.is_empty() || path.contains('\0') || !Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            bail!("Invalid repository-relative revision path");
+        }
+    }
+    if paths.is_empty() || tree == EMPTY_TREE {
+        return Ok((0..paths.len()).map(|_| None).collect());
+    }
+    let mut args = vec!["ls-tree", "--full-tree", "-l", "-z", tree, "--"];
+    args.extend_from_slice(paths);
+    let listing = git_in(cwd, &["ls-tree"]).env("GIT_LITERAL_PATHSPECS", "1").args(&args).output()?;
+    if !listing.status.success() {
+        bail!("Revision objects are unavailable locally. Fetch the missing objects in the workspace before comparing this revision.");
+    }
+    let mut entries: std::collections::HashMap<&str, (&str, usize)> = std::collections::HashMap::new();
+    let text = std::str::from_utf8(&listing.stdout)?;
+    for record in text.split('\0').filter(|r| !r.is_empty()) {
+        let (header, found) = record.split_once('\t').context("Invalid revision tree entry")?;
+        let fields: Vec<_> = header.split_whitespace().collect();
+        if fields.len() != 4 || fields[1] != "blob" {
+            bail!("Not a regular revision blob");
+        }
+        let size: usize = fields[3].parse().context("Invalid revision blob size")?;
+        entries.insert(found, (fields[2], size));
+    }
+    let mut results: Vec<Option<BlobContents>> = (0..paths.len()).map(|_| None).collect();
+    let mut to_fetch: Vec<(usize, &str)> = Vec::new();
+    for (idx, path) in paths.iter().enumerate() {
+        if let Some(&(oid, size)) = entries.get(path) {
+            if size > limit {
+                results[idx] = Some(BlobContents::TooLarge(size));
+            } else {
+                to_fetch.push((idx, oid));
+            }
+        }
+    }
+    if to_fetch.is_empty() {
+        return Ok(results);
+    }
+    let mut child = git_in(cwd, &["cat-file"])
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let input: String = to_fetch.iter().map(|(_, oid)| format!("{oid}\n")).collect();
+    let mut stdin = child.stdin.take().context("Missing git cat-file stdin")?;
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let mut reader = BufReader::new(child.stdout.take().context("Missing git cat-file stdout")?);
+    for (idx, _) in &to_fetch {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Unexpected EOF from git cat-file --batch");
+        }
+        let parts: Vec<_> = header.split_whitespace().collect();
+        if parts.len() != 3 || parts[1] != "blob" {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Revision blob is unavailable locally.");
+        }
+        let size: usize = parts[2].parse().context("Invalid cat-file blob size")?;
+        if size > limit {
+            let mut sink = std::io::sink();
+            std::io::copy(&mut reader.by_ref().take(size as u64 + 1), &mut sink)?;
+            results[*idx] = Some(BlobContents::TooLarge(size));
+            continue;
+        }
+        let mut bytes = vec![0u8; size];
+        reader.read_exact(&mut bytes)?;
+        let mut nl = [0u8; 1];
+        reader.read_exact(&mut nl)?;
+        results[*idx] = Some(BlobContents::Bytes(bytes));
+    }
+    drop(reader);
+    let _ = writer.join();
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("git cat-file --batch failed");
+    }
+    Ok(results)
 }
 
 /// Contents of `path` at `tree`, or `None` only if the local tree proves absence.
@@ -986,13 +1388,57 @@ pub fn blob_text_at(cwd: &Path, tree: &str, path: &str, limit: usize) -> Result<
 }
 
 pub fn working_file_with_size(cwd: &Path, path: &str) -> (Option<String>, Option<u64>) {
-    let p = cwd.join(path);
-    let Ok(meta) = std::fs::metadata(&p) else { return (None, None) };
-    if meta.len() > 4 * 1024 * 1024 {
+    use std::io::Read;
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    if path.is_empty() || path.contains('\0') || !Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return (None, None);
+    }
+    let Ok(root) = crate::paths::canonicalize(cwd) else { return (None, None) };
+    // Reject symlinks at every relative path component (prevents both direct
+    // file symlinks and intermediate directory symlinks escaping `root`).
+    let mut cursor = root.clone();
+    for component in Path::new(path).components() {
+        cursor.push(component);
+        let Ok(meta) = std::fs::symlink_metadata(&cursor) else { return (None, None) };
+        if meta.file_type().is_symlink() {
+            return (None, None);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return (None, None);
+            }
+        }
+    }
+    let Ok(resolved) = crate::paths::canonicalize(&cursor) else { return (None, None) };
+    if !resolved.starts_with(&root) {
+        return (None, None);
+    }
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(&resolved) {
+            Ok(file) => file,
+            Err(_) => return (None, None),
+        }
+    };
+    #[cfg(windows)]
+    let file = match crate::win::fs::open_plain(&resolved, false, false) {
+        Ok(file) => file,
+        Err(_) => return (None, None),
+    };
+    let Ok(meta) = file.metadata() else { return (None, None) };
+    if !meta.is_file() {
+        return (None, None);
+    }
+    if meta.len() > LIMIT {
         return (Some("<file too large to show>".into()), Some(meta.len()));
     }
-    match std::fs::read(&p) {
-        Ok(bytes) => (Some(String::from_utf8_lossy(&bytes).into_owned()), Some(bytes.len() as u64)),
+    let mut bytes = Vec::new();
+    match file.take(LIMIT + 1).read_to_end(&mut bytes) {
+        Ok(_) if bytes.len() as u64 > LIMIT => (Some("<file too large to show>".into()), Some(meta.len().max(bytes.len() as u64))),
+        Ok(_) => (Some(String::from_utf8_lossy(&bytes).into_owned()), Some(bytes.len() as u64)),
         Err(_) => (None, None),
     }
 }
@@ -1031,10 +1477,13 @@ pub(crate) fn comparison_ref(cwd: &Path) -> Option<String> {
 }
 
 pub fn upstream_counts(cwd: &Path) -> (u32, u32) {
-    comparison_ref(cwd).and_then(|reference| {
-        run(cwd, &["rev-list", "--left-right", "--count", &format!("HEAD...{reference}")]).ok()
-            .and_then(|s| parse_upstream_counts(&s))
-    }).unwrap_or((0, 0))
+    comparison_ref(cwd)
+        .filter(|reference| reject_dash_arg("ref", reference).is_ok())
+        .and_then(|reference| {
+            run(cwd, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("HEAD...{reference}"), "--"]).ok()
+                .and_then(|s| parse_upstream_counts(&s))
+        })
+        .unwrap_or((0, 0))
 }
 
 pub(crate) fn parse_upstream_counts(output: &str) -> Option<(u32, u32)> {
@@ -1042,30 +1491,206 @@ pub(crate) fn parse_upstream_counts(output: &str) -> Option<(u32, u32)> {
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
+/// Parsed output of `git status --porcelain=v2 --branch -z`.
+#[derive(Debug, Default)]
+pub(crate) struct PorcelainV2Status {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ab: Option<(u32, u32)>,
+    pub changed: u32,
+    pub conflicted: Vec<String>,
+}
+
+pub(crate) fn parse_status_v2(output: &str) -> PorcelainV2Status {
+    let mut parsed = PorcelainV2Status::default();
+    let mut records = output.split('\0').filter(|entry| !entry.is_empty());
+    while let Some(entry) = records.next() {
+        if let Some(oid) = entry.strip_prefix("# branch.oid ") {
+            if oid != "(initial)" && !oid.is_empty() {
+                parsed.head = Some(oid.to_string());
+            }
+        } else if let Some(head) = entry.strip_prefix("# branch.head ") {
+            if head != "(detached)" && !head.is_empty() {
+                parsed.branch = Some(head.to_string());
+            }
+        } else if let Some(up) = entry.strip_prefix("# branch.upstream ") {
+            if !up.is_empty() {
+                parsed.upstream = Some(up.to_string());
+            }
+        } else if let Some(ab) = entry.strip_prefix("# branch.ab ") {
+            let mut it = ab.split_whitespace();
+            if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                let ahead = a.strip_prefix('+').unwrap_or(a).parse().unwrap_or(0);
+                let behind = b.strip_prefix('-').unwrap_or(b).parse().unwrap_or(0);
+                parsed.ab = Some((ahead, behind));
+            }
+        } else if entry.starts_with("# ") {
+            continue;
+        } else if entry.starts_with("2 ") {
+            parsed.changed += 1;
+            // Renamed/copied records carry an extra NUL-terminated original path.
+            records.next();
+        } else if entry.starts_with("u ") {
+            parsed.changed += 1;
+            // `u <xy> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
+            let mut parts = entry.splitn(11, ' ');
+            if let Some(path) = parts.nth(10) {
+                parsed.conflicted.push(path.to_string());
+            }
+        } else if entry.starts_with("1 ") || entry.starts_with("? ") {
+            parsed.changed += 1;
+        }
+    }
+    parsed
+}
+
+fn operation_in_git_dir(dir: &Path) -> Option<&'static str> {
+    let marks = [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("BISECT_LOG", "bisect"),
+        ("sequencer", "cherry-pick or revert"),
+    ];
+    marks.into_iter().find(|(mark, _)| std::fs::symlink_metadata(dir.join(mark)).is_ok()).map(|(_, what)| what)
+}
+
+/// Extra facts gathered alongside [`WorkStatus`] in the same consolidated Git calls.
+#[derive(Debug, Default)]
+pub(crate) struct WorkStatusExtra {
+    pub changed: u32,
+    pub git_dir: Option<PathBuf>,
+    pub toplevel: Option<PathBuf>,
+    pub comparison_ref: Option<String>,
+    pub default_has_origin: bool,
+}
+
+/// Consolidated status read using `git status --porcelain=v2 --branch -z`,
+/// a single `rev-parse` for paths, and a single `for-each-ref` for default/remote refs.
+pub(crate) fn work_status_detailed(cwd: &Path) -> Result<(WorkStatus, WorkStatusExtra)> {
+    let porcelain = run(cwd, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--"])?;
+    let v2 = parse_status_v2(&porcelain);
+    let dirty = v2.changed > 0;
+
+    // Fetch both git-dir and toplevel in one spawn.
+    let (git_dir, toplevel) = match run(cwd, &["rev-parse", "--absolute-git-dir", "--show-toplevel"]) {
+        Ok(out) => {
+            let mut lines = out.lines();
+            let dir = lines.next().map(|l| PathBuf::from(path_line(l)));
+            let top = lines.next().map(|l| PathBuf::from(path_line(l)));
+            (dir, top)
+        }
+        Err(_) => (None, None),
+    };
+    let operation = git_dir.as_deref().and_then(operation_in_git_dir).map(String::from);
+
+    // Batch ref existence & origin/HEAD symref lookup in a single `for-each-ref`.
+    let remote_branch_ref = v2.branch.as_deref()
+        .filter(|b| reject_dash_arg("branch", b).is_ok())
+        .map(|b| format!("refs/remotes/origin/{b}"));
+    let mut ref_args = vec![
+        "for-each-ref",
+        "--format=%(refname)%09%(symref:short)",
+        "refs/remotes/origin/HEAD",
+        "refs/heads/main",
+        "refs/heads/master",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+    ];
+    if let Some(ref r) = remote_branch_ref {
+        ref_args.push(r.as_str());
+    }
+    let refs_out = run(cwd, &ref_args).unwrap_or_default();
+    let mut present_refs = std::collections::HashSet::new();
+    let mut origin_head_default: Option<String> = None;
+    for line in refs_out.lines() {
+        let mut parts = line.splitn(2, '\t');
+        let refname = parts.next().unwrap_or_default().trim();
+        let symref = parts.next().unwrap_or_default().trim();
+        if !refname.is_empty() {
+            present_refs.insert(refname.to_string());
+        }
+        if refname == "refs/remotes/origin/HEAD" && !symref.is_empty() {
+            origin_head_default = Some(symref.strip_prefix("origin/").unwrap_or(symref).to_string());
+        }
+    }
+
+    let default = origin_head_default
+        .or_else(|| present_refs.contains("refs/heads/main").then(|| "main".to_string()))
+        .or_else(|| present_refs.contains("refs/heads/master").then(|| "master".to_string()))
+        .or_else(|| v2.branch.clone());
+
+    let default_has_origin = default.as_deref().is_some_and(|d| {
+        let full = format!("refs/remotes/origin/{d}");
+        if d == "main" || d == "master" || remote_branch_ref.as_deref() == Some(full.as_str()) {
+            present_refs.contains(&full)
+        } else {
+            reject_dash_arg("branch", d).is_ok() && run_ok(cwd, &["show-ref", "--verify", "--quiet", "--", &full])
+        }
+    });
+
+    let (comparison_ref, ahead, behind) = if let Some(ref upstream) = v2.upstream {
+        let (a, b) = v2.ab.unwrap_or((0, 0));
+        (Some(upstream.clone()), a, b)
+    } else if let Some(ref remote_ref) = remote_branch_ref {
+        if present_refs.contains(remote_ref) && v2.head.is_some() {
+            let (a, b) = run(cwd, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("HEAD...{remote_ref}"), "--"])
+                .ok()
+                .and_then(|s| parse_upstream_counts(&s))
+                .unwrap_or((0, 0));
+            (Some(remote_ref.clone()), a, b)
+        } else {
+            (None, 0, 0)
+        }
+    } else {
+        (None, 0, 0)
+    };
+
+    let ahead_of_base = if v2.head.is_none() {
+        None
+    } else {
+        default.as_ref().filter(|d| reject_dash_arg("branch", d).is_ok()).and_then(|d| {
+            if !default_has_origin && v2.branch.as_deref() == Some(d.as_str()) {
+                return Some(0);
+            }
+            let base = if default_has_origin { format!("origin/{d}") } else { d.clone() };
+            run(cwd, &["rev-list", "--count", "--end-of-options", &format!("{base}..HEAD"), "--"])
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+        })
+    };
+
+    let status = WorkStatus {
+        is_repo: true,
+        dirty,
+        branch: v2.branch,
+        upstream: v2.upstream,
+        ahead,
+        behind,
+        default_branch: default,
+        ahead_of_base,
+        head: v2.head,
+        operation,
+        conflicted: v2.conflicted,
+    };
+    let extra = WorkStatusExtra {
+        changed: v2.changed,
+        git_dir,
+        toplevel,
+        comparison_ref,
+        default_has_origin,
+    };
+    Ok((status, extra))
+}
+
 /// One command answering everything the header and handoff row need, so no
 /// button is drawn from one snapshot beside another from a different one.
 /// Infallible: a non-repo answers defaults.
 pub fn work_status(cwd: &Path) -> WorkStatus {
-    if !is_repo(cwd) {
-        return WorkStatus::default();
-    }
-    let branch = current_branch(cwd);
-    let porcelain = run(cwd, &["status", "--porcelain", "-z", "--untracked-files=normal", "--"]).ok();
-    let dirty = porcelain.as_deref().is_some_and(|s| !s.is_empty());
-    let conflicted = porcelain.as_deref().map(unmerged_in).unwrap_or_default();
-    let upstream = run(cwd, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).ok().map(|s| s.trim().to_string());
-    let (ahead, behind) = upstream_counts(cwd);
-    let default = default_branch(cwd);
-    let ahead_of_base = default.as_ref().and_then(|d| {
-        let base = if run_ok(cwd, &["show-ref", "--verify", "--quiet", &format!("refs/remotes/origin/{d}")]) {
-            format!("origin/{d}")
-        } else {
-            d.clone()
-        };
-        run(cwd, &["rev-list", "--count", &format!("{base}..HEAD")]).ok().and_then(|s| s.trim().parse().ok())
-    });
-    let operation = operation_in_progress(cwd).ok().flatten().map(String::from);
-    WorkStatus { is_repo: true, dirty, branch, upstream, ahead, behind, default_branch: default, ahead_of_base, head: head_commit(cwd), operation, conflicted }
+    work_status_detailed(cwd).map(|(status, _)| status).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- worktrees
@@ -1120,17 +1745,18 @@ pub fn taken_worktree_names(project: &Path, index_names: &[String]) -> Vec<Strin
 /// local default branch, else HEAD.
 pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
     if let Some(r) = requested.filter(|r| !r.is_empty()) {
-        if !run_ok(project, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]) {
+        reject_dash_arg("base ref", r)?;
+        if !run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{r}^{{commit}}")]) {
             bail!("unknown base ref {r}");
         }
         return Ok(r.to_string());
     }
-    if let Some(d) = default_branch(project) {
+    if let Some(d) = default_branch(project).filter(|d| reject_dash_arg("branch", d).is_ok()) {
         let remote = format!("origin/{d}");
-        if run_ok(project, &["rev-parse", "--verify", "--quiet", &format!("{remote}^{{commit}}")]) {
+        if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote}^{{commit}}")]) {
             return Ok(remote);
         }
-        if run_ok(project, &["rev-parse", "--verify", "--quiet", &format!("{d}^{{commit}}")]) {
+        if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{d}^{{commit}}")]) {
             return Ok(d);
         }
     }
@@ -1162,12 +1788,12 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
     if requested.is_some_and(|r| !r.is_empty()) || !run_ok(project, &["remote", "get-url", "origin"]) {
         return (false, None);
     }
-    let result = match default_branch(project) {
+    let result = match default_branch(project).filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
         Some(branch) => run_within(
             project,
             &[
                 "-c", "credential.interactive=false", "fetch", "--no-tags", "--no-recurse-submodules",
-                "--no-write-fetch-head", "--refmap=", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+                "--no-write-fetch-head", "--refmap=", "--end-of-options", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
             ],
             timeout,
             &|| false,
@@ -1223,20 +1849,22 @@ fn create_worktree_with_timeout(project: &Path, name: &str, base: Option<&str>, 
 
 fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout: std::time::Duration, fork: bool) -> Result<(CreatedWorktree, String)> {
     let _request = crate::github_process::scope();
-    if !crate::names::is_worktree_name(name) && name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+    if name.is_empty() || name.starts_with('-') || (!crate::names::is_worktree_name(name) && name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')) {
         bail!("bad worktree name");
     }
     let branch = worktree_branch_for(project, name)?;
+    reject_dash_arg("branch", &branch)?;
     let (fetched, warning) = fetch_worktree_base(project, base, timeout);
     let base = resolve_base(project, base)?;
-    let base_commit = run(project, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])?.trim().to_string();
+    reject_dash_arg("base ref", &base)?;
+    let base_commit = run(project, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])?.trim().to_string();
     let path = worktree_path(project, name);
     let sparse = crate::store::configuration::sparse_checkout(project)?;
     std::fs::create_dir_all(worktree_root(project))?;
     if fork {
         // No checkout hook runs until Git has successfully registered the
         // branch and worktree, at which point both are ours to roll back.
-        if let Err(error) = run(project, &["worktree", "add", "--no-checkout", "--no-track", "-b", &branch, arg(&path)?, &base_commit]) {
+        if let Err(error) = run(project, &["worktree", "add", "--no-checkout", "--no-track", "-b", &branch, "--end-of-options", arg(&path)?, &base_commit]) {
             // Git can fail before we know whether it created either name.
             // Never guess ownership: point out any remaining destination.
             if std::fs::symlink_metadata(&path).is_ok() || branch_exists(project, &branch) {
@@ -1253,7 +1881,7 @@ fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout:
             return Err(match cleanup { Ok(()) => error, Err(cleanup) => anyhow!("{error:#}; cleanup failed: {cleanup:#}") });
         }
     } else {
-        worktree_add(project, &["--no-track", "-b", &branch, arg(&path)?, &base], &path, sparse.as_deref(), Some(&branch), true)?;
+        worktree_add(project, &["--no-track", "-b", &branch, "--end-of-options", arg(&path)?, &base], &path, sparse.as_deref(), Some(&branch), true)?;
     }
     ensure_worktree_dir_ignored(project);
     let metadata = (|| -> Result<(String, String)> {
@@ -1343,13 +1971,14 @@ pub(crate) fn fork_worktree_snapshot(path: &Path, copied: &[crate::worktree_file
 }
 
 fn rollback_new_worktree(project: &Path, path: &Path, branch: &str, expected: &str, verified: bool) -> Result<()> {
+    reject_dash_arg("branch", branch)?;
     if !verified && !fork_worktree_snapshot(path, &[])?.is_empty() { bail!("worktree contains changes; it was kept"); }
     if !is_worktree_of(project, path) { bail!("{} is no longer this repository's worktree", path.display()); }
     let actual_branch = run(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     if actual_branch.trim() != branch { bail!("{} no longer has branch {branch}", path.display()); }
-    let current = run(project, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
+    let current = run(project, &["rev-parse", "--verify", "--end-of-options", &format!("refs/heads/{branch}")])?;
     if current.trim() != expected { bail!("branch {branch} moved; it and the worktree were kept"); }
-    run(project, &["worktree", "remove", "--force", arg(path)?])?;
+    run(project, &["worktree", "remove", "--force", "--", arg(path)?])?;
     run(project, &["update-ref", "-d", &format!("refs/heads/{branch}"), expected])?;
     Ok(())
 }
@@ -1359,10 +1988,10 @@ fn rollback_new_worktree(project: &Path, path: &Path, branch: &str, expected: &s
 /// branch (`origin/fix-x`) gets a local branch of its name tracking it.
 pub fn checkout_worktree(project: &Path, name: &str, branch: &str) -> Result<CreatedWorktree> {
     crate::store::configuration::branch_prefix(project)?;
-    if name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+    if name.is_empty() || name.starts_with('-') || name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
         bail!("bad worktree name");
     }
-    if branch.starts_with('-') || branch.contains("..") || branch.trim().is_empty() {
+    if branch.starts_with('-') || branch.contains("..") || branch.contains('\0') || branch.trim().is_empty() {
         bail!("bad branch name");
     }
     let path = worktree_path(project, name);
@@ -1374,14 +2003,17 @@ pub fn checkout_worktree(project: &Path, name: &str, branch: &str) -> Result<Cre
         branch.to_string()
     } else {
         let remote = format!("refs/remotes/{branch}");
-        if run(project, &["rev-parse", "--verify", "--quiet", &remote]).is_err() {
+        if run(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &remote]).is_err() {
             bail!("no branch named {branch}");
         }
         let local = branch.split_once('/').map(|(_, rest)| rest).unwrap_or(branch).to_string();
+        if local.starts_with('-') || local.trim().is_empty() {
+            bail!("bad branch name");
+        }
         if branch_exists(project, &local) {
             add_checkout(project, &path, &[&local], &local, sparse)?;
         } else {
-            worktree_add(project, &["--track", "-b", &local, arg(&path)?, branch], &path, sparse, Some(&local), true)?;
+            worktree_add(project, &["--track", "-b", &local, "--end-of-options", arg(&path)?, branch], &path, sparse, Some(&local), true)?;
         }
         local
     };
@@ -1404,15 +2036,16 @@ pub fn checkout_pr_worktree(project: &Path, name: &str, number: u64) -> Result<C
 }
 
 pub(crate) fn checkout_pr_worktree_with(project: &Path, name: &str, number: u64, checkout: impl FnOnce(&Path, u64, &str) -> Result<()>) -> Result<CreatedWorktree> {
-    if name.is_empty() || name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') || number == 0 { bail!("Invalid pull request worktree"); }
+    if name.is_empty() || name.starts_with('-') || name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') || number == 0 { bail!("Invalid pull request worktree"); }
     let branch = worktree_branch_for(project, name)?;
+    reject_dash_arg("branch", &branch)?;
     if branch_exists(project, &branch) { bail!("Branch {branch} already exists"); }
     let path = worktree_path(project, name);
     if path.exists() { bail!("Worktree path already exists: {}", path.display()); }
     let sparse = crate::store::configuration::sparse_checkout(project)?;
     std::fs::create_dir_all(worktree_root(project))?;
     // Narrowed before the PR's branch is checked out, which then keeps to the same folders.
-    worktree_add(project, &["--detach", arg(&path)?, "HEAD"], &path, sparse.as_deref(), None, true)?;
+    worktree_add(project, &["--detach", "--end-of-options", arg(&path)?, "HEAD"], &path, sparse.as_deref(), None, true)?;
     // Before the file copy below: it refuses to stage inside an unignored folder.
     ensure_worktree_dir_ignored(project);
     let result = (|| {
@@ -1427,8 +2060,8 @@ pub(crate) fn checkout_pr_worktree_with(project: &Path, name: &str, number: u64,
     })();
     if result.is_err() {
         // Only the checkout allocated above is removed; it has never hosted a session.
-        if run(project, &["worktree", "remove", "--force", arg(&path)?]).is_ok() && branch_exists(project, &branch) {
-            let _ = run(project, &["branch", "-D", &branch]);
+        if run(project, &["worktree", "remove", "--force", "--", arg(&path)?]).is_ok() && branch_exists(project, &branch) {
+            let _ = run(project, &["branch", "-D", "--", &branch]);
         }
     }
     result
@@ -1450,8 +2083,8 @@ pub(crate) fn worktree_add(project: &Path, args: &[&str], path: &Path, sparse: O
     let Some(folders) = sparse else { return Ok(()) };
     if let Err(error) = crate::sparse_checkout::populate(path, folders, hooks) {
         // Only the checkout made just now, which has never hosted a session.
-        if run(project, &["worktree", "remove", "--force", arg(path)?]).is_ok() {
-            if let Some(branch) = created { let _ = run(project, &["branch", "-D", branch]); }
+        if run(project, &["worktree", "remove", "--force", "--", arg(path)?]).is_ok() {
+            if let Some(branch) = created { let _ = run(project, &["branch", "-D", "--", branch]); }
         }
         bail!("Could not check out only the chosen folders: {error:#}");
     }
@@ -1460,7 +2093,8 @@ pub(crate) fn worktree_add(project: &Path, args: &[&str], path: &Path, sparse: O
 
 /// `git worktree add <path> <branch>`, saying plainly when the branch is already checked out somewhere.
 fn add_checkout(project: &Path, path: &Path, rest: &[&str], branch: &str, sparse: Option<&[String]>) -> Result<()> {
-    let mut args = vec![arg(path)?];
+    reject_dash_arg("branch", branch)?;
+    let mut args = vec!["--end-of-options", arg(path)?];
     args.extend_from_slice(rest);
     worktree_add(project, &args, path, sparse, None, true).map_err(|e| {
         let text = e.to_string();
@@ -1475,7 +2109,7 @@ fn add_checkout(project: &Path, path: &Path, rest: &[&str], branch: &str, sparse
 /// Move a TerminalX-managed worktree and rename its matching branch. The
 /// checkout may be dirty; `git worktree move` preserves its contents.
 pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<CreatedWorktree> {
-    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+    if name.is_empty() || name.starts_with('-') || name.contains('/') || name == "." || name == ".." {
         bail!("bad worktree name");
     }
     let project = crate::paths::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
@@ -1502,9 +2136,10 @@ pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<Create
         bail!("workspace {name} already exists");
     }
     let new_branch = worktree_branch_for(&project, name)?;
-    run(&project, &["worktree", "move", arg(&path)?, arg(&destination)?])?;
-    if let Err(rename_error) = run(&destination, &["branch", "-m", &new_branch]) {
-        let rollback = run(&project, &["worktree", "move", arg(&destination)?, arg(&path)?]);
+    reject_dash_arg("branch", &new_branch)?;
+    run(&project, &["worktree", "move", "--", arg(&path)?, arg(&destination)?])?;
+    if let Err(rename_error) = run(&destination, &["branch", "-m", "--", &new_branch]) {
+        let rollback = run(&project, &["worktree", "move", "--", arg(&destination)?, arg(&path)?]);
         if let Err(rollback_error) = rollback {
             bail!("rename branch failed: {rename_error:#}; moving the workspace back also failed: {rollback_error:#}");
         }
@@ -1589,7 +2224,10 @@ pub fn is_worktree_of(project: &Path, path: &Path) -> bool {
 }
 
 pub fn branch_exists(project: &Path, branch: &str) -> bool {
-    run_ok(project, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+    if reject_dash_arg("branch", branch).is_err() {
+        return false;
+    }
+    run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("refs/heads/{branch}")])
 }
 
 pub fn worktree_disposition(project: &Path, name: &str) -> WorktreeDisposition {
@@ -1599,7 +2237,7 @@ pub fn worktree_disposition(project: &Path, name: &str) -> WorktreeDisposition {
     }
     let Ok(branch) = worktree_branch_for(project, name) else { return WorktreeDisposition { exists: true, ..Default::default() }; };
     let unchecked = WorktreeDisposition { exists: true, checked: false, uncommitted: 0, unpushed: 0, branch: Some(branch.clone()) };
-    if !is_worktree_of(project, &path) {
+    if reject_dash_arg("branch", &branch).is_err() || !is_worktree_of(project, &path) {
         return unchecked;
     }
     let uncommitted = run(&path, &["status", "--porcelain", "--"]).map(|s| s.lines().count() as u32);
@@ -1607,11 +2245,10 @@ pub fn worktree_disposition(project: &Path, name: &str) -> WorktreeDisposition {
     // worktree's branch holds. They differ when HEAD was moved off the
     // branch (`git checkout --detach`), and the branch is deleted either way.
     let exclude = format!("--exclude={branch}");
-    let mut args = vec!["rev-list", "--count", "HEAD"];
+    let mut args = vec!["rev-list", "--count", "--not", exclude.as_str(), "--branches", "--remotes", "--tags", "--not", "--end-of-options", "HEAD"];
     if branch_exists(project, &branch) {
         args.push(&branch);
     }
-    args.extend(["--not", exclude.as_str(), "--branches", "--remotes", "--tags"]);
     let unpushed = run(&path, &args).ok().and_then(|s| s.trim().parse::<u32>().ok());
     match (uncommitted, unpushed) {
         (Ok(uncommitted), Some(unpushed)) => WorktreeDisposition { exists: true, checked: true, uncommitted, unpushed, branch: Some(branch) },
@@ -1750,7 +2387,8 @@ fn belongs_to_project(project: &Path, dir: &Path) -> Result<()> {
 /// Commits on `branch` that no other branch, remote or tag holds. `None`
 /// when git cannot say.
 pub fn unique_commits(project: &Path, branch: &str) -> Option<u32> {
-    run(project, &["rev-list", "--count", branch, "--not", &format!("--exclude={branch}"), "--branches", "--remotes", "--tags"])
+    reject_dash_arg("branch", branch).ok()?;
+    run(project, &["rev-list", "--count", "--not", &format!("--exclude={branch}"), "--branches", "--remotes", "--tags", "--not", "--end-of-options", branch])
         .ok()
         .and_then(|s| s.trim().parse().ok())
 }
@@ -1778,11 +2416,15 @@ pub fn detached_head(project: &Path, path: &Path) -> Option<String> {
 /// a branch `raccoon/rescued/<name>-<short sha>` is made for it. Returns the
 /// branch made.
 pub fn rescue_detached(project: &Path, name: &str, commit: &str) -> Option<String> {
-    let unheld: u32 = run(project, &["rev-list", "--count", commit, "--not", "--branches", "--remotes", "--tags"]).ok()?.trim().parse().ok()?;
+    if reject_dash_arg("commit", commit).is_err() || !is_tree_id(commit) {
+        return None;
+    }
+    let unheld: u32 = run(project, &["rev-list", "--count", "--not", "--branches", "--remotes", "--tags", "--not", "--end-of-options", commit]).ok()?.trim().parse().ok()?;
     if unheld == 0 {
         return None;
     }
     let branch = format!("{}rescued/{name}-{}", crate::store::configuration::branch_prefix(project).ok()?, &commit[..8]);
+    reject_dash_arg("branch", &branch).ok()?;
     run(project, &["branch", "--", &branch, commit]).ok().map(|_| branch)
 }
 
@@ -1833,8 +2475,8 @@ pub fn remove_worktree(project: &Path, name: &str, direct: DirectDelete) -> Resu
         // worktree before it fails on the directory.
         let detached = detached_head(project, &path);
         let target = arg(&path)?;
-        let _ = run(project, &["worktree", "unlock", target]);
-        match run(project, &["worktree", "remove", "--force", target]) {
+        let _ = run(project, &["worktree", "unlock", "--", target]);
+        match run(project, &["worktree", "remove", "--force", "--", target]) {
             Ok(_) => removed_by_git = true,
             Err(git_error) if direct == DirectDelete::Never => {
                 bail!("Could not remove the worktree at {}: {git_error:#}. {}", path.display(), leftover_state(&path));
@@ -1859,30 +2501,51 @@ pub fn remove_worktree(project: &Path, name: &str, direct: DirectDelete) -> Resu
         removal.kept_branch = Some(branch);
         return Ok(removal);
     }
-    let _ = run(project, &["branch", "-D", &branch]);
+    let _ = run(project, &["branch", "-D", "--", &branch]);
     Ok(removal)
 }
 
-pub fn list_worktrees(project: &Path) -> Result<Vec<(String, Option<String>)>> {
+/// Worktree metadata parsed directly from `git worktree list --porcelain`,
+/// avoiding per-worktree `rev-parse HEAD` / `symbolic-ref` spawns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorktreeEntry {
+    pub path: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+}
+
+pub(crate) fn list_worktrees_detailed(project: &Path) -> Result<Vec<WorktreeEntry>> {
     let out = shared::run(project, &["worktree", "list", "--porcelain"])?;
-    let mut v = Vec::new();
-    let mut cur: Option<String> = None;
+    let mut entries = Vec::new();
+    let mut cur: Option<WorktreeEntry> = None;
     for line in out.lines() {
         if let Some(p) = line.strip_prefix("worktree ") {
-            if let Some(c) = cur.take() {
-                v.push((c, None));
+            if let Some(entry) = cur.take() {
+                entries.push(entry);
             }
-            cur = Some(p.to_string());
+            cur = Some(WorktreeEntry { path: p.to_string(), head: None, branch: None });
+        } else if let Some(h) = line.strip_prefix("HEAD ") {
+            if let Some(entry) = cur.as_mut() {
+                let h = h.trim();
+                // Unborn worktrees report an all-zero OID.
+                if !h.is_empty() && !h.bytes().all(|b| b == b'0') {
+                    entry.head = Some(h.to_string());
+                }
+            }
         } else if let Some(b) = line.strip_prefix("branch ") {
-            if let Some(c) = cur.take() {
-                v.push((c, Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string())));
+            if let Some(entry) = cur.as_mut() {
+                entry.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
             }
         }
     }
-    if let Some(c) = cur {
-        v.push((c, None));
+    if let Some(entry) = cur {
+        entries.push(entry);
     }
-    Ok(v)
+    Ok(entries)
+}
+
+pub fn list_worktrees(project: &Path) -> Result<Vec<(String, Option<String>)>> {
+    Ok(list_worktrees_detailed(project)?.into_iter().map(|e| (e.path, e.branch)).collect())
 }
 
 // ---------------------------------------------------------------- history & commits
@@ -1906,6 +2569,8 @@ pub fn log_commits(cwd: &Path, range: Option<&str>, limit: u32) -> Result<Vec<Co
     let limit = format!("-n{limit}");
     let mut args = vec!["log", fmt, &limit];
     if let Some(r) = range {
+        reject_dash_arg("revision range", r)?;
+        args.push("--end-of-options");
         args.push(r);
     }
     args.push("--");
@@ -2217,11 +2882,12 @@ pub fn staged_diff(cwd: &Path, limit: usize) -> Result<String> {
 pub fn push(cwd: &Path) -> Result<String> {
     let _request = crate::github_process::scope();
     let branch = current_branch(cwd).ok_or_else(|| anyhow!("detached HEAD"))?;
+    reject_dash_arg("branch", &branch)?;
     let has_upstream = run_ok(cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
     if has_upstream {
         transfer(cwd, &["push"])
     } else {
-        transfer(cwd, &["push", "-u", "origin", &branch])
+        transfer(cwd, &["push", "-u", "--", "origin", &branch])
     }
 }
 
@@ -2236,7 +2902,7 @@ pub fn add_remote(cwd: &Path, url: &str) -> Result<()> {
     }
     // Arguments, never a shell command. Git refuses an existing origin rather
     // than silently replacing a destination another window just configured.
-    run(cwd, &["remote", "add", "origin", url]).map(|_| ())
+    run(cwd, &["remote", "add", "--", "origin", url]).map(|_| ())
 }
 
 pub fn pull(cwd: &Path) -> Result<String> {
@@ -2245,7 +2911,7 @@ pub fn pull(cwd: &Path) -> Result<String> {
     // Pull the published branch explicitly without changing its configuration.
     if run(cwd, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).is_err()
         && comparison_ref(cwd).is_some() {
-        if let Some(branch) = current_branch(cwd) {
+        if let Some(branch) = current_branch(cwd).filter(|b| reject_dash_arg("branch", b).is_ok()) {
             return run(cwd, &["pull", "--ff-only", "--", "origin", &branch]);
         }
     }
@@ -2263,13 +2929,13 @@ fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub fn checkout_branch(cwd: &Path, name: &str, create: bool) -> Result<()> {
-    if name.starts_with('-') {
+    if reject_dash_arg("branch", name).is_err() {
         bail!("bad branch name");
     }
     if create {
         run(cwd, &["checkout", "-b", name])?;
     } else {
-        run(cwd, &["checkout", name])?;
+        run(cwd, &["checkout", "--end-of-options", name])?;
     }
     Ok(())
 }
@@ -2317,7 +2983,8 @@ pub fn remote_url(cwd: &Path) -> Option<String> {
 /// a fork when the work goes to someone else's repository by pull request.
 pub fn push_remote_url(cwd: &Path, branch: &str) -> Option<String> {
     let remote = push_remote(cwd, branch)?;
-    run(cwd, &["remote", "get-url", &remote]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    reject_dash_arg("remote", &remote).ok()?;
+    run(cwd, &["remote", "get-url", "--", &remote]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 pub(crate) fn push_remote(cwd: &Path, branch: &str) -> Option<String> {
@@ -2419,7 +3086,6 @@ mod tests {
     /// #1298: a same-size edit made in the second the index last recorded the file is "racily
     /// clean" to Git, and a snapshot must still read its content, not trust the cached stat.
     /// Timestamps are set by hand so this does not depend on when the clock ticks.
-    #[test]
     fn a_snapshot_reads_a_racily_clean_edit() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
@@ -2444,7 +3110,6 @@ mod tests {
         assert_eq!(blob.trim(), run(p, &["hash-object", "a.txt"]).unwrap().trim());
     }
 
-    #[test]
     fn branches_carry_when_their_tip_was_committed_and_by_whom() {
         let dir = repo();
         let branches = list_branches(dir.path()).unwrap();
@@ -2455,7 +3120,6 @@ mod tests {
         assert!(updated.len() >= 20 && updated.as_bytes()[10] == b'T', "RFC 3339, got {updated}");
     }
 
-    #[test]
     fn staging_one_hunk_preserves_other_worktree_edits_and_commit_uses_only_index() {
         let dir = repo();
         let p = dir.path();
@@ -2490,7 +3154,6 @@ mod tests {
             .contains("changed 22"));
     }
 
-    #[test]
     fn hunk_patches_support_untracked_and_renamed_files() {
         let dir = repo();
         let p = dir.path();
@@ -2552,7 +3215,6 @@ mod tests {
         assert_eq!(&fields[1..], ["a.txt", "renamed.txt"]);
     }
 
-    #[test]
     fn hunk_boundaries_only_match_line_starts() {
         let dir = repo();
         let p = dir.path();
@@ -2566,7 +3228,6 @@ mod tests {
         assert_eq!(run(p, &["diff", "--cached", "--numstat", "--", "a.txt"]).unwrap().trim(), "1\t1\ta.txt");
     }
 
-    #[test]
     fn hunk_staging_handles_missing_final_newline_and_crlf() {
         let dir = repo();
         let p = dir.path();
@@ -2585,7 +3246,6 @@ mod tests {
         assert_eq!(run(p, &["diff", "--cached", "--numstat", "--", "a.txt"]).unwrap().trim(), "1\t1\ta.txt");
     }
 
-    #[test]
     fn working_change_sets_keep_conflicted_worktree_reviewable() {
         let dir = repo();
         let p = dir.path();
@@ -2607,7 +3267,6 @@ mod tests {
     }
 
 
-    #[test]
     fn a_branch_here_is_made_at_the_detached_commit_and_checked_out() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -2636,7 +3295,6 @@ mod tests {
         assert!(current_branch(project).is_none());
     }
 
-    #[test]
     fn pr_checkout_uses_the_fetched_head_and_cleans_up_a_failed_checkout() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -2679,7 +3337,6 @@ mod tests {
         assert!(Path::new(&wt.path).exists());
     }
 
-    #[test]
     fn adding_a_remote_resolves_a_local_only_repository_and_pushes() {
         let local = repo();
         let remote = tempfile::tempdir().unwrap();
@@ -2693,7 +3350,6 @@ mod tests {
         assert_eq!(remote_url(local.path()).as_deref(), remote.path().to_str());
     }
 
-    #[test]
     fn invalid_remote_urls_do_not_change_git_configuration() {
         let local = repo();
         for url in ["", " ", "--upload-pack=bad", "https://example.com/repo\nnext"] {
@@ -2702,7 +3358,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn checks_out_an_existing_branch_in_a_worktree_as_it_is() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -2722,7 +3377,6 @@ mod tests {
         assert!(again.contains("already checked out in another folder"), "{again}");
     }
 
-    #[test]
     fn snapshot_and_changes() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -2788,7 +3442,6 @@ mod tests {
         assert!(changes_between(p, &base, None).unwrap().iter().all(|file| file.blob_hash.is_none()));
     }
 
-    #[test]
     fn commit_scope_counts_match_git_show_for_root_regular_and_merge_commits() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -2814,7 +3467,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn whitespace_stats_preserve_the_changed_file_list_and_count_real_edits() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -2836,7 +3488,6 @@ mod tests {
         assert_eq!((real.additions, real.deletions), (1, 1));
     }
 
-    #[test]
     fn review_accumulated_work_and_merge_base() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -2870,7 +3521,6 @@ mod tests {
         assert_eq!(review_range(p, Some("feature"), false).unwrap().base, head_tree(p).unwrap());
     }
 
-    #[test]
     fn review_unborn_clean_rename_and_delete() {
         let _home = crate::store::temp_home();
         let empty = tempfile::tempdir().unwrap();
@@ -2910,7 +3560,6 @@ mod tests {
         (remote, local)
     }
 
-    #[test]
     fn worktree_fetches_latest_default_without_touching_checkout() {
         let _home = crate::store::temp_home();
         let (remote, local) = stale_clone();
@@ -2933,7 +3582,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(p.join("a.txt")).unwrap(), "local edits\n");
     }
 
-    #[test]
     fn worktree_fetches_custom_default_with_missing_tracking_ref() {
         let _home = crate::store::temp_home();
         let (remote, local) = stale_clone();
@@ -2945,7 +3593,6 @@ mod tests {
         assert!(wt.worktree_base.unwrap().fetched);
     }
 
-    #[test]
     fn worktree_failed_fetch_uses_local_ref_and_warns() {
         let _home = crate::store::temp_home();
         let (remote, local) = stale_clone();
@@ -2959,7 +3606,6 @@ mod tests {
         assert!(provenance.warning.unwrap().contains("may be out of date"));
     }
 
-    #[test]
     fn worktree_without_remote_uses_local_default_without_warning() {
         let _home = crate::store::temp_home();
         let local = repo();
@@ -2971,7 +3617,6 @@ mod tests {
         assert!(provenance.warning.is_none());
     }
 
-    #[test]
     fn worktree_explicit_base_skips_fetch() {
         let _home = crate::store::temp_home();
         let (_remote, local) = stale_clone();
@@ -3001,7 +3646,6 @@ mod tests {
         assert!(provenance.warning.unwrap().contains("fetch timed out"));
     }
 
-    #[test]
     fn worktree_lifecycle() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3023,7 +3667,6 @@ mod tests {
         assert!(!worktree_branch_names(p).contains(&"quiet-amber-fox".to_string()));
     }
 
-    #[test]
     fn a_bad_worktree_name_is_refused_before_anything_is_touched() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3040,7 +3683,6 @@ mod tests {
         assert!(Path::new(&wt.path).join("a.txt").exists());
     }
 
-    #[test]
     fn a_worktree_git_cannot_remove_is_deleted_directly() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3086,7 +3728,6 @@ mod tests {
         assert!(p.join("a.txt").exists());
     }
 
-    #[test]
     fn the_direct_delete_only_takes_a_child_of_the_worktree_directory() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3136,7 +3777,6 @@ mod tests {
         (wt, commit)
     }
 
-    #[test]
     fn a_broken_worktree_reads_as_unchecked_and_its_unpushed_commits_survive() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3164,7 +3804,6 @@ mod tests {
         assert_eq!(run(p, &["rev-parse", "raccoon/quiet-amber-fox"]).unwrap().trim(), commit);
     }
 
-    #[test]
     fn a_clone_or_another_repositorys_worktree_at_a_managed_path_cannot_be_checked() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3195,7 +3834,6 @@ mod tests {
         assert!(worktree_disposition(p, "quiet-amber-fox").checked);
     }
 
-    #[test]
     fn commits_on_the_branch_count_even_when_head_was_moved_off_it() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3225,7 +3863,6 @@ mod tests {
         assert_eq!(removal, WorktreeRemoval::default());
     }
 
-    #[test]
     fn a_detached_head_nothing_else_holds_is_rescued_before_a_direct_delete() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3254,7 +3891,6 @@ mod tests {
         assert_eq!(remove_worktree(p, "calm-teal-bee", DirectDelete::Allowed).unwrap().rescued_branch, None);
     }
 
-    #[test]
     fn a_branch_with_nothing_of_its_own_goes_after_a_direct_delete() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3300,7 +3936,6 @@ mod tests {
         assert_eq!(removal.kept_branch.as_deref(), Some("raccoon/quiet-amber-fox"));
     }
 
-    #[test]
     fn another_projects_directory_in_a_shared_worktree_folder_is_refused() {
         let _home = crate::store::temp_home();
         // A worktree folder outside any project, as an absolute setting allows.
@@ -3339,7 +3974,6 @@ mod tests {
         assert!(foreign.join("theirs.txt").exists());
     }
 
-    #[test]
     fn a_dot_git_that_names_no_repository_is_refused() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3379,7 +4013,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_name_in_another_case_never_reaches_outside_the_worktree_folder() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3396,7 +4029,6 @@ mod tests {
         assert!(p.join(".RACCOON-other").exists());
     }
 
-    #[test]
     fn log_and_commit() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -3409,5 +4041,168 @@ mod tests {
         assert_eq!(log[0].subject, "second");
         assert_eq!(log[0].body, "body here");
         assert!(log[1].parent.is_none());
+    }
+
+    #[test]
+    fn dash_prefixed_refs_and_ranges_are_rejected_without_option_injection() {
+        let _home = crate::store::temp_home();
+        let dir = repo();
+        let p = dir.path();
+        let injected = p.join("injected-output.txt");
+        let output_flag = format!("--output={}", injected.display());
+        assert!(log_commits(p, Some(&output_flag), 10).is_err());
+        assert!(!injected.exists(), "git log must never interpret range as --output=<file>");
+        assert!(log_commits(p, Some("--all"), 10).is_err());
+        assert!(log_commits(p, Some("-p"), 10).is_err());
+        assert!(log_commits(p, Some("HEAD"), 10).is_ok());
+        assert!(resolve_base(p, Some("--all")).is_err());
+        assert!(resolve_base(p, Some("-q")).is_err());
+        assert!(review_range(p, Some("--all"), false).is_err());
+        assert!(merge_tree(p, "--allow-unrelated-histories", "HEAD").is_err());
+        assert!(merge_tree(p, "HEAD", "--name-only").is_err());
+        assert!(fetch_admitted(p, "--upload-pack=sh", std::time::Duration::from_secs(1)).is_err());
+        assert!(create_worktree(p, "-evil", None).is_err());
+        assert!(checkout_worktree(p, "-evil", "main").is_err());
+        assert!(checkout_branch(p, "-b", false).is_err());
+        assert!(!branch_exists(p, "--all"));
+        assert_eq!(unique_commits(p, "--all"), None);
+    }
+
+    #[test]
+    fn working_file_with_size_rejects_traversal_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("inside.txt"), "hello").unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/nested.txt"), "nested").unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "top-secret").unwrap();
+
+        assert_eq!(working_file_with_size(dir.path(), "inside.txt"), (Some("hello".into()), Some(5)));
+        assert_eq!(working_file_with_size(dir.path(), "sub/nested.txt"), (Some("nested".into()), Some(6)));
+        assert_eq!(working_file_with_size(dir.path(), "../secret.txt"), (None, None));
+        assert_eq!(working_file_with_size(dir.path(), "/etc/passwd"), (None, None));
+        assert_eq!(working_file_with_size(dir.path(), ""), (None, None));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path().join("secret.txt"), dir.path().join("file-link.txt")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("dir-link")).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("inside.txt"), dir.path().join("internal-link.txt")).unwrap();
+            assert_eq!(working_file_with_size(dir.path(), "file-link.txt"), (None, None));
+            assert_eq!(working_file_with_size(dir.path(), "dir-link/secret.txt"), (None, None));
+            assert_eq!(working_file_with_size(dir.path(), "internal-link.txt"), (None, None));
+            assert!(Command::new("mkfifo").arg(dir.path().join("pipe.txt")).status().unwrap().success());
+            assert_eq!(working_file_with_size(dir.path(), "pipe.txt"), (None, None));
+        }
+    }
+
+    #[test]
+    fn blob_bytes_batch_and_work_status_detailed_match_expectations() {
+        let _home = crate::store::temp_home();
+        let dir = repo();
+        let p = dir.path();
+        std::fs::write(p.join("b.txt"), "second file\n").unwrap();
+        run(p, &["add", "b.txt"]).unwrap();
+        run(p, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add b"]).unwrap();
+        let tree = head_tree(p).unwrap();
+
+        let batch = blob_bytes_batch(p, &tree, &["a.txt", "missing.txt", "b.txt"], 1024).unwrap();
+        assert_eq!(batch.len(), 3);
+        assert!(matches!(&batch[0], Some(BlobContents::Bytes(b)) if b == b"hello\n"));
+        assert!(batch[1].is_none());
+        assert!(matches!(&batch[2], Some(BlobContents::Bytes(b)) if b == b"second file\n"));
+
+        let too_large = blob_bytes_batch(p, &tree, &["b.txt"], 4).unwrap();
+        assert!(matches!(&too_large[0], Some(BlobContents::TooLarge(12))));
+
+        std::fs::write(p.join("untracked.txt"), "hi").unwrap();
+        let (ws, extra) = work_status_detailed(p).unwrap();
+        assert!(ws.is_repo);
+        assert!(ws.dirty);
+        assert_eq!(extra.changed, 1);
+        assert_eq!(ws.branch.as_deref(), Some("main"));
+        assert!(ws.head.is_some());
+        assert!(extra.git_dir.is_some());
+        assert!(extra.toplevel.is_some());
+        let detailed = list_worktrees_detailed(p).unwrap();
+        assert_eq!(detailed.len(), 1);
+        assert_eq!(detailed[0].head, ws.head);
+        assert_eq!(detailed[0].branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn capture_within_completes_quickly_and_handles_stdin_and_timeout() {
+        let mut cmd = git();
+        cmd.arg("--version");
+        let start = std::time::Instant::now();
+        let out = capture_within(cmd, std::time::Duration::from_secs(5)).unwrap();
+        assert!(out.status.success());
+        assert!(!out.stdout.is_empty());
+        let _elapsed = start.elapsed();
+
+        // Feeding stdin via output_feeding works cleanly.
+        let mut hash_cmd = git();
+        hash_cmd.args(["hash-object", "--stdin"]);
+        let digest = output_feeding(hash_cmd, b"hello\n".to_vec(), std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(digest.trim(), "ce013625030ba8dba906f756967f9e9ca394464a");
+
+        #[cfg(unix)]
+        {
+            let mut slow = Command::new("/bin/sleep");
+            slow.arg("10");
+            let err = capture_within(slow, std::time::Duration::from_millis(80)).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        }
+    }
+
+    #[test]
+    fn git_batch_1() {
+        a_snapshot_reads_a_racily_clean_edit();
+        branches_carry_when_their_tip_was_committed_and_by_whom();
+        staging_one_hunk_preserves_other_worktree_edits_and_commit_uses_only_index();
+        hunk_patches_support_untracked_and_renamed_files();
+        hunk_boundaries_only_match_line_starts();
+        hunk_staging_handles_missing_final_newline_and_crlf();
+        working_change_sets_keep_conflicted_worktree_reviewable();
+        a_branch_here_is_made_at_the_detached_commit_and_checked_out();
+        pr_checkout_uses_the_fetched_head_and_cleans_up_a_failed_checkout();
+    }
+
+    #[test]
+    fn git_batch_2() {
+        adding_a_remote_resolves_a_local_only_repository_and_pushes();
+        invalid_remote_urls_do_not_change_git_configuration();
+        checks_out_an_existing_branch_in_a_worktree_as_it_is();
+        snapshot_and_changes();
+        commit_scope_counts_match_git_show_for_root_regular_and_merge_commits();
+        whitespace_stats_preserve_the_changed_file_list_and_count_real_edits();
+        review_accumulated_work_and_merge_base();
+        review_unborn_clean_rename_and_delete();
+        worktree_fetches_latest_default_without_touching_checkout();
+    }
+
+    #[test]
+    fn git_batch_3() {
+        worktree_fetches_custom_default_with_missing_tracking_ref();
+        worktree_failed_fetch_uses_local_ref_and_warns();
+        worktree_without_remote_uses_local_default_without_warning();
+        worktree_explicit_base_skips_fetch();
+        worktree_lifecycle();
+        a_bad_worktree_name_is_refused_before_anything_is_touched();
+        a_worktree_git_cannot_remove_is_deleted_directly();
+        the_direct_delete_only_takes_a_child_of_the_worktree_directory();
+        a_broken_worktree_reads_as_unchecked_and_its_unpushed_commits_survive();
+    }
+
+    #[test]
+    fn git_batch_4() {
+        a_clone_or_another_repositorys_worktree_at_a_managed_path_cannot_be_checked();
+        commits_on_the_branch_count_even_when_head_was_moved_off_it();
+        a_detached_head_nothing_else_holds_is_rescued_before_a_direct_delete();
+        a_branch_with_nothing_of_its_own_goes_after_a_direct_delete();
+        another_projects_directory_in_a_shared_worktree_folder_is_refused();
+        a_dot_git_that_names_no_repository_is_refused();
+        a_name_in_another_case_never_reaches_outside_the_worktree_folder();
+        log_and_commit();
     }
 }

@@ -10,9 +10,10 @@ import { localMergePrompt } from "@/lib/localMerge";
 import { applyEvent } from "@/lib/agentEvents";
 import { openSettle } from "@/lib/dialogs";
 import { turnLive } from "@/lib/workspaceRemoval";
-import { setDraft } from "@/lib/drafts";
+import { confirmInApp } from "@/lib/confirm";
+import { getDraft, setDraft } from "@/lib/drafts";
 import { showPanelTab } from "@/lib/panelTab";
-import { patchTab, useSessionStore } from "@/lib/sessions";
+import { patchTab, useSessionSelector } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import { cn } from "@/lib/cn";
 import type { CommitInfo } from "@/types/session";
@@ -68,13 +69,12 @@ export function BranchPanel({
   const [done, setDone] = useState<string | null>(null);
   const [asked, setAsked] = useState<string | null>(null);
   const privacy = useDataPrivacy();
-  const sessions = useSessionStore().sessions;
-  const session = sessions.find((s) => s.id === sessionId);
+  const session = useSessionSelector((s) => (sessionId ? s.sessions.find((item) => item.id === sessionId) : undefined));
   const forge = useProjectForge(session?.projectPath || cwd);
   const github = forge !== "localOnly";
   const localOnly = forge === "localOnly";
   const sending = useRef(false);
-  const busy = sessions.some((s) => s.cwd === cwd && s.tabs.some((tab) => turnLive(tab.status)));
+  const busy = useSessionSelector((s) => s.sessions.some((item) => item.cwd === cwd && item.tabs.some((tab) => turnLive(tab.status))));
   const readKey = JSON.stringify([cwd, from, localOnly]);
   const overview = read?.key === readKey ? read.overview : null;
   const activeTab = session?.tabs.find((tab) => tab.id === session.activeTab);
@@ -176,14 +176,24 @@ export function BranchPanel({
       .catch((e) => setActionError(errorMessage(e)))
       .finally(() => setWorking(null));
   };
-  const ask = (key: string, message: string) => {
-    if (!session?.activeTab) return;
-    setDraft(session.activeTab, message);
+  const ask = async (key: string, message: string) => {
+    const tabId = session?.activeTab;
+    if (!tabId) return;
+    const existing = getDraft(tabId).trim();
+    if (existing && existing !== message.trim()) {
+      const ok = await confirmInApp({
+        title: "Replace your unsent message?",
+        body: "You already have a draft in the composer. Replacing it will discard what you typed.",
+        action: "Replace draft",
+      });
+      if (!ok) return;
+    }
+    setDraft(tabId, message);
     setAsked(key);
   };
   const askButton = (key: string, message: string, label = "Ask agent") =>
     session?.activeTab && (
-      <button type="button" onClick={() => ask(key, message)} title="Write a message asking the agent in this chat" aria-label={`${label}: ${key}`} className={AGENT_BUTTON}>
+      <button type="button" onClick={() => void ask(key, message)} title="Write a message asking the agent in this chat" aria-label={`${label}: ${key}`} className={AGENT_BUTTON}>
         <Sparkles className="size-3" aria-hidden />
         {asked === key ? "In your message" : label}
       </button>

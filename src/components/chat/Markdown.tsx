@@ -1,8 +1,9 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
-import { cloneElement, isValidElement, memo, useMemo, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
-import { defaultRemarkPlugins, Streamdown, type ExtraProps } from "streamdown";
-import { createCodePlugin } from "@streamdown/code";
+import { cloneElement, isValidElement, memo, useMemo, useRef, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown, type ExtraProps } from "streamdown";
+import { createCodePlugin, type CodeHighlighterPlugin } from "@streamdown/code";
 import "streamdown/styles.css";
+import { isCommonShikiLang, normalizeShikiLang } from "@/lib/shikiLanguages";
 import { useTheme } from "@/lib/theme";
 import { chunkStream } from "@/lib/markdownChunks";
 import { ChatLink, chatLinkComponent } from "./ChatLink";
@@ -15,7 +16,25 @@ import { MarkdownTable } from "./MarkdownTable";
 import { LinkedCode } from "./LinkedCode";
 import { openImageViewer } from "@/lib/imageViewer";
 
-const codePlugin = createCodePlugin({ themes: ["github-light", "github-dark"] });
+const baseCodePlugin = createCodePlugin({ themes: ["github-light", "github-dark"] });
+const supportedCommonLanguages = baseCodePlugin.getSupportedLanguages().filter((lang) => isCommonShikiLang(lang));
+
+export const codePlugin: CodeHighlighterPlugin = {
+  ...baseCodePlugin,
+  supportsLanguage(language) {
+    return isCommonShikiLang(language) && baseCodePlugin.supportsLanguage(language);
+  },
+  getSupportedLanguages() {
+    return supportedCommonLanguages;
+  },
+  highlight(options, callback) {
+    if (!isCommonShikiLang(options.language)) {
+      return baseCodePlugin.highlight({ ...options, language: "text" as never }, callback);
+    }
+    const normalized = normalizeShikiLang(options.language) as typeof options.language;
+    return baseCodePlugin.highlight({ ...options, language: normalized }, callback);
+  },
+};
 // Codex file citations (#776) become links with or without a workspace; with one, every other link is routed too.
 const citedRemarkPlugins = [...Object.values(defaultRemarkPlugins), remarkCodexFileCitations];
 const routedRemarkPlugins = [...citedRemarkPlugins, routeMarkdownLinks];
@@ -32,7 +51,112 @@ function remarkDropHtml() {
 }
 const textOnlyRemarkPlugins = [...citedRemarkPlugins, remarkDropHtml];
 
-const Block = memo(function Block({ text, streaming, mode, linkContext, remoteImages = true, webLinksOnly = false, rawHtml = true }: { remoteImages?: boolean; webLinksOnly?: boolean; rawHtml?: boolean; text: string; streaming: boolean; mode: string; linkContext?: ChatLinkContext }) {
+// S-22: Strip raw HTML media/embed tags that bypass `img` overrides and Data Privacy Mode
+// (e.g. `<picture><source srcset="https://...">`, `<video>`, `<audio>`, `<iframe>`).
+const BLOCKED_HTML_TAGS = new Set([
+  "picture",
+  "source",
+  "video",
+  "audio",
+  "track",
+  "iframe",
+  "object",
+  "embed",
+  "applet",
+  "base",
+  "link",
+  "meta",
+  "style",
+  "form",
+  "svg",
+  "math",
+]);
+
+const BLOCKED_HTML_ATTRS = new Set(["srcset", "srcSet", "poster", "ping", "background"]);
+
+type HastNode = {
+  type?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+function stripUnsafeMediaNodes() {
+  const filter = (nodes: HastNode[]): HastNode[] => {
+    const out: HastNode[] = [];
+    for (const node of nodes) {
+      if (node.type === "element" && typeof node.tagName === "string" && BLOCKED_HTML_TAGS.has(node.tagName.toLowerCase())) {
+        continue;
+      }
+      if (node.properties) {
+        for (const attr of Object.keys(node.properties)) {
+          if (BLOCKED_HTML_ATTRS.has(attr) || BLOCKED_HTML_ATTRS.has(attr.toLowerCase())) {
+            delete node.properties[attr];
+          }
+        }
+      }
+      if (Array.isArray(node.children)) {
+        node.children = filter(node.children);
+      }
+      out.push(node);
+    }
+    return out;
+  };
+  return (tree: HastNode) => {
+    if (Array.isArray(tree.children)) {
+      tree.children = filter(tree.children);
+    }
+  };
+}
+
+function buildHardenedRehypePlugins() {
+  const rawPlugin = defaultRehypePlugins.raw;
+  const sanitizeEntry = defaultRehypePlugins.sanitize;
+  const hardenEntry = defaultRehypePlugins.harden;
+  let hardenedSanitize = sanitizeEntry;
+  if (Array.isArray(sanitizeEntry) && sanitizeEntry.length >= 2 && sanitizeEntry[1] && typeof sanitizeEntry[1] === "object") {
+    const schema = sanitizeEntry[1] as { tagNames?: string[]; strip?: string[]; attributes?: Record<string, unknown[]> };
+    const filteredTagNames = (schema.tagNames ?? []).filter((tag) => !BLOCKED_HTML_TAGS.has(tag.toLowerCase()));
+    const mergedStrip = Array.from(new Set([...(schema.strip ?? []), ...BLOCKED_HTML_TAGS]));
+    const filteredAttributes: Record<string, unknown[]> = {};
+    for (const [key, list] of Object.entries(schema.attributes ?? {})) {
+      if (BLOCKED_HTML_TAGS.has(key.toLowerCase())) continue;
+      filteredAttributes[key] = Array.isArray(list)
+        ? list.filter((entry) => {
+            const name = Array.isArray(entry) ? String(entry[0] ?? "") : String(entry ?? "");
+            return !BLOCKED_HTML_ATTRS.has(name.toLowerCase());
+          })
+        : list;
+    }
+    hardenedSanitize = [
+      sanitizeEntry[0],
+      {
+        ...schema,
+        tagNames: filteredTagNames,
+        strip: mergedStrip,
+        attributes: filteredAttributes,
+      },
+    ];
+  }
+  return [rawPlugin, hardenedSanitize, stripUnsafeMediaNodes, hardenEntry].filter(Boolean);
+}
+
+const hardenedRehypePlugins = buildHardenedRehypePlugins();
+
+/** Loopback hosts must never be fetched via Markdown `<img>` (prevents blind GET SSRF). */
+function isLoopbackImageUrl(src: string): boolean {
+  try {
+    const url = new URL(src);
+    const host = url.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1" || host === "0.0.0.0" || host.endsWith(".localhost");
+  } catch {
+    return true;
+  }
+}
+
+const dropElement = () => null;
+
+const Block = memo(function Block({ text, streaming, mode, linkContext, remoteImages = false, webLinksOnly = false, rawHtml = true }: { remoteImages?: boolean; webLinksOnly?: boolean; rawHtml?: boolean; text: string; streaming: boolean; mode: string; linkContext?: ChatLinkContext }) {
   // Streamdown would complete unfinished Markdown itself; done here, it leaves Codex file citations whole (#776).
   const source = useMemo(() => (streaming ? completeStreamingMarkdown(text) : text), [text, streaming]);
   const components = useMemo(() => ({
@@ -41,8 +165,24 @@ const Block = memo(function Block({ text, streaming, mode, linkContext, remoteIm
       return <ChatLink {...props} context={linkContext} />;
     } : chatLinkComponent(linkContext),
     table: MarkdownTable,
+    // Defense-in-depth: block raw HTML media/embed tags at the React component boundary too.
+    picture: dropElement,
+    source: dropElement,
+    video: dropElement,
+    audio: dropElement,
+    iframe: dropElement,
+    object: dropElement,
+    embed: dropElement,
     // A picture on this computer is drawn under the message (ChatMedia); the web view cannot load its path.
-    img: ({ src, alt }: { src?: string | Blob; alt?: string }) => typeof src === "string" && /^(https?:|data:image\/)/i.test(src) ? !remoteImages && /^https?:/i.test(src) ? <span>{alt || "Remote image"} (image blocked)</span> : <ViewableImage src={src} alt={alt} /> : null,
+    img: ({ src, alt }: { src?: string | Blob; alt?: string }) => {
+      if (typeof src !== "string") return null;
+      if (/^data:image\//i.test(src)) return <ViewableImage src={src} alt={alt} />;
+      if (/^https?:/i.test(src)) {
+        if (!remoteImages || isLoopbackImageUrl(src)) return <span>{alt || "Remote image"} (image blocked)</span>;
+        return <ViewableImage src={src} alt={alt} />;
+      }
+      return null;
+    },
     // Untrusted code stays literal instead of turning file: URLs into actions.
     inlineCode: ({ children }: { children?: ReactNode }) => <code>{webLinksOnly ? children : <LinkedText text={String(children ?? "")} context={linkContext} />}</code>,
     pre: ({ children }: { children?: ReactNode }) => {
@@ -66,6 +206,7 @@ const Block = memo(function Block({ text, streaming, mode, linkContext, remoteIm
         controls={{ code: { copy: true, download: false }, table: true, mermaid: false }}
         lineNumbers={false}
         components={components}
+        rehypePlugins={hardenedRehypePlugins}
         remarkPlugins={!rawHtml ? (linkContext ? [...routedRemarkPlugins, remarkDropHtml] : textOnlyRemarkPlugins) : linkContext ? routedRemarkPlugins : citedRemarkPlugins}
         linkSafety={{ enabled: false }}
         codeBlockMaxHeight="24rem"
@@ -133,21 +274,24 @@ export const Markdown = memo(function Markdown({
 }) {
   const { resolvedMode } = useTheme();
   const shown = useMemo(() => (streaming ? withoutPartialCodexFileCitation(text) : text), [text, streaming]);
-  const chunks = useMemo(() => (streaming ? chunkStream(shown) : [shown]), [shown, streaming]);
-  if (chunks.length === 1) {
-    return (
-      <div className={className}>
-        <Block text={shown} streaming={!!streaming} mode={resolvedMode} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} />
-      </div>
-    );
+  // Preserve settled chunk boundaries when streaming completes so React never
+  // unmounts and re-parses/re-highlights settled <Block>s on `streaming: true -> false`.
+  const streamedFirstChunk = useRef<string | null>(null);
+  const keepChunked = !!streaming || (streamedFirstChunk.current !== null && shown.startsWith(streamedFirstChunk.current));
+  const chunks = useMemo(() => (keepChunked ? chunkStream(shown) : [shown]), [shown, keepChunked]);
+  if (streaming && chunks.length > 1) {
+    streamedFirstChunk.current = chunks[0];
+  } else if (!keepChunked) {
+    streamedFirstChunk.current = null;
   }
   // Settled chunks never change, so their index is a stable identity and
-  // the memoised Block skips them; only the tail re-parses per delta.
+  // the memoised Block skips them; only the tail re-parses per delta and
+  // flips `streaming` to false on completion.
   const last = chunks.length - 1;
   return (
     <div className={className}>
       {chunks.map((c, i) => (
-        <Block key={i} text={c} streaming={i === last} mode={resolvedMode} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} />
+        <Block key={i} text={c} streaming={!!streaming && i === last} mode={resolvedMode} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} />
       ))}
     </div>
   );

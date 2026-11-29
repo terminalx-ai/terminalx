@@ -24,11 +24,12 @@ vi.mock("react-native", () => {
   // The top bar (#984) fades in and out; here it only needs to exist.
   const Animated = { View: Box, Value: class { constructor(public value: number) {} }, timing: () => ({ start: () => undefined, stop: () => undefined }) };
   return {
+    useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
     Animated,
     AppState: { currentState: "active" },
     // No launch arguments: the Cloud tab reads `-openWorkspace` from them on iOS.
     Settings: { get: () => undefined },
-    View: Box, Text: Box, ScrollView: Box, Platform: { get OS() { return mocks.os; }, select: ({ default: fallback }: any) => fallback },
+    View: Box, Text: Box, ScrollView: Box, KeyboardAvoidingView: Box, Platform: { get OS() { return mocks.os; }, select: ({ default: fallback }: any) => fallback },
     // The spinner of the connection line, drawn so a test can see it.
     ActivityIndicator: () => <i data-spinner />,
     // The pull to refresh, drawn as a button: clicking it is the person pulling.

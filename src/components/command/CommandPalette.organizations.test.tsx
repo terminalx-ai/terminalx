@@ -65,7 +65,7 @@ function mount(query = "switch") {
   const settings = vi.fn();
   const close = vi.fn();
   render(<CommandPalette open onOpenChange={close} onOpenSettings={settings} onCreated={vi.fn()} />);
-  const field = screen.getByRole("textbox", { name: "Command palette search" });
+  const field = screen.getByRole("combobox", { name: "Command palette search" });
   fireEvent.change(field, { target: { value: query } });
   return { field, settings, close };
 }

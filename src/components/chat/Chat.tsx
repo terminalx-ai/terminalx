@@ -1,5 +1,5 @@
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -87,7 +87,7 @@ export function visibleTurns(tops: number[], top: number, viewport: number, tail
  * opened or folded in a turn is kept by the chat, not the turn, and a link to
  * a place in a turn not drawn draws every turn once to find it.
  */
-export function Chat({
+export const Chat = memo(function Chat({
   sessionId,
   tabId,
   checkpointTabId,
@@ -124,6 +124,7 @@ export function Chat({
   agent,
   onGoalCommand,
   onEditGoal,
+  webLinksOnly = false,
 }: {
   sessionId: string;
   tabId?: string;
@@ -195,6 +196,8 @@ export function Chat({
   onGoalCommand?: (command: string) => void;
   /** Puts the goal in the composer to change. */
   onEditGoal?: (objective: string) => void;
+  /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
+  webLinksOnly?: boolean;
 }) {
   // Rebuilt only when a value changes: every turn is memoised on it.
   const [effort, permissionMode] = [turnSettings?.effort, turnSettings?.permissionMode];
@@ -250,11 +253,11 @@ export function Chat({
   const turnTops = topsOf(turns, heights.current);
   tops.current = turnTops;
   turnList.current = turns;
-  // A new prompt is followed from the render it arrives in, not one later;
-  // so is the reader's own message while it is being sent.
-  const lastPrompt = `${turns[turns.length - 1]?.prompt?.seq ?? ""}:${sending?.pressedAt ?? ""}`;
-  const followedPrompt = useRef(lastPrompt);
-  const tail = pinned.current || (!find.hasMatch && followedPrompt.current !== lastPrompt);
+  // Re-pin only when the local reader explicitly submits a new prompt, not when
+  // a remote turn arrives or an earlier send finishes landing in `turns`.
+  const localSendAt = sending?.pressedAt ?? null;
+  const followedSend = useRef<number | null>(localSendAt);
+  const tail = pinned.current || (!find.hasMatch && localSendAt !== null && followedSend.current !== localSendAt);
   // Off the bottom, the band the view last asked for; one not worked out yet (or for a list since cut short) is the tail's.
   const known = band.end > band.start && band.end <= turns.length;
   const soughtTurn = seeking?.turnKey ? turns.findIndex((turn) => turn.key === seeking.turnKey) : -1;
@@ -308,11 +311,10 @@ export function Chat({
     return changed;
   }, []);
 
-  // After every commit, before paint: what was drawn is measured, and the
-  // band worked out again on the heights it really has.
+  // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
     if (measure()) readView();
-  });
+  }, [turns, start, end, stream, sending, pending, transcript.pendingAsks.length, footerHeight, measure, readView]);
 
   // Wheel up unpins before the scroll lands, and so do the keys that scroll
   // up and a link that jumps within the transcript. A scroll only unpins while
@@ -355,8 +357,9 @@ export function Chat({
       else if (moved < 0 && pinned.current && dist >= 1) pinToBottom();
       readView();
     };
+    const keyHost = root.current ?? el;
     el.addEventListener("wheel", onWheel, { passive: true });
-    el.addEventListener("keydown", onKeyDown);
+    keyHost.addEventListener("keydown", onKeyDown);
     el.addEventListener(READER_SCROLL_EVENT, onReaderScroll);
     el.addEventListener(SEEK_ANCHOR_EVENT, onSeek);
     el.addEventListener("pointerdown", onPointerDown);
@@ -365,7 +368,7 @@ export function Chat({
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("keydown", onKeyDown);
+      keyHost.removeEventListener("keydown", onKeyDown);
       el.removeEventListener(READER_SCROLL_EVENT, onReaderScroll);
       el.removeEventListener(SEEK_ANCHOR_EVENT, onSeek);
       el.removeEventListener("pointerdown", onPointerDown);
@@ -394,15 +397,15 @@ export function Chat({
   // New content while pinned keeps the bottom in view.
   useLayoutEffect(() => {
     if (pinned.current) pinToBottom();
-  });
+  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, footerHeight, pinToBottom]);
 
   useLayoutEffect(() => {
-    if (followedPrompt.current === lastPrompt) return;
-    followedPrompt.current = lastPrompt;
+    if (localSendAt === null || followedSend.current === localSendAt) return;
+    followedSend.current = localSendAt;
     if (find.hasMatch) return;
     follow(true);
     pinToBottom();
-  }, [lastPrompt, follow, pinToBottom, find.hasMatch]);
+  }, [localSendAt, follow, pinToBottom, find.hasMatch]);
 
   // The requested turn(s) are drawn and measured now. Bring the anchor to the
   // top, then work out the band around it using the updated measurements.
@@ -476,6 +479,12 @@ export function Chat({
 
   const working = progressing && !!transcript.workingSince && (transcript.modelRequestOpen || !stream.length);
   const streamingTool = stream.find((s) => s.kind === "tool_use" && !s.done);
+  const handleResetAt = useCallback(
+    (endSeq: number, turnIndex: number) => {
+      onReset?.(endSeq, resetTarget(turnList.current, turnIndex));
+    },
+    [onReset],
+  );
 
   return (
     <div ref={root} data-find-scope="chat" tabIndex={-1} className="relative flex min-h-0 flex-1 flex-col outline-none"
@@ -530,7 +539,8 @@ export function Chat({
                 onFork={onFork}
                 onSaveSnippet={onSaveSnippet}
                 turnFallback={turnFallback}
-                onReset={!isLast && !live && !sending && onReset ? (endSeq) => onReset(endSeq, resetTarget(turns, start + i)) : undefined}
+                onResetAt={!isLast && !live && !sending && onReset ? handleResetAt : undefined}
+                turnIndex={start + i}
                 workingSince={isLast ? transcript.workingSince : undefined}
                 // A failed last turn can go again: its prompt, sent as a new message.
                 onRetry={isLast && !t.live && !sending ? onRetry : undefined}
@@ -540,6 +550,7 @@ export function Chat({
                 secondOpinionUnavailable={unavailable?.secondOpinion}
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 agent={agent}
+                webLinksOnly={webLinksOnly}
               />
             );
           })}
@@ -610,7 +621,7 @@ export function Chat({
       </div>
     </div>
   );
-}
+});
 
 /** What a reset to the end of a turn does, in the reader's terms: its number, the later turns' numbers, the files they changed. */
 /** Why each turn action a session cannot take here is off; absent ones are offered or simply not shown. */

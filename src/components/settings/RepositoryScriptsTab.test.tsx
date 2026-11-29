@@ -2,6 +2,16 @@ import { useState } from "react";
 import { SettingsPage } from "./SettingsPage";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import type { Project, SessionEntry } from "@/types/session";
 import type { Configuration, ConfigurationLayer } from "@/types/configuration";
 import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
@@ -324,6 +334,9 @@ it.each([
   fireEvent.change(editor, { target: { value: "echo changed" } });
   expect(document.activeElement).toBe(editor);
   fireEvent.keyDown(editor, { key: "Escape" });
+  // U-05: Escape inside an editable textarea does not close Settings; pressing Escape outside triggers the leave guard.
+  expect(screen.queryByText("Reopen Settings")).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByText("Reopen Settings")).toBeNull();
   expect(screen.getByRole("alert").textContent).toContain("Save your changes");
   expect(state.update).not.toHaveBeenCalled();
@@ -404,7 +417,7 @@ it("keeps the local draft and close guard when removing an override fails", asyn
   expect(textarea("Setup script").value).toBe("echo unsaved");
   expect(textarea("Setup script").readOnly).toBe(false);
   expect(button("Save setup script").disabled).toBe(false);
-  fireEvent.keyDown(textarea("Setup script"), { key: "Escape" });
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByText("Reopen Settings")).toBeNull();
   expect(screen.getByText(/Save your changes before leaving Settings/)).toBeTruthy();
 });

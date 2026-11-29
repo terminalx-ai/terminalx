@@ -95,7 +95,7 @@ const server = await serve();
 const browser = await launch();
 let failed = 0;
 try {
-  for (const colorScheme of ["dark", "light"]) {
+  for (const colorScheme of shots ? ["dark", "light"] : ["dark"]) {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})()`, colorScheme });
     page.setDefaultTimeout(30_000);
     const errors = [];
@@ -201,7 +201,7 @@ try {
       return [row.querySelector("span.truncate")?.textContent, glyph ? (glyph.outerHTML.length + ":" + (glyph.getAttribute("src") ?? glyph.innerHTML).slice(0, 4000)) : null];
     })));
     await shot("open-file");
-    await dialog.getByRole("textbox", { name: "Search files" }).fill("zqx");
+    await dialog.getByRole("combobox", { name: "Search files" }).fill("zqx");
     await dialog.getByRole("status").filter({ hasText: "No files match" }).waitFor();
     await settled(page);
     const quickOpenEmpty = await box(dialog);

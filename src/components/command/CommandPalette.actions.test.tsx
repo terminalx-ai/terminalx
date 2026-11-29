@@ -1,5 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import type { LocalSection, LocalSectionState } from "@/lib/localSections";
 import type { SessionEntry } from "@/types/session";
 
@@ -245,5 +255,19 @@ describe("Move to section (design 07.13)", () => {
     fireEvent.click(screen.getByRole("option", { name: "New section…" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await waitFor(() => expect(local.getLocalSections().dialog).toEqual({ kind: "create", sessionIds: ["fix"] }));
+  });
+
+  it("exposes combobox ARIA semantics and makes 'N more' keyboard-reachable", () => {
+    const { input } = palette();
+    expect(input.getAttribute("role")).toBe("combobox");
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect(input.getAttribute("aria-controls")).toBe("command-palette-results");
+    const more = screen.getAllByRole("option", { name: /^\d+ more$/ })[0];
+    expect(more).toBeTruthy();
+    const index = Number(more.getAttribute("data-palette-index"));
+    for (let i = 0; i < index; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(more.id);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.getElementById(more.id)).toBeNull();
   });
 });

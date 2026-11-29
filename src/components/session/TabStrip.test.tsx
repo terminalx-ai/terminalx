@@ -10,6 +10,16 @@ vi.mock("@tauri-apps/api/event", async () => {
   return { listen: backend.listen };
 });
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn(), open: vi.fn() }));
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
+  WithTooltip: ({ children }: { children: React.ReactNode }) => children,
+  Tooltip: ({ children }: { children: React.ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: React.ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn(async () => true), chooseInApp: vi.fn(async () => "action") }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn(async () => undefined), openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-notification", () => ({ isPermissionGranted: async () => true, requestPermission: async () => "granted", sendNotification: vi.fn() }));
@@ -20,7 +30,7 @@ vi.mock("@/components/changes/PrPanel", () => ({ PrPanel: () => <div>Review PR</
 vi.mock("@/components/changes/ConflictView", () => ({ ConflictView: () => <div>Review conflict</div> }));
 const { dropEditors, getEditors, openConflict, openDiff, openPr, setConflictCount, setEditorDirty } = await import("@/lib/editors");
 const { confirmInApp: ask } = await import("@/lib/confirm");
-const { getTerminalState, restoreSessionTabSelection, selectSessionTab } = await import("@/lib/terminal");
+const { flushTerminalSelectionPersistence, getTerminalState, restoreSessionTabSelection, selectSessionTab } = await import("@/lib/terminal");
 const { newTab } = await import("@/lib/tabActions");
 const { workspaceRow } = await import("@/lib/sessionTabs");
 const { backend, FEATURE } = await import("@/test/tabsBackend");
@@ -430,6 +440,7 @@ describe("review tabs in the workspace row", () => {
     act(() => { id = openReview("pr"); });
     const selected = { kind, id: kind === "agent" ? "a2" : kind === "terminal" ? shell : kind === "browser" ? "page-feature" : id };
     act(() => selectSessionTab("a", selected));
+    flushTerminalSelectionPersistence();
     const saved = localStorage.getItem("terminalx:selected-tabs:v1");
     act(() => selectSessionTab("a", { kind: "review", id }));
     act(() => selectSessionTab("a", restoreSessionTabSelection(saved).a));

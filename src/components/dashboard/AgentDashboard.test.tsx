@@ -1,5 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import type { SessionEntry } from "@/types/session";
 import { DEFAULT_DASHBOARD_PREFERENCES, tableColumns } from "@terminalx/portable/dashboard";
 import { setPrefs, getPrefs } from "@/lib/prefs";
@@ -324,7 +334,25 @@ it("keeps the legacy owner preference when presence is held", () => {
   setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["another-account"] } });
   state.sessions = [session("Local task")];
   render(<AgentDashboard />);
-  expect(screen.getAllByRole("button", { name: "By Anyone" })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "By Anyone" })).toBeNull();
   expect(screen.getByRole("button", { name: /^People:/ })).toBeTruthy();
   expect(screen.queryByText("Local task")).toBeNull();
+});
+
+it("renders a single owner filter without duplicate By Anyone controls and yields hotkeys to open dialogs", () => {
+  state.sessions = [session("Alpha"), session("Beta")];
+  render(<AgentDashboard />);
+  expect(screen.queryByRole("button", { name: "By Anyone" })).toBeNull();
+  expect(screen.getByRole("button", { name: /^People:/ })).toBeTruthy();
+
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.appendChild(dialog);
+  try {
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(state.select).not.toHaveBeenCalled();
+  } finally {
+    dialog.remove();
+  }
 });

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { secretStoreShort, secretStoreWord } from "@/lib/platform";
 import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Check, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, Loader2, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
 import { useAgentReadiness, type AgentReadiness } from "@/lib/agentReadiness";
 import { compareAgentVersions } from "@/lib/agentVersion";
 import { setupActive, useAgentSetupFlow, type AgentSetupFlow } from "@/lib/agentSetupFlow";
@@ -107,8 +109,8 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
         </Button>
       </div>
     </div>
-    <div role="tabpanel" aria-label={current.name} key={`${current.id}:${checkRun}`}>
-      <AgentTab harness={current} readiness={readiness[current.id]} onLogin={loginHeard} />
+    <div role="tabpanel" aria-label={current.name} key={current.id}>
+      <AgentTab harness={current} checkRun={checkRun} readiness={readiness[current.id]} onLogin={loginHeard} />
     </div>
   </div>;
 }
@@ -142,8 +144,9 @@ function AgentTabButton({ harness, selected, readiness, login, onSelect }: {
   </button>;
 }
 
-function AgentTab({ harness, readiness, onLogin }: {
+function AgentTab({ harness, checkRun, readiness, onLogin }: {
   harness: HarnessInfo;
+  checkRun: number;
   readiness?: { value: AgentReadiness | null; checking: boolean; refresh: () => Promise<unknown> };
   onLogin: (id: string, status: AgentLoginStatus | null) => void;
 }) {
@@ -151,7 +154,7 @@ function AgentTab({ harness, readiness, onLogin }: {
   const checking = readiness?.checking ?? true;
   const recheck = () => { void refreshHarnesses().then(() => readiness?.refresh()).catch(() => readiness?.refresh()); };
   if (harness.id === "opencode") return <OpenCodeAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />;
-  if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
+  if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} checkRun={checkRun} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
   return <div>
     <StatusLine dot={value?.state === "ready" ? "ok" : checking ? "busy" : "off"} onRefresh={recheck} refreshing={checking}>
       {checking ? "Checking…" : BADGES[value?.state ?? "unknown"]}
@@ -182,8 +185,9 @@ function AgentFiles({ harness, onChanged }: { harness: HarnessInfo; onChanged: (
 }
 
 /** Claude Code and Codex: a subscription login or an API key kept in the Keychain. */
-function KeyedAgent({ harness, readiness, checking, refresh, recheck, onLogin }: {
+function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, onLogin }: {
   harness: HarnessInfo;
+  checkRun: number;
   readiness: AgentReadiness | null;
   checking: boolean;
   refresh?: () => Promise<unknown>;
@@ -196,6 +200,11 @@ function KeyedAgent({ harness, readiness, checking, refresh, recheck, onLogin }:
   const [choice, setChoice] = useState<"subscription" | "api_key" | null>(null);
   // #980: read again at every sign-in change, which can move the default account.
   const accounts = useAgentAccountsView(takesAccounts(harness.id) ? harness.id : null, status);
+  useEffect(() => {
+    if (checkRun === 0) return;
+    void login.refresh();
+    void accounts.reload();
+  }, [checkRun]); // eslint-disable-line react-hooks/exhaustive-deps
   const [offer, setOffer] = useState<ShellKeyOffer | null>(null);
   const [busy, setBusy] = useState<"save" | "remove" | "import" | "mode" | "verify" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -398,20 +407,36 @@ function KeyField({ harness, status, busy, onSave, onRemove }: {
 }) {
   const [draft, setDraft] = useState("");
   const [shown, setShown] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const saved = status?.saved;
+  useSettingsLeaveGuard(!saved && Boolean(draft.trim()));
   if (saved) {
     return <div className="flex gap-2">
       <div aria-label={`Saved ${KEY_LABEL[harness.id]}`} className="flex h-8 min-w-0 flex-1 items-center rounded-md border border-hairline bg-card px-2.5">
         <span className="truncate font-mono text-[12px]">{saved.masked}</span>
       </div>
       <span className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-muted px-3 text-[12.5px] text-add"><Check className="size-3.5" />Saved</span>
-      <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap text-muted-foreground" disabled={!!busy} onClick={onRemove}>
+      <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap text-muted-foreground" disabled={!!busy} onClick={() => setConfirmRemove(true)}>
         {busy === "remove" ? <Loader2 className="animate-spin" /> : <Trash2 />} Remove
       </Button>
+      <ConfirmDialog
+        open={confirmRemove}
+        title={`Remove ${KEY_LABEL[harness.id]}?`}
+        action="Remove"
+        destructive
+        busy={busy === "remove"}
+        onAction={() => {
+          setConfirmRemove(false);
+          onRemove();
+        }}
+        onCancel={() => setConfirmRemove(false)}
+      >
+        New {harness.name} tabs will stop using this saved API key.
+      </ConfirmDialog>
     </div>;
   }
   const save = async () => {
-    if (!draft.trim()) return;
+    if (busy || !draft.trim()) return;
     if (await onSave(draft)) { setDraft(""); setShown(false); }
   };
   return <div className="flex gap-2">
@@ -516,7 +541,7 @@ function Radio({ on }: { on: boolean }) {
 function GetKey({ harness, label }: { harness: string; label: string }) {
   const url = KEY_PAGES[harness];
   if (!url) return null;
-  return <button type="button" onClick={() => void openUrl(url)} className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground">
+  return <button type="button" onClick={() => void openExternalWebUrl(url)} className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground">
     {label}{label === "Get a key" && <ExternalLink aria-hidden className="size-[11px]" />}
   </button>;
 }

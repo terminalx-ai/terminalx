@@ -5,20 +5,17 @@ import { SettingsLeaveBoundaryContext, useSettingsLeaveBoundary } from "@/compon
 import { bootDataPrivacy } from "@/lib/dataPrivacy";
 import { bootSelfUi } from "@/lib/selfUi";
 import { SelfUiAccess } from "@/components/computer/SelfUiAccess";
-import { SignInLinkDialog } from "@/components/account/PasteSignInLink";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { WorktreeCopyNotices } from "@/components/ui/WorktreeCopyNotices";
 import { onOpenOrganizationSettings, onOpenSettingRow, onStatsSettingsRequest } from "@/lib/settingsLinks";
 import { onOpenCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
 import { getAccount, useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
-import { CloudSetupFlow } from "@/components/cloudSetup/CloudSetupFlow";
 import { useUnknownSettingLink } from "@/lib/settingsDeepLink";
 import { bootDesktopLinks } from "@/lib/desktopLinks";
 import { SlotsLinkHost } from "@/components/people/EquipSlotsDialog";
 import { useSharedSetupsSync } from "@/lib/sharedSetups";
 import { bootLastView } from "@/lib/lastView";
-import { LinkSessionDialog } from "@/components/start/LinkSessionDialog";
 import type { SettingId } from "@/components/settings/settingsRegistry";
 import { onProjectSettingsRequest } from "@/lib/projectAdded";
 import { onOrchestratorSettingsRequest, showRunView, useRun } from "@/lib/orchestration";
@@ -35,15 +32,7 @@ import { WelcomeScreen } from "@/components/start/WelcomeScreen";
 import { StartScreen } from "@/components/start/StartScreen";
 import { IntroScreen } from "@/components/start/IntroScreen";
 import { introDue, showIntro, useIntroOpen } from "@/lib/intro";
-import { ProjectStartDialogHost } from "@/components/start/ProjectStartDialogs";
-import { IssuesView } from "@/components/issues/IssuesView";
-import { ProjectOverview } from "@/components/project/ProjectOverview";
 import { cn } from "@/lib/cn";
-import { AgentDashboard } from "@/components/dashboard/AgentDashboard";
-import { SkillsView } from "@/components/skills/SkillsView";
-import { SessionView } from "@/components/session/SessionView";
-import { MachineSessionHost } from "@/components/machines/MachineSessionHost";
-import { CloudSessionHost } from "@/components/session/CloudSessionHost";
 import { isCloudKey, isLocalKey, isMachineKey, machineKeyKind } from "@/types/target";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { registerShortcut, useShortcut } from "@/lib/hotkeys";
@@ -52,7 +41,6 @@ import { organizationSwitchTargets, switchOrganization } from "@/lib/organizatio
 import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { toggleMode } from "@/lib/theme";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { NewSessionDialog } from "@/components/session/NewSessionDialog";
 import { UpdateNotice } from "./UpdateNotice";
 import { checkForUpdate, startUpdateChecks } from "@/lib/updates";
 import { getSessionStore, bootSessions, closeNewSession, openNewSession, openHome, openAgents, openAutomations, openIssues, openSkills, startIdleArchive, useSessionStore } from "@/lib/sessions";
@@ -63,6 +51,7 @@ import { loadModels, onAgentSettingsRequest } from "@/lib/models";
 import { startNotifications } from "@/lib/notify";
 import { bootCloudWorkClaims } from "@/lib/cloudWorkClaims";
 import { subscribeTabPty } from "@/lib/tabViews";
+import { subscribeTerminals } from "@/lib/terminal";
 import { MergedCleanupNotices } from "@/components/ui/MergedCleanupNotices";
 import { CloseUndoNotices } from "@/components/ui/CloseUndoNotices";
 import { Toasts } from "@/components/ui/Toasts";
@@ -74,12 +63,7 @@ import { ArchiveNotices } from "@/components/ui/ArchiveNotices";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { reportError } from "@/lib/errorToasts";
 import { NotificationsOffCard } from "@/components/ui/NotificationsOffCard";
-import { ShareSessionDialogHost } from "@/components/session/ShareSessionDialog";
-import { GuestSessionHost } from "@/components/session/GuestSession";
-import { CloudSchedulesDialogHost } from "@/components/cloud/CloudSchedulesDialog";
-import { CloudShareDialogHost } from "@/components/cloud/CloudShareDialog";
 import { CloudEditorOpenHost } from "@/components/cloud/CloudEditorOpen";
-import { NewCloudWorkspaceDialogHost } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { startMachineConnections } from "@/lib/machineConnections";
 import { updateMachineSession } from "@/lib/machineCatalog";
 import { startAppUpdateResponder } from "@/lib/machineUpdate";
@@ -87,27 +71,20 @@ import { BypassDialog } from "@/components/session/BypassDialog";
 import { SessionDialogs } from "@/components/session/SessionDialogs";
 import { bootFloating, showFloatingWindow } from "@/lib/floating";
 import { bootMergedCleanup } from "@/lib/mergedCleanup";
-import { WorkspaceRestoreDialog } from "@/components/session/WorkspaceRestoreDialog";
-import { WorkspaceRemoveDialog } from "@/components/session/WorkspaceRemoveDialog";
-import { WorktreeCleanupDialog } from "@/components/cleanup/WorktreeCleanupDialog";
 import { CleanupIndicator } from "@/components/cleanup/CleanupIndicator";
-import { bootStatus, useStatus } from "@/lib/status";
+import { bootStatus, useStatusSelector } from "@/lib/status";
+import { scheduleIdle } from "@/lib/idle";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
 import { PlansView } from "@/components/account/PlansView";
-import { AutomationsView } from "@/components/automations/AutomationsView";
 import { bootAutomations } from "@/lib/automations";
 import { bootBots, pauseAllBots, shutBots, useBotStore } from "@/lib/bots";
 import { bootBotPause, noteBotsForPause, noteSessionsForPause, shutBotPause } from "@/lib/botPause";
 import { bootBotItems, noteBotSessions, shutBotItems } from "@/lib/botItems";
 import { botViewFor } from "@/lib/botChats";
 import { useStayOnBot } from "@/components/bots/useStayOnBot";
-import { BotView } from "@/components/bots/BotView";
 import { showBotsTeam, useLeaveBotsWhenOff } from "@/lib/botsPage";
-import { BotsView } from "@/components/bots/BotsView";
 import { bootIssuePipelines } from "@/lib/issuePipeline";
 import { PanelPresence } from "./PanelPresence";
-import { RightPanel } from "@/components/layout/RightPanel";
-import { CommandPalette } from "@/components/command/CommandPalette";
 import { bootAccount } from "@/lib/account";
 import { bootCloudPresence } from "@/lib/cloudPresence";
 import { bootDesktopInbox } from "@/lib/desktopInbox";
@@ -117,21 +94,17 @@ import { bootCloudMirrors } from "@/lib/cloudMirror";
 import { bootCloudSessions } from "@/lib/cloudSessions";
 import { bootCloudPipelines } from "@/lib/cloudPipelines";
 import { bootPairing } from "@/lib/pairing";
-import { PairPhoneDialogHost } from "@/components/pairing/PairPhoneDialog";
 import { DeviceStatus } from "@/components/pairing/DeviceStatus";
-import { MachineApprovalHost } from "@/components/machines/MachineApprovalDialog";
 import { bootTerminalPerf } from "@/lib/terminalPerf";
 import { bootCloudControl } from "@/lib/cloudControl";
 import { bootMachineControl } from "@/lib/machineControl";
 import { useEditors } from "@/lib/editors";
-import { EditorSplit } from "@/components/editor/EditorSplit";
 import { onTemplateSettingsRequest, openLocalProject } from "@/lib/projectStart";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { REPO_URL, repoFile } from "@/lib/repo";
 import { workspaceKey, branchSessionsAsTabs } from "@/lib/tabLayouts";
 import { conversationBranch } from "@/lib/checkout";
 import { stepAttentionSession, stepVisibleSession } from "@/lib/sessionNavigation";
-import { ImageViewerHost } from "@/components/ui/ImageViewer";
 import { WindowControls } from "./WindowControls";
 import { AppMenu } from "./AppMenu";
 import { isMac } from "@/lib/platform";
@@ -139,6 +112,35 @@ import { isMac } from "@/lib/platform";
 const StatusBar = lazy(() => import("@/components/layout/StatusBar").then((module) => ({ default: module.StatusBar })));
 const CloudWorkspaceMain = lazy(() => import("@/components/cloud/CloudWorkspaceMain").then((module) => ({ default: module.CloudWorkspaceMain })));
 const MachineMain = lazy(() => import("@/components/machines/MachineMain").then((module) => ({ default: module.MachineMain })));
+const CloudSetupFlow = lazy(() => import("@/components/cloudSetup/CloudSetupFlow").then((module) => ({ default: module.CloudSetupFlow })));
+const IssuesView = lazy(() => import("@/components/issues/IssuesView").then((module) => ({ default: module.IssuesView })));
+const ProjectOverview = lazy(() => import("@/components/project/ProjectOverview").then((module) => ({ default: module.ProjectOverview })));
+const AgentDashboard = lazy(() => import("@/components/dashboard/AgentDashboard").then((module) => ({ default: module.AgentDashboard })));
+const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((module) => ({ default: module.SkillsView })));
+const AutomationsView = lazy(() => import("@/components/automations/AutomationsView").then((module) => ({ default: module.AutomationsView })));
+const BotsView = lazy(() => import("@/components/bots/BotsView").then((module) => ({ default: module.BotsView })));
+const BotView = lazy(() => import("@/components/bots/BotView").then((module) => ({ default: module.BotView })));
+const CommandPalette = lazy(() => import("@/components/command/CommandPalette").then((module) => ({ default: module.CommandPalette })));
+const SessionView = lazy(() => import("@/components/session/SessionView").then((module) => ({ default: module.SessionView })));
+const MachineSessionHost = lazy(() => import("@/components/machines/MachineSessionHost").then((module) => ({ default: module.MachineSessionHost })));
+const CloudSessionHost = lazy(() => import("@/components/session/CloudSessionHost").then((module) => ({ default: module.CloudSessionHost })));
+const NewSessionDialog = lazy(() => import("@/components/session/NewSessionDialog").then((module) => ({ default: module.NewSessionDialog })));
+const RightPanel = lazy(() => import("@/components/layout/RightPanel").then((module) => ({ default: module.RightPanel })));
+const EditorSplit = lazy(() => import("@/components/editor/EditorSplit").then((module) => ({ default: module.EditorSplit })));
+const SignInLinkDialog = lazy(() => import("@/components/account/PasteSignInLink").then((module) => ({ default: module.SignInLinkDialog })));
+const LinkSessionDialog = lazy(() => import("@/components/start/LinkSessionDialog").then((module) => ({ default: module.LinkSessionDialog })));
+const ProjectStartDialogHost = lazy(() => import("@/components/start/ProjectStartDialogs").then((module) => ({ default: module.ProjectStartDialogHost })));
+const ShareSessionDialogHost = lazy(() => import("@/components/session/ShareSessionDialog").then((module) => ({ default: module.ShareSessionDialogHost })));
+const GuestSessionHost = lazy(() => import("@/components/session/GuestSession").then((module) => ({ default: module.GuestSessionHost })));
+const CloudSchedulesDialogHost = lazy(() => import("@/components/cloud/CloudSchedulesDialog").then((module) => ({ default: module.CloudSchedulesDialogHost })));
+const CloudShareDialogHost = lazy(() => import("@/components/cloud/CloudShareDialog").then((module) => ({ default: module.CloudShareDialogHost })));
+const NewCloudWorkspaceDialogHost = lazy(() => import("@/components/cloud/NewCloudWorkspaceDialog").then((module) => ({ default: module.NewCloudWorkspaceDialogHost })));
+const WorkspaceRestoreDialog = lazy(() => import("@/components/session/WorkspaceRestoreDialog").then((module) => ({ default: module.WorkspaceRestoreDialog })));
+const WorkspaceRemoveDialog = lazy(() => import("@/components/session/WorkspaceRemoveDialog").then((module) => ({ default: module.WorkspaceRemoveDialog })));
+const WorktreeCleanupDialog = lazy(() => import("@/components/cleanup/WorktreeCleanupDialog").then((module) => ({ default: module.WorktreeCleanupDialog })));
+const PairPhoneDialogHost = lazy(() => import("@/components/pairing/PairPhoneDialog").then((module) => ({ default: module.PairPhoneDialogHost })));
+const MachineApprovalHost = lazy(() => import("@/components/machines/MachineApprovalDialog").then((module) => ({ default: module.MachineApprovalHost })));
+const ImageViewerHost = lazy(() => import("@/components/ui/ImageViewer").then((module) => ({ default: module.ImageViewerHost })));
 /** Where Settings opens when no section is asked for: General (PRO-374; it was Account, PRO-81). SettingsPage falls back to the same one. */
 const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
@@ -164,7 +166,7 @@ export function AppShell() {
   const prefs = usePrefs();
   // PRO-154: the organization's shared prompts and snippets, kept current.
   useSharedSetupsSync();
-  const status = useStatus();
+  const statusBarVisible = useStatusSelector((s) => s.settings.visible);
   // A runtime the app is moving to shows in the status bar, even a hidden one (#766).
   const runtimeSwitch = useRuntimeSwitch();
   const store = useSessionStore();
@@ -201,43 +203,50 @@ export function AppShell() {
     setSettingsOpen(true);
   }), [canLeave]);
 
-  // An update is looked for in the background, so it is seen without going to Settings for it.
-  useEffect(() => { void bootDataPrivacy().then(() => startUpdateChecks()); }, []);
+  // Critical interactive subscriptions run immediately; non-critical background services stagger into idle time.
   useEffect(() => {
     void subscribeAgentEvents();
     void subscribeTabPty();
+    void subscribeTerminals();
     void bootSessions();
     // Launch where the app was left (PRO-130): the session and its panel tab, or the page.
     bootLastView();
-    // Conversations nobody has written in for the limit in Settings go to the archive (#718).
-    startIdleArchive();
-    void bootAutomations();
-    void bootIssuePipelines();
-    void bootSelfUi();
     void loadModels();
-    startNotifications();
     void bootStatus();
     void bootDataPrivacy().then(() => {
       void bootAccount();
       bootDesktopInbox();
-      bootCloudPresence();
       bootCloudCatalog();
     });
     bootCloudSelection();
     // Live session lists and local mirrors (PRO-25) follow the connections other surfaces open,
     // from launch and whatever is on screen: hidden sidebar or Settings included (#498).
     bootCloudSessions();
-    bootCloudPipelines();
     bootCloudMirrors();
-    // The reader's cloud sessions say which issues they work on, as this Mac's do (#441).
-    bootCloudWorkClaims();
-    void bootPairing();
-    void bootTerminalPerf();
-    void bootCloudControl();
-    // `terminalx … --machine` (PRO-356): native code has checked the switch and the machine first.
-    void bootMachineControl();
-    void bootFloating();
-    void bootMergedCleanup();
+
+    const cancelIdle = scheduleIdle(() => {
+      void bootDataPrivacy().then(() => {
+        startUpdateChecks();
+        bootCloudPresence();
+      });
+      // Conversations nobody has written in for the limit in Settings go to the archive (#718).
+      startIdleArchive();
+      void bootAutomations();
+      void bootIssuePipelines();
+      void bootSelfUi();
+      startNotifications();
+      bootCloudPipelines();
+      // The reader's cloud sessions say which issues they work on, as this Mac's do (#441).
+      bootCloudWorkClaims();
+      void bootPairing();
+      void bootTerminalPerf();
+      void bootCloudControl();
+      // `terminalx … --machine` (PRO-356): native code has checked the switch and the machine first.
+      void bootMachineControl();
+      void bootFloating();
+      void bootMergedCleanup();
+    });
+    return cancelIdle;
   }, []);
 
   // The first prompt of a new session is sent right after the worktree exists.
@@ -249,6 +258,7 @@ export function AppShell() {
 
   const toggleSidebar = useCallback(() => setPrefs({ sidebarOpen: !prefs.sidebarOpen }), [prefs.sidebarOpen]);
   const togglePanel = useCallback(() => setPrefs({ panelOpen: !prefs.panelOpen }), [prefs.panelOpen]);
+  const openPalette = useCallback(() => setPaletteOpen(true), []);
   // The general way in (the Settings button, the shortcut) names no section and opens Account,
   // whichever section was open last; an action that names one (Agent settings, the palette) gets it.
   // Also a click handler, which is handed the click's event: anything that is not a section's
@@ -327,7 +337,7 @@ export function AppShell() {
   // Stats & usage is a page of Settings (PRO-463): the status bar's usage menu, a session's cost, the shortcut and ⌘K open it there.
   const showStats = useCallback(() => openSettings("stats"), [openSettings]);
   useEffect(() => onStatsSettingsRequest(showStats), [showStats]);
-  const showSkills = useCallback(() => { if (canLeave()) openSkills(); }, [canLeave]);
+  const showSkills = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openSkills(); }, [canLeave]);
   const showAutomations = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openAutomations(); }, [canLeave]);
   const showQuickChat = useCallback(() => void showFloatingWindow().catch((e) => console.error("floating window", e)), []);
 
@@ -346,9 +356,9 @@ export function AppShell() {
     else if (machineKeyKind(id) === "session") void updateMachineSession(id as string, { archived: true }).catch(() => {});
   });
   useShortcut("app.previousSession", () => { if (!canLeave()) return; setSettingsOpen(false); stepVisibleSession(-1); });
-  useShortcut("app.docs", () => { void openUrl(repoFile("README.md")).catch(console.error); });
+  useShortcut("app.docs", () => { void openExternalWebUrl(repoFile("README.md")).catch(console.error); });
   useShortcut("app.supportReport", openSupportReport);
-  useShortcut("app.reportIssue", () => { void openUrl(`${REPO_URL}/issues/new`).catch(console.error); });
+  useShortcut("app.reportIssue", () => { void openExternalWebUrl(`${REPO_URL}/issues/new`).catch(console.error); });
   useShortcut("app.toggleSidebar", toggleSidebar);
   useShortcut("app.togglePanel", togglePanel);
   useShortcut("app.toggleMode", toggleMode);
@@ -455,6 +465,7 @@ export function AppShell() {
           {/* It stays until notifications are allowed, so it is up here with the other notices that wait (PRO-327). */}
           <NotificationsOffCard />
           <MergedCleanupNotices />
+          <UpdateNotice />
         </>}
       >
         <CloseUndoNotices />
@@ -470,38 +481,42 @@ export function AppShell() {
         <CleanupIndicator onOpenStorage={openStorageSettings} />
       </NoticeColumn>
       <BypassDialog />
-      <LinkSessionDialog />
-      <ImageViewerHost />
       <SessionDialogs />
-      <CloudShareDialogHost />
       <CloudEditorOpenHost />
-      <CloudSchedulesDialogHost />
-      <ShareSessionDialogHost />
-      <SignInLinkDialog />
-      <GuestSessionHost />
-      <NewCloudWorkspaceDialogHost />
-      <WorkspaceRemoveDialog />
-      <WorkspaceRestoreDialog />
-      <WorktreeCleanupDialog />
-      <ProjectStartDialogHost />
-      <PairPhoneDialogHost />
-      <MachineApprovalHost />
+      <Suspense fallback={null}>
+        <LinkSessionDialog />
+        <ImageViewerHost />
+        <CloudShareDialogHost />
+        <CloudSchedulesDialogHost />
+        <ShareSessionDialogHost />
+        <SignInLinkDialog />
+        <GuestSessionHost />
+        <NewCloudWorkspaceDialogHost />
+        <WorkspaceRemoveDialog />
+        <WorkspaceRestoreDialog />
+        <WorktreeCleanupDialog />
+        <ProjectStartDialogHost />
+        <PairPhoneDialogHost />
+        <MachineApprovalHost />
+      </Suspense>
       {/* PRO-175: opened only by a click (the invitation notice, Settings → Review), as a layer: what is under it stays mounted. */}
       {welcomeInvite && !intro && <InviteWelcome key={welcomeInvite.id} invite={welcomeInvite} onClose={() => openInvite(null)} />}
       <div className="flex min-h-0 flex-1">
         {intro ? (
           <IntroScreen />
         ) : settingsOpen && cloudSetup ? (
-          <CloudSetupFlow
-            key={`${account.status.identity?.email ?? ""}:${cloudSetup.kind === "resume" ? cloudSetup.organizationId : "create"}`}
-            target={cloudSetup}
-            onExit={() => setCloudSetup(null)}
-            onDone={() => {
-              if (!canLeave()) return;
-              setCloudSetup(null);
-              setSettingsOpen(false);
-            }}
-          />
+          <Suspense fallback={viewFallback}>
+            <CloudSetupFlow
+              key={`${account.status.identity?.email ?? ""}:${cloudSetup.kind === "resume" ? cloudSetup.organizationId : "create"}`}
+              target={cloudSetup}
+              onExit={() => setCloudSetup(null)}
+              onDone={() => {
+                if (!canLeave()) return;
+                setCloudSetup(null);
+                setSettingsOpen(false);
+              }}
+            />
+          </Suspense>
         ) : settingsOpen ? (
           <Suspense fallback={viewFallback}>
             <SettingsPage
@@ -530,7 +545,7 @@ export function AppShell() {
                 onOpenAgents={showAgents}
                 onOpenAutomations={showAutomations}
                 onOpenSkills={showSkills}
-                onSearch={() => setPaletteOpen(true)}
+                onSearch={openPalette}
               />
             )}
             </PanelPresence>
@@ -539,31 +554,43 @@ export function AppShell() {
               // A machine's session in the same SessionView as a local or cloud one (PRO-347, 21.08).
               <main className={MAIN}>
                 <ErrorBoundary key={machineSession} label="the session">
-                  <MachineSessionHost sessionKey={machineSession} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  <Suspense fallback={viewFallback}>
+                    <MachineSessionHost sessionKey={machineSession} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  </Suspense>
                 </ErrorBoundary>
               </main>
             ) : cloudKey ? (
               <main className={MAIN}>
                 <ErrorBoundary key={cloudKey} label="the session">
-                  <CloudSessionHost sessionKey={cloudKey} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  <Suspense fallback={viewFallback}>
+                    <CloudSessionHost sessionKey={cloudKey} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  </Suspense>
                 </ErrorBoundary>
               </main>
             ) : botView ? (
               // A bot's view (PRO-468): its header, tabs and chats, a selected chat of the bot's open in it.
               <ErrorBoundary key={botView.botId} label="the bot">
-                <BotView botId={botView.botId} chatId={botView.chatId} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} titlebarInset={TITLEBAR_INSET} />
+                <Suspense fallback={viewFallback}>
+                  <BotView botId={botView.botId} chatId={botView.chatId} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} titlebarInset={TITLEBAR_INSET} />
+                </Suspense>
               </ErrorBoundary>
             ) : selected ? (
               <main className={MAIN}>
                 <ErrorBoundary key={branchSessionsAsTabs(prefs) ? `${workspaceKey(selected, store.chatsPath)}:${conversationBranch(selected, store.chatsPath, store.workspaces)}` : selected.id} label="the session">
-                  <SessionView session={selected} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  <Suspense fallback={viewFallback}>
+                    <SessionView session={selected} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  </Suspense>
                 </ErrorBoundary>
               </main> ) : behind ? (
               <main className={MAIN}>
                 <ErrorBoundary key={behind.id} label="the session">
-                  <SessionView session={behind} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  <Suspense fallback={viewFallback}>
+                    <SessionView session={behind} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+                  </Suspense>
                 </ErrorBoundary>
-                <NewSessionDialog onClose={closeNewSession} onCreated={onCreated} />
+                <Suspense fallback={null}>
+                  <NewSessionDialog onClose={closeNewSession} onCreated={onCreated} />
+                </Suspense>
               </main>
             ) : cloudWorkspace ? (
               <ErrorBoundary key={cloudWorkspace} label="the cloud workspace">
@@ -592,7 +619,7 @@ export function AppShell() {
       </div>
 
       <div className="flex shrink-0 justify-end">
-        {(status.settings.visible || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
+        {(statusBarVisible || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
               <Suspense fallback={statusBarFallback}>
@@ -604,8 +631,11 @@ export function AppShell() {
         {!localDockVisible && <DeviceStatus />}
       </div>
 
-      {paletteOpen ? <CommandPalette open onOpenChange={setPaletteOpen} onOpenSettings={openSettings} onCreated={onCreated} /> : null}
-      <UpdateNotice />
+      {paletteOpen ? (
+        <Suspense fallback={null}>
+          <CommandPalette open onOpenChange={setPaletteOpen} onOpenSettings={openSettings} onCreated={onCreated} />
+        </Suspense>
+      ) : null}
     </div>
     </SettingsLeaveBoundaryContext.Provider>
   );
@@ -698,29 +728,39 @@ function UnselectedWorkspace({
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {view === "welcome" && <WelcomeTabActions />}
             {view === "issues" ? (
-              <IssuesView
-                onCreated={onCreated}
-                useWorktree={useWorktree}
-                onUseWorktreeChange={setUseWorktree}
-                onTargetProjectChange={setIssueProjectPath}
-              />
+              <Suspense fallback={viewFallback}>
+                <IssuesView
+                  onCreated={onCreated}
+                  useWorktree={useWorktree}
+                  onUseWorktreeChange={setUseWorktree}
+                  onTargetProjectChange={setIssueProjectPath}
+                />
+              </Suspense>
             ) : view === "project" && store.selectedProject ? (
-              <ProjectOverview key={store.selectedProject} path={store.selectedProject} />
+              <Suspense fallback={viewFallback}>
+                <ProjectOverview key={store.selectedProject} path={store.selectedProject} />
+              </Suspense>
             ) : view === "agents" ? (
-              <AgentDashboard />
+              <Suspense fallback={viewFallback}>
+                <AgentDashboard />
+              </Suspense>
             ) : view === "bots" ? (
               // Nothing until the switch is read on: off, AppShell sends the view back to the welcome screen.
-              botsOn ? <BotsView /> : null
+              botsOn ? <Suspense fallback={viewFallback}><BotsView /></Suspense> : null
             ) : view === "plans" ? (
               <PlansView />
             ) : view === "automations" ? (
-              <AutomationsView initialAutomationId={store.selectedAutomationId} organizationId={automationOrgId} />
+              <Suspense fallback={viewFallback}>
+                <AutomationsView initialAutomationId={store.selectedAutomationId} organizationId={automationOrgId} />
+              </Suspense>
             ) : view === "skills" ? (
-              <SkillsView
-                key={`${store.skillsFilter?.projectPath ?? store.selectedProject ?? "home"}:${store.skillsFilter?.agent ?? "all"}`}
-                projectPath={store.skillsFilter?.projectPath ?? store.selectedProject}
-                initialAgent={store.skillsFilter?.agent ?? null}
-              />
+              <Suspense fallback={viewFallback}>
+                <SkillsView
+                  key={`${store.skillsFilter?.projectPath ?? store.selectedProject ?? "home"}:${store.skillsFilter?.agent ?? "all"}`}
+                  projectPath={store.skillsFilter?.projectPath ?? store.selectedProject}
+                  initialAgent={store.skillsFilter?.agent ?? null}
+                />
+              </Suspense>
             ) : startScreen ? (
               <StartScreen onOpenSettings={onOpenSettings} />
             ) : view === "welcome" ? (
@@ -729,24 +769,26 @@ function UnselectedWorkspace({
               <NewSessionView onCreated={onCreated} useWorktree={useWorktree} onUseWorktreeChange={setUseWorktree} />
             )}
           </div>
-          {checkoutEditorId && hasCheckoutEditors ? <EditorSplit sessionId={checkoutEditorId} active /> : null}
+          {checkoutEditorId && hasCheckoutEditors ? <Suspense fallback={null}><EditorSplit sessionId={checkoutEditorId} active /></Suspense> : null}
         </section>
       </main>
       <PanelPresence side="right" open={!!(prefs.panelOpen && panelAvailable && cwd && project)}>
       {prefs.panelOpen && panelAvailable && cwd && project && (
-        <RightPanel
-          key={cwd}
-          cwd={cwd}
-          isGit={project.kind !== "folder"}
-          branch={workspace?.branch}
-          workingTree
-          rootName={project.name}
-          labelMode={labelMode}
-          workspace={workspace?.managed && !workspace.isMain ? { projectPath: project.path, name: workspace.name } : undefined}
-        />
+        <Suspense fallback={null}>
+          <RightPanel
+            key={cwd}
+            cwd={cwd}
+            isGit={project.kind !== "folder"}
+            branch={workspace?.branch}
+            workingTree
+            rootName={project.name}
+            labelMode={labelMode}
+            workspace={workspace?.managed && !workspace.isMain ? { projectPath: project.path, name: workspace.name } : undefined}
+          />
+        </Suspense>
       )}
       </PanelPresence>
-      {underDialog && <NewSessionDialog onClose={closeNewSession} onCreated={onCreated} />}
+      {underDialog && <Suspense fallback={null}><NewSessionDialog onClose={closeNewSession} onCreated={onCreated} /></Suspense>}
     </>
   );
 }

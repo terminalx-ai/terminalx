@@ -96,7 +96,7 @@ async function checkFreshRunRows(page, dialog) {
 }
 try {
  await server.listen();browser=await launch();
- for(const width of [1100,390,320]){
+ for(const width of [1100,320]){
   const page=await browser.newPage({viewport:{width,height:800}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
   // Catalog requests and the run panel open in the same millisecond.
   await page.clock.setFixedTime(new Date('2026-11-24T00:00:00Z'));

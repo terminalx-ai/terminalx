@@ -1,6 +1,7 @@
 import { localCommands } from "@/lib/localCommands";
 import { captureReviewSend, markReviewsSent, pendingReviewCount, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
+import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
 import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -42,7 +43,7 @@ import { files as filesApi, type FileHit, type FileInput, type ImageInput, type 
 import type { TabEntry } from "@/types/session";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
-import { AttachButton, DropHint, useAttachments } from "./useImageAttachments";
+import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
@@ -118,6 +119,7 @@ const shortMode = (mode: string | null | undefined) => (mode === "manual" ? "Ask
  */
 
 export function Composer({
+  attachmentDraft,
   tab,
   sendScope = tab.id,
   cwd,
@@ -165,6 +167,7 @@ export function Composer({
   aiEditor = null,
   aiEditorUnavailable = null,
 }: {
+  attachmentDraft?: AttachmentDraft;
   /** Fixes, restyles or translates the draft. Null where this tab can't use it. */
   aiEditor?: AiEditorBackend | null;
   /** Why this tab has no AI Editor. */
@@ -318,7 +321,7 @@ export function Composer({
   const textProps = usePromptTextProps();
   // A file dropped from this computer can be mentioned only to an agent that runs here.
   const mentionDropped = !remote;
-  const attach = useAttachments({ textareaRef: ref, draft, onDraftChange, mentionFiles: mentionDropped, anyFile: attachFiles ?? !remote });
+  const attach = useAttachments({ sharedDraft: attachmentDraft, textareaRef: ref, draft, onDraftChange, mentionFiles: mentionDropped, anyFile: attachFiles ?? !remote });
   // Refused chips stay above the draft but are never sent, and alone do not make a message.
   const sendable = useMemo(() => attach.attachments.filter((a) => !a.refused), [attach.attachments]);
 
@@ -613,6 +616,7 @@ export function Composer({
     const afterSeq = sentAfter?.() ?? 0;
     const operation = beginComposerSend(sendScope, { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq });
     if (!operation) return;
+    dismissSetupCheckCoach(tab.id);
     // The message goes to the chat at once, drawn as sending, and the composer
     // is free for the next one (#727): what was set aside to send a recalled
     // message comes back, or nothing. Failing, the message comes back here.
@@ -764,7 +768,6 @@ export function Composer({
     setSwitched(null);
   }, [tab.id]);
   const modelRowValue = noModels ? (noModelsFound ? NONE_FOUND : "Loading…") : modelName;
-  const percent = contextUsed != null && contextMax != null && contextMax > 0 ? Math.min(100, Math.max(0, Math.round(contextUsed / contextMax * 100))) : null;
 
   // Review comments added from a diff wait in the draft (PRO-392): said above the box until they are sent or removed.
   const reviewsReady = pendingReviewCount(tab.id, draft);
@@ -847,6 +850,7 @@ export function Composer({
         <textarea
           ref={ref}
           data-composer
+          aria-label="Message"
           {...textProps}
           value={draft}
           onChange={(e) => {
@@ -984,7 +988,6 @@ export function Composer({
             <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
-            {percent != null && <span aria-hidden className="-ml-1 pr-1 text-[11.5px] tabular-nums text-muted-foreground" data-testid="context-percent">{percent}%</span>}
             {(fileSource || mentioning) && (
               <WithTooltip label={mentioning ? "Mention a person or file" : "Mention a file"} keys={["@"]}>
                 <Button

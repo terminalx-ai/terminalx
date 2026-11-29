@@ -41,34 +41,64 @@ export async function refreshModels() {
   }
 }
 
+function subscribeAndLoadModels(cb: () => void) {
+  listeners.add(cb);
+  void loadModels();
+  return () => { listeners.delete(cb); };
+}
+
+function subscribeModels(cb: () => void) {
+  listeners.add(cb);
+  return () => { listeners.delete(cb); };
+}
+
+function getModelsSnapshot(): ModelInfo[] {
+  return models;
+}
+
+function getModelsLoadedSnapshot(): boolean {
+  return loaded;
+}
+
 export function useModels(harness?: string): ModelInfo[] {
-  const all = useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      void loadModels();
-      return () => listeners.delete(cb);
-    },
-    () => models,
-    () => models,
-  );
+  const all = useSyncExternalStore(subscribeAndLoadModels, getModelsSnapshot, getModelsSnapshot);
   return harness ? all.filter((m) => m.harness === harness) : all;
 }
 
 /** False until the first read of the agents' models has come back. */
 export function useModelsLoaded(): boolean {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    () => loaded,
-    () => loaded,
-  );
+  return useSyncExternalStore(subscribeModels, getModelsLoadedSnapshot, getModelsLoadedSnapshot);
 }
 
 export function modelLabel(harness: string, id: string): string {
   const m = models.find((x) => x.harness === harness && x.id === id);
   return m?.label ?? prettyModelId(id);
+}
+
+// A CLI started in the shell can report the model that answered without reporting its window.
+// Claude Code's defaults: https://code.claude.com/docs/en/model-config#extended-context
+const claudeContextWindows: Readonly<Partial<Record<string, number>>> = {
+  "claude-fable-5": 1_000_000, "claude-fable-5-1": 1_000_000, "claude-fable-5-2": 1_000_000,
+  "claude-mythos-5": 1_000_000, "claude-mythos-5-1": 1_000_000, "claude-mythos-5-2": 1_000_000,
+  "claude-opus-5": 1_000_000, "claude-opus-5-5": 1_000_000,
+  "claude-opus-4-7": 1_000_000, "claude-opus-4-8": 1_000_000,
+  "claude-sonnet-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000,
+  "claude-opus-4": 200_000, "claude-opus-4-1": 200_000, "claude-opus-4-5": 200_000,
+  "claude-sonnet-4": 200_000, "claude-sonnet-4-5": 200_000,
+  "claude-haiku-4-5": 200_000,
+};
+
+export function estimatedClaudeContextWindow(model: string, used: number, selectedModel: string): number | undefined {
+  if (model.endsWith("[1m]")) return 1_000_000;
+  const id = model.replace(/-\d{8}$/, "");
+  // The response drops the [1m] suffix. For 4.6 the active selection or an
+  // occupancy beyond the standard window can still identify the extended variant.
+  const family = /^claude-(opus|sonnet)-4-6$/.exec(id)?.[1];
+  if (family) {
+    const selectedExtended = selectedModel === `${id}[1m]` || selectedModel === `${family}[1m]`;
+    return used > 200_000 || selectedExtended ? 1_000_000 : 200_000;
+  }
+  return Object.hasOwn(claudeContextWindows, id) ? claudeContextWindows[id] : undefined;
 }
 
 // Module state lives here; a hot update would lose it, so edits reload the page.

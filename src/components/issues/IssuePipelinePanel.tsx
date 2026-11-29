@@ -2,7 +2,7 @@ import { setCloudPipelineResolveConflicts } from "@/lib/cloudPipelines";
 import { actionInstructions, primeSharedPrompts } from "@/lib/sharedSetups";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Check, ChevronRight, CircleAlert, Cloud, CornerUpLeft, ExternalLink, GitMerge, GitPullRequest, Loader2, MessageSquare, Pause, RotateCw } from "@/icons";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { PipelineCheckList, webUrl } from "@/components/changes/PrChecks";
@@ -208,7 +208,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           {checks && checks.counts.total > 0 && <span data-testid="pipeline-checks-count" className="text-xs text-muted-foreground">· {requiredChecksLine(checks)}</span>}
         </span>
         {pipeline.pr && (
-          <button type="button" onClick={() => void openUrl(pipeline.pr!.url)} className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
+          <button type="button" onClick={() => void openExternalWebUrl(pipeline.pr!.url)} className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
             {done ? <GitMerge className="size-3 text-merged" /> : <GitPullRequest className="size-3" />}
             Pull request #{pipeline.pr.number}
             <ExternalLink className="size-3" />
@@ -308,37 +308,49 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         <div className="flex flex-wrap items-center gap-1.5">
           {failedChecks.length > 0 && (
             <>
-              {!place && (
-                <Button
-                  size="sm"
-                  variant="accent"
-                  disabled={busy != null || !authorHere || failedRuns.length === 0}
-                  title={!authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Only a GitHub Actions run's logs can be sent." : "Send the failed check logs to the author session"}
-                  onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId))).then((said) => said && "Sent the failure to the author session."))}
-                >
-                  {busy === "sendFailure" ? <Loader2 className="animate-spin" /> : <CornerUpLeft />}
-                  Send the failure to the author
-                </Button>
-              )}
-              {!place && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy != null || !authorCwd || failedRuns.length === 0}
-                  title={failedRuns.length === 0 ? "Only a GitHub Actions run can be re-run from here." : undefined}
-                  onClick={() =>
-                    void run("rerun", async () => {
-                      const authority = await gh.checkAuthority();
-                      for (const check of failedRuns) await gh.rerunCheck(authorCwd!, pipeline.pr!.url, check.url!, true, authority);
-                      return `Re-run requested for ${countOf(failedRuns.length, "Actions run")}. The pipeline waits on ${failedRuns.length === 1 ? "it" : "them"} once GitHub starts ${failedRuns.length === 1 ? "it" : "them"}.`;
-                    })
-                  }
-                >
-                  {busy === "rerun" ? <Loader2 className="animate-spin" /> : <RotateCw />}
-                  Re-run check
-                </Button>
-              )}
-              <Button size="sm" variant="outline" disabled={!runUrl} onClick={() => void openUrl(runUrl!)}>
+              {!place && (() => {
+                const sendTitle = !authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Only a GitHub Actions run's logs can be sent." : "Send the failed check logs to the author session";
+                const sendDisabled = busy != null || !authorHere || failedRuns.length === 0;
+                return (
+                  <span className="inline-flex" title={sendTitle}>
+                    <Button
+                      size="sm"
+                      variant="accent"
+                      disabled={sendDisabled}
+                      title={sendTitle}
+                      onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId))).then((said) => said && "Sent the failure to the author session."))}
+                    >
+                      {busy === "sendFailure" ? <Loader2 className="animate-spin" /> : <CornerUpLeft />}
+                      Send the failure to the author
+                    </Button>
+                  </span>
+                );
+              })()}
+              {!place && (() => {
+                const rerunTitle = failedRuns.length === 0 ? "Only a GitHub Actions run can be re-run from here." : undefined;
+                const rerunDisabled = busy != null || !authorCwd || failedRuns.length === 0;
+                return (
+                  <span className="inline-flex" title={rerunTitle}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={rerunDisabled}
+                      title={rerunTitle}
+                      onClick={() =>
+                        void run("rerun", async () => {
+                          const authority = await gh.checkAuthority();
+                          for (const check of failedRuns) await gh.rerunCheck(authorCwd!, pipeline.pr!.url, check.url!, true, authority);
+                          return `Re-run requested for ${countOf(failedRuns.length, "Actions run")}. The pipeline waits on ${failedRuns.length === 1 ? "it" : "them"} once GitHub starts ${failedRuns.length === 1 ? "it" : "them"}.`;
+                        })
+                      }
+                    >
+                      {busy === "rerun" ? <Loader2 className="animate-spin" /> : <RotateCw />}
+                      Re-run check
+                    </Button>
+                  </span>
+                );
+              })()}
+              <Button size="sm" variant="outline" disabled={!runUrl} onClick={() => void openExternalWebUrl(runUrl!)}>
                 <ExternalLink />
                 Open the run
               </Button>
@@ -402,7 +414,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
                 <span className="min-w-0 text-muted-foreground">
                   {event.message}
                   {event.url && (
-                    <button type="button" aria-label="Open on the web" onClick={() => void openUrl(event.url!)} className="ml-1.5 inline-flex translate-y-0.5 text-faint hover:text-foreground">
+                    <button type="button" aria-label="Open on the web" onClick={() => void openExternalWebUrl(event.url!)} className="ml-1.5 inline-flex translate-y-0.5 text-faint hover:text-foreground">
                       <ExternalLink className="size-3" />
                     </button>
                   )}
