@@ -787,9 +787,10 @@ impl SessionManager {
                     Engine::Cli(p) => p.turn_tail.last_assistant_message().map(str::to_owned),
                     _ => None,
                 };
-                let completed = (rt.turn_generation, rt.turn_started_at, chrono::Utc::now());
-                self.end_open_turn(&mut rt, TurnStatus::Ok, None);
-                self.after_turn_completed(rt_arc, rt, said, completed);
+                let completed = rt.pty_completion(said);
+                let (status, text) = completed.boundary(false);
+                self.end_open_turn(&mut rt, status, text);
+                self.after_turn_completed(rt_arc, rt, completed);
             }
             _ => {}
         }

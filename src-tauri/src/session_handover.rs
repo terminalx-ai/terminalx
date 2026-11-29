@@ -75,6 +75,10 @@ pub(crate) struct TabRecord {
     #[serde(default)]
     pub signed_out_in_turn: bool,
     #[serde(default)]
+    pub pending_api_error: Option<[u8; 32]>,
+    #[serde(default)]
+    pub provider_diagnostics: Vec<([u8; 32], RecoveryKind)>,
+    #[serde(default)]
     pub compact_completed: bool,
     #[serde(default)]
     pub compact_boundary_at: Option<String>,
@@ -556,6 +560,8 @@ impl SessionManager {
             turn_opener: rt.turn_opener.map(|(source, kind)| (source.to_string(), kind.to_string())),
             turn_by_command: rt.turn_by_command,
             signed_out_in_turn: rt.signed_out_in_turn,
+            pending_api_error: rt.pending_api_error,
+            provider_diagnostics: rt.provider_diagnostics.iter().map(|(hash, kind)| (*hash, *kind)).collect(),
             compact_completed: rt.compact_completed,
             compact_boundary_at: rt.compact_boundary_at.map(|at| at.to_rfc3339()),
             turn_started_ms: rt.turn_started_at.map(ago),
@@ -659,6 +665,11 @@ impl SessionManager {
         rt.turn_opener = record.turn_opener.as_ref().and_then(|(source, kind)| Some((label(source)?, label(kind)?)));
         rt.turn_by_command = record.turn_by_command;
         rt.signed_out_in_turn = record.signed_out_in_turn;
+        rt.pending_api_error = record.pending_api_error;
+        rt.provider_diagnostics = record.provider_diagnostics.iter().copied().collect();
+        if let Some(hash) = record.pending_api_error {
+            rt.provider_diagnostics.entry(hash).or_insert(RecoveryKind::Failed);
+        }
         rt.compact_completed = record.compact_completed;
         rt.compact_boundary_at = record.compact_boundary_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
         rt.turn_started_at = record.turn_started_ms.map(back);

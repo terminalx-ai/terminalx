@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { agent, api } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
+import { noteLocalComposerProgress } from "./composerSends";
 import { onAppResume } from "@/lib/appResume";
 import type { AgentEvent, BlockRef } from "@/types/events";
 import type { SessionEntry, TabStatus } from "@/types/session";
@@ -46,6 +47,8 @@ export interface TabLog {
   compactionContinuityKnown?: boolean;
   events: AgentEvent[];
   stream: StreamBlock[];
+  /** The newest observed work, successful ending or recovery clear, including reconciled history. */
+  lastProgressSeq?: number;
   status: TabStatus;
   version: number;
   /** Shared by every card for this tab; confirmed local answers outlive the answering component. */
@@ -214,10 +217,31 @@ function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
   }
 }
 
+/** Keep window-only failures in step with the runtime's progress signals. */
+function resumesWork(ev: AgentEvent): boolean {
+  const p = ev.payload;
+  switch (p.type) {
+    case "recovery": return !ev.subagent && p.kind === null;
+    case "turn_completed": return !ev.subagent && p.status === "ok";
+    case "context_compaction_lifecycle": return p.evidence.type === "item_started" || p.evidence.type === "item_completed";
+    case "turn_started": case "model_request_started": case "assistant_text": case "reasoning": case "delta":
+    case "tool_call_started": case "tool_call_completed": case "file_edits": case "subagent_started": case "subagent_completed":
+    case "context_compaction_started": case "context_compacted": return true;
+    default: return false;
+  }
+}
+
+function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: AgentEvent) {
+  if (ev.seq <= (log.lastProgressSeq ?? 0) || !resumesWork(ev)) return;
+  log.lastProgressSeq = ev.seq;
+  noteLocalComposerProgress(sessionId, tabId, ev.seq);
+}
+
 export function applyEvent(ev: AgentEvent) {
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
   const p = ev.payload;
+  noteProgress(log, ev.sessionId, ev.tabId, ev);
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const b = log.stream.find((s) => sameBlock(s.ref, p.block));
@@ -276,7 +300,7 @@ export function applyEvent(ev: AgentEvent) {
     log.eventsDirty = true;
     retirePreviews(log, p, true);
     if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
-    if (p.type === "recovery" && p.kind) setTabStatus(ev.sessionId, ev.tabId, "waiting");
+    // A late recovery belongs in history. The runtime may already have cleared it and resumed work.
     touch(k, true);
     return;
   }
@@ -443,6 +467,13 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
     log.events = [...byId.values()]
       .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
       .sort((a, b) => a.seq - b.seq);
+    // Only admitted events can retire a send. A replay can include a transient
+    // indicator whose sequence was reused by a saved event after a restart.
+    for (let i = log.events.length - 1; i >= 0; i--) {
+      const ev = log.events[i];
+      if (ev.seq <= (log.lastProgressSeq ?? 0)) break;
+      noteProgress(log, sessionId, tabId, ev);
+    }
     log.eventsDirty = true;
     const last = log.events[log.events.length - 1]?.payload;
     if (last?.type === "turn_completed" || (last?.type === "user_message" && !last.queued)) log.stream = [];

@@ -24,9 +24,10 @@ export function usageLimitText(limit: UsageLimit, now: number): string | null {
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }
 
-export function RecoveryBanner({ placement = "top", kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, onResend, onPressed, accounts = null }: {
+export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, onResend, onPressed, accounts = null }: {
   /** Above the composer in the chat, or across the top of a terminal. */
   placement?: "top" | "composer";
+  transcriptFailure?: string | null;
   kind: RecoveryKind | null;
   /** A native Codex tab (#644), which has no terminal to check until it is moved to one. */
   native?: boolean;
@@ -95,12 +96,15 @@ export function RecoveryBanner({ placement = "top", kind, limit = null, waiting,
   }
   // Above the composer it floats over the transcript's foot, so its ground is solid (the warning tint mixed into the
   // chat's own colour, not laid over what scrolls behind), and it is exactly as wide as the composer under it.
+  const message = signInPending && kind === "signed_out"
+    ? "Finish signing in in the terminal. After sign-in is verified, the interrupted turn will retry once."
+    : offer.message;
   const card = (
     <section aria-label="Session recovery" className={placement === "composer"
       ? "max-h-[50vh] overflow-auto rounded-xl border border-warning/30 bg-[color-mix(in_oklab,var(--color-warning)_10%,var(--color-chat))] p-3 text-xs shadow-surface"
       : "max-h-[50vh] shrink-0 overflow-auto border-b border-warning/30 bg-warning/10 p-3 text-xs"}>
     <p className="font-medium">{offer.title}</p>
-    <p className="mt-1">{signInPending && kind === "signed_out" ? "Finish signing in in the terminal. After sign-in is verified, the interrupted turn will retry once." : offer.message}</p>
+    {message !== transcriptFailure && <p className="mt-1">{message}</p>}
     {reset && <p className="mt-1 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}
     {accounts?.error && (kind === "usage_limit" || kind === "signed_out") && <p role="alert" className="mt-1 text-warning" data-testid="account-switch-error">{accounts.error}</p>}
     {asks.map(ask => <div key={ask.requestId} className="mt-2">{ask.kind === "permission"

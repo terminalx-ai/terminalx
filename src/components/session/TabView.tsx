@@ -192,8 +192,16 @@ export function TabView({
   const [busyRefused, setBusyRefused] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<{ endSeq: number | null; target?: ResetTarget } | null>(null);
   const [snippetPrompt, setSnippetPrompt] = useState<string | null>(null);
-  const [localError, setError] = useState<string | null>(null);
-  const error = localError ?? (sendState.error != null && !sendBusy ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
+  const progressSeq = local ? log.lastProgressSeq ?? 0 : 0;
+  const sentAfter = useCallback(() => Math.max(lastSeq(backend.logSessionId, tab.id),
+    local ? getTabLog(backend.logSessionId, tab.id).lastProgressSeq ?? 0 : 0), [backend.logSessionId, tab.id, local]);
+  const [localError, setLocalError] = useState<{ message: string; afterSeq: number; recovery: RecoveryKind | null } | null>(null);
+  const setError = useCallback((message: string | null, recovery: RecoveryKind | null = null) =>
+    setLocalError(message ? { message, recovery, afterSeq: sentAfter() } : null), [sentAfter]);
+  const currentLocalError = localError && localError.afterSeq >= progressSeq ? localError : null;
+  const error = currentLocalError?.message
+    ?? (sendState.error != null && !sendBusy
+      ? (local ? safeError(sendState.error) : commandError(sendState.error)) : null);
   const views = useTabViews();
   // A cloud tab's terminal view (PRO-86) attaches to its CLI on the VM; it is
   // only there while the runtime serves it, else the tab shows its chat.
@@ -267,7 +275,7 @@ export function TabView({
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
-  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (error || (viewError && !viewRefusal) ? classifyRecovery(error ?? viewError!) : null);
+  const recovery = !backend.caps.recovery || readOnly ? null : eventRecovery ?? (tab.status !== "in_progress" ? currentLocalError?.recovery ?? null : null);
   const loginTurn = useMemo(() => {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i];
@@ -300,7 +308,7 @@ export function TabView({
     incident.paused = false;
     // Opening the dialog stops the process and clears its recovery event.
     // Dismissing it leaves the interrupted turn available to sign in/retry.
-    setError(RECOVERY_MESSAGES.signed_out);
+    setError(RECOVERY_MESSAGES.signed_out, "signed_out");
   };
 
 
@@ -387,8 +395,9 @@ export function TabView({
   );
   const warningUp = !!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length);
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
-  const notice = busyNotice ?? error;
-  const noticeShown = useExposure({ reporter, surface: "composer_notice", present: !!notice && !terminalMode, reason: busyNotice || !error ? null : classifyRecovery(error) });
+  const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
+  const notice = busyNotice ?? (recovery && actionError === RECOVERY_MESSAGES[recovery] ? null : actionError);
+  const noticeShown = useExposure({ reporter, surface: "composer_notice", present: !!notice && !terminalMode, reason: busyNotice || !notice ? null : classifyRecovery(notice) });
   // The warning the dialog was opened for, which Stop has taken down by the time it shows.
   const [continueFor, setContinueFor] = useState<RecoveryKind | null>(null);
   const dialogShown = useExposure({ reporter, surface: "dialog", present: continueOpen, reason: continueFor });
@@ -469,16 +478,17 @@ export function TabView({
           afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
         }
       } catch (e) {
-        // The composer keeps the message and says why (`busyNotice`); the running turn is not touched.
-        if (local && requestRefusalNotice(e)) throw e;
-        setError(local ? safeError(e) : commandError(e));
-        if (!backend.changeHeldQueue || route === "now") backend.setTabStatus(tab.id, "waiting");
+        // The composer owns the rejected send and restores its draft.
+        // The local runtime publishes Waiting with a recovery when the turn itself needs attention.
+        if (!local) {
+          setError(commandError(e));
+          if (!backend.changeHeldQueue || route === "now") backend.setTabStatus(tab.id, "waiting");
+        }
         throw e;
       }
     },
-    [backend, local, tab.id, tab.status, followUps],
+    [backend, local, tab.id, tab.status, followUps, setError],
   );
-  const sentAfter = useCallback(() => lastSeq(backend.logSessionId, tab.id), [backend.logSessionId, tab.id]);
   // The message being sent, until its own event is in the conversation: the
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
@@ -577,7 +587,7 @@ export function TabView({
       clearTabViewError(tab.id);
       done("ok");
     }).catch((e) => {
-      setError(local ? safeError(e) : commandError(e));
+      setError(local ? "Couldn’t confirm that the session stopped. Try Stop session again." : commandError(e));
       done("failed", failure(e));
     }).finally(() => {
       incident.paused = false;
@@ -590,7 +600,10 @@ export function TabView({
   // refused the request instead (#815), which the composer says without raising anything.
   function refused(e: unknown) {
     if (local && requestRefusalNotice(e)) setBusyRefused(requestRefusalNotice(e));
-    else setError(safeError(e));
+    else {
+      const kind = classifyRecovery(String(e));
+      setError(RECOVERY_MESSAGES[kind], kind);
+    }
   }
   // What a failed action's result says of its error: the warning it would be, never its words.
   function failure(e: unknown): { errorKind?: RecoveryKind } {
@@ -921,6 +934,13 @@ export function TabView({
   // A question the agent's CLI drew in its own terminal and is stopped on (PRO-460). A request or a recovery says
   // more; over the terminal the reader is looking at the question itself.
   const terminalPrompt = !recovery && tab.status === "waiting" && transcript.pendingAsks.length === 0 ? transcript.terminalPrompt : undefined;
+  const lastTurn = transcript.turns.at(-1);
+  const failureInChat = useMemo(() => {
+    if (!lastTurn || !recovery) return;
+    const message = RECOVERY_MESSAGES[recovery];
+    if (lastTurn.work.some(item => item.kind === "error" && item.text === message)) return message;
+    if (lastTurn.completed?.status === "error") return lastTurn.finalText;
+  }, [lastTurn, recovery]);
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-3xl shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
@@ -930,7 +950,7 @@ export function TabView({
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
   ) : (placement === "composer" && asksInChat ? null :
-    <RecoveryBanner placement={placement} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
+    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
@@ -1160,7 +1180,7 @@ export function TabView({
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,
             settingsNoteWarning: settingsNotice === "ignored",
             canStop: !gate || gate.mayStop,
-            disabledReason: gate?.blocked ?? busyNotice ?? error ?? (viewError && local && !viewRefusal ? safeError(viewError) : null) ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason),
+            disabledReason: gate?.blocked ?? notice ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason),
             heldReason: backend.sendHeldReason ?? null,
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
@@ -1182,8 +1202,8 @@ export function TabView({
           relates to it) the tab already shows or nobody needs. Its few controls sit in the terminal's corner
           toolbar, shown on hover; only a problem below, such as an exit or an error, takes a row. */}
       <span className="sr-only" data-testid="terminal-view-title">{terminalTab ? "Terminal" : `Terminal view · ${TAB_STATUS_LABEL[tab.status]}`}</span>
-      {terminalTab && error && (
-        <div role="alert" className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground">{error}</div>
+      {terminalMode && notice && (
+        <div role="alert" className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground">{notice}</div>
       )}
       {pane?.exited && (
         <div className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
