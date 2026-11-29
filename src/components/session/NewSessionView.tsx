@@ -1,5 +1,6 @@
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { AllowNewMachines } from "@/components/cloud/AllowNewMachines";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { ProvidersPaused } from "@/lib/hiddenProviders";
 import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
@@ -24,10 +25,11 @@ import { AttachButton, DropHint, useAttachments } from "@/components/chat/useIma
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
 import { RaccoonScene } from "@/components/raccoon/Raccoon";
 import { isRoleRefusal, refreshAccountRoles } from "@/lib/accountRoles";
+import { useAccount } from "@/lib/account";
 import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest } from "@/lib/api";
 import { issuePrompt, issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
-import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
+import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, runNewSessionHere, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
@@ -36,7 +38,7 @@ import { AgentMenu } from "./AgentMenu";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
-import { useFileMention } from "@/components/chat/useFileMention";
+import { useNewSessionPicker } from "./useNewSessionPicker";
 import { SessionOptions } from "./SessionOptions";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
@@ -48,7 +50,8 @@ import { ORCHESTRATE_TITLE, orchestratePrompt, useOrchestrateOffered } from "@/l
 import { showRunView } from "@/lib/orchestration";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { WorkStatus } from "@/types/session";
-import { cloudStartError, quoteText, useCloudDraft, useCloudIdleOptions, useCloudProjectChoices } from "./CloudNewSession";
+import { cloudPlacementError, cloudStartError, quoteText, useCloudDraft, useCloudIdleOptions, useCloudProjectChoices } from "./CloudNewSession";
+import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { IdleSuspendSelect } from "@/components/cloud/IdleSuspendSelect";
 import { initialIdleSuspend } from "@/lib/idleSuspend";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -58,7 +61,8 @@ import { RunningLimitNotice } from "@/components/cloud/RunningLimitNotice";
 import { AgentLoginsLink } from "@/components/cloud/AgentLoginsLink";
 import { NEW_SESSION_ADMIN_REASON } from "@/lib/cloudCollab";
 import { RUNNING_LIMIT_CODE, runningLimitMessage, runningLimitReached } from "@/lib/runningLimit";
-import { confirmCloudCreate, planCloudStart, prepareCloudCreate, startInWorkspace, type CloudSessionRequest, type PreparedCreate } from "@/lib/cloudNewSession";
+import { confirmCloudCreate, planCloudStart, prepareCloudCreate, sessionPlacementReady, startInWorkspace, type CloudCreatePlacement, type CloudSessionRequest, type PreparedCreate } from "@/lib/cloudNewSession";
+import { CloudPlacementChips, CloudPlacementReadiness, useCloudPlacement, type PlacementChoice } from "./CloudPlacement";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 import { refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
 import { CreateAttempt, agentSignIn, createMachineSession } from "@/lib/machineNewSession";
@@ -198,13 +202,17 @@ export function NewSessionView({
   const isGit = projectless ? false : machine ? machine.project?.kind !== "folder" : cloud ? true : project?.kind !== "folder";
   // On a machine a session always gets a new worktree beside its project there.
   const useWorktree = isGit && (!!machine || !!pullRequest || !!preset?.fromBranch || (controlledUseWorktree ?? localUseWorktree));
-  const cloudPlan = cloud?.project && cloud.mayStart ? planCloudStart(cloud.project) : null;
-  // "Stop when idle" (PRO-410): only when Create makes a new workspace; a reused or woken one keeps its own window.
-  const idleOptions = useCloudIdleOptions(cloudPlan?.kind === "create" ? cloud!.project!.orgId : null);
+  const defaultCloudPlan = cloud?.project && cloud.mayStart ? planCloudStart(cloud.project) : null;
+  const [placementChoice, setPlacementChoice] = useState<PlacementChoice | null>(null);
+  const [visibility, setVisibility] = useState<{ orgId: string; mode: CloudCreatePlacement["accessMode"] } | null>(null);
+  const { status: account } = useAccount();
+  const accessMode = visibility && visibility.orgId === cloud?.project?.orgId ? visibility.mode : "private";
   const [idleChoice, setIdleChoice] = useState<number | null>(null);
-  const idleMinutes = idleOptions ? initialIdleSuspend(idleOptions.choices, idleOptions.defaultMinutes, idleChoice) : null;
-  const cloudModelClient = useCloudModelClient(cloudPlan?.kind === "reuse" && cloud?.mayStart
-    ? { orgId: cloudPlan.node.item.workspace.orgId, workspaceId: cloudPlan.node.item.workspace.id } : null);
+  const privacy = useDataPrivacy();
+  const selectedProvider = privacy.ready && !privacy.enabled && placementChoice?.orgId === cloud?.project?.orgId
+    && placementChoice && sessionPlacementReady(account, placementChoice.orgId) ? placementChoice.provider : null;
+  const cloudModelClient = useCloudModelClient(!selectedProvider && defaultCloudPlan?.kind === "reuse" && cloud?.mayStart
+    ? { orgId: defaultCloudPlan.node.item.workspace.orgId, workspaceId: defaultCloudPlan.node.item.workspace.id } : null);
   // A machine's agents, models and efforts are its own.
   const modelClient = machine ? machine.client : cloudModelClient;
   const remote = !!cloud || !!machine;
@@ -220,6 +228,21 @@ export function NewSessionView({
   // A project's own default account comes first (#980); a chat has none.
   const agentSelection = useSessionAgent(harnesses, !remote, modelClient, undefined, remote ? undefined : readiness.values, projectless || remote ? null : project?.path ?? null);
   const { harness, modelId, effort, mode, accountId } = agentSelection;
+  const placement = useCloudPlacement({
+    sections: projectless ? [] : cloudChoices,
+    cloudProject: cloud?.project ?? null,
+    localPath: project?.path ?? null,
+    agent: harness?.id ?? null,
+    selection: placementChoice,
+    defaultCreate: defaultCloudPlan?.kind === "create",
+    idleChoice,
+  });
+  const cloudPlan = placement.startsNew ? { kind: "create" as const } : defaultCloudPlan;
+  // A reused or woken workspace keeps its own idle window.
+  const legacyIdleOptions = useCloudIdleOptions(!placement.readyHere && cloudPlan?.kind === "create" ? cloud?.project?.orgId ?? null : null);
+  const idleOptions = placement.startsNew ? placement.idleOptions : legacyIdleOptions;
+  const idleMinutes = placement.startsNew ? placement.idleMinutes
+    : idleOptions ? initialIdleSuspend(idleOptions.choices, idleOptions.defaultMinutes, idleChoice) : null;
   // Only with several accounts does a start name one; with one, the request is as it always was.
   const onAccount = accountId ? { account: accountId } : {};
   const pipelineLaunch = usePipelineLaunch(machine ? null : cloud?.project?.key ?? project?.path ?? null,
@@ -340,8 +363,9 @@ export function NewSessionView({
     setPullRequest(pr);
   };
   const prMention = usePrMention(!remote && !projectless && isGit && !busy ? project?.path ?? null : null, text, caret, setText, ref, setCaret, { floating: true });
-  // `@` names a file of the folder the session will work in; a cloud draft or a chat with no folder has none to list here.
-  const fileMention = useFileMention(!remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null, text, caret, setText, ref, setCaret);
+  // `/` commands, `@` files, and `;` snippets reuse PickerMenu against the selected project root, cached per repo (PRO-208).
+  const pickerCwd = !remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null;
+  const picker = useNewSessionPicker({ cwd: pickerCwd, harness: harness?.id ?? null, draft: text, caret, onChange: setText, field: ref, onCaret: setCaret });
   /** What Start from picked, shown as a chip in the header; `clear` goes back to a new branch. */
   const picked = pullRequest
     ? { testId: "picked-pr", icon: <GitPullRequest className="size-[13px] shrink-0" aria-hidden />, text: `#${pullRequest.number} ${pullRequest.title}`, remove: "Remove pull request", clear: () => setPullRequest(null) }
@@ -368,17 +392,24 @@ export function NewSessionView({
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
 
+  const pending = unsettledCreate.current;
+  const retryingCloudCreate = !!pending && pending.project.key === cloud?.project?.key &&
+    pending.form.prompt === text && pending.form.agent === harness?.id && pending.form.model === modelId &&
+    pending.form.effort === (effort ?? "") && pending.form.mode === mode &&
+    (pending.form.idleSuspendMinutes ?? null) === idleMinutes &&
+    (!placement.startsNew || (pending.form.provider === (placement.offer?.id ?? selectedProvider) && pending.form.accessMode === accessMode));
+
   // A screenshot or a file alone is a prompt, as it is in the session composer.
   const canSend = useMemo(
     () =>
       machine
         ? !!machine.client && !!machine.project && !!harness && (text.trim().length > 0 || !!issue) && !hasImages && !busy && machineSignIn !== "signedOut"
         : cloud
-        ? !!cloud.project && !!harness && text.trim().length > 0 && !hasImages && !busy && cloud.project.selected && cloud.mayStart === true
+        ? !!cloud.project && !!harness && text.trim().length > 0 && !hasImages && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
         : projectless
           ? !!harness && available && (text.trim().length > 0 || hasImages) && !busy
           : !!project && !!harness && available && (text.trim().length > 0 || hasImages || !!issue || !!pullRequest) && (!useWorktree || !!preset?.cwd || !!workspaceName) && !busy && !prMention.attaching,
-    [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, useWorktree, preset?.cwd, workspaceName, busy, prMention.attaching],
+    [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, useWorktree, preset?.cwd, workspaceName, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
   );
 
   const cloudRequest = (): CloudSessionRequest => ({
@@ -386,6 +417,7 @@ export function NewSessionView({
     model: modelId,
     effort,
     mode,
+    // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
     prompt: text,
     useWorktree,
     ...(pipelineLaunch.value.resolveConflicts ? { pipeline: pipelineLaunch.value, pipelineSettings: pipelineLaunch.settings } : {}),
@@ -403,7 +435,7 @@ export function NewSessionView({
     setLimitOrg(atRunningLimit ? orgId : null);
     setErrorOrg(orgId);
     setPausedFor(e instanceof ProvidersPaused ? e.providers : null);
-    setError(atRunningLimit ? runningLimitMessage(orgId) : cloudStartError(e, orgId));
+    setError(atRunningLimit ? runningLimitMessage(orgId) : (placement.startsNew ? cloudPlacementError : cloudStartError)(e, orgId));
     // Refused for lack of role: read the roles again, so the form and the menus stop offering it.
     if (isRoleRefusal(e)) void refreshAccountRoles(true);
   };
@@ -414,14 +446,14 @@ export function NewSessionView({
    * (PRO-409), and the button stays busy until the session opens.
    */
   const createCloud = async () => {
-    if (!cloud?.project || !harness || !canSend) return;
+    if (!cloud?.project || !harness || !canSend || !cloudPlan) return;
     if (dictation.dictating) await stopDictation();
     setBusy(true);
     setError(null);
     setLimitOrg(null);
     setPausedFor(null);
     const project = cloud.project;
-    const plan = planCloudStart(project);
+    const plan = placement.startsNew ? cloudPlan : planCloudStart(project);
     // Held past this call while a new workspace starts; `followLaunch` opens its session.
     let held = false;
     try {
@@ -429,19 +461,13 @@ export function NewSessionView({
         // The limits are still checked first; the wait reads as one step, the create the person asked for.
         setStarting("Creating the workspace…");
         const request = cloudRequest();
-        const unsettled = unsettledCreate.current;
-        const resend =
-          unsettled &&
-          unsettled.project.key === project.key &&
-          unsettled.form.prompt === request.prompt &&
-          unsettled.form.agent === request.agent &&
-          unsettled.form.model === request.model &&
-          unsettled.form.effort === (request.effort ?? "") &&
-          unsettled.form.mode === request.mode &&
-          (unsettled.form.idleSuspendMinutes ?? null) === (request.idleSuspendMinutes ?? null);
-        const prepared = resend ? unsettled : await prepareCloudCreate(project, request);
+        const prepared = pending && retryingCloudCreate ? pending
+          : placement.startsNew && placement.quote && placement.idleOptions ? await prepareCloudCreate(project, request, {
+            quote: placement.quote, defaultIdleSuspendMinutes: placement.idleOptions.defaultMinutes, accessMode,
+          })
+          : await prepareCloudCreate(project, request);
         unsettledCreate.current = null;
-        setStarting(`Creating the workspace on ${quoteText(prepared.quote, prepared.providerLabel).machine}…`);
+        setStarting(`Creating the workspace on ${quoteText(prepared.quote, placement.offer?.label ?? prepared.providerLabel).machine}…`);
         let snapshot;
         try {
           snapshot = await confirmCloudCreate(prepared);
@@ -654,39 +680,63 @@ export function NewSessionView({
   };
 
   // "Where it runs" (PRO-348): This Mac, each paired machine, each organization's cloud. Only once a machine is paired.
-  const whereShown = (machinesPaired || !!machine) && !projectless;
-  const cloudWhere: CloudWhere[] = cloudChoices.map((section) => {
+  const whereShown = (machinesPaired || !!machine || placement.ready.length > 0) && !projectless;
+  const cloudWhere: CloudWhere[] = cloudChoices.flatMap((section) => {
+    if (placement.ready.some(({ orgId }) => orgId === section.orgId)) {
+      const rows = placement.rows.filter(({ orgId }) => orgId === section.orgId);
+      if (cloud?.project?.orgId === section.orgId && defaultCloudPlan && defaultCloudPlan.kind !== "create") {
+        return [{ orgId: section.orgId, orgName: section.orgName, startKey: cloud.project.key, projectCount: 0, locked: null,
+          detail: `${defaultCloudPlan.kind === "wake" ? "Resume" : "Use"} ${defaultCloudPlan.node.item.workspace.name}` }, ...rows.filter(({ provider }) => provider)];
+      }
+      return rows;
+    }
+    if (!machinesPaired && !machine) return [];
     const startable = section.mayStart === true ? section.projects.find((choice) => choice.selected) : undefined;
     const current = cloud?.project && cloud.project.orgId === section.orgId ? cloud.project.key : null;
-    return {
+    return [{
       orgId: section.orgId,
       orgName: section.orgName,
       startKey: current ?? startable?.key ?? null,
       projectCount: section.projects.length,
       locked: section.mayStart === false ? NEW_SESSION_ADMIN_REASON : !startable && !current ? "No cloud projects yet" : null,
-    };
+    }];
   });
   const whereMenu = whereShown ? (
     <WhereMenu
       lead={!!machine}
-      current={machine ? { kind: "machine", machineId: machine.machineId, name: machine.name, machine: machine.machine } : cloud?.project ? { kind: "cloud", orgId: cloud.project.orgId, orgName: cloud.orgName } : { kind: "local" }}
+      current={machine ? { kind: "machine", machineId: machine.machineId, name: machine.name, machine: machine.machine } : cloud?.project ? { kind: "cloud", orgId: cloud.project.orgId, orgName: cloud.orgName, provider: placement.offer?.id ?? selectedProvider ?? undefined, providerLabel: placement.offer?.label } : { kind: "local" }}
       localProject={project ? { name: project.name, path: project.path } : null}
       localWorktree={useWorktree}
       cloud={cloudWhere}
+      showCloudPlacementNote={placement.ready.length > 0}
+      onRecheckCloud={placement.ready.length ? placement.recheck : undefined}
+      onHere={placement.ready.length ? () => {
+        setPlacementChoice(null);
+        setVisibility(null);
+        runNewSessionHere();
+      } : undefined}
+      onCloud={placement.ready.length ? (row) => {
+        if (!row.startKey) return;
+        setPlacementChoice({ orgId: row.orgId, provider: row.provider ?? null });
+        if (cloud?.project?.key === row.startKey) return;
+        startCloudSessionIn(row.startKey);
+      } : undefined}
       disabled={busy}
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-foreground transition-colors hover:bg-veil-raised";
-  const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
-  const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : "Create";
+  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-veil-raised";
+  const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
+  const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : placement.readyHere ? "Create in cloud" : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
+  const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
+  const launchProgress = useCloudStart(undefined, launching?.projectKey === launchProjectKey ? launching : null);
   const branchInfo = projectless ? null : cloud ? (whereShown ? null : (
-    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-[12.5px] text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
+    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
     </span>
   )) : !isGit ? (
-    <span className="flex items-center gap-1.5 px-2 text-[12.5px] text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+    <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
       <FolderOpen className="size-3.5" /> No Git
     </span>
   ) : preset?.cwd ? (
@@ -695,7 +745,7 @@ export function NewSessionView({
       <span className="truncate font-mono">{workspace?.name ?? preset.cwd.split("/").pop()}</span>
     </span>
   ) : useWorktree ? (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? status?.defaultBranch ?? "the default branch"}, so it never touches your other work.`}>
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate">New branch</span>
     </span>
@@ -705,6 +755,8 @@ export function NewSessionView({
       <span className="truncate font-mono">{status?.branch ?? "current branch"}</span>
     </span>
   );
+
+  if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
   return (
     <div className={cn("flex min-h-0 flex-col", !modal && "h-full")} data-quick-start={quick ? "" : undefined}>
@@ -718,7 +770,7 @@ export function NewSessionView({
           <div className={cn("relative overflow-hidden rounded-[12px] bg-composer shadow-surface hairline focus-within:ring-2 focus-within:ring-ring/40", modal && "border border-border shadow-2xl", attach.dragging && "ring-2 ring-accent/60")} data-composer-box {...attach.dropZoneProps}>
             <DropHint dragging={attach.dragging} />
 
-            <div className="flex h-11 items-center gap-1 border-b border-hairline px-3" data-testid="new-session-header">
+            <div className={cn("flex items-center gap-1 border-b border-hairline px-3", placement.ready.length ? "min-h-11 flex-wrap py-1.5" : "h-11")} data-testid="new-session-header">
               {machine ? (
                 <>
                   {whereMenu}
@@ -739,13 +791,13 @@ export function NewSessionView({
                     <DropdownMenuItem onSelect={() => setQuickCwd(null)}>
                       <MessageCircle />
                       <span>{defaultFolder}</span>
-                      <span className="ml-auto pl-3 text-[11px] text-faint">default</span>
+                      <span className="ml-auto pl-3 text-2xs text-faint">default</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => void pickQuickFolder()}>
                       <FolderOpen />
                       <span>Choose folder…</span>
                     </DropdownMenuItem>
-                    <div role="note" className="px-2 pb-1 pt-1 text-[11px] leading-snug text-muted-foreground">
+                    <div role="note" className="px-2 pb-1 pt-1 text-2xs leading-snug text-muted-foreground">
                       A folder you choose is used as it is. It is not added as a project.
                     </div>
                   </DropdownMenuContent>
@@ -783,7 +835,7 @@ export function NewSessionView({
                         {/* A member's cloud projects are listed but not startable: the server keeps new cloud sessions for owners and admins. */}
                         {section.mayStart === false && (
                           // Helper text, not a section header: sentence case, as the reason reads everywhere else.
-                          <div role="note" className="max-w-64 px-2 pb-1 text-[11px] leading-snug text-muted-foreground" data-testid="cloud-start-locked">
+                          <div role="note" className="max-w-64 px-2 pb-1 text-2xs leading-snug text-muted-foreground" data-testid="cloud-start-locked">
                             {NEW_SESSION_ADMIN_REASON}.
                           </div>
                         )}
@@ -796,7 +848,7 @@ export function NewSessionView({
                           >
                             <Cloud className={cn(choice.key === cloud?.project?.key && "text-foreground")} />
                             <span className="truncate">{choice.fullName}</span>
-                            {choice.blank && <span className="ml-auto pl-3 text-[11px] text-faint">no repo</span>}
+                            {choice.blank && <span className="ml-auto pl-3 text-2xs text-faint">no repo</span>}
                           </DropdownMenuItem>
                         ))}
                         {section.projects.length === 0 && <DropdownMenuItem disabled>No cloud projects yet</DropdownMenuItem>}
@@ -811,8 +863,8 @@ export function NewSessionView({
               {machine ? null : localGit && project && !preset?.cwd && useWorktree && !pullRequest && !checkoutBranch ? (
                 <BaseBranchMenu
                   projectPath={project.path}
-                  value={preset?.fromBranch ?? status?.defaultBranch ?? "main"}
-                  defaultBranch={status?.defaultBranch ?? "main"}
+                  value={preset?.fromBranch ?? repoDefaultBase ?? "main"}
+                  defaultBranch={repoDefaultBase ?? "main"}
                   onChange={(branch) => startSessionIn(project.path, null, branch)}
                   disabled={busy}
                 />
@@ -826,13 +878,21 @@ export function NewSessionView({
                   // A pull request or an existing branch is checked out in a worktree of its own; there is no other way to start from one.
                   onUseWorktreeChange={cloud ? setUseWorktree : project && !pullRequest && !checkoutBranch ? (on) => pickBranch(on ? { kind: "new" } : { kind: "open", cwd: project.path }) : undefined}
                   switchLabel={cloud ? "New worktree on the cloud workspace" : undefined}
-                  worktreeLabel={cloud ? "New worktree on the workspace" : `New branch from ${preset?.fromBranch ?? status?.defaultBranch ?? "the default branch"}`}
+                  worktreeLabel={cloud ? "New worktree on the workspace" : `New branch from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}`}
                   currentBranch={cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}
                   pipeline={pipelineLaunch}
                 />
               )}
               {!machine && !projectless && isGit && preset?.cwd && <SessionOptions pipeline={pipelineLaunch} />}
               {!machine && whereMenu}
+              {placement.startsNew && cloud?.project && <CloudPlacementChips
+                orgName={cloud.orgName}
+                quote={placement.quote}
+                checkingPrice={placement.checkingPrice}
+                accessMode={accessMode}
+                onAccessMode={(next) => setVisibility({ orgId: cloud.project!.orgId, mode: next })}
+                disabled={busy}
+              />}
               {localGit && project && !issue && (
                 <button type="button" className={cn(chip, startFromOpen && startFromTab === "issues" && "bg-veil-raised text-foreground")} disabled={busy} data-testid="issue-chip" title="Start from an issue" onClick={() => openStartFrom("issues")}>
                   <CircleDot className="size-[13px]" aria-hidden />
@@ -844,7 +904,7 @@ export function NewSessionView({
                 <div className="ml-auto flex min-w-0 items-center">
                   <StartFromPicker
                     projectPath={project.path}
-                    defaultBranch={preset?.fromBranch ?? status?.defaultBranch ?? "main"}
+                    defaultBranch={preset?.fromBranch ?? repoDefaultBase ?? "main"}
                     initialTab={startFromTab}
                     open={startFromOpen}
                     onOpenChange={setStartFromOpen}
@@ -855,7 +915,7 @@ export function NewSessionView({
                     disabled={busy}
                     picked={
                       picked ? (
-                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-[12.5px] text-info" data-start-pick data-testid={picked.testId}>
+                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-xs text-info" data-start-pick data-testid={picked.testId}>
                           <button type="button" aria-label="Start from" title={picked.text} disabled={busy} onClick={() => openStartFrom("prs")} className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pl-2 pr-1 hover:bg-info/10">
                             {picked.icon}
                             <span className="min-w-0 truncate">{picked.text}</span>
@@ -873,7 +933,7 @@ export function NewSessionView({
 
             <div className="relative px-4 pb-4 pt-4">
               {prMention.menu}
-              {fileMention.menu}
+              {picker.menu}
               <AttachmentChips attach={attach} />
               <textarea
                 ref={ref}
@@ -887,12 +947,17 @@ export function NewSessionView({
                 onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return;
-                  if (prMention.onKeyDown(e) || fileMention.onKeyDown(e)) return;
+                  if (prMention.onKeyDown(e) || picker.onKeyDown(e)) return;
                   // Escape takes back what Start from picked before it closes the form.
                   if (e.key === "Escape" && picked && !busy) {
                     e.preventDefault();
                     e.stopPropagation();
                     picked.clear();
+                    return;
+                  }
+                  if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+                    e.preventDefault();
+                    void attach.pasteCopiedPaths();
                     return;
                   }
                   if (matchesShortcut(e.nativeEvent, "composer.send")) {
@@ -915,7 +980,7 @@ export function NewSessionView({
                         ? "Add notes for the agent (optional)"
                         : "What do you want to work on?"
                 }
-                className="block w-full resize-none bg-transparent text-[14px] leading-6 outline-none placeholder:text-faint"
+                className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-faint"
               />
               {setupCommand && (
                 <p className="mt-3 flex min-w-0 items-center gap-2 pb-2 text-xs text-muted-foreground" data-testid="setup-script-line">
@@ -937,7 +1002,7 @@ export function NewSessionView({
               <div className="ml-auto flex shrink-0 items-center gap-0.5">
                 {!remote && (projectless ? !!quickCwd : !!project) && (
                   <WithTooltip label="Mention a file" side="top">
-                    <Button variant="ghost" size="icon-sm" aria-label="Mention a file" disabled={busy} onClick={fileMention.start}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Mention a file" disabled={busy} onClick={picker.startMention}>
                       <AtSign />
                     </Button>
                   </WithTooltip>
@@ -953,11 +1018,11 @@ export function NewSessionView({
                     aria-label={createLabel}
                     data-testid="new-session-create"
                     title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
-                    className="flex items-center gap-2 px-3 text-[12.5px] font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
+                    className="flex items-center gap-2 px-3 text-xs font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
                   >
                     {busy && !orchestrating ? <Loader2 className="animate-spin" /> : null}
                     {createLabel}
-                    {sendKeys && !busy && <span className="rounded border border-current/30 px-1 font-sans text-[11px] font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
+                    {sendKeys && !busy && <span className="rounded border border-current/30 px-1 font-sans text-2xs font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
                   </button>
                   {orchestrateShown && (
                     <DropdownMenu {...createMenu.root}>
@@ -969,11 +1034,11 @@ export function NewSessionView({
                       <DropdownMenuContent align="end" className="max-w-[20rem]">
                         <DropdownMenuItem onSelect={() => void create()}>
                           <span>Create</span>
-                          {sendKeys && <span className="ml-auto pl-3 text-[11px] text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
+                          {sendKeys && <span className="ml-auto pl-3 text-2xs text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => void create(true)} className="flex-col items-start gap-0">
                           <span>Orchestrate</span>
-                          <span className="whitespace-normal text-[11px] leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
+                          <span className="whitespace-normal text-2xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -1039,6 +1104,16 @@ export function NewSessionView({
             )}
           </div>
           {machine && <MachineFormLine draft={machine} agentId={harness?.id ?? null} agentName={harness?.name ?? null} />}
+          {placement.startsNew && cloud?.project && <CloudPlacementReadiness blocked={placement.blocked} orgId={cloud.project.orgId}
+            orgName={cloud.orgName} agentName={harness?.name ?? "Agent"} onRecheck={placement.recheck}>
+            {placement.pausedFor.length > 0 && <AllowNewMachines
+              key={`${cloud.project.orgId}:${account.context?.revision ?? ""}`}
+              providers={placement.pausedFor}
+              onAllowed={placement.recheck}
+            />}
+            {runningLimitReached(cloud.project.orgId, catalog) && <RunningLimitNotice orgId={cloud.project.orgId} />}
+          </CloudPlacementReadiness>}
+          {placement.usageSummary && <p className="mt-2 px-1 text-xs text-muted-foreground" data-testid="cloud-placement-usage">{placement.usageSummary}</p>}
           {cloudPlan?.kind === "create" && idleOptions && idleMinutes !== null && (
             <div className="mt-2 px-1" data-testid="cloud-idle-line">
               <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={setIdleChoice} testId="cloud-idle-suspend" />

@@ -79,7 +79,7 @@ try {
       });
       failed += report(`${width}px ${mode}`, {
         "both paths are folder paths with a menu": paths === 2,
-        "Files to copy and Preview URLs have no nav entries": JSON.stringify(navEntries) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Settings files"]),
+        "Files to copy and Preview URLs have no nav entries": JSON.stringify(navEntries) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]),
         "a previewed edit is not saved while the field has focus, and there is no Save button": savesBeforeLeaving === 0 && noSaveButton,
         "leaving the field saves both patterns": JSON.stringify(measured.saves) === JSON.stringify([{ repositorySettings: { filesToCopy: [".env*", "config/local/**"] } }]),
         "repository file overrides the editor": measured.readOnly && measured.value === "config/local/**",

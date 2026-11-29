@@ -20,11 +20,13 @@ pub struct Settings {
     // Keep layered keys written/reset by another window while an unrelated
     // settings control holds a previously loaded snapshot. Not persisted.
     #[serde(skip)]
-    pub(crate) loaded_configuration: Option<(String, String)>,
+    pub(crate) loaded_configuration: Option<(String, String, String)>,
     /// Where new worktrees go, relative to the project root.
     pub worktree_dir: String,
     /// Branch prefix for session worktrees.
     pub branch_prefix: String,
+    /// Default branch-deletion choice in the workspace removal dialog: "ask", "keep", or "delete".
+    pub remove_workspace_behavior: String,
     /// Extra directories to search for agent binaries.
     pub extra_bin_dirs: Vec<String>,
     pub notifications: bool,
@@ -80,6 +82,52 @@ pub struct Settings {
     /// Operating this computer from another one (PRO-338). The runtime opens
     /// its listener and relay registration only while this says so.
     pub machines: MachinesSettings,
+    /// Cloud workspace port forwarding preferences (PRO-189).
+    pub port_forwarding: PortForwardingSettings,
+    /// Terminal scrollback and PTY limits (PRO-192). The runtime reads these
+    /// directly so scrollback bounds apply across panes and restart replay.
+    pub terminal: TerminalSettings,
+}
+
+pub const PORT_FORWARDING_STRATEGIES: [&str; 2] = ["same", "range"];
+pub const DEFAULT_PORT_FORWARDING_STRATEGY: &str = "same";
+pub const DEFAULT_PORT_FORWARDING_RANGE_FROM: u16 = 20000;
+pub const DEFAULT_PORT_FORWARDING_RANGE_TO: u16 = 29999;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FixedPortMapping {
+    pub remote_port: u16,
+    pub local_port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PortForwardingSettings {
+    /// `"same"` (try remote port, fall back to range) or `"range"` (always from range).
+    pub strategy: String,
+    /// Inclusive lower bound of the local port range (1..=65535).
+    pub range_from: u16,
+    /// Inclusive upper bound of the local port range (1..=65535).
+    pub range_to: u16,
+    /// Forwarding a second cloud workspace stops the first after confirmation.
+    pub one_workspace_at_a_time: bool,
+    /// Pinned remote-to-local port mappings.
+    pub fixed_mappings: Vec<FixedPortMapping>,
+}
+
+impl Default for PortForwardingSettings {
+    fn default() -> Self {
+        Self {
+            strategy: DEFAULT_PORT_FORWARDING_STRATEGY.into(),
+            range_from: DEFAULT_PORT_FORWARDING_RANGE_FROM,
+            range_to: DEFAULT_PORT_FORWARDING_RANGE_TO,
+            one_workspace_at_a_time: true,
+            fixed_mappings: Vec::new(),
+        }
+    }
 }
 
 /// Other computers that operate this one (docs/MACHINES.md decisions 4 and 9).
@@ -101,17 +149,27 @@ pub struct MachinesSettings {
     pub allow_public: Option<bool>,
 }
 
-/// Paired phones and this Mac (docs/PAIRING-APPROVAL.md).
+/// Paired phones and this Mac (docs/PAIRING-APPROVAL.md, PRO-303).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PairingSettings {
-    /// Keep this Mac from idle sleep while a phone is connected.
+    /// Allow paired phones to control this Mac (PRO-303).
+    /// Absent until chosen: defaults on if paired phones already exist, off otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<bool>,
+    /// Keep this Mac from idle sleep while a phone is connected on AC power.
     pub keep_awake: bool,
+    /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
+    pub guests_may_approve_permissions: bool,
 }
 
 impl Default for PairingSettings {
     fn default() -> Self {
-        Self { keep_awake: true }
+        Self {
+            remote_control: None,
+            keep_awake: true,
+            guests_may_approve_permissions: false,
+        }
     }
 }
 
@@ -525,6 +583,43 @@ impl Default for DiagnosticsSettings {
     }
 }
 
+/// Bounds for configurable per-pane terminal scrollback (PRO-192).
+pub const MIN_TERMINAL_SCROLLBACK_MB: u32 = 1;
+pub const MAX_TERMINAL_SCROLLBACK_MB: u32 = 64;
+pub const DEFAULT_TERMINAL_SCROLLBACK_MB: u32 = 10;
+
+/// Terminal scrollback settings read by the PTY layer and replay persistence (PRO-192).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TerminalSettings {
+    /// Per-pane scrollback size in MB (1–64, default 10).
+    #[serde(deserialize_with = "terminal_scrollback_mb")]
+    pub scrollback_mb: u32,
+}
+
+fn terminal_scrollback_mb<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+    let mb = serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok());
+    Ok(mb
+        .map(|value| value.clamp(MIN_TERMINAL_SCROLLBACK_MB, MAX_TERMINAL_SCROLLBACK_MB))
+        .unwrap_or(DEFAULT_TERMINAL_SCROLLBACK_MB))
+}
+
+impl TerminalSettings {
+    pub fn scrollback_bytes(&self) -> usize {
+        self.scrollback_mb.clamp(MIN_TERMINAL_SCROLLBACK_MB, MAX_TERMINAL_SCROLLBACK_MB) as usize * 1024 * 1024
+    }
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            scrollback_mb: DEFAULT_TERMINAL_SCROLLBACK_MB,
+        }
+    }
+}
+
 /// Agents the app started that sit idle are stopped after a while (#696),
 /// and their next message starts them again on the same conversation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -532,10 +627,18 @@ impl Default for DiagnosticsSettings {
 pub struct AgentSettings {
     /// Skip Ask mode's card for built-in read-only discovery commands.
     pub read_only_commands: bool,
+    /// Keep this Mac awake while an agent turn is running, releasing below 10% battery (PRO-151).
+    pub keep_awake: bool,
     /// Minutes an agent may sit idle before it is stopped; 0 never stops one
     /// for that alone.
     #[serde(deserialize_with = "idle_stop_minutes")]
     pub idle_stop_minutes: u32,
+    /// Output style passed to new Claude Code chats via `--settings` `outputStyle` (PRO-219).
+    #[serde(deserialize_with = "claude_output_style")]
+    pub claude_output_style: String,
+    /// Personality passed to Codex chats via `-c personality=...` (PRO-219).
+    #[serde(deserialize_with = "codex_personality")]
+    pub codex_personality: String,
     /// The CLI each agent runs as, by harness id, when the person chose one
     /// in Settings → Agents (PRO-157). An agent with no entry is looked up on
     /// the PATH (`binpath`). Each path was checked with `--version` when it
@@ -545,9 +648,27 @@ pub struct AgentSettings {
 
 /// The idle limits the settings control offers; 0 is "never".
 pub const IDLE_STOP_MINUTES: [u32; 7] = [0, 30, 60, 120, 240, 480, 1440];
+/// Output styles offered for Claude Code chats (PRO-219, design 09.21).
+pub const CLAUDE_OUTPUT_STYLES: [&str; 5] = ["default", "proactive", "concise", "explanatory", "learning"];
+/// Personalities offered for Codex chats (PRO-219, design 09.21).
+pub const CODEX_PERSONALITIES: [&str; 3] = ["pragmatic", "friendly", "none"];
 /// An hour: by then a model's prompt cache has gone cold, so resuming the
 /// conversation costs what keeping the agent up would have saved nothing on.
 const DEFAULT_IDLE_STOP_MINUTES: u32 = 60;
+const DEFAULT_CLAUDE_OUTPUT_STYLE: &str = "default";
+const DEFAULT_CODEX_PERSONALITY: &str = "pragmatic";
+
+/// Map the stored Claude output style key to the `--settings` `outputStyle` value.
+/// Returns `None` for `"default"` so Claude uses its own default style.
+pub fn claude_output_style_setting_value(style: &str) -> Option<&'static str> {
+    match style.trim().to_ascii_lowercase().as_str() {
+        "proactive" => Some("Proactive"),
+        "concise" => Some("Concise"),
+        "explanatory" => Some("Explanatory"),
+        "learning" => Some("Learning"),
+        _ => None,
+    }
+}
 
 /// A hand-edited or damaged value falls back to the default rather than
 /// stopping agents at a pace nobody chose.
@@ -556,9 +677,28 @@ fn idle_stop_minutes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::
     Ok(minutes.filter(|value| IDLE_STOP_MINUTES.contains(value)).unwrap_or(DEFAULT_IDLE_STOP_MINUTES))
 }
 
+fn claude_output_style<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = raw.as_str().map(str::trim).unwrap_or(DEFAULT_CLAUDE_OUTPUT_STYLE);
+    Ok(if CLAUDE_OUTPUT_STYLES.contains(&value) { value } else { DEFAULT_CLAUDE_OUTPUT_STYLE }.to_string())
+}
+
+fn codex_personality<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = raw.as_str().map(str::trim).unwrap_or(DEFAULT_CODEX_PERSONALITY);
+    Ok(if CODEX_PERSONALITIES.contains(&value) { value } else { DEFAULT_CODEX_PERSONALITY }.to_string())
+}
+
 impl Default for AgentSettings {
     fn default() -> Self {
-        Self { idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES, read_only_commands: true, executables: Default::default() }
+        Self {
+            idle_stop_minutes: DEFAULT_IDLE_STOP_MINUTES,
+            read_only_commands: true,
+            keep_awake: true,
+            claude_output_style: DEFAULT_CLAUDE_OUTPUT_STYLE.to_string(),
+            codex_personality: DEFAULT_CODEX_PERSONALITY.to_string(),
+            executables: Default::default(),
+        }
     }
 }
 
@@ -608,8 +748,13 @@ impl ConversationSettings {
     }
 }
 
-/// Features that are on only when the reader turns them on.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+fn default_agent_tools_mcp() -> bool {
+    true
+}
+
+/// Features that are experimental. Most start off; `agent_tools_mcp` defaults on
+/// so new Claude Code and Codex tabs get TerminalX's built-in MCP tools (PRO-229).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExperimentalSettings {
     /// New Codex conversations a person starts go through Codex's app server
@@ -637,6 +782,33 @@ pub struct ExperimentalSettings {
     /// nothing of them, its bot commands refuse, and `terminalx bots` says
     /// the feature is off.
     pub bots: bool,
+    /// Matrix working indicator (PRO-172): animated status grid for working
+    /// sessions in the sidebar and Overview, still under reduced motion.
+    pub matrix_working_indicator: bool,
+    /// Expose TerminalX's 6 built-in workspace tools over MCP (`raccoon mcp`)
+    /// to new Claude Code and Codex tabs (PRO-229). Enabled by default.
+    #[serde(default = "default_agent_tools_mcp")]
+    pub agent_tools_mcp: bool,
+    /// Graphite stacks (PRO-259): detect `gt` stacks in the active local workspace
+    /// and run `gt stack sync`. Cloud workspaces are unaffected. When off, TerminalX
+    /// never runs `gt`.
+    pub graphite_stacks: bool,
+}
+
+impl Default for ExperimentalSettings {
+    fn default() -> Self {
+        Self {
+            native_codex: false,
+            session_cost: false,
+            orchestrator_runs: false,
+            local_vm_tasks: false,
+            opencode: false,
+            bots: false,
+            matrix_working_indicator: false,
+            agent_tools_mcp: true,
+            graphite_stacks: false,
+        }
+    }
 }
 
 /// Local VM tasks run their guests on a Mac with Apple silicon, or on 64-bit
@@ -812,6 +984,10 @@ impl Default for StatusBarSettings {
     }
 }
 
+/// Default choice in the workspace removal dialog (PRO-202).
+pub const REMOVE_WORKSPACE_BEHAVIORS: [&str; 3] = ["ask", "keep", "delete"];
+pub const DEFAULT_REMOVE_WORKSPACE_BEHAVIOR: &str = "ask";
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -820,6 +996,7 @@ impl Default for Settings {
             loaded_configuration: None,
             worktree_dir: ".raccoon/worktrees".into(),
             branch_prefix: "raccoon/".into(),
+            remove_workspace_behavior: DEFAULT_REMOVE_WORKSPACE_BEHAVIOR.into(),
             extra_bin_dirs: Vec::new(),
             notifications: true,
             quit_behavior: None,
@@ -840,6 +1017,8 @@ impl Default for Settings {
             orchestrator: OrchestratorSettings::default(),
             pairing: PairingSettings::default(),
             machines: MachinesSettings::default(),
+            port_forwarding: PortForwardingSettings::default(),
+            terminal: TerminalSettings::default(),
         }
     }
 }
@@ -861,6 +1040,7 @@ impl std::fmt::Debug for Settings {
             .field("loaded_configuration", &self.loaded_configuration)
             .field("worktree_dir", &self.worktree_dir)
             .field("branch_prefix", &self.branch_prefix)
+            .field("remove_workspace_behavior", &self.remove_workspace_behavior)
             .field("extra_bin_dirs", &self.extra_bin_dirs)
             .field("notifications", &self.notifications)
             .field("quit_behavior", &self.quit_behavior)
@@ -881,6 +1061,8 @@ impl std::fmt::Debug for Settings {
             .field("orchestrator", &self.orchestrator)
             .field("pairing", &self.pairing)
             .field("machines", &self.machines)
+            .field("port_forwarding", &self.port_forwarding)
+            .field("terminal", &self.terminal)
             .finish()
     }
 }
@@ -935,7 +1117,11 @@ pub fn load() -> Settings {
     let mut settings = file::load();
     #[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
     load_linear_key_with_secrets(&mut settings, &crate::keychain::Keychain, file::save);
-    settings.loaded_configuration = Some((settings.branch_prefix.clone(), settings.worktree_dir.clone()));
+    settings.loaded_configuration = Some((
+        settings.branch_prefix.clone(),
+        settings.worktree_dir.clone(),
+        settings.remove_workspace_behavior.clone(),
+    ));
     settings
 }
 
@@ -990,7 +1176,16 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"graphiteStacks":false}));
+        assert!(!legacy.experimental.graphite_stacks);
+        let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
+        assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);
+        assert!(legacy.experimental.agent_tools_mcp);
+        let mcp_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentToolsMcp":false}})).unwrap();
+        assert!(!mcp_off.experimental.agent_tools_mcp);
+        assert!(!legacy.experimental.matrix_working_indicator);
+        let matrix: Settings = serde_json::from_value(serde_json::json!({"experimental":{"matrixWorkingIndicator":true}})).unwrap();
+        assert!(matrix.experimental.matrix_working_indicator && !matrix.experimental.native_codex);
         assert!(!legacy.experimental.bots);
         let bots: Settings = serde_json::from_value(serde_json::json!({"experimental":{"bots":true}})).unwrap();
         assert!(bots.experimental.bots && !bots.experimental.orchestrator_runs && !bots.experimental.native_codex);
@@ -1357,5 +1552,21 @@ mod tests {
             crate::keychain::SecretStore::get(&secrets, LINEAR_SECRET_SERVICE, LINEAR_SECRET_ACCOUNT).unwrap().as_deref(),
             Some(b"lin_api_legacy_key".as_slice())
         );
+    }
+
+    #[test]
+    fn notifications_flag_defaults_on_and_persists_through_settings_file() {
+        let _home = crate::store::temp_home();
+        assert!(load().notifications, "desktop notifications default on");
+
+        let mut settings = load();
+        settings.notifications = false;
+        save(&settings).unwrap();
+        assert!(!load().notifications, "turning desktop notifications off persists immediately");
+
+        let mut reenabled = load();
+        reenabled.notifications = true;
+        save(&reenabled).unwrap();
+        assert!(load().notifications, "turning desktop notifications back on persists immediately");
     }
 }

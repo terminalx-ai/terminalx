@@ -149,7 +149,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     >
       <DialogContent width="max-w-[36rem]">
         <DialogHeader>
-          <DialogTitle className="text-[15px] font-semibold">Issue pipeline · {project.name}</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">Issue pipeline · {project.name}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             What happens after a session started from an issue reports its work done: a pull request, a review by a second session, and a merge.
           </DialogDescription>
@@ -224,7 +224,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
           />
 
           <div className="py-2">
-            <div className="text-[13px] font-medium">Always left for a person</div>
+            <div className="text-xs font-medium">Always left for a person</div>
             <p className="text-xs leading-relaxed text-muted-foreground">A pull request that touches any of these is reviewed and checked like the rest, and then waits at Ready to merge.</p>
             <div className="mt-1 flex flex-col">
               {(
@@ -260,7 +260,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
           </div>
 
           <label className="flex flex-col gap-1 py-2 text-xs">
-            <span className="text-[13px] font-medium">Checks that never hold a merge</span>
+            <span className="text-xs font-medium">Checks that never hold a merge</span>
             <span className="leading-relaxed text-muted-foreground">
               A part of the check’s name, one per line: for a job with no runner, say. Only for checks branch protection does not require; a required check always has to pass.
             </span>
@@ -326,7 +326,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
     >
       <DialogContent width="max-w-[36rem]">
         <DialogHeader>
-          <DialogTitle className="text-[15px] font-semibold">Issue pipeline · {project.fullName}</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">Issue pipeline · {project.fullName}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             A session started from an issue in this project's cloud workspaces is carried on to a pull request and a review by a second session there, and stops at Ready to merge. You merge it from the issue page, with your own GitHub sign-in. These settings are kept on this computer and go to the workspace with each issue session started from here.
           </DialogDescription>
@@ -378,7 +378,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
             }
           />
           <label className="flex flex-col gap-1 py-2 text-xs">
-            <span className="text-[13px] font-medium">Checks that never hold a merge</span>
+            <span className="text-xs font-medium">Checks that never hold a merge</span>
             <span className="leading-relaxed text-muted-foreground">
               A part of the check’s name, one per line. Only for checks branch protection does not require; a required check always has to pass.
             </span>

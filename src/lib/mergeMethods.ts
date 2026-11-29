@@ -41,6 +41,23 @@ export function repositoryDefault(methods: PrMergeMethods | null | undefined): M
   return value === "merge" || value === "squash" || value === "rebase" ? value : null;
 }
 
+/** Allowed merge methods for the repository, with its default first (PRO-255). */
+export function allowedMergeMethods(methods: PrMergeMethods | null | undefined): MergeMethod[] {
+  const allowed = MERGE_METHODS.filter((method) => methodAllowed(methods, method));
+  const def = repositoryDefault(methods);
+  if (def && allowed.includes(def)) {
+    return [def, ...allowed.filter((m) => m !== def)];
+  }
+  return allowed;
+}
+
+/** Every merge method ordered with repository default first, then other allowed methods, then forbidden ones (PRO-255). */
+export function orderedMergeMethods(methods: PrMergeMethods | null | undefined): MergeMethod[] {
+  const allowed = allowedMergeMethods(methods);
+  const disallowed = MERGE_METHODS.filter((method) => !allowed.includes(method));
+  return [...allowed, ...disallowed];
+}
+
 /**
  * The method the menu ticks: the last one chosen here for this repository, else the repository's default, else the
  * first the repository allows.

@@ -1,11 +1,10 @@
 import { revealInFileManager } from "@/lib/platform";
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AppWindow, AtSign, ChevronDown, ChevronRight, Copy, ExternalLink, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
+  AtSign, ChevronDown, ChevronRight, Copy, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
   ListFilter, Search, Undo2, X,
 } from "@/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { fs } from "@/lib/api";
 import { useWorkingChanges } from "@/lib/changes";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { openDiff, openFile, useEditors } from "@/lib/editors";
@@ -17,8 +16,10 @@ import { fileErrorText, localFileSource, StaleRequestError, type FileSource, typ
 import { cn } from "@/lib/cn";
 import { isContextMenuKey, openContextMenu } from "@/lib/contextMenu";
 import {
-  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
 } from "@/components/ui/menu";
+import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
+import { openInDefaultExternalApp } from "@/lib/externalApps";
 import type { ChangeStatus } from "@/types/session";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { copyText } from "@/lib/clipboard";
@@ -425,6 +426,14 @@ function RootedFileTreeView({
       copy(abs(row.path));
       return;
     }
+    // ⌘O opens the focused file or folder in the default external app (PRO-247).
+    if ((isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === "KeyO") {
+      if (source || row.escapes) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void openInDefaultExternalApp({ path: abs(row.path), line: row.isDir ? undefined : 1 });
+      return;
+    }
     const go = (j: number) => {
       const target = rows[Math.max(0, Math.min(rows.length - 1, j))];
       if (target) setFocus(target.path);
@@ -502,7 +511,6 @@ function RootedFileTreeView({
       showError("Couldn’t open the diff", error);
     }
   };
-  const openInDefaultApp = (rel: string) => void fs.openPath(abs(rel)).catch((error) => showError(`Couldn’t open ${rel || rootName}`, error));
 
   const clearFilter = () => {
     setFilter("");
@@ -562,11 +570,11 @@ function RootedFileTreeView({
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3" data-testid="file-tree-header">
         <FolderTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="max-w-[55%] shrink-0 truncate text-[12.5px] text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
+        <span className="max-w-[55%] shrink-0 truncate text-xs text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
           {rootName}
         </span>
         {branch && (
-          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-faint" title={branch} data-testid="file-tree-branch">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint" title={branch} data-testid="file-tree-branch">
             {branch}
           </span>
         )}
@@ -595,7 +603,7 @@ function RootedFileTreeView({
               aria-label="Open file by name"
               title={quickOpenKeys ? `Open file by name (${bindingText(quickOpenKeys)})` : "Open file by name"}
               onClick={() => runShortcut("files.quickOpen")}
-              className={cn(headerButton, "font-sans text-[11.5px]")}
+              className={cn(headerButton, "font-sans text-xs")}
               data-testid="file-tree-quick-open"
             >
               {quickOpenKeys ? <span aria-hidden>{bindingText(quickOpenKeys)}</span> : <FileSearch className="size-3.5" />}
@@ -605,7 +613,7 @@ function RootedFileTreeView({
       </div>
       {canFilter && filterOpen && (
         <div className="shrink-0 border-b border-hairline px-3 py-2" data-testid="file-tree-filter">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-[12.5px] focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/40">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-xs focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/40">
             <ListFilter className="size-3.5 shrink-0 text-faint" />
             <input
               ref={filterInput}
@@ -631,7 +639,7 @@ function RootedFileTreeView({
             />
             {filtering && filtered && (
               <span
-                className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-faint"
+                className="shrink-0 whitespace-nowrap text-xs tabular-nums text-faint"
                 data-testid="file-tree-filter-count"
                 title={
                   allFiles?.truncated
@@ -652,7 +660,7 @@ function RootedFileTreeView({
       )}
       {creating && (
         <div className="shrink-0 border-b border-hairline px-3 py-2" data-testid="file-tree-new-file">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-[12.5px] focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/40">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-xs focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/40">
             <FilePlus className="size-3.5 shrink-0 text-faint" />
             {creating.parent && <span className="max-w-[40%] shrink-0 truncate font-mono text-faint">{creating.parent}/</span>}
             <input
@@ -681,7 +689,7 @@ function RootedFileTreeView({
             />
           </div>
           {creating.error && (
-            <div role="alert" className="mt-1 text-[11.5px] text-destructive">
+            <div role="alert" className="mt-1 text-xs text-destructive">
               {creating.error}
             </div>
           )}
@@ -705,7 +713,7 @@ function RootedFileTreeView({
         )}
         {filtering && !listError && !allFiles && <div className="px-3 py-2 text-xs text-faint">Listing files…</div>}
         {filtering && allFiles?.truncated && !noMatch && (
-          <div className="px-3 py-1 text-[11px] text-faint" data-testid="file-tree-filter-truncated">
+          <div className="px-3 py-1 text-2xs text-faint" data-testid="file-tree-filter-truncated">
             Only the first {FILTER_LIMIT.toLocaleString()} files are filtered.
           </div>
         )}
@@ -760,7 +768,7 @@ function RootedFileTreeView({
                       onClick={() => activate(row)}
                       style={{ paddingLeft: row.depth * 14 + 10 }}
                       className={cn(
-                        "flex h-[26px] w-full min-w-0 cursor-default items-center gap-1.5 rounded-md pr-3 font-mono text-[12.5px]",
+                        "flex h-[26px] w-full min-w-0 cursor-default items-center gap-1.5 rounded-md pr-3 font-mono text-xs",
                         isActive ? "bg-veil-strong text-foreground" : "text-foreground/85 hover:bg-veil-raised hover:text-foreground",
                         isFocused && !isActive && "bg-veil-raised",
                       )}
@@ -785,8 +793,8 @@ function RootedFileTreeView({
                       >
                         {row.name}
                       </span>
-                      {row.escapes && <span className="shrink-0 font-sans text-[10px] text-faint">link outside</span>}
-                      {status && <span className={cn("shrink-0 text-[11px] tabular-nums", TINT[status])}>{BADGE[status]}</span>}
+                      {row.escapes && <span className="shrink-0 font-sans text-2xs text-faint">link outside</span>}
+                      {status && <span className={cn("shrink-0 text-2xs tabular-nums", TINT[status])}>{BADGE[status]}</span>}
                       {dirty && <span aria-label="Contains changes" className="size-1.5 shrink-0 rounded-full bg-warning/80" />}
                     </div>
                   );
@@ -822,22 +830,17 @@ function RootedFileTreeView({
                     <AtSign className="mt-0.5" />
                     <span className="min-w-0 flex-1">
                       <span className="block">Attach in chat</span>
-                      <span className="block truncate text-[11.5px] text-faint" title={`@${row.path}`}>
+                      <span className="block truncate text-xs text-faint" title={`@${row.path}`}>
                         Adds @{row.path}
                       </span>
                     </span>
                   </ContextMenuItem>
-                  {!source && (
-                    <ContextMenuSub>
-                      <ContextMenuSubTrigger>
-                        <ExternalLink /> Open in
-                      </ContextMenuSubTrigger>
-                      <ContextMenuSubContent>
-                        <ContextMenuItem onSelect={() => openInDefaultApp(row.path)}>
-                          <AppWindow /> Default app
-                        </ContextMenuItem>
-                      </ContextMenuSubContent>
-                    </ContextMenuSub>
+                  {!source && !row.escapes && (
+                    <OpenInContextSubmenu
+                      path={abs(row.path)}
+                      line={row.isDir ? undefined : 1}
+                      label="Open in"
+                    />
                   )}
                   {!source && (
                     <ContextMenuItem onSelect={() => copy(abs(row.path))}>
@@ -886,7 +889,7 @@ function RootedFileTreeView({
 /** A menu item's keys at its end; kept out of the item's accessible name. */
 function Keys({ text }: { text: string }) {
   return (
-    <span aria-hidden className="ml-auto pl-4 font-sans text-[11px] text-faint">
+    <span aria-hidden className="ml-auto pl-4 font-sans text-2xs text-faint">
       {text}
     </span>
   );

@@ -1,6 +1,6 @@
 {
   "name": "raccoon",
-  "description": "TerminalX \u2014 a desktop workbench for coding agents",
+  "description": "TerminalX — a desktop workbench for coding agents",
   "private": true,
   "license": "MIT",
   "version": "0.2.43",
@@ -17,6 +17,8 @@
     "smoke:computer": "node scripts/computer-use-smoke.mjs",
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
+    "lint:type-scale": "node scripts/lint-type-scale.mjs",
+    "codemod:type-scale": "node scripts/codemods/type-scale.mjs",
     "preview": "vite preview",
     "interop:pairing": "node scripts/pairing-interop.mjs",
     "ensure:agent-browser": "node scripts/ensure-agent-browser.mjs",
@@ -63,6 +65,7 @@
     "test:webkit-session-menu": "node scripts/webkit/session-menu.mjs",
     "test:webkit-composer-controls": "node scripts/webkit/composer-controls.mjs",
     "test:webkit-attachment-preview": "node scripts/webkit/attachment-preview.mjs",
+    "test:webkit-browser-annotations": "node scripts/webkit/browser-annotations.mjs",
     "bench:orchestration": "node scripts/orchestration-bench/cli.mjs"
   },
   "dependencies": {
@@ -85,6 +88,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
+    "@fontsource/ia-writer-mono": "^5.3.0",
     "@lezer/highlight": "^1.2.3",
     "@novnc/novnc": "1.7.0",
     "@streamdown/code": "^1.1.1",

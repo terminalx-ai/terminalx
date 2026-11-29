@@ -24,15 +24,15 @@ export function PairedDeviceRow({ device, busy }: { device: PairedDevice; busy: 
     <li data-testid="paired-device" className="flex h-14 items-center gap-3 border-b border-hairline px-4 last:border-b-0">
       <Icon className="size-[18px] shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1 leading-4">
-        <div className="truncate text-[13px]">{device.label}</div>
-        <div className={cn("truncate text-[11.5px]", device.connection ? "text-add" : "text-faint")}>{deviceStatus(device)}</div>
+        <div className="truncate text-xs">{device.label}</div>
+        <div className={cn("truncate text-xs", device.connection ? "text-add" : "text-faint")}>{deviceStatus(device)}</div>
       </div>
       {device.fingerprint ? (
-        <span className="shrink-0 font-mono text-[11px] text-faint" aria-label={`Fingerprint ${device.fingerprint}`}>
+        <span className="shrink-0 font-mono text-2xs text-faint" aria-label={`Fingerprint ${device.fingerprint}`}>
           {device.fingerprint}
         </span>
       ) : (
-        <span className="shrink-0 text-[11px] text-faint">No fingerprint yet</span>
+        <span className="shrink-0 text-2xs text-faint">No fingerprint yet</span>
       )}
       {device.connection && (
         <Button variant="ghost" size="xs" className="shrink-0" aria-label={`Disconnect ${device.label}`} disabled={busy} onClick={() => void disconnectDevice(device.id)}>
@@ -73,7 +73,7 @@ export function PairedDeviceList({ className }: { className?: string }) {
   const devices = pairedDevices(pairing.status.devices);
   return (
     <section aria-labelledby="paired-devices-label" className={className}>
-      <h3 id="paired-devices-label" className="px-4 pt-3 pb-1 text-[11px] font-normal uppercase tracking-[.08em] text-faint">
+      <h3 id="paired-devices-label" className="px-4 pt-3 pb-1 text-2xs font-normal uppercase tracking-[.08em] text-faint">
         Paired devices
       </h3>
       {devices.length === 0 ? (

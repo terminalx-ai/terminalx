@@ -69,7 +69,7 @@ export function ProjectTemplatesSettings() {
       <section aria-labelledby="project-templates-title" className="space-y-4">
         <div className="flex items-start gap-4">
           <div className="min-w-0 flex-1">
-            <h3 id="project-templates-title" className="text-[13px] font-medium">Project templates</h3>
+            <h3 id="project-templates-title" className="text-xs font-medium">Project templates</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               Create a project starts a new project from one of these: it copies the template's files into the new folder and commits them as the first commit on main. A folder you add is read each time, so changing it changes what the next project gets. From a folder in a Git repository, only the files Git would commit there are copied, without submodules or nested repositories; from any other folder, everything except .git, node_modules, .venv, target and dist. Secret files such as .env, .npmrc, .netrc and private keys are never copied.
             </p>
@@ -105,7 +105,7 @@ export function ProjectTemplatesSettings() {
                     <li key={template.id} className="flex min-w-0 items-center gap-3 px-3 py-2.5">
                       {template.problem ? <CircleAlert className="size-4 shrink-0 text-warning" aria-hidden /> : <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13px]">{template.name}</div>
+                        <div className="truncate text-xs">{template.name}</div>
                         <div className={template.problem ? "text-xs text-warning" : "truncate font-mono text-xs text-faint"} title={template.path}>
                           {template.problem ?? template.path}
                         </div>
@@ -131,7 +131,7 @@ export function ProjectTemplatesSettings() {
                     <li key={template.id} className="flex min-w-0 items-center gap-3 px-3 py-2.5">
                       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13px]">{template.name}</div>
+                        <div className="truncate text-xs">{template.name}</div>
                         <div className="truncate text-xs text-faint">{template.description}</div>
                       </div>
                     </li>

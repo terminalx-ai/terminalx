@@ -68,7 +68,7 @@ export function MachineMessage({
   return (
     <div
       role="status"
-      className={cn("flex min-h-10 items-center gap-2.5 rounded-lg border px-3.5 py-2 text-[13px] text-foreground", BORDER[kind], className)}
+      className={cn("flex min-h-10 items-center gap-2.5 rounded-lg border px-3.5 py-2 text-xs text-foreground", BORDER[kind], className)}
       data-testid="machine-message"
       data-kind={kind}
     >

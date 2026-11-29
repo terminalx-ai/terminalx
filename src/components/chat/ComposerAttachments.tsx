@@ -28,7 +28,7 @@ export function AttachmentChips({ attach, className }: { attach: Attachments; cl
   const parts = summaryParts({ attached: attachments.length - refused, refused, notAdded });
   return (
     <div className={cn("mb-1.5 min-w-0 px-1", className)} data-testid="composer-attachments">
-      <div className="mb-1.5 text-[11px] text-faint" data-testid="attachment-summary">
+      <div className="mb-1.5 text-2xs text-faint" data-testid="attachment-summary">
         {parts.map((part, index) => (
           <Fragment key={part.kind}>
             {index > 0 && <span aria-hidden className="mx-[3px] whitespace-pre"> · </span>}
@@ -53,6 +53,7 @@ export function AttachmentChips({ attach, className }: { attach: Attachments; cl
                   size={a.size}
                   thumbnail={a.previewUrl}
                   text={a.text}
+                  note={a.note}
                   onView={a.previewUrl ? () => view(a.id) : undefined}
                   onRemove={() => attach.remove(a.id)}
                 />

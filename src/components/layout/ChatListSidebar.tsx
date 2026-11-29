@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { UpdateButton } from "./UpdateNotice";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
+import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu } from "./SidebarTitlebar";
 import { errorMessage } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
@@ -117,7 +118,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
           <button
             type="button"
             onClick={newChat}
-            className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-[12px] text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <SquarePen className="size-4" />
             Start a chat.
@@ -149,6 +150,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
       </nav>
 
+      <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} />
       <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2 pb-2 pt-1" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}

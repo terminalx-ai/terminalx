@@ -92,7 +92,7 @@ export function ProjectLeftovers({ path }: { path: string }) {
               </li>
             ))}
           </ul>
-          <p className="text-[11px] text-faint">
+          <p className="text-2xs text-faint">
             {summary(items)}
             {kept ? `. ${count(kept, "more is", "more are")} kept because ${kept === 1 ? "it has" : "they have"} work that is not merged.` : ""}
           </p>

@@ -137,6 +137,30 @@ impl Sessions {
         self.tab("saveTerminalSelection", session, tab, json!({"text":text}))
     }
 
+    pub fn dump_terminal_output(&self, session: &str, tab: &str, pane_id: &str, max_lines: usize) -> Result<crate::session::TerminalOutputDump> {
+        self.tab("dumpTerminalOutput", session, tab, json!({"paneId": pane_id, "maxLines": max_lines}))
+    }
+
+    pub fn add_tab_directory(&self, session: &str, tab: &str, path: &str) -> Result<Vec<String>> {
+        self.tab("addDirectory", session, tab, json!({"path": path}))
+    }
+
+    pub fn remove_tab_directory(&self, session: &str, tab: &str, path: &str) -> Result<Vec<String>> {
+        self.tab("removeDirectory", session, tab, json!({"path": path}))
+    }
+
+    pub fn cycle_permission_mode(&self, session: &str, tab: &str) -> Result<()> {
+        self.tab("cycleMode", session, tab, json!({}))
+    }
+
+    pub fn set_fast_mode(&self, session: &str, tab: &str, enabled: bool) -> Result<()> {
+        self.tab("fastMode", session, tab, json!({"enabled": enabled}))
+    }
+
+    pub fn dismiss_fast_mode_notice(&self, session: &str, tab: &str) -> Result<()> {
+        self.tab("dismissFastModeNotice", session, tab, json!({}))
+    }
+
     pub fn delete_session(&self, session: &str) -> Result<()> {
         self.call("runtime.session.deleteSession", json!({"sessionId":session}))
     }
@@ -405,7 +429,22 @@ impl Sessions {
     }
 
     pub fn respond_permission(&self, session: &str, tab: &str, request: &str, option: &str) -> Result<()> {
-        self.quick_tab("permission", session, tab, json!({"requestId":request,"optionId":option}))
+        self.respond_permission_with_message(session, tab, request, option, None)
+    }
+
+    pub fn respond_permission_with_message(
+        &self,
+        session: &str,
+        tab: &str,
+        request: &str,
+        option: &str,
+        message: Option<&str>,
+    ) -> Result<()> {
+        let mut params = json!({"requestId": request, "optionId": option});
+        if let Some(msg) = message {
+            params["message"] = json!(msg);
+        }
+        self.quick_tab("permission", session, tab, params)
     }
 
     pub fn answer_questions(&self, session: &str, tab: &str, request: &str, answers: HashMap<String, String>) -> Result<()> {

@@ -149,7 +149,7 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
   return (
     <div className="w-full">
       {prepared && quote ? (
-        <div className="rounded-lg border border-hairline bg-card p-3 text-[12.5px]" data-testid="setup-check-confirm">
+        <div className="rounded-lg border border-hairline bg-card p-3 text-xs" data-testid="setup-check-confirm">
           <p>
             Create “{NAME}” on {quote.configuration.machineClassLabel} · {quote.configuration.locationLabel}, with {prepared.form.repositories.map((repository) => repository.fullName.split("/").pop()).join(", ")}:{" "}
             <span className="font-mono">{formatMicros(quote.activeHourlyMicros, quote.currency)}</span> per hour while it runs. The check message waits in its composer for you to send.
@@ -176,7 +176,7 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
           )}
           <Button
             variant="outline"
-            className="h-9 text-[12.5px]"
+            className="h-9 text-xs"
             disabled={busy}
             onClick={() => {
               onRecord(finishFlow(current.current));

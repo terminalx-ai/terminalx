@@ -106,8 +106,16 @@ export async function readPortForwards(connectionId: string, { settings = false 
 const bump = (connectionId: string) => mutations.set(connectionId, (mutations.get(connectionId) ?? 0) + 1);
 
 /** Forwards `port`; with `samePort`, on the same number here or not at all. Throws the desktop's refusal. */
-export async function forwardPort(connectionId: string, port: number, samePort: boolean): Promise<CloudPortForward> {
-  const forward = await api.cloudPortForward(connectionId, port, samePort ? { localPort: port, exact: true } : {});
+export async function forwardPort(
+  connectionId: string,
+  port: number,
+  samePort: boolean,
+  options?: { replaceOtherWorkspaces?: boolean },
+): Promise<CloudPortForward> {
+  const forward = await api.cloudPortForward(connectionId, port, {
+    ...(samePort ? { localPort: port, exact: true } : {}),
+    ...(options?.replaceOtherWorkspaces ? { replaceOtherWorkspaces: true } : {}),
+  });
   bump(connectionId);
   update(connectionId, (entry) => ({ ...entry, loaded: true, forwards: byPort([...entry.forwards.filter((other) => other.port !== port), forward]) }));
   return forward;

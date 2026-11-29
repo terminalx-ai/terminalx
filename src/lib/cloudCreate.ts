@@ -455,6 +455,8 @@ export function launchLatencyText(item: CloudWorkspaceListItem | CloudWorkspaceS
 const ROLE_REFUSED_WORKSPACE = roleRefusedMessage("create a cloud workspace");
 
 const MESSAGES: Record<string, string> = {
+  COMPUTE_QUOTA_EXCEEDED: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
+  compute_suspended: "TerminalX compute is suspended for this organization. Contact TerminalX support or connect your own cloud provider.",
   cloud_workspace_quota_exceeded: "Your organization is at its cloud workspace limit. Suspend or delete a workspace, or ask an admin to raise the limit.",
   cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.",
   cloud_workspace_create_budget_exceeded: "You have created as many cloud workspaces as your organization allows one person for now. Try again later, or ask an owner or admin to raise the limit.",

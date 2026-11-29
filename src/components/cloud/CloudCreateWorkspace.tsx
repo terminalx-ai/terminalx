@@ -42,6 +42,7 @@ import { errorCode } from "@/lib/cloudTerminals";
 import { getAccount } from "@/lib/account";
 import { managesOrganization } from "@/lib/multiOrg";
 import { AgentLoginsLink } from "./AgentLoginsLink";
+import { COMPUTE_QUOTA_EXCEEDED_CODE, ComputeQuotaBanner } from "./ComputeQuotaBanner";
 import { quoteText } from "@/components/session/CloudNewSession";
 import { IdleSuspendSelect } from "@/components/cloud/IdleSuspendSelect";
 import { idleSuspendChoices, initialIdleSuspend } from "@/lib/idleSuspend";
@@ -388,7 +389,9 @@ export function CloudCreateWorkspace({
         <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={(minutes) => update("idleSuspendMinutes", minutes)} testId="cloud-create-idle" />
       )}
 
-      {error && (
+      {error && error.code === COMPUTE_QUOTA_EXCEEDED_CODE ? (
+        <ComputeQuotaBanner organizationId={organizationId} message={error.message} />
+      ) : error ? (
         <div className="flex items-center gap-2 text-xs" role="alert" data-testid="cloud-create-error">
           <span className="text-destructive">{error.message}</span>
           <AgentLoginsLink message={error.message} organizationId={organizationId} />
@@ -398,7 +401,7 @@ export function CloudCreateWorkspace({
             </Button>
           )}
         </div>
-      )}
+      ) : null}
       {!error && pending && !busy && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>A create of “{pending.request.name}” was not confirmed.</span>
@@ -518,7 +521,7 @@ export function CreationProgress({
       <div className="flex items-center gap-2 text-sm">
         <span className="font-medium">{snapshot.workspace.name}</span>
         {launch && (
-          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground" title="This workspace's own branch">
+          <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted-foreground" title="This workspace's own branch">
             <GitBranch className="size-3" /> {launch.workBranch}
           </span>
         )}

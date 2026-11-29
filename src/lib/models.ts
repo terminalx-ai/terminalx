@@ -14,10 +14,10 @@ let loaded = false;
 
 export function loadModels() {
   if (!loading) {
-    loading = agent
-      .listModels()
+    loading = Promise.resolve()
+      .then(() => agent.listModels())
       .then((m) => {
-        models = m;
+        models = Array.isArray(m) ? m : [];
         loaded = true;
         for (const l of listeners) l();
       })

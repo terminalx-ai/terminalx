@@ -88,7 +88,7 @@ fn issue_number(issue: &IssueRef) -> String {
 }
 
 fn linear_key() -> Result<String> {
-    crate::store::settings::load().linear_api_key.filter(|key| !key.trim().is_empty()).ok_or_else(|| anyhow!("Linear is not connected. Add an API key in Settings → Integrations."))
+    crate::linear_oauth::require_auth_header()
 }
 
 /// What moving a Linear issue to its team's review state did, as the record says it.

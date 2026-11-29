@@ -23,6 +23,7 @@ import {
 } from "@/lib/editors";
 import { DiffEditorPane } from "./DiffEditorPane";
 import { CheckLogTab } from "@/components/changes/CheckLogTab";
+import { LocalArtifactViewer } from "@/components/artifacts/LocalArtifactViewer";
 import { PrPanel } from "@/components/changes/PrPanel";
 import { ConflictView } from "@/components/changes/ConflictView";
 import { MediaPane } from "./MediaPane";
@@ -128,7 +129,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
             <PanelRightClose className="rotate-180" />
           </Button>
         </WithTooltip>
-        <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-[10px] tabular-nums text-faint">{editors.length}</span>
+        <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-2xs tabular-nums text-faint">{editors.length}</span>
       </div>
     )}
     {/* A session whose files are all tabs of its own has no pane here, and no strip of open files. */}
@@ -247,6 +248,7 @@ function LazyEditorSlot({ entry: e, isActive, visible }: { entry: ReturnType<typ
           : e.kind === "pr" ? <PrPanel cwd={e.root} sessionId={e.sessionId.startsWith("checkout:") ? undefined : e.sessionId} branch={e.pr.head} selectedPr={e.pr} active={visible} busy={false} />
           : e.kind === "attachment" ? <AttachmentPane entry={e} visible={visible} embedded={false} />
           : e.kind === "checkLog" ? <CheckLogTab entry={e} visible={visible} />
+          : e.kind === "artifact" ? <LocalArtifactViewer entry={e} visible={visible} />
           : e.kind === "text" ? <EditorPane entry={e} visible={visible} />
           : <MediaPane entry={e} visible={visible} />
       )}
@@ -280,6 +282,7 @@ export function ReviewTab({ entry, visible, focused = visible, embedded = false 
         : entry.kind === "attachment" ? <AttachmentPane entry={entry} visible={visible} embedded={embedded} />
         : entry.kind === "pr" ? <PrPanel cwd={entry.root} sessionId={entry.sessionId} branch={entry.pr.head} selectedPr={entry.pr} active={visible} busy={false} />
         : entry.kind === "checkLog" ? <CheckLogTab entry={entry} visible={visible} />
+        : entry.kind === "artifact" ? <LocalArtifactViewer entry={entry} visible={visible} />
         : entry.kind === "text" ? <EditorPane entry={entry} visible={visible} />
         : <MediaPane entry={entry} visible={visible} />
     )}

@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,9 +37,173 @@ pub(crate) mod supervisor;
 use output::{OutputQueue, READ_BYTES};
 const COALESCE: Duration = Duration::from_millis(8);
 pub(crate) const MAX_CHUNK: usize = 32 * 1024;
-/// Enough raw output to reconstruct a useful terminal tail on a newly attached
-/// mobile reader without retaining an unbounded command history in memory.
+/// Frame piece size for terminal stream chunking and legacy test fixtures.
 pub(crate) const SCROLLBACK_BYTES: usize = 512 * 1024;
+/// Configurable per-pane scrollback bounds in bytes (PRO-192: 1–64 MB, default 10 MB).
+#[cfg(test)]
+pub(crate) const MIN_SCROLLBACK_BYTES: usize = crate::store::settings::MIN_TERMINAL_SCROLLBACK_MB as usize * 1024 * 1024;
+pub(crate) const MAX_SCROLLBACK_BYTES: usize = crate::store::settings::MAX_TERMINAL_SCROLLBACK_MB as usize * 1024 * 1024;
+/// Total-across-panes scrollback memory guard (256 MiB across live and retained panes).
+pub(crate) const MAX_TOTAL_SCROLLBACK_BYTES: usize = 256 * 1024 * 1024;
+
+type ScrollbackBuffer = Arc<Mutex<VecDeque<u8>>>;
+
+/// Shared scrollback policy and across-panes memory guard (PRO-192).
+pub(crate) struct ScrollbackTracker {
+    /// Explicit per-pane byte cap, or 0 to follow `store::settings::load().terminal.scrollback_mb`.
+    per_pane_override: AtomicUsize,
+    /// Combined scrollback cap across all live and retained panes.
+    total_budget: AtomicUsize,
+    /// Tracked bytes across registered live panes.
+    live_bytes: AtomicUsize,
+    /// Tracked bytes across retained (exited) panes.
+    retained_bytes: AtomicUsize,
+    /// Live pane scrollback buffers, keyed by pane id, for trimming when the total budget is exceeded.
+    live_buffers: Mutex<HashMap<String, ScrollbackBuffer>>,
+}
+
+impl Default for ScrollbackTracker {
+    fn default() -> Self {
+        Self {
+            per_pane_override: AtomicUsize::new(0),
+            total_budget: AtomicUsize::new(MAX_TOTAL_SCROLLBACK_BYTES),
+            live_bytes: AtomicUsize::new(0),
+            retained_bytes: AtomicUsize::new(0),
+            live_buffers: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl ScrollbackTracker {
+    fn total_budget_bytes(&self) -> usize {
+        self.total_budget.load(Ordering::Relaxed).max(1)
+    }
+
+    fn per_pane_bytes(&self) -> usize {
+        let override_bytes = self.per_pane_override.load(Ordering::Relaxed);
+        let configured = if override_bytes > 0 {
+            override_bytes
+        } else {
+            crate::store::settings::load().terminal.scrollback_bytes()
+        };
+        configured.min(self.total_budget_bytes()).max(1)
+    }
+
+    fn register_live(&self, id: &str, buffer: Arc<Mutex<VecDeque<u8>>>) {
+        let len = buffer.lock().unwrap().len();
+        if let Some(prev) = self.live_buffers.lock().unwrap().insert(id.to_string(), buffer) {
+            let prev_len = prev.lock().unwrap().len();
+            self.adjust_live(prev_len, len);
+        } else {
+            self.live_bytes.fetch_add(len, Ordering::Relaxed);
+        }
+    }
+
+    fn unregister_live(&self, id: &str) {
+        if let Some(prev) = self.live_buffers.lock().unwrap().remove(id) {
+            let prev_len = prev.lock().unwrap().len();
+            self.adjust_live(prev_len, 0);
+        }
+    }
+
+    fn set_retained_bytes(&self, bytes: usize) {
+        self.retained_bytes.store(bytes, Ordering::Relaxed);
+    }
+
+    fn adjust_live(&self, before: usize, after: usize) {
+        if after >= before {
+            self.live_bytes.fetch_add(after - before, Ordering::Relaxed);
+        } else {
+            let delta = before - after;
+            let mut cur = self.live_bytes.load(Ordering::Relaxed);
+            while let Err(next) = self.live_bytes.compare_exchange_weak(
+                cur,
+                cur.saturating_sub(delta),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                cur = next;
+            }
+        }
+    }
+
+    fn total_tracked(&self) -> usize {
+        self.live_bytes
+            .load(Ordering::Relaxed)
+            .saturating_add(self.retained_bytes.load(Ordering::Relaxed))
+    }
+
+    /// Enforce the across-panes memory guard by trimming oldest bytes from the
+    /// largest other live panes first, then `preferred_id` only if still over budget.
+    fn enforce_live_budget(&self, preferred_id: Option<&str>) {
+        let budget = self.total_budget_bytes();
+        let retained = self.retained_bytes.load(Ordering::Relaxed);
+        let live_budget = budget.saturating_sub(retained);
+        if self.live_bytes.load(Ordering::Relaxed) <= live_budget {
+            return;
+        }
+        let entries: Vec<(String, ScrollbackBuffer)> = self
+            .live_buffers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut measured: Vec<(String, ScrollbackBuffer, usize)> = entries
+            .into_iter()
+            .map(|(k, buf)| {
+                let len = buf.lock().unwrap().len();
+                (k, buf, len)
+            })
+            .collect();
+        let actual_live: usize = measured.iter().map(|(_, _, len)| *len).sum();
+        self.live_bytes.store(actual_live, Ordering::Relaxed);
+        if actual_live <= live_budget {
+            return;
+        }
+        let mut excess = actual_live - live_budget;
+        // Trim largest other panes first so the active pane keeps as much recent history as possible.
+        measured.sort_by(|a, b| {
+            let a_pref = preferred_id == Some(a.0.as_str());
+            let b_pref = preferred_id == Some(b.0.as_str());
+            a_pref.cmp(&b_pref).then_with(|| b.2.cmp(&a.2))
+        });
+        let mut trimmed_total = 0usize;
+        for (_, buf, _) in measured {
+            if excess == 0 {
+                break;
+            }
+            let mut sb = buf.lock().unwrap();
+            let take = sb.len().min(excess);
+            if take > 0 {
+                sb.drain(..take);
+                excess -= take;
+                trimmed_total += take;
+            }
+        }
+        if trimmed_total > 0 {
+            self.adjust_live(trimmed_total, 0);
+        }
+    }
+
+    fn trim_all_to_per_pane(&self) {
+        let limit = self.per_pane_bytes();
+        let entries: Vec<Arc<Mutex<VecDeque<u8>>>> = self.live_buffers.lock().unwrap().values().cloned().collect();
+        let mut trimmed = 0usize;
+        for buf in entries {
+            let mut sb = buf.lock().unwrap();
+            if sb.len() > limit {
+                let drop_bytes = sb.len() - limit;
+                sb.drain(..drop_bytes);
+                trimmed += drop_bytes;
+            }
+        }
+        if trimmed > 0 {
+            self.adjust_live(trimmed, 0);
+        }
+        self.enforce_live_budget(None);
+    }
+}
 /// How long a pane gets to exit on its own before it is killed outright.
 const TERM_GRACE: Duration = Duration::from_millis(400);
 /// How long a closed pane's processes have after TERM before they are
@@ -978,6 +1142,8 @@ pub struct Terminals {
     taps: Mutex<HashMap<String, TapSlot>>,
     /// Output sent to the webview since launch, for `terminalx status`.
     emitted: Arc<Emitted>,
+    /// Configurable per-pane scrollback limit and across-panes memory guard (PRO-192).
+    scrollback_tracker: Arc<ScrollbackTracker>,
     /// What the reader calls each shell tab ("Terminal 2", or a name they
     /// gave it). Kept here so every window lists the same shells under the
     /// same names; a window's own memory would be known to that window only.
@@ -1039,6 +1205,42 @@ pub struct PaneFront {
     pub tty: Option<std::path::PathBuf>,
 }
 
+/// Render raw PTY bytes through a vt100 parser and return up to the last
+/// `max_lines` non-empty-trimmed lines (PRO-213).
+pub fn render_scrollback_lines(raw: &[u8], rows: u16, cols: u16, max_lines: usize) -> String {
+    if raw.is_empty() || max_lines == 0 {
+        return String::new();
+    }
+    let rows = rows.max(4);
+    let cols = cols.max(20);
+    let scrollback_cap = max_lines.max(400);
+    let mut parser = vt100::Parser::new(screen_size(rows), screen_size(cols), scrollback_cap);
+    parser.process(raw);
+
+    parser.screen_mut().set_scrollback(usize::MAX);
+    let total_scrollback = parser.screen().scrollback();
+
+    let mut lines: Vec<String> = Vec::with_capacity(total_scrollback + usize::from(rows));
+    for offset in (1..=total_scrollback).rev() {
+        parser.screen_mut().set_scrollback(offset);
+        if let Some(line) = parser.screen().rows(0, cols).next() {
+            lines.push(line.trim_end().to_string());
+        }
+    }
+    parser.screen_mut().set_scrollback(0);
+    for line in parser.screen().rows(0, cols) {
+        lines.push(line.trim_end().to_string());
+    }
+
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let first_non_empty = lines.iter().position(|line| !line.is_empty()).unwrap_or(lines.len());
+    let slice = &lines[first_non_empty..];
+    let keep_from = slice.len().saturating_sub(max_lines);
+    slice[keep_from..].join("\n")
+}
+
 /// The session a shell pane belongs to: shells are named `<session>:<n>`. An
 /// agent tab's own pane (`tab:<id>`) is not a shell tab, and neither is an
 /// agent setup terminal (`setup:<agent>:<run>`, PRO-152), which has no session.
@@ -1059,7 +1261,7 @@ struct Emitted {
 
 impl Default for Terminals {
     fn default() -> Self {
-        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
+        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), scrollback_tracker: Arc::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
     }
 }
 
@@ -1136,6 +1338,11 @@ pub(crate) fn session_environment(overrides: &std::collections::BTreeMap<String,
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     set.extend(fallback_locale(|name| std::env::var(name).ok(), overrides));
+    if !overrides.contains_key("GH_TOKEN") {
+        if let Some(token) = crate::github_pat::current_token() {
+            set.push(("GH_TOKEN".into(), token.to_string()));
+        }
+    }
     set.push(("PATH".into(), crate::binpath::login_path()));
     (set, &UNINHERITED_ENV)
 }
@@ -1512,20 +1719,23 @@ fn eager_screen_tracking(id: &str) -> bool {
 
 #[cfg(test)]
 fn append_scrollback(scrollback: &Mutex<VecDeque<u8>>, bytes: &[u8]) {
-    push_scrollback(&mut scrollback.lock().unwrap(), bytes);
+    push_scrollback_limited(&mut scrollback.lock().unwrap(), bytes, SCROLLBACK_BYTES);
 }
 
-fn push_scrollback(scrollback: &mut VecDeque<u8>, bytes: &[u8]) {
-    if bytes.len() >= SCROLLBACK_BYTES {
+pub(crate) fn push_scrollback_limited(scrollback: &mut VecDeque<u8>, bytes: &[u8], limit: usize) -> (usize, usize) {
+    let before = scrollback.len();
+    let limit = limit.max(1);
+    if bytes.len() >= limit {
         scrollback.clear();
-        scrollback.extend(bytes[bytes.len() - SCROLLBACK_BYTES..].iter().copied());
-        return;
+        scrollback.extend(bytes[bytes.len() - limit..].iter().copied());
+        return (before, scrollback.len());
     }
-    let overflow = scrollback.len().saturating_add(bytes.len()).saturating_sub(SCROLLBACK_BYTES);
+    let overflow = scrollback.len().saturating_add(bytes.len()).saturating_sub(limit);
     if overflow > 0 {
         scrollback.drain(..overflow);
     }
     scrollback.extend(bytes.iter().copied());
+    (before, scrollback.len())
 }
 
 impl Terminals {
@@ -1541,6 +1751,73 @@ impl Terminals {
     }
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Current per-pane scrollback limit in bytes (PRO-192).
+    pub fn scrollback_limit_bytes(&self) -> usize {
+        self.scrollback_tracker.per_pane_bytes()
+    }
+
+    /// Current across-panes scrollback memory cap in bytes (PRO-192).
+    pub fn scrollback_total_budget_bytes(&self) -> usize {
+        self.scrollback_tracker.total_budget_bytes()
+    }
+
+    /// Apply a new per-pane scrollback limit in MB (clamped 1–64 MB) and trim
+    /// any live or retained panes exceeding the new cap.
+    pub fn set_scrollback_mb(&self, mb: u32) {
+        let bytes = (mb.clamp(
+            crate::store::settings::MIN_TERMINAL_SCROLLBACK_MB,
+            crate::store::settings::MAX_TERMINAL_SCROLLBACK_MB,
+        ) as usize)
+            * 1024
+            * 1024;
+        self.scrollback_tracker.per_pane_override.store(bytes, Ordering::Relaxed);
+        self.trim_scrollback_to_limits();
+    }
+
+    /// Explicitly configure per-pane and total-across-panes byte limits (used by tests).
+    #[cfg(test)]
+    pub(crate) fn set_scrollback_limits(&self, per_pane_bytes: usize, total_budget_bytes: usize) {
+        self.scrollback_tracker
+            .total_budget
+            .store(total_budget_bytes.max(1), Ordering::Relaxed);
+        self.scrollback_tracker
+            .per_pane_override
+            .store(per_pane_bytes.max(1), Ordering::Relaxed);
+        self.trim_scrollback_to_limits();
+    }
+
+    fn trim_scrollback_to_limits(&self) {
+        let per_pane = self.scrollback_limit_bytes();
+        let total_budget = self.scrollback_total_budget_bytes();
+        let mut retained = self.retained.lock().unwrap();
+        for pane in retained.values_mut() {
+            if pane.data.len() > per_pane {
+                let drop_bytes = pane.data.len() - per_pane;
+                pane.data.drain(..drop_bytes);
+            }
+        }
+        let mut retained_total: usize = retained.values().map(|pane| pane.data.len()).sum();
+        if retained_total > total_budget {
+            let mut excess = retained_total - total_budget;
+            let mut keys: Vec<(String, usize)> = retained.iter().map(|(k, v)| (k.clone(), v.data.len())).collect();
+            keys.sort_by_key(|a| std::cmp::Reverse(a.1));
+            for (key, _) in keys {
+                if excess == 0 {
+                    break;
+                }
+                if let Some(pane) = retained.get_mut(&key) {
+                    let take = pane.data.len().min(excess);
+                    pane.data.drain(..take);
+                    excess -= take;
+                    retained_total -= take;
+                }
+            }
+        }
+        self.scrollback_tracker.set_retained_bytes(retained_total);
+        drop(retained);
+        self.scrollback_tracker.trim_all_to_per_pane();
     }
 
     pub fn environment_changed(&self, id: &str) -> Result<Option<crate::store::environment::Status>> {
@@ -1745,8 +2022,9 @@ impl Terminals {
         if eager_screen_tracking(id) {
             screen.process(&printed);
         }
-        let mut scrollback = VecDeque::with_capacity(SCROLLBACK_BYTES);
-        push_scrollback(&mut scrollback, &printed);
+        let limit = self.scrollback_limit_bytes();
+        let mut scrollback = VecDeque::with_capacity(printed.len().min(limit).min(64 * 1024));
+        push_scrollback_limited(&mut scrollback, &printed, limit);
         self.start(sink, id, Parts {
             reader: pair.master.try_clone_reader().map_err(|e| anyhow!("pty reader: {e}"))?,
             #[cfg(not(target_os = "linux"))]
@@ -1840,6 +2118,8 @@ impl Terminals {
         }
         let last_output = Arc::new(Mutex::new(last_output));
         let scrollback = Arc::new(Mutex::new(scrollback));
+        self.scrollback_tracker.register_live(id, scrollback.clone());
+        let scrollback_tracker = self.scrollback_tracker.clone();
         let own = Arc::new(AtomicU64::new(printed));
         let (rows, cols) = screen.screen().size();
         let output_size = Arc::new(Mutex::new(OutputSize { cols: cols.get(), rows: rows.get() }));
@@ -1868,6 +2148,7 @@ impl Terminals {
             let screen = screen.clone();
             let screen_active = screen_active.clone();
             let emitted = self.emitted.clone();
+            let scrollback_tracker = scrollback_tracker.clone();
             let tap = tap.clone();
             let exited = exited.clone();
             #[cfg(unix)]
@@ -1956,7 +2237,9 @@ impl Terminals {
                         let mut views = tap.0.lock().unwrap();
                         let track_screen = {
                             let mut sb = scrollback.lock().unwrap();
-                            push_scrollback(&mut sb, acc);
+                            let limit = scrollback_tracker.per_pane_bytes();
+                            let (before, after) = push_scrollback_limited(&mut sb, acc, limit);
+                            scrollback_tracker.adjust_live(before, after);
                             own.fetch_add(acc.len() as u64, Ordering::Relaxed);
                             screen_active.load(Ordering::Acquire)
                         };
@@ -1970,6 +2253,9 @@ impl Terminals {
                             .collect();
                         (track_screen, deliveries)
                     };
+                    if scrollback_tracker.total_tracked() > scrollback_tracker.total_budget_bytes() {
+                        scrollback_tracker.enforce_live_budget(Some(&id));
+                    }
                     if track_screen {
                         let latest = *latest_size.lock().unwrap();
                         let mut screen = screen.lock().unwrap_or_else(|e| e.into_inner());
@@ -2134,7 +2420,7 @@ impl Terminals {
         if let Some(printed) = self.read_output(id).filter(|bytes| !bytes.is_empty()) {
             // A full scrollback was cut at an arbitrary byte, perhaps inside
             // a character or an escape sequence: start at the next line.
-            let cut = printed.len() >= SCROLLBACK_BYTES;
+            let cut = printed.len() >= self.scrollback_limit_bytes();
             let start = cut.then(|| printed.iter().take(4096).position(|byte| *byte == b'\n').map(|at| at + 1)).flatten().unwrap_or(0);
             if !tap(&printed[start..], None) {
                 return;
@@ -2399,6 +2685,18 @@ impl Terminals {
         }
     }
 
+    /// Render the pane's vt100 scrollback and live screen as plain text lines
+    /// (up to `max_lines`, newest at the end) for attaching terminal output
+    /// from the `@` menu (PRO-213).
+    pub fn dump_scrollback(&self, id: &str, max_lines: usize) -> Result<String> {
+        let raw = self.read_output(id).ok_or_else(|| anyhow!("no such terminal"))?;
+        if raw.is_empty() {
+            return Ok(String::new());
+        }
+        let (cols, rows) = self.size(id).unwrap_or((120, 40));
+        Ok(render_scrollback_lines(&raw, rows, cols, max_lines))
+    }
+
     /// What the pane's own program printed, as far as the scrollback still
     /// holds it: not what an earlier program in the same pane left there.
     /// Still there once the program has exited, until the pane is replaced.
@@ -2512,7 +2810,12 @@ impl Terminals {
     }
 
     pub fn kill(&self, id: &str) {
-        self.retained.lock().unwrap().remove(id);
+        let removed_retained = self.retained.lock().unwrap().remove(id).map(|pane| pane.data.len()).unwrap_or(0);
+        if removed_retained > 0 {
+            let remaining: usize = self.retained.lock().unwrap().values().map(|pane| pane.data.len()).sum();
+            self.scrollback_tracker.set_retained_bytes(remaining);
+        }
+        self.scrollback_tracker.unregister_live(id);
         if let Some(pane) = self.panes.lock().unwrap().remove(id) {
             pane.group.terminate();
             drop(pane);
@@ -2847,7 +3150,8 @@ impl Terminals {
         use crate::local_runtime::scrollback::History;
         let mut history = self.retained.lock().unwrap().clone();
         let panes = self.panes.lock().unwrap();
-        let each = (budget / (history.len() + panes.len()).max(1)).min(SCROLLBACK_BYTES);
+        let effective_budget = budget.min(self.scrollback_total_budget_bytes());
+        let each = (effective_budget / (history.len() + panes.len()).max(1)).min(self.scrollback_limit_bytes());
         let titles = self.titles.lock().unwrap();
         let renamed = self.renamed.lock().unwrap();
         for (id, pane) in panes.iter() {
@@ -2883,6 +3187,7 @@ impl Terminals {
         drop(renamed);
         drop(titles);
         *self.retained.lock().unwrap() = history.into_iter().map(|pane| (pane.id.clone(), pane)).collect();
+        self.trim_scrollback_to_limits();
     }
 
     pub fn stats(&self) -> TerminalStats {
@@ -3243,7 +3548,7 @@ time.sleep(60)
             let rpc = crate::remote::server::WorkspaceRpc::new(dir.path(), 1, sink.clone(), terminals.clone(), None).unwrap();
             let policy = rpc.collab.clone();
             let policy_dir = tempfile::tempdir().unwrap(); policy.runtime_policy.bind(policy_dir.path(), 1).unwrap();
-            let snapshot = |revision: &str, source: &str| -> Snapshot { serde_json::from_value(serde_json::json!({"v":2,"revision":revision,"members":[{"userId":"guest","role":"manager","canApprove":true,"writeSource":source}]})).unwrap() };
+            let snapshot = |revision: &str, source: &str| -> Snapshot { serde_json::from_value(serde_json::json!({"v":2,"revision":revision,"members":[{"userId":"guest","role":"manager","canApprove":true,"approvalSource":"explicit", "writeSource":source}]})).unwrap() };
             if change != "v1" { policy.install_v2(snapshot("1", "explicit")).unwrap(); }
             let (peer, _notifications) = crate::remote::server::Peer::for_user("raw-attachment".into(), crate::remote::protocol::Authority::Manage, Some("guest".into()));
             let permit = Permit::new(policy.clone(), "guest", policy.runtime_policy.stamp_for_peer("guest", &peer), Action::Configure).for_peer(&peer);
@@ -3312,7 +3617,7 @@ time.sleep(60)
             let pid = terminals.pid("full");
             let policy = Arc::new(Collaboration::new());
             let policy_dir = tempfile::tempdir().unwrap(); policy.runtime_policy.bind(policy_dir.path(), 1).unwrap();
-            let snapshot = |revision: &str| -> Snapshot { serde_json::from_value(serde_json::json!({"v":2,"revision":revision,"members":[{"userId":"guest","role":"manager","canApprove":true,"writeSource":"explicit"}]})).unwrap() };
+            let snapshot = |revision: &str| -> Snapshot { serde_json::from_value(serde_json::json!({"v":2,"revision":revision,"members":[{"userId":"guest","role":"manager","canApprove":true,"approvalSource":"explicit", "writeSource":"explicit"}]})).unwrap() };
             policy.install_v2(snapshot("1")).unwrap();
             let permit = Permit::new(policy.clone(), "guest", policy.runtime_policy.stamp("guest"), Action::Configure);
             struct CountWriter { inner: Box<dyn Write + Send>, written: Arc<AtomicU64> }
@@ -4269,6 +4574,48 @@ time.sleep(60)
     }
 
     #[test]
+    fn configurable_scrollback_keeps_twenty_mb_and_enforces_across_panes_memory_guard() {
+        let twenty_mb = 20 * 1024 * 1024;
+        let terminals = Terminals::new();
+        terminals.set_scrollback_mb(20);
+        assert_eq!(terminals.scrollback_limit_bytes(), twenty_mb);
+
+        // A 20 MB setting keeps 20 MB of output on one pane across tab switches (attach/read_output).
+        let buf = Arc::new(Mutex::new(VecDeque::new()));
+        terminals.scrollback_tracker.register_live("pane:big", buf.clone());
+        let (before, after) = push_scrollback_limited(&mut buf.lock().unwrap(), &vec![b'z'; twenty_mb + 1024], terminals.scrollback_limit_bytes());
+        terminals.scrollback_tracker.adjust_live(before, after);
+        assert_eq!(buf.lock().unwrap().len(), twenty_mb);
+        terminals.scrollback_tracker.unregister_live("pane:big");
+
+        // Total-across-panes memory guard trims oldest bytes from other panes when combined usage exceeds budget.
+        let guarded = Terminals::new();
+        let per_pane = 4 * 1024 * 1024;
+        let total_cap = 6 * 1024 * 1024;
+        guarded.set_scrollback_limits(per_pane, total_cap);
+        let p1 = Arc::new(Mutex::new(VecDeque::new()));
+        let p2 = Arc::new(Mutex::new(VecDeque::new()));
+        guarded.scrollback_tracker.register_live("pane:1", p1.clone());
+        guarded.scrollback_tracker.register_live("pane:2", p2.clone());
+
+        let (b1, a1) = push_scrollback_limited(&mut p1.lock().unwrap(), &vec![b'1'; per_pane], guarded.scrollback_limit_bytes());
+        guarded.scrollback_tracker.adjust_live(b1, a1);
+        let (b2, a2) = push_scrollback_limited(&mut p2.lock().unwrap(), &vec![b'2'; per_pane], guarded.scrollback_limit_bytes());
+        guarded.scrollback_tracker.adjust_live(b2, a2);
+        guarded.scrollback_tracker.enforce_live_budget(Some("pane:2"));
+
+        let total = p1.lock().unwrap().len() + p2.lock().unwrap().len();
+        assert!(total <= total_cap, "expected combined scrollback <= {total_cap}, got {total}");
+        assert_eq!(p2.lock().unwrap().len(), per_pane, "active pane keeps its recent scrollback while other pane trims first");
+
+        // Clamping lower limit trims existing buffers immediately.
+        guarded.set_scrollback_mb(1);
+        assert_eq!(guarded.scrollback_limit_bytes(), MIN_SCROLLBACK_BYTES);
+        assert!(p1.lock().unwrap().len() <= MIN_SCROLLBACK_BYTES);
+        assert!(p2.lock().unwrap().len() <= MIN_SCROLLBACK_BYTES);
+    }
+
+    #[test]
     fn gives_a_pane_a_utf8_locale_when_nothing_names_one() {
         let got = fallback_locale(|_| None, &std::collections::BTreeMap::new());
         if cfg!(windows) {
@@ -4445,5 +4792,20 @@ time.sleep(60)
         let complex = r"echo 'a\' && exit 0";
         let fish_complex = unix_shell_args("/usr/bin/fish", Some(complex), cwd);
         assert_eq!(fish_complex[2], format!("exec /bin/sh -c {}", fish_quote(complex)));
+    }
+
+    #[test]
+    fn render_scrollback_lines_strips_ansi_and_caps_line_count() {
+        let mut raw = Vec::new();
+        for i in 1..=30 {
+            raw.extend_from_slice(format!("\x1b[32mline {i:02}\x1b[0m\r\n").as_bytes());
+        }
+        let rendered = render_scrollback_lines(&raw, 10, 80, 12);
+        let lines: Vec<_> = rendered.lines().collect();
+        assert_eq!(lines.len(), 12, "{lines:?}");
+        assert_eq!(lines.first().copied(), Some("line 19"));
+        assert_eq!(lines.last().copied(), Some("line 30"));
+        assert!(!rendered.contains("\x1b["), "ANSI escapes must be stripped");
+        assert_eq!(render_scrollback_lines(b"", 10, 80, 400), "");
     }
 }

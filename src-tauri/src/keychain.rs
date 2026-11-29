@@ -547,6 +547,14 @@ mod tests {
             "cloud_agent_has_key",
             "cloud_agent_outbox_sync",
             "cloud_agent_purge_workspace",
+            "linear_status",
+            "linear_oauth_start",
+            "linear_oauth_paste_callback",
+            "linear_oauth_disconnect",
+            "linear_oauth_refresh",
+            "github_pat_status",
+            "github_pat_set",
+            "github_pat_remove",
         ];
         for command in commands {
             assert!(sources.contains(&format!("pub async fn {command}(")), "{command} must be an async command");

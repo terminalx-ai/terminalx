@@ -6,7 +6,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, MessageSquare, Shield, ShieldAlert, ShieldCheck, SlashSquare, Square } from "@/icons";
+import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FolderOpen, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -25,6 +25,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  MenuShortcut,
 } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
 import { cn } from "@/lib/cn";
@@ -39,22 +40,42 @@ import { TranscriptionInputSubmenu } from "./TranscriptionInputPicker";
 import { ModelSwitchConfirm, ModelSwitchNotice } from "./ModelSwitch";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { chooseMode } from "@/lib/dialogs";
-import { files as filesApi, type FileHit, type FileInput, type ImageInput, type SlashCommand } from "@/lib/api";
+import { files as filesApi, type ClaudeSubagent, type FileHit, type FileInput, type ImageInput, type SlashCommand, type TerminalOutputDump } from "@/lib/api";
+import type { TerminalPane } from "@/lib/terminal";
 import type { TabEntry } from "@/types/session";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
+import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
+import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
+import { LinkedDirsBar } from "./LinkedDirsBar";
+import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
+import { FavouriteModelsMenu } from "./FavouriteModelsMenu";
+import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
+import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
+import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
+import { composerPlaceholder } from "./composerPlaceholder";
+import { filterModels, ModelSearchInput, nextEffortChoice } from "./ModelPickerSearch";
+import { RichComposerEditor } from "./RichComposerEditor";
+import { SnippetPickerDialog } from "./SnippetPickerDialog";
 import { SnippetVariablesDialog } from "./SnippetVariablesDialog";
 import { snippetVariables } from "@/lib/snippetVariables";
+import { loadSnippets, matchSnippets, useSnippets, type Snippet } from "@/lib/snippets";
+import { useOrganizationSnippets, useSharedSetupsOrg } from "@/lib/sharedSetups";
 import type { AiEditorBackend } from "@/lib/aiEdit";
 import { beginComposerSend, finishComposerSend, returnToDraft, useComposerSend, withReturned } from "@/lib/composerSends";
 import { useComposerHistory } from "./useComposerHistory";
 import { usePrMention } from "./usePrMention";
 import { tokenAtCaret } from "@/lib/pickers";
 import type { ComposerCommandList, ComposerCommands, ComposerFiles, ComposerPrs } from "@/lib/cloudComposer";
+import type { ComposerPeople } from "@/lib/mentionSends";
+import { matchMentionPeople, mentionText, mentionedPeople, noAccessMessage, withoutMention, type MentionPerson } from "@/lib/mentions";
+import { useMentionPeople } from "./useMentionPeople";
+import { MentionChips, MentionRefusal, mentionsTooFast, PersonAvatar, personDetail, type MentionRefused } from "./ComposerMentions";
+import { useCollab } from "@/lib/cloudCollab";
 
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
 
@@ -63,16 +84,20 @@ export function insertNewLine(el: HTMLTextAreaElement) {
   const start = el.selectionStart ?? el.value.length;
   const end = el.selectionEnd ?? start;
   const next = el.value.slice(0, start) + "\n" + el.value.slice(end);
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, next);
-  el.dispatchEvent(new Event("input", { bubbles: true }));
+  if (el instanceof HTMLTextAreaElement) {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, next);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  } else {
+    (el as { value: string }).value = next;
+  }
   el.setSelectionRange(start + 1, start + 1);
 }
 // Matches the textarea's max-h-60: about ten lines before it scrolls.
 const MAX_HEIGHT = 240;
-const savedSnippets = () => getPrefs().promptSnippets;
 const aiEditorOn = () => getPrefs().aiEditor;
-/** A picker row that is a saved snippet, not an agent command: its id follows. */
-const SNIPPET = "snippet:";
+const richComposerOn = () => getPrefs().richComposer;
+/** A picker row that is a teammate (PRO-141): their user id follows. */
+const PERSON = "person:";
 const NO_HISTORY: string[] = [];
 
 /**
@@ -81,6 +106,12 @@ const NO_HISTORY: string[] = [];
  * run parallel instead of meeting at different arcs.
  */
 const CORNER = "rounded-[calc(var(--radius-2xl)-10px)]";
+
+/** Screen 14.07's no-access message for the people the server named, by the names the draft used. */
+function refusal(noAccess: readonly string[], mentioned: readonly MentionPerson[], people: ComposerPeople): MentionRefused {
+  const names = noAccess.map((id) => mentioned.find((person) => person.userId === id)?.name ?? "Someone you mentioned");
+  return { kind: "no-access", message: noAccessMessage(names, people.workspaceName()) };
+}
 
 /** A one-click next step above the input. */
 export type Handoff = { label: string; prompt: string } | { label: string; run: () => void };
@@ -111,6 +142,7 @@ export function Composer({
   cwd,
   commands: givenCommands,
   files: givenFiles,
+  people = null,
   prs = null,
   remote = false,
   attachFiles,
@@ -126,6 +158,10 @@ export function Composer({
   onSetModel,
   onSetEffort,
   onSetMode,
+  onCycleMode,
+  onSetFastMode,
+  onDismissFastModeNotice,
+  onApplyFavouriteSlot,
   agentHandoff,
   hasConversation = false,
   contextUsed,
@@ -148,15 +184,44 @@ export function Composer({
   stopMode = "stop",
   autoFocus,
   onOpenCodexTab,
+  onAppSlashCommand,
+  mentionExtras,
   beforeSend,
+  mcpStatus,
   aiEditor = null,
   aiEditorUnavailable = null,
+  planOpen = false,
+  editingHeldIndex = null,
+  waking = false,
+  onLinkIssue,
+  narrow: narrowOverride,
+  richEditor: richEditorOverride,
+  linkedDirs,
+  onRemoveLinkedDir,
 }: {
   attachmentDraft?: AttachmentDraft;
+  /** Optional MCP status popover trigger rendered in the toolbar (PRO-224). */
+  mcpStatus?: ReactNode;
   /** Fixes, restyles or translates the draft. Null where this tab can't use it. */
   aiEditor?: AiEditorBackend | null;
   /** Why this tab has no AI Editor. */
   aiEditorUnavailable?: string | null;
+  /** A plan approval card is open above the composer (PRO-208). */
+  planOpen?: boolean;
+  /** 1-based index of a held follow-up currently being edited (PRO-208). */
+  editingHeldIndex?: number | null;
+  /** The cloud workspace is waking up; sending opens once it is ready (PRO-208). */
+  waking?: boolean;
+  /** Open the Link issue dialog for this session from the composer options menu (PRO-208). */
+  onLinkIssue?: () => void;
+  /** Optional width override to force the narrow-composer overflow menu (used by tests). */
+  narrow?: boolean;
+  /** Optional feature-flag override for the rich inline-chip editor (PRO-205). */
+  richEditor?: boolean;
+  /** Directories linked to this session (/add-dir, PRO-205 screen 03.17). */
+  linkedDirs?: readonly string[];
+  /** Remove a linked directory chip (click × or Backspace on empty input). */
+  onRemoveLinkedDir?: (dir: string) => void;
   tab: TabEntry;
   /** Stable backend/tab identity; pending sends survive view replacement. */
   sendScope?: string;
@@ -165,6 +230,13 @@ export function Composer({
   commands?: ComposerCommands | null;
   /** Where the `@` list comes from for such a tab. Without it and without `cwd` there is no file list. */
   files?: ComposerFiles | null;
+  /**
+   * Teammates for the `@` list (PRO-141), above the files: a shared cloud
+   * session's. A picked person goes in the text as `@Name` and is shown as a
+   * chip; once the message is sent, the server is told who (ids only) and
+   * they start following the workspace and are notified.
+   */
+  people?: ComposerPeople | null;
   /**
    * Where the `#` list comes from for such a tab (its runtime's `gh`, #1329).
    * Without it a remote tab has no `#` list; a local tab asks this computer in `cwd`.
@@ -196,6 +268,14 @@ export function Composer({
   onSetModel: (id: string) => void;
   onSetEffort: (e: string | null) => void;
   onSetMode: (m: string) => void;
+  /** Cycle permission modes live via Shift+Tab on Claude PTY tabs (PRO-216). */
+  onCycleMode?: () => void;
+  /** Toggle Claude Fast mode live via `/fast` (PRO-216). */
+  onSetFastMode?: (enabled: boolean) => void;
+  /** Dismiss a Fast mode credit warning notice (PRO-216). */
+  onDismissFastModeNotice?: () => void;
+  /** Apply a favourite model slot from the model picker (PRO-219). */
+  onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /**
    * Hand the conversation off to another agent in a new tab. With `unavailable`
    * (a remote session that cannot take it yet, #1327) the item is shown off, with why.
@@ -245,6 +325,16 @@ export function Composer({
   autoFocus?: boolean;
   /** Opens a Codex tab beside this one: offered when a `/goal` is typed to an agent without goals (PRO-380). */
   onOpenCodexTab?: () => void;
+  /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
+  onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
+  /** Extra `@` menu sources and linked-directory controls for local agent tabs (PRO-213). */
+  mentionExtras?: {
+    shells: readonly TerminalPane[];
+    onDumpTerminal: (paneId: string) => Promise<TerminalOutputDump>;
+    onNewTerminal?: () => void;
+    onOpenLinkDirectory: () => void;
+    onRemoveDirectory: (dir: string) => void;
+  };
   /** Shown beside the send button: a bot's home chat says where else its replies go (PRO-481, design 23.04). */
   beforeSend?: ReactNode;
 }) {
@@ -263,12 +353,21 @@ export function Composer({
   const commandSource = useMemo(() => givenCommands ?? (cwd ? localCommands(cwd, tab.harness) : null), [givenCommands?.key, cwd, tab.harness]);
   const [commandList, setCommandList] = useState<ComposerCommandList>(() => commandSource?.known() ?? NO_COMMANDS);
   const firstLoad = useRef<ComposerCommands | null>(null);
-  const commands: SlashCommand[] = commandList.commands;
+  const commands: SlashCommand[] = Array.isArray(commandList?.commands) ? commandList.commands : [];
   const fileSource = useMemo<ComposerFiles | null>(
     () => givenFiles ?? (cwd ? { key: cwd, search: (query, limit) => filesApi.search(cwd, query, limit) } : null),
     [givenFiles?.key, cwd],
   );
   const [fileHits, setFileHits] = useState<FileHit[]>([]);
+  const [subagents, setSubagents] = useState<ClaudeSubagent[]>([]);
+  const [terminalMenuExpanded, setTerminalMenuExpanded] = useState(false);
+  const peopleList = useMentionPeople(people?.orgId, people?.selfUserId);
+  const mentioning = !!people && peopleList.length > 0;
+  const collab = useCollab(people?.collabKey ?? "");
+  // Draft mentions resolve against the roster: a recalled or restored draft gets its chips back too.
+  const draftMentions = useMemo(() => (mentioning ? mentionedPeople(draft, peopleList) : []), [mentioning, draft, peopleList]);
+  const [mentionRefused, setMentionRefused] = useState<MentionRefused | null>(null);
+  const [checkingMentions, setCheckingMentions] = useState(false);
   const [highlight, setHighlight] = useState<{ list: string | null; row: number }>({ list: null, row: 0 });
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   const sending = !!useComposerSend(sendScope).pending;
@@ -283,8 +382,38 @@ export function Composer({
     };
   }, []);
   // The model and permission pickers open on a click and an accessibility press too.
-  const modelMenu = useRowMenu({ onOpenChange: (open) => open && void refreshPickerModels() });
+  const [modelQuery, setModelQuery] = useState("");
+  const modelSearchRef = useRef<HTMLInputElement>(null);
+  const modelMenu = useRowMenu({
+    onOpenChange: (open) => {
+      if (open) {
+        void refreshPickerModels();
+      } else {
+        setModelQuery("");
+      }
+    },
+  });
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [measuredNarrow, setMeasuredNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const width = el.getBoundingClientRect?.().width ?? el.clientWidth ?? 0;
+      if (width > 0) setMeasuredNarrow(width < 460);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const isNarrow = narrowOverride ?? measuredNarrow;
+  const lastNonPlanMode = useRef<string>("auto");
+  useEffect(() => {
+    const currentMode = pickerMode(tab.permissionMode)?.id;
+    if (currentMode && currentMode !== "plan") lastNonPlanMode.current = currentMode;
+  }, [tab.permissionMode]);
   // A model picked mid-chat waits for the reader's word (the prompt cache is rebuilt); once given, it can be undone.
   const [confirmModel, setConfirmModel] = useState<string | null>(null);
   const [switched, setSwitched] = useState<{ to: string; from: string } | null>(null);
@@ -293,6 +422,8 @@ export function Composer({
   // A file dropped from this computer can be mentioned only to an agent that runs here.
   const mentionDropped = !remote;
   const attach = useAttachments({ sharedDraft: attachmentDraft, textareaRef: ref, draft, onDraftChange, mentionFiles: mentionDropped, anyFile: attachFiles ?? !remote });
+  // Accept annotated browser screenshots sent from BrowserView to this tab's composer (PRO-250).
+  useEffect(() => subscribeComposerFiles(tab.id, (queued) => { void attach.addInputs(queued); }), [tab.id, attach.addInputs]);
   // Refused chips stay above the draft but are never sent, and alone do not make a message.
   const sendable = useMemo(() => attach.attachments.filter((a) => !a.refused), [attach.attachments]);
 
@@ -303,7 +434,7 @@ export function Composer({
   // when the textarea is actually laid out.
   const fit = useCallback(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !(el instanceof HTMLTextAreaElement)) return;
     const previous = el.style.height;
     el.style.height = "0px";
     const content = el.scrollHeight;
@@ -319,7 +450,7 @@ export function Composer({
   // deferred a frame regardless, so take that frame explicitly.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !(el instanceof HTMLTextAreaElement)) return;
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
@@ -413,9 +544,45 @@ export function Composer({
   // A remote tab's `#` list is its runtime's: a picked pull request's context file is read there and attached as a file.
   const prSource = remote ? (attach.imagesOnly ? null : prs) : (cwd ?? null);
   const prMention = usePrMention(!disabled && dismissedToken !== tokenKey ? prSource : null, draft, caret, onDraftChange, ref, setCaret, { onAttachFile: (file) => void attach.addInputs([file]) });
-  // Prompts kept from a turn's menu (PRO-379), offered beside the agent's commands.
-  const snippets = useSyncExternalStore(subscribePrefs, savedSnippets, savedSnippets);
-  const pickerOpen = !!token && token.kind !== "pr" && dismissedToken !== tokenKey && (token.kind === "mention" ? !!fileSource : commands.length > 0 || snippets.length > 0 || !!commandList.note);
+  // Local prompt snippets under $TERMINALX_HOME/snippets (PRO-238 / PRO-379), offered via `;keyword`, `/keyword`, and `⌘;`.
+  // PRO-154: the organization's shared snippets appear alongside your own, marked with its name.
+  const ownSnippets = useSnippets();
+  const orgSnippets = useOrganizationSnippets();
+  const snippetOrg = useSharedSetupsOrg();
+  const snippets = useMemo<(Snippet & { hint?: string })[]>(() => [
+    ...ownSnippets,
+    ...orgSnippets
+      .filter((shared) => !ownSnippets.some((own) => own.keyword === shared.keyword))
+      .map((shared) => ({ id: `org:${shared.id}`, name: snippetOrg?.name ?? "Organization", keyword: shared.keyword, body: shared.body, hint: snippetOrg?.name ?? "Organization" })),
+  ], [ownSnippets, orgSnippets, snippetOrg]);
+  useEffect(() => {
+    void loadSnippets();
+  }, []);
+  const pickerOpen =
+    !!token &&
+    token.kind !== "pr" &&
+    dismissedToken !== tokenKey &&
+    (token.kind === "mention"
+      ? (!!fileSource || !!mentionExtras || mentioning)
+      : token.kind === "snippet"
+        ? snippets.length > 0
+        : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList?.note);
+
+  // Reset terminal output drill-down when the `@` token closes or changes.
+  useEffect(() => {
+    if (token?.kind !== "mention") setTerminalMenuExpanded(false);
+  }, [token?.kind, tokenKey]);
+
+  // Discover Claude sub-agents for the `@` menu on Claude tabs only (PRO-213).
+  useEffect(() => {
+    if (!mentionExtras || !cwd || tab.harness !== "claude") {
+      setSubagents([]);
+      return;
+    }
+    let cancelled = false;
+    filesApi.claudeSubagents(cwd).then((found) => !cancelled && setSubagents(found)).catch(() => !cancelled && setSubagents([]));
+    return () => { cancelled = true; };
+  }, [cwd, tab.harness, !!mentionExtras]);
 
   // File hits follow the query, lightly debounced.
   useEffect(() => {
@@ -435,18 +602,47 @@ export function Composer({
 
   const items: PickerItem[] = useMemo(() => {
     if (!token) return [];
-    if (token.kind === "slash") {
-      const q = token.query.toLowerCase();
-      const saved = snippets
-        .filter((snippet) => snippet.name.includes(q))
-        .map((snippet) => ({ id: `${SNIPPET}${snippet.id}`, label: `/${snippet.name}`, detail: snippet.text.split("\n")[0], hint: "Snippet", icon: <Bookmark className="size-3.5" /> }));
-      return [...saved, ...commands
-        .filter((c) => c.name.toLowerCase().includes(q))
-        .slice(0, 30)
-        .map((c) => ({ id: c.name, label: `/${c.name}`, detail: c.description, hint: c.argumentHint ?? (c.source !== "builtin" ? c.source : undefined), icon: <SlashSquare className="size-3.5" /> }))];
+    if (token.kind === "snippet") {
+      return matchSnippets(snippets, token.query).map((snippet) => ({
+        id: `${SNIPPET_PREFIX}${snippet.id}`,
+        label: `;${snippet.keyword}`,
+        detail: snippet.body.split("\n")[0],
+        hint: snippet.name !== snippet.keyword ? snippet.name : "Snippet",
+        icon: <Bookmark className="size-3.5" />,
+      }));
     }
-    return fileHits.map((h) => ({ id: h.path, label: h.name, detail: h.path, icon: <FileText className="size-3.5" /> }));
-  }, [token, commands, fileHits, snippets]);
+    if (token.kind === "slash") {
+      return buildSlashPickerItems({
+        harness: tab.harness,
+        query: token.query,
+        commands,
+        snippets,
+        includeAppCommands: !!onAppSlashCommand,
+        fastEnabled: tab.fastMode === true,
+      });
+    }
+    const baseMentions = buildMentionPickerItems({
+      harness: tab.harness,
+      query: token.query,
+      shells: mentionExtras?.shells ?? [],
+      subagents,
+      fileHits: fileSource ? fileHits : [],
+      terminalExpanded: terminalMenuExpanded,
+      includeExtras: !!mentionExtras,
+    });
+    if (!mentioning || terminalMenuExpanded) return baseMentions;
+    // People first, then files (design 13.02).
+    const here = collab.participants;
+    const persons: PickerItem[] = matchMentionPeople(peopleList, token.query).map((person) => ({
+      id: `${PERSON}${person.userId}`,
+      label: person.name,
+      detail: personDetail(person, here.find((p) => p.userId === person.userId), tab.id),
+      icon: <PersonAvatar person={person} online={here.some((p) => p.userId === person.userId)} />,
+      section: "People",
+      stacked: true,
+    }));
+    return [...persons, ...baseMentions.map((entry) => (entry.group ? entry : { ...entry, section: "Files" }))];
+  }, [token, tab.harness, tab.fastMode, tab.id, commands, fileHits, fileSource, snippets, onAppSlashCommand, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -465,6 +661,7 @@ export function Composer({
 
   // A snippet with `{{values}}` to ask for, and the part of the draft it replaces.
   const [filling, setFilling] = useState<{ text: string; start: number; end: number } | null>(null);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const placeInDraft = useCallback((next: string, position: number) => {
     onDraftChange(next);
@@ -477,15 +674,71 @@ export function Composer({
     });
   }, [onDraftChange]);
 
+  const insertSnippet = useCallback((snippet: Snippet, replaceStart?: number, replaceEnd?: number) => {
+    const start = replaceStart ?? ref.current?.selectionStart ?? caret;
+    const end = replaceEnd ?? ref.current?.selectionEnd ?? start;
+    if (snippetVariables(snippet.body).length) {
+      setFilling({ text: snippet.body, start, end });
+      return;
+    }
+    const before = draft.slice(0, start);
+    const after = draft.slice(end);
+    placeInDraft(before + snippet.body + after, before.length + snippet.body.length);
+  }, [caret, draft, placeInDraft]);
+
   const complete = useCallback(
     (item: PickerItem) => {
       if (!token) return;
-      const snippet = token.kind === "slash" && item.id.startsWith(SNIPPET) ? snippets.find((saved) => `${SNIPPET}${saved.id}` === item.id) : undefined;
-      if (snippet && snippetVariables(snippet.text).length) {
-        setFilling({ text: snippet.text, start: token.start, end: caret });
+      if (token.kind === "mention" && mentionExtras) {
+        const action = parseMentionItem(item.id);
+        if (action.kind === "expand-terminals") {
+          setTerminalMenuExpanded(true);
+          return;
+        }
+        if (action.kind === "add-dir") {
+          // Clear the typed `@...` token and open the Link a folder or session picker.
+          const before = draft.slice(0, token.start);
+          const after = draft.slice(caret);
+          placeInDraft(before + after, before.length);
+          mentionExtras.onOpenLinkDirectory();
+          return;
+        }
+        if (action.kind === "terminal") {
+          setTerminalMenuExpanded(false);
+          const start = token.start;
+          const end = caret;
+          void mentionExtras.onDumpTerminal(action.paneId).then(
+            (dump) => {
+              if (dump.empty || !dump.path) {
+                showError("No terminal output in this shell yet.", undefined, { title: "Nothing to attach", copy: false });
+                return;
+              }
+              const insertion = formatPathMention(dump.path);
+              const current = latestDraft.current;
+              const next = current.slice(0, start) + insertion + current.slice(end);
+              placeInDraft(next, start + insertion.length);
+            },
+            (err) => showError("Couldn't attach terminal output", err),
+          );
+          return;
+        }
+        if (action.kind === "subagent") {
+          const insertion = formatSubagentMention(action.name);
+          const before = draft.slice(0, token.start);
+          const after = draft.slice(caret);
+          placeInDraft(before + insertion + after, before.length + insertion.length);
+          return;
+        }
+      }
+      const snippet = (token.kind === "slash" || token.kind === "snippet") && item.id.startsWith(SNIPPET_PREFIX)
+        ? snippets.find((saved) => `${SNIPPET_PREFIX}${saved.id}` === item.id)
+        : undefined;
+      if (snippet) {
+        insertSnippet(snippet, token.start, caret);
         return;
       }
-      const replacement = snippet ? snippet.text : token.kind === "slash" ? `/${item.id} ` : `@${item.id} `;
+      const person = item.id.startsWith(PERSON) ? peopleList.find((candidate) => `${PERSON}${candidate.userId}` === item.id) : undefined;
+      const replacement = person ? `${mentionText(person)} ` : token.kind === "slash" ? `/${item.id} ` : formatPathMention(item.id);
       const before = draft.slice(0, token.start);
       const after = draft.slice(caret);
       const next = before + replacement + after;
@@ -500,7 +753,7 @@ export function Composer({
         }
       });
     },
-    [token, draft, caret, onDraftChange, snippets],
+    [token, draft, caret, onDraftChange, snippets, insertSnippet, mentionExtras, placeInDraft, peopleList],
   );
 
   const [reviewReceiptError, setReviewReceiptError] = useState<{ message: string; retry: () => Promise<void> } | null>(null);
@@ -508,6 +761,13 @@ export function Composer({
   const [emptyGoal, setEmptyGoal] = useState(false);
   const goalMissing = emptyGoal && isEmptyGoal(draft);
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
+  const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
+  const useRichEditor = richEditorOverride ?? richComposerPref;
+  const commandNames = useMemo(() => new Set(commands.map((c) => c.name)), [commands]);
+  const skillNames = useMemo(
+    () => new Set(commands.filter((c) => c.source === "skill" || c.source === "user" || c.source === "plugin").map((c) => c.name)),
+    [commands],
+  );
   const [aiEditorOpen, setAiEditorOpen] = useState(false);
   // What Apply replaced, for its one step of Undo while the draft is still what it wrote.
   const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string } | null>(null);
@@ -515,12 +775,24 @@ export function Composer({
     setAiEditorOpen(false);
     setAiApplied(null);
     setHistoryOpen(false);
+    setSnippetsOpen(false);
     setFilling(null);
   }, [tab.id]);
   // `override`: the text to send when the draft state has not caught up with it yet.
   const send = useCallback(async (alternate = false, override?: string) => {
     const text = (override ?? draft).trim();
-    if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching) return;
+    if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
+    if (!sendable.length && onAppSlashCommand) {
+      const appCommand = parseAppSlashCommand(text);
+      if (appCommand) {
+        const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
+        if (handled) {
+          onDraftChange("");
+          ref.current?.focus({ preventScroll: true });
+          return;
+        }
+      }
+    }
     const goalProblem = goalCommandProblem(text, tab.harness, !!sendable.length, commands);
     if (goalProblem) {
       // Goals are Codex's (#256): a bare "/goal" says nothing to set, and another agent has none to set.
@@ -540,9 +812,31 @@ export function Composer({
         return;
       }
     }
+    // Everyone mentioned must be able to watch the workspace, or nothing is sent and nobody is told (PRO-141).
+    const mentioned = people && mentioning ? mentionedPeople(text, peopleList) : [];
+    if (people && mentioned.length) {
+      setCheckingMentions(true);
+      let noAccess: string[];
+      try {
+        noAccess = await people.check(mentioned.map((person) => person.userId), tab.id);
+      } catch (error) {
+        setMentionRefused({ kind: mentionsTooFast(error) ? "too-fast" : "unchecked" });
+        return;
+      } finally {
+        if (mounted.current) setCheckingMentions(false);
+      }
+      if (noAccess.length) {
+        setMentionRefused(refusal(noAccess, mentioned, people));
+        return;
+      }
+      // Typed into while the check ran: that newer draft is the reader's, not this send's.
+      if (override === undefined && latestDraft.current.trim() !== text) return;
+    }
+    setMentionRefused(null);
     const previews = sendable.flatMap((a) => (a.image && a.previewUrl ? [{ url: a.previewUrl, name: a.name }] : []));
     const fileNames = sendable.flatMap((a) => (a.file ? [{ name: a.name, ...(a.size != null ? { size: a.size } : {}) }] : []));
-    const operation = beginComposerSend(sendScope, { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq: sentAfter?.() ?? 0 });
+    const afterSeq = sentAfter?.() ?? 0;
+    const operation = beginComposerSend(sendScope, { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq });
     if (!operation) return;
     dismissSetupCheckCoach(tab.id);
     // The message goes to the chat at once, drawn as sending, and the composer
@@ -574,16 +868,31 @@ export function Composer({
       return;
     }
     images.settle(true);
+    if (people && mentioned.length) {
+      // Ids only, once the message has its own id in the transcript. Access lost since the check: nobody was told.
+      void people.record(mentioned.map((person) => person.userId), tab.id, text, afterSeq).then((noAccess) => {
+        if (noAccess.length && mounted.current) setMentionRefused(refusal(noAccess, mentioned, people));
+      }, (error: unknown) => {
+        // Sent, but over the mention budget: the sender is told nobody was.
+        if (mentionsTooFast(error) && mounted.current) setMentionRefused({ kind: "not-delivered" });
+      });
+    }
     void markReviewsSent(reviewSend).catch((error) => {
       if (mounted.current) setReviewReceiptError({ retry: () => markReviewsSent(reviewSend), message: String(error) });
     });
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, sendable, attach, disabled, heldReason, prMention.attaching, onSend, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, dictation.prepareSend]);
+  }, [draft, sendable, attach, disabled, heldReason, prMention.attaching, onSend, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, onAppSlashCommand, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    // Screen 03.17: Backspace on an empty composer removes the last linked-directory chip.
+    if (e.key === "Backspace" && !draft && linkedDirs?.length && onRemoveLinkedDir) {
+      e.preventDefault();
+      onRemoveLinkedDir(linkedDirs[linkedDirs.length - 1]);
+      return;
+    }
     if (prMention.onKeyDown(e)) return;
     if (pickerOpen && items.length) {
       if (e.key === "ArrowDown") {
@@ -603,12 +912,36 @@ export function Composer({
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        setDismissedToken(tokenKey);
+        if (terminalMenuExpanded) {
+          setTerminalMenuExpanded(false);
+        } else {
+          setDismissedToken(tokenKey);
+        }
         return;
       }
+    } else if (pickerOpen && e.key === "Escape") {
+      e.preventDefault();
+      if (terminalMenuExpanded) setTerminalMenuExpanded(false);
+      else setDismissedToken(tokenKey);
+      return;
+    }
+    if (e.key === "Backspace" && !draft && !sendable.length && mentionExtras && tab.addedDirs?.length) {
+      e.preventDefault();
+      mentionExtras.onRemoveDirectory(tab.addedDirs[tab.addedDirs.length - 1]);
+      return;
     }
     // An open menu owns the arrows (the pickers above, the model and permission menus); dictation owns the draft.
     if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !dictation.dictating && recall.onKeyDown(e)) return;
+    if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !modeLock && onCycleMode && matchesShortcut(e.nativeEvent, "composer.togglePlanMode")) {
+      e.preventDefault();
+      onCycleMode();
+      return;
+    }
+    if (!disabled && !modelLock && onSetFastMode && supportsFastMode(tab.harness, model?.id ?? tab.model) && matchesShortcut(e.nativeEvent, "composer.toggleFastMode")) {
+      e.preventDefault();
+      onSetFastMode(!(tab.fastMode === true));
+      return;
+    }
     if (showAiEditor && aiEditor && draft.trim() && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.aiEditor")) {
       e.preventDefault();
       setAiEditorOpen(true);
@@ -618,6 +951,30 @@ export function Composer({
       e.preventDefault();
       setHistoryOpen(true);
       return;
+    }
+    if (!disabled && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.snippets")) {
+      e.preventDefault();
+      setSnippetsOpen(true);
+      return;
+    }
+    if (!disabled && matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+      e.preventDefault();
+      void attach.pasteCopiedPaths();
+      return;
+    }
+    if (!disabled && !modelLock && matchesShortcut(e.nativeEvent, "composer.openModelPicker")) {
+      e.preventDefault();
+      modelMenu.root.onOpenChange(true);
+      requestAnimationFrame(() => modelSearchRef.current?.focus({ preventScroll: true }));
+      return;
+    }
+    if (!disabled && !modelLock && matchesShortcut(e.nativeEvent, "composer.cycleEffort")) {
+      const nextEffort = nextEffortChoice(efforts, tab.effort, model?.defaultEffort);
+      if (nextEffort) {
+        e.preventDefault();
+        onSetEffort(nextEffort);
+        return;
+      }
     }
     if (matchesShortcut(e.nativeEvent, "composer.send")) {
       e.preventDefault();
@@ -641,7 +998,31 @@ export function Composer({
   const sendHint = busy && followUps && alternateKeys
     ? `${sendLabel} · ${alternateKeys} ${followUps === "hold" ? "interrupts and sends" : "holds until the turn ends"}`
     : sendLabel;
-  const placeholder = heldReason ? heldReason : busy ? (followUps === "hold" ? "Hold a follow-up until the turn ends" : "Send a follow-up — it waits until the agent pauses") : "Ask, build, or describe the next step";
+  const placeholder = composerPlaceholder({
+    busy,
+    followUps,
+    disabled,
+    waking,
+    heldReason,
+    planOpen,
+    editingHeldIndex,
+  });
+  const filteredModels = useMemo(() => filterModels(models, modelQuery), [models, modelQuery]);
+  const modelSearchHint = joinKeycaps(keysOf("composer.openModelPicker"));
+  const cycleEffortHint = joinKeycaps(keysOf("composer.cycleEffort"));
+  const snippetsShortcutHint = joinKeycaps(keysOf("composer.snippets"));
+  const canPlanMode = PERMISSION_MODES.some((m) => m.id === "plan");
+  const startMention = useCallback(() => {
+    const sep = draft && !/\s$/.test(draft) ? " " : "";
+    const next = draft + sep + "@";
+    onDraftChange(next);
+    setDismissedToken(null);
+    requestAnimationFrame(() => {
+      ref.current?.focus({ preventScroll: true });
+      ref.current?.setSelectionRange(next.length, next.length);
+      setCaret(next.length);
+    });
+  }, [draft, onDraftChange]);
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
@@ -693,8 +1074,9 @@ export function Composer({
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div className="@container mx-auto flex min-h-0 w-full max-w-3xl flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-3xl flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
       {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
+      {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
       {reviewsReady > 0 && (
         <div data-testid="review-comments-ready" className="mb-2 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
@@ -705,6 +1087,12 @@ export function Composer({
       )}
       {reviewReceiptError && <div role="alert" className="mb-2 text-xs text-warning">Message accepted, but review comments could not be marked Sent: {reviewReceiptError.message} <button type="button" onClick={() => void reviewReceiptError.retry().then(() => setReviewReceiptError(null), (error) => setReviewReceiptError({ ...reviewReceiptError, message: String(error) }))}>Retry marking Sent</button></div>}
       {confirmModel && <ModelSwitchConfirm model={labelOf(confirmModel)} onCancel={() => setConfirmModel(null)} onConfirm={confirmSwitch} />}
+      <FastModeNoticeBar
+        notice={tab.fastModeNotice}
+        effective={tab.fastMode}
+        requested={tab.requestedFastMode}
+        onDismiss={onDismissFastModeNotice}
+      />
       <div
         className={cn(
           "relative rounded-2xl bg-composer p-2.5 shadow-surface hairline focus-within:ring-1 focus-within:ring-ring/40",
@@ -722,13 +1110,35 @@ export function Composer({
             highlighted={highlighted}
             onPick={complete}
             onHover={setHighlighted}
-            title={token?.kind === "slash" ? "Commands" : "Files"}
-            empty={token?.kind === "slash" ? "No matching command" : "No matching file"}
-            note={token?.kind === "slash" ? commandList.note : null}
+            title={token?.kind === "slash" ? "Commands" : token?.kind === "snippet" ? "Snippets" : terminalMenuExpanded ? "Attach what a shell printed" : "Files"}
+            empty={token?.kind === "slash" ? "No matching command" : token?.kind === "snippet" ? `No snippets match ;${token.query}` : terminalMenuExpanded ? "No terminal output in this session yet" : mentioning ? "No matching person or file" : "No matching file"}
+            note={token?.kind === "slash" ? (commandList?.note ?? null) : null}
+            emptyContent={terminalMenuExpanded && items.length === 0 ? (
+              <div className="space-y-2 px-2 py-2 text-xs text-muted-foreground" data-testid="terminal-output-empty">
+                <div>No terminal output in this session yet.</div>
+                <div className="flex items-center gap-1.5">
+                  {mentionExtras?.onNewTerminal && (
+                    <Button size="xs" variant="outline" onMouseDown={(e) => { e.preventDefault(); setTerminalMenuExpanded(false); mentionExtras.onNewTerminal?.(); }}>
+                      New terminal
+                    </Button>
+                  )}
+                  <Button size="xs" variant="ghost" onMouseDown={(e) => { e.preventDefault(); setTerminalMenuExpanded(false); }}>
+                    Back
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+            footer={token?.kind === "mention" && mentioning && !terminalMenuExpanded ? <>
+              <span>{fileSource ? "People first, then files" : "People"}</span>
+              <span>A person you mention starts following this workspace</span>
+            </> : null}
           />
         )}
         {prMention.menu}
         <DropHint dragging={attach.dragging} mentionFiles={!attach.imagesOnly} />
+        {mentionExtras && tab.addedDirs && tab.addedDirs.length > 0 && (
+          <LinkedDirsBar dirs={tab.addedDirs} disabled={disabled} onRemove={mentionExtras.onRemoveDirectory} />
+        )}
         {!busy && !draft && handoffs && handoffs.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5 px-1" aria-label="Next steps">
             {handoffs.map((h) => (
@@ -740,7 +1150,7 @@ export function Composer({
                   onDraftChange(h.prompt);
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
-                className="rounded-full bg-veil-raised px-2.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground"
+                className="rounded-full bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground"
               >
                 {h.label}
               </button>
@@ -748,32 +1158,93 @@ export function Composer({
           </div>
         )}
         <AttachmentChips attach={attach} />
+        {linkedDirs && linkedDirs.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1" data-testid="linked-dir-chips" aria-label="Linked folders">
+            {linkedDirs.map((dir) => (
+              <span
+                key={dir}
+                title={dir}
+                data-testid="linked-dir-chip"
+                className="inline-flex max-w-full items-center gap-1 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-xs text-info"
+              >
+                <FolderOpen aria-hidden className="size-3 shrink-0" />
+                <span className="truncate font-mono">Linked {dir}</span>
+                {onRemoveLinkedDir && (
+                  <button
+                    type="button"
+                    aria-label={`Remove linked folder ${dir}`}
+                    onClick={() => onRemoveLinkedDir(dir)}
+                    className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded hover:bg-info/20"
+                  >
+                    <X className="size-2.5" aria-hidden />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+        <MentionChips
+          people={draftMentions}
+          onRemove={(person: MentionPerson) => {
+            onDraftChange(withoutMention(draft, person, peopleList));
+            setMentionRefused(null);
+            requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+          }}
+        />
         {attach.notice && (
           <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="attach-notice">
             {attach.notice}
           </div>
         )}
-        <textarea
-          ref={ref}
-          data-composer
-          aria-label="Message"
-          {...textProps}
-          value={draft}
-          onChange={(e) => {
-            onDraftChange(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
-            setDismissedToken(null);
-            if (emptyGoal && !isEmptyGoal(e.target.value)) setEmptyGoal(false);
-          }}
-          onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-          onKeyDown={onKeyDown}
-          disabled={disabled}
-          aria-invalid={goalMissing || undefined}
-          aria-describedby={goalMissing ? `${tab.id}-goal-missing` : undefined}
-          rows={1}
-          placeholder={placeholder}
-          className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-[14px] leading-relaxed outline-none placeholder:text-faint"
-        />
+        {useRichEditor ? (
+          <RichComposerEditor
+            ref={ref}
+            value={draft}
+            onChange={(next, pos) => {
+              onDraftChange(next);
+              setCaret(pos);
+              setDismissedToken(null);
+              if (mentionRefused) setMentionRefused(null);
+              if (emptyGoal && !isEmptyGoal(next)) setEmptyGoal(false);
+            }}
+            onSelectCaret={setCaret}
+            onKeyDown={onKeyDown}
+            onPaste={attach.dropZoneProps.onPaste}
+            placeholder={placeholder}
+            disabled={disabled}
+            ariaInvalid={goalMissing || undefined}
+            ariaDescribedBy={goalMissing ? `${tab.id}-goal-missing` : undefined}
+            spellCheck={textProps.spellCheck}
+            autoCorrect={textProps.autoCorrect}
+            autoCapitalize={textProps.autoCapitalize}
+            commandNames={commandNames}
+            skillNames={skillNames}
+            linkedDirs={linkedDirs ?? tab.addedDirs}
+          />
+        ) : (
+          <textarea
+            ref={ref}
+            data-composer
+            aria-label="Message"
+            {...textProps}
+            value={draft}
+            onChange={(e) => {
+              onDraftChange(e.target.value);
+              setCaret(e.target.selectionStart ?? e.target.value.length);
+              setDismissedToken(null);
+              if (mentionRefused) setMentionRefused(null);
+              if (emptyGoal && !isEmptyGoal(e.target.value)) setEmptyGoal(false);
+            }}
+            onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+            onKeyDown={onKeyDown}
+            disabled={disabled}
+            aria-invalid={goalMissing || undefined}
+            aria-describedby={goalMissing ? `${tab.id}-goal-missing` : undefined}
+            rows={1}
+            placeholder={placeholder}
+            className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
+          />
+        )}
         {/* Too narrow for one row (a 760 px window with a bot's chat list open), the right-hand controls wrap to a
             second row instead of leaving the composer. The model picker counts as its 3rem least for that and grows
             back to its full label (`max-w-max`) whenever there is room, so a row that fits looks as it did. */}
@@ -786,14 +1257,55 @@ export function Composer({
                 <span className="min-w-0 truncate text-foreground">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
+                {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
                 <ChevronDown className="size-3 text-faint" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-[15rem]">
+              {!noModels && (
+                <ModelSearchInput
+                  value={modelQuery}
+                  onChange={setModelQuery}
+                  inputRef={modelSearchRef}
+                  shortcutHint={modelSearchHint}
+                />
+              )}
+              {modelQuery.trim() ? (
+                filteredModels.length === 0 ? (
+                  <div className="px-2.5 py-3 text-xs text-muted-foreground" data-testid="model-picker-no-match">
+                    No models match “{modelQuery.trim()}”
+                  </div>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto py-1">
+                    <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(id) => { pickModel(id); modelMenu.root.onOpenChange(false); }}>
+                      {filteredModels.map((m) => {
+                        const note = m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models);
+                        return (
+                          <DropdownMenuRadioItem key={m.id} value={m.id} disabled={!modelsAreLocal && !listed.some((choice) => choice.id === m.id)}>
+                            {m.label}
+                            {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
+                          </DropdownMenuRadioItem>
+                        );
+                      })}
+                    </DropdownMenuRadioGroup>
+                  </div>
+                )
+              ) : (
+                <>
+              {onApplyFavouriteSlot && (
+                <FavouriteModelsMenu
+                  currentHarness={tab.harness}
+                  currentModel={model?.id ?? tab.model}
+                  currentEffort={tab.effort ?? model?.defaultEffort ?? null}
+                  currentFast={tab.fastMode === true}
+                  disabled={!!modelLock}
+                  onApplySlot={onApplyFavouriteSlot}
+                />
+              )}
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-agent">
                   <span className="flex-1">Agent</span>
-                  <span className="ml-auto max-w-[10rem] truncate pl-3 text-[12px] text-faint">{agentName(tab.harness)}</span>
+                  <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{agentName(tab.harness)}</span>
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="min-w-[15rem]">
                   <DropdownMenuLabel>Agent</DropdownMenuLabel>
@@ -817,7 +1329,7 @@ export function Composer({
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-model">
                   <span className="flex-1">Model</span>
-                  <span className={cn("ml-auto max-w-[10rem] truncate pl-3 text-[12px]", noModelsFound ? "text-destructive" : "text-faint")} data-testid="model-picker-model-value">{modelRowValue}</span>
+                  <span className={cn("ml-auto max-w-[10rem] truncate pl-3 text-xs", noModelsFound ? "text-destructive" : "text-faint")} data-testid="model-picker-model-value">{modelRowValue}</span>
                 </DropdownMenuSubTrigger>
                 {noModels ? (
                   // The card stands beside the Model row, where the models would be.
@@ -858,7 +1370,7 @@ export function Composer({
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger data-testid="model-picker-effort">
                     <span className="flex-1">Effort</span>
-                    <span className="ml-auto max-w-[10rem] truncate pl-3 text-[12px] text-faint">{effortName ?? (model.defaultEffort ? (EFFORT_LABEL[model.defaultEffort] ?? model.defaultEffort) : "Default")}</span>
+                    <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{effortName ?? (model.defaultEffort ? (EFFORT_LABEL[model.defaultEffort] ?? model.defaultEffort) : "Default")}</span>
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-[12rem]">
                     <DropdownMenuRadioGroup value={tab.effort ?? model.defaultEffort ?? ""} onValueChange={(v) => onSetEffort(v)}>
@@ -869,15 +1381,38 @@ export function Composer({
                         </DropdownMenuRadioItem>
                       ))}
                     </DropdownMenuRadioGroup>
+                    {cycleEffortHint && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <div className="flex items-center justify-between px-2 py-1 text-2xs text-faint" data-testid="model-picker-cycle-effort-hint">
+                          <span>Cycle effort</span>
+                          <span className="font-mono">{cycleEffortHint}</span>
+                        </div>
+                      </>
+                    )}
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               ) : null}
+              {onSetFastMode && (
+                <FastModeMenuRow
+                  harness={tab.harness}
+                  modelId={model?.id ?? tab.model}
+                  modelLabel={modelName}
+                  effective={tab.fastMode}
+                  requested={tab.requestedFastMode}
+                  disabled={!!modelLock}
+                  onToggle={onSetFastMode}
+                />
+              )}
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
 
           <PermissionChip
             onOpen={setModeMenuOpen}
             microphone={dictation.available === true}
+            planShortcut={onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined}
             permissions={{
               label: permissionLabel,
               tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
@@ -890,44 +1425,36 @@ export function Composer({
           />
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {mcpStatus}
             <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
-            {fileSource && (
-              <WithTooltip label="Mention a file" keys={["@"]}>
+            {!isNarrow && (fileSource || mentioning) && (
+              <WithTooltip label={mentioning ? "Mention a person or file" : "Mention a file"} keys={["@"]}>
                 <Button
                   variant="ghost"
                   size="icon-sm"
                   className="shrink-0"
-                  aria-label="Mention a file"
+                  aria-label={mentioning ? "Mention a person or file" : "Mention a file"}
                   disabled={disabled}
-                  onClick={() => {
-                    const sep = draft && !/\s$/.test(draft) ? " " : "";
-                    const next = draft + sep + "@";
-                    onDraftChange(next);
-                    setDismissedToken(null);
-                    requestAnimationFrame(() => {
-                      ref.current?.focus({ preventScroll: true });
-                      ref.current?.setSelectionRange(next.length, next.length);
-                      setCaret(next.length);
-                    });
-                  }}
+                  onClick={startMention}
                 >
                   <AtSign />
                 </Button>
               </WithTooltip>
             )}
             {/* Nothing can be sent: attaching and dictating into it are off too. */}
-            <AttachButton attach={attach} disabled={disabled} />
+            <AttachButton attach={attach} disabled={disabled} hideButton={isNarrow} />
             {showAiEditor && (
               <ComposerAiEditor
                 draft={draft}
                 backend={aiEditor}
                 open={aiEditorOpen}
                 onOpenChange={setAiEditorOpen}
+                hideTrigger={isNarrow}
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
-                canSend={!disabled && !heldReason && !sending && !prMention.attaching}
+                canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
                 onApply={(text) => {
                   setAiApplied({ before: draft, after: text, label: "AI Editor changed your draft." });
                   onDraftChange(text);
@@ -941,7 +1468,25 @@ export function Composer({
                 }}
               />
             )}
-            <MicButton dictation={dictation} disabled={disabled} />
+            {!isNarrow && <MicButton dictation={dictation} disabled={disabled} />}
+            <ComposerOptionsMenu
+              disabled={disabled}
+              narrow={isNarrow}
+              onLinkIssue={onLinkIssue}
+              canPlanMode={canPlanMode}
+              planModeActive={pickedMode === "plan"}
+              planModeLocked={modeLock}
+              onTogglePlanMode={() => chooseMode(tab.harness, pickedMode === "plan" ? lastNonPlanMode.current : "plan", onSetMode)}
+              hasSnippets={snippets.length > 0}
+              snippetsShortcut={snippetsShortcutHint}
+              onOpenSnippets={() => setSnippetsOpen(true)}
+              onMentionFile={fileSource ? startMention : undefined}
+              onAttachFiles={() => void attach.chooseFiles()}
+              onOpenAiEditor={showAiEditor && aiEditor ? () => setAiEditorOpen(true) : undefined}
+              aiEditorDisabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
+              onToggleDictate={dictation.available !== false ? dictation.toggle : undefined}
+              dictating={dictation.dictating}
+            />
             {beforeSend}
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
             {/* What is on its way is drawn in the chat, as sending (#727); the button waits for it. */}
@@ -966,7 +1511,7 @@ export function Composer({
                     variant={draft.trim() || sendable.length ? "accent" : "secondary"}
                     aria-label={sending ? "Sending" : "Send"}
                     aria-busy={sending}
-                    disabled={disabled || !!heldReason || sending || prMention.attaching || (!draft.trim() && !sendable.length)}
+                    disabled={disabled || !!heldReason || sending || checkingMentions || prMention.attaching || (!draft.trim() && !sendable.length)}
                     onClick={() => void send()}
                   >
                     <ArrowUp />
@@ -978,7 +1523,7 @@ export function Composer({
         </div>
       </div>
       {goalMissing ? (
-        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-[11.5px] text-destructive" data-testid="goal-missing">
+        <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="goal-missing">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           Type a goal after /goal, like “/goal ship saved views with tests”
         </div>
@@ -986,7 +1531,7 @@ export function Composer({
         // What Return and the other chord do with a follow-up while the agent works (PRO-380, 03.12).
         // One line, cut short rather than pushing the composer up (the whole of it is the tooltip), and none in a
         // narrow composer, where it would be a stub and its line is the room an approval's buttons need.
-        <div className="truncate px-1 pt-1.5 text-[11.5px] text-faint @max-[34rem]:hidden" data-testid="follow-up-hint"
+        <div className="truncate px-1 pt-1.5 text-xs text-faint @max-[34rem]:hidden" data-testid="follow-up-hint"
           title={`${joinKeycaps(keysOf("composer.send"))} ${followUps === "hold" ? "holds it for after the turn" : "sends it to the agent now"} · ${alternateKeys} ${followUps === "hold" ? "sends now and interrupts" : "holds it for after the turn"} · change the default in Settings › Agents › Follow-ups`}>
           {joinKeycaps(keysOf("composer.send"))} {followUps === "hold" ? "holds it for after the turn" : "sends it to the agent now"}
           {" · "}{alternateKeys} {followUps === "hold" ? "sends now and interrupts" : "holds it for after the turn"}
@@ -994,6 +1539,16 @@ export function Composer({
           <button type="button" className="underline-offset-2 hover:text-muted-foreground hover:underline" onClick={() => openSettingRow("agents.followUps")}>Settings › Agents › Follow-ups</button>
         </div>
       ) : null}
+      {snippetsOpen && (
+        <SnippetPickerDialog
+          lastPrompt={history[history.length - 1] ?? null}
+          onClose={() => setSnippetsOpen(false)}
+          onInsert={(snippet) => {
+            setSnippetsOpen(false);
+            insertSnippet(snippet);
+          }}
+        />
+      )}
       {filling && (
         <SnippetVariablesDialog
           text={filling.text}
@@ -1018,7 +1573,7 @@ export function Composer({
         />
       )}
       {aiApplied && aiApplied.after === draft && (
-        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-[11.5px] text-muted-foreground" data-testid="ai-editor-applied">
+        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="ai-editor-applied">
           {aiApplied.label}
           <button
             type="button"
@@ -1034,14 +1589,14 @@ export function Composer({
         </div>
       )}
       {switched && tab.requestedModel === switched.to && <ModelSwitchNotice model={labelOf(switched.to)} onUndo={undoSwitch} />}
-      {setupRunning && <div className="mt-1.5 px-2 text-[11px] text-muted-foreground" role="status">Setup running</div>}
+      {setupRunning && <div className="mt-1.5 px-2 text-2xs text-muted-foreground" role="status">Setup running</div>}
       {pendingNote && (
-        <div className="mt-1.5 px-2 text-[11px] text-muted-foreground" role="status" data-testid="composer-settings-pending">
+        <div className="mt-1.5 px-2 text-2xs text-muted-foreground" role="status" data-testid="composer-settings-pending">
           {pendingNote}
         </div>
       )}
       {settingsNote && (
-        <div className={cn("mt-1.5 px-2 text-[11px]", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
+        <div className={cn("mt-1.5 px-2 text-2xs", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
           {settingsNote}
         </div>
       )}
@@ -1074,7 +1629,7 @@ function PermissionIcon({ tone }: { tone: PermissionChoice["tone"] }) {
  * The permission mode as a chip beside the model (`Ask ⌄`): the mode in force
  * is always on screen, and its menu picks another.
  */
-function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: PermissionChoice; onOpen: (open: boolean) => void; microphone: boolean }) {
+function PermissionChip({ permissions: p, onOpen, microphone, planShortcut }: { permissions: PermissionChoice; onOpen: (open: boolean) => void; microphone: boolean; planShortcut?: string[] }) {
   // Opens on a click and an accessibility press too, like the model picker.
   const menu = useRowMenu({ onOpenChange: onOpen });
   const short = shortMode(p.picked) ?? p.label;
@@ -1101,16 +1656,19 @@ function PermissionChip({ permissions: p, onOpen, microphone }: { permissions: P
           {!p.picked && (
             <DropdownMenuRadioItem value={p.reported} className="flex-col items-start gap-0" data-testid="permission-mode-reported">
               <span>{p.label}</span>
-              <span className="text-[11px] text-faint">Set in the terminal.</span>
+              <span className="text-2xs text-faint">Set in the terminal.</span>
             </DropdownMenuRadioItem>
           )}
           {PERMISSION_MODES.map((m) => (
             <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
-              <span>
-                {m.label}
-                {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
+              <span className="flex w-full items-center gap-1.5">
+                <span>
+                  {m.label}
+                  {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
+                </span>
+                {m.id === "plan" && planShortcut && planShortcut.length > 0 && <MenuShortcut keys={planShortcut} />}
               </span>
-              <span className="text-[11px] text-faint">{m.hint}</span>
+              <span className="text-2xs text-faint">{m.hint}</span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

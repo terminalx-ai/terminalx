@@ -132,7 +132,7 @@ function StartPage({ cwd, onOpened, onCancel }: { cwd: string; onOpened: (id: st
           onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
           spellCheck={false}
           placeholder="localhost:5173 or a URL"
-          className="h-8 min-w-0 flex-1 bg-transparent font-mono text-[12px] outline-none placeholder:text-faint"
+          className="h-8 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint"
         />
         <Button type="submit" size="xs" disabled={!url.trim() || busy}>
           {busy ? "Opening…" : "Open"}

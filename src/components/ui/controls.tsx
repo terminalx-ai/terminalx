@@ -148,13 +148,13 @@ export function SettingRow({
         <div className="min-w-0">
           {titleAccessory ? (
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <div id={id} className="text-[13px] font-medium">
+              <div id={id} className="text-xs font-medium">
                 {label}
               </div>
               {titleAccessory}
             </div>
           ) : (
-            <div id={id} className="text-[13px] font-medium">
+            <div id={id} className="text-xs font-medium">
               {label}
             </div>
           )}

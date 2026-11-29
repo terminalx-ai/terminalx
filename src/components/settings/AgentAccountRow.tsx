@@ -139,8 +139,8 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
             ? <input ref={input} aria-label={`Label for ${account.label}`} value={draft} maxLength={60} disabled={busy === "label"}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") void saveLabel(); if (e.key === "Escape") { setEditing(false); setDraft(account.label); } }}
-                className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
-            : <span className="truncate text-[13px] font-medium">{account.label}</span>}
+                className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
+            : <span className="truncate text-xs font-medium">{account.label}</span>}
           {!account.local && !editing && <button type="button" aria-label={`Rename ${account.label}`} disabled={locked} onClick={() => { setDraft(account.label); setEditing(true); }}
             className="shrink-0 rounded-sm p-0.5 text-faint hover:text-foreground disabled:cursor-default"><Pencil className="size-3" /></button>}
           {editing && <>
@@ -150,7 +150,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
           {!editing && <Tag>{account.kind === "apiKey" ? "API key" : "Subscription"}</Tag>}
           {!editing && account.isDefault && <Tag accent>Default</Tag>}
         </div>
-        <div className="mt-0.5 truncate text-[12px] text-muted-foreground">{[detail, state].filter(Boolean).join(" · ")}</div>
+        <div className="mt-0.5 truncate text-xs text-muted-foreground">{[detail, state].filter(Boolean).join(" · ")}</div>
       </div>
       {!editing && <div className="flex shrink-0 items-center gap-1">
         {!account.isDefault && <Button size="sm" variant="ghost" className="whitespace-nowrap" aria-label={`Make ${account.label} the default`} disabled={locked || account.missing} onClick={() => void makeDefault()}>
@@ -163,7 +163,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
       </div>}
     </div>
     {signIn.busy && <div className="ml-[18px]"><SignInProgress started={signIn.started} agentName={agentName} onCancel={signIn.cancel} /></div>}
-    {confirming && <div role="group" aria-label={`Remove ${account.label}?`} className="ml-[18px] mt-2 rounded-md bg-muted/60 px-3 py-2.5 text-[12.5px]">
+    {confirming && <div role="group" aria-label={`Remove ${account.label}?`} className="ml-[18px] mt-2 rounded-md bg-muted/60 px-3 py-2.5 text-xs">
       <p>Remove {account.label}? {subscription ? `${agentName} signs it out first, then its folder is deleted.` : `Its key is deleted from ${secretStoreShort}.`}</p>
       {confirming.length > 0
         ? <>
@@ -178,10 +178,10 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
         <Button size="sm" variant="ghost" className="whitespace-nowrap" disabled={busy === "remove"} onClick={() => setConfirming(null)}>Keep it</Button>
       </div>
     </div>}
-    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("ml-[18px] mt-1.5 text-[12px]", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
+    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("ml-[18px] mt-1.5 text-xs", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
   </li>;
 }
 
 function Tag({ accent, children }: { accent?: boolean; children: string }) {
-  return <span className={cn("inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded px-1.5 text-[12px]", accent ? "bg-accent/10 text-accent" : "bg-muted text-muted-foreground")}>{children}</span>;
+  return <span className={cn("inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded px-1.5 text-xs", accent ? "bg-accent/10 text-accent" : "bg-muted text-muted-foreground")}>{children}</span>;
 }

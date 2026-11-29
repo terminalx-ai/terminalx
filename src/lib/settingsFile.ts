@@ -57,6 +57,7 @@ function enqueue(work: () => Promise<void>) {
 
 function save(patch: Record<string, unknown>): Promise<void> {
   pending.push(patch);
+  let failure: unknown = null;
   return enqueue(async () => {
     try {
       const file = await invoke<SettingsFileStatus>("update_user_preferences", { patch, migrate: false });
@@ -64,6 +65,7 @@ function save(patch: Record<string, unknown>): Promise<void> {
       apply(file);
     } catch (error) {
       pending.splice(pending.indexOf(patch), 1);
+      failure = error ?? "Couldn’t save settings";
       // Read the file again so the toast can name the line that stopped the save.
       let latest = state.file;
       try { latest = await invoke<SettingsFileStatus>("settings_file_status"); } catch { /* keep the last view */ }
@@ -71,6 +73,8 @@ function save(patch: Record<string, unknown>): Promise<void> {
       publish(state.file, state.error, { id: state.revision + 1, cause: String(error), keys: Object.keys(patch) });
       throw error;
     }
+  }).then(() => {
+    if (failure !== null) throw failure;
   });
 }
 
@@ -132,7 +136,7 @@ function unfoldToolCallsOnce(file: SettingsFileStatus) {
   const done = () => { try { localStorage.setItem(UNFOLDED, "1"); } catch { /* storage unavailable */ } };
   if (file.preferences?.foldToolCalls !== true) return done();
   // Marked done only once the file says so: a save that failed is tried again at the next start.
-  void save({ foldToolCalls: false }).then(() => { if (state.file?.preferences?.foldToolCalls === false) done(); });
+  void save({ foldToolCalls: false }).then(() => { if (state.file?.preferences?.foldToolCalls === false) done(); }).catch(() => {});
 }
 
 /** Subscribe before reading so edits during startup cannot be missed. */
@@ -148,6 +152,10 @@ export function bootSettingsFile(): Promise<void> {
 
 export function createSettingsFile(): Promise<void> {
   return enqueue(async () => { apply(await invoke<SettingsFileStatus>("create_settings_file")); });
+}
+
+export function getSettingsFileState() {
+  return state;
 }
 
 export function useSettingsFile() {

@@ -51,7 +51,9 @@ const smallText = (page) => page.evaluate(() => {
     // The pages only: the menu's group titles are 11px by its own design (09.02, PRO-374).
     if (!rect.width || !rect.height || getComputedStyle(element).visibility === "hidden" || element.closest('[aria-hidden=true], .sr-only, option, nav[aria-label="Settings sections"]')) continue;
     const size = parseFloat(getComputedStyle(element).fontSize);
-    if (size < 12) small.push(`${size}px "${text.slice(0, 40)}"`);
+    // Markdown style option hints and preview footnote use the shared --type-2xs (10.5px) token (PRO-168, PRO-176).
+    const minSize = element.closest('[data-setting-id="appearance.markdownStyle"]') ? 10.5 : 12;
+    if (size < minSize) small.push(`${size}px "${text.slice(0, 40)}"`);
   }
   return small;
 });
@@ -78,7 +80,21 @@ try {
       return { ids, themeButtons: theme ? [...theme.querySelectorAll("button")].filter((b) => !b.getAttribute("role")).length : -1, modeText: mode?.textContent ?? "", select: mode?.querySelector("select")?.value ?? null, text: document.querySelector('main[aria-label="Settings"]').textContent };
     });
     failed += report(`Appearance (${scheme})`, {
-      "the design's rows only": JSON.stringify(appearance.ids) === JSON.stringify(["appearance.theme", "appearance.mode", "appearance.colourLineCounts"]),
+      "the design's rows only": JSON.stringify(appearance.ids) === JSON.stringify([
+        "appearance.theme",
+        "appearance.mode",
+        "appearance.accent",
+        "appearance.lowContrast",
+        "appearance.colourVision",
+        "appearance.appZoom",
+        "appearance.codeFont",
+        "appearance.codeLigatures",
+        "appearance.terminalFont",
+        "appearance.terminalFontSize",
+        "appearance.codeTheme",
+        "appearance.markdownStyle",
+        "appearance.colourLineCounts",
+      ]),
       "Mode is a select": appearance.select === "system",
       "Mode says its keys": /switches light and dark/.test(appearance.modeText),
       "the Theme row has no menu": appearance.themeButtons === 0,
@@ -136,10 +152,10 @@ try {
       };
     });
     failed += report(`Shortcuts (${scheme})`, {
-      "the group title is sentence case at 13px": shortcuts.title === "Session" && shortcuts.titleSize === "13px" && shortcuts.titleCase === "none",
+      "the group title is sentence case at 12px": shortcuts.title === "Session" && shortcuts.titleSize === "12px" && shortcuts.titleCase === "none",
       "rows sit in a bordered card with hairlines between": shortcuts.bordered && shortcuts.dividers,
       "rows are 35px": shortcuts.rowHeight === 35,
-      "one keycap per chord": shortcuts.nextKeys.length === 1 && shortcuts.nextKeys[0] === "⇧⌘]",
+      "one keycap per chord": JSON.stringify(shortcuts.nextKeys) === JSON.stringify(["⇧⌘]", "⌃Tab"]),
       "a pencil edits": shortcuts.pencil,
       "an unbound action says Not set with +": shortcuts.unset.includes("Not set") && shortcuts.unsetPlus,
     }, shortcuts);

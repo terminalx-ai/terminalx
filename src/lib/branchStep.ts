@@ -20,6 +20,9 @@ export interface BranchSnapshot {
   pr: { number: number; url: string; headSha: string; state: string; checks?: PrCheck[]; validation?: PrCheck[] | null } | null;
   behindUpstream: boolean;
   pullNeedsAgent?: boolean;
+  behindBase?: number;
+  remoteUrl?: string | null;
+  pullRebase?: boolean;
 }
 export interface PublishAccount { login: string; destination: string; approved: boolean }
 export interface BranchRequest {
@@ -30,6 +33,9 @@ export interface BranchRequest {
   message?: string;
   body?: string;
   tabId?: string;
+  draft?: boolean;
+  agentPrompt?: boolean;
+  extraInstructions?: string;
 }
 
 export const BRANCH_ACTIONS: Record<BranchAction, { label: string; progress: string; shortcut?: ShortcutId; publishes?: boolean; agent?: boolean }> = {

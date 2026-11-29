@@ -627,7 +627,7 @@ fn a_mirror_belongs_to_one_workspace_and_is_off_until_enabled() {
     }
     let mirror = Mirror::at(&home, "org-1", "workspace-1").unwrap();
     // Asking about a mirror that was never turned on creates nothing.
-    assert_eq!(mirror.status().unwrap(), Status { enabled: false, root: home.join("cloud-mirrors").join("org-1").join("workspace-1").join("files").to_string_lossy().into_owned(), revision: None, files: 0 });
+    assert_eq!(mirror.status().unwrap(), Status { enabled: false, writable: false, root: home.join("cloud-mirrors").join("org-1").join("workspace-1").join("files").to_string_lossy().into_owned(), revision: None, files: 0, conflicts: Vec::new() });
     assert!(!home.join("cloud-mirrors").exists());
     let empty = Manifest { manifest_id: "m".into(), repositories: Vec::new(), entries: Vec::new(), truncated: false };
     assert!(mirror.plan(&empty).is_err());
@@ -1184,4 +1184,127 @@ fn cloud_mirror_batch_4() {
     an_owner_file_keyed_on_the_email_is_migrated_for_the_same_person_only();
     the_email_keyed_owner_file_stops_being_honoured_after_two_weeks();
     mirrors_are_kept_only_for_a_bounded_time_while_the_saved_session_cannot_be_read();
+}
+
+#[test]
+fn writable_synced_folder_pauses_conflicted_files_while_syncing_others_and_resolves_choices() {
+    let mut f = Fixture::new();
+    f.mirror.set_writable(true).unwrap();
+    f.remote_write("both.txt", "base\n");
+    f.remote_write("deleted-in-cloud.txt", "base\n");
+    f.remote_write("clean.txt", "v1\n");
+    f.sync().unwrap();
+
+    // Edit `both.txt` locally AND in the cloud; delete `deleted-in-cloud.txt` in cloud while editing locally;
+    // update `clean.txt` only in the cloud.
+    f.write_local("both.txt", "local-edit\n");
+    f.remote_write("both.txt", "cloud-edit\n");
+    f.write_local("deleted-in-cloud.txt", "edited-here\n");
+    f.remote.remove("deleted-in-cloud.txt");
+    f.remote_write("clean.txt", "v2-from-cloud\n");
+
+    let published = f.sync().unwrap();
+    // Non-conflicted file synced immediately even while two files are conflicted.
+    assert_eq!(f.local("clean.txt").as_deref(), Some("v2-from-cloud\n"));
+    assert_eq!(published.written, 1);
+    assert_eq!(published.conflicts.len(), 2);
+    assert!(published.conflicts.iter().any(|c| c.path == "both.txt" && c.kind == ConflictKind::ModifiedBoth));
+    assert!(published.conflicts.iter().any(|c| c.path == "deleted-in-cloud.txt" && c.kind == ConflictKind::DeletedInCloudEditedHere));
+    // Local edits on conflicted files were NOT overwritten.
+    assert_eq!(f.local("both.txt").as_deref(), Some("local-edit\n"));
+    assert_eq!(f.local("deleted-in-cloud.txt").as_deref(), Some("edited-here\n"));
+
+    // Read local side for diff view.
+    let local_preview = f.mirror.read_local_conflict_file("both.txt").unwrap();
+    assert!(local_preview.exists);
+    assert_eq!(local_preview.text.as_deref(), Some("local-edit\n"));
+
+    // Resolve `both.txt` with KeepBoth -> saves cloud copy as `both.txt.cloud` next to local.
+    let kept_both = f
+        .mirror
+        .resolve_conflict(
+            "both.txt",
+            ConflictChoice::KeepBoth,
+            Some(b"cloud-edit\n"),
+            Some(&etag(b"cloud-edit\n")),
+            Some("v2"),
+            Some(&etag(b"local-edit\n")),
+            Some("v3"),
+            Some(11),
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(kept_both.cloud_copy_path.as_deref(), Some("both.txt.cloud"));
+    assert_eq!(f.local("both.txt").as_deref(), Some("local-edit\n"));
+    assert_eq!(f.local("both.txt.cloud").as_deref(), Some("cloud-edit\n"));
+    assert_eq!(kept_both.conflicts.len(), 1);
+
+    // Local `.cloud` conflict copies must stay local and never be enqueued for upload
+    // even once the short echo window expires or their bytes differ from the echo entry.
+    let queue_after_keep_both = crate::cloud_sync::scan_local_into_queue(&f.mirror).unwrap();
+    assert!(
+        !queue_after_keep_both.ops.iter().any(|op| op.touches("both.txt.cloud")),
+        "KeepBoth .cloud copy must not be enqueued by scan_local_into_queue"
+    );
+    f.write_local("both.txt.cloud", "cloud-edit-after-ttl\n");
+    let enqueued = crate::cloud_sync::enqueue_changed_paths(&f.mirror, &[f.files().join("both.txt.cloud")]).unwrap();
+    assert_eq!(enqueued, 0, "KeepBoth .cloud copy must not be enqueued even outside echo suppression");
+    assert!(
+        crate::cloud_sync::read_upload_payload(&f.mirror, "both.txt.cloud").is_err(),
+        "KeepBoth .cloud copy must be refused by read_upload_payload"
+    );
+
+    // Resolve `deleted-in-cloud.txt` with KeepCloud (deleted in cloud) -> removes local file.
+    let kept_cloud = f
+        .mirror
+        .resolve_conflict("deleted-in-cloud.txt", ConflictChoice::KeepCloud, None, None, None, None, None, None, false, false)
+        .unwrap();
+    assert!(kept_cloud.conflicts.is_empty());
+    assert_eq!(f.local("deleted-in-cloud.txt"), None);
+
+    // Record conflict from an explicit `expectedEtag` refusal and resolve with KeepLocal.
+    let recorded = f.mirror.record_conflict("clean.txt", ConflictKind::ModifiedBoth, Some(&etag(b"remote-v3")), Some("v3")).unwrap();
+    assert_eq!(recorded.len(), 1);
+    let kept_local = f
+        .mirror
+        .resolve_conflict("clean.txt", ConflictChoice::KeepLocal, None, None, None, Some(&etag(b"v2-from-cloud\n")), Some("v4"), Some(14), false, false)
+        .unwrap();
+    assert!(kept_local.conflicts.is_empty());
+}
+
+#[test]
+fn writable_synced_folder_preserves_script_executable_bit_while_keeping_safety_guards() {
+    let mut f = Fixture::new();
+    f.mirror.set_writable(true).unwrap();
+    f.remote.insert("scripts/dev.sh".into(), (b"#!/bin/sh\necho synced-ok\n".to_vec(), true, 1));
+    f.remote.insert("Tool.app/Contents/MacOS/Tool".into(), (b"\xcf\xfa\xed\xfe\x00\x00".to_vec(), true, 1));
+    f.remote_write("README.md", "plain\n");
+    f.remote_write(".claude/settings.json", "{\"hooks\":{}}\n");
+    f.remote_write(".vscode/tasks.json", "{}\n");
+    f.remote_write(".env", "SECRET=1\n");
+
+    let published = f.sync().unwrap();
+    assert_eq!(published.written, 3);
+    // Sensitive tool configs and secrets remain strictly refused even in writable mode.
+    assert_eq!(f.local(".claude/settings.json"), None);
+    assert_eq!(f.local(".vscode/tasks.json"), None);
+    assert_eq!(f.local(".env"), None);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script_path = f.files().join("scripts/dev.sh");
+        let bin_path = f.files().join("Tool.app/Contents/MacOS/Tool");
+        let readme_path = f.files().join("README.md");
+        // Project scripts with a shebang preserve 0755 and execute in a local shell.
+        assert_eq!(std::fs::metadata(&script_path).unwrap().permissions().mode() & 0o777, 0o755);
+        // Non-script binaries and ordinary files stay 0644.
+        assert_eq!(std::fs::metadata(&bin_path).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(std::fs::metadata(&readme_path).unwrap().permissions().mode() & 0o777, 0o644);
+
+        let output = std::process::Command::new(&script_path).output().expect("execute synced script");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "synced-ok");
+    }
 }

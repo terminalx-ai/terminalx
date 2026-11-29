@@ -68,7 +68,7 @@ export function HostCommandCard({ request, state, onIntent }: HostCommandCardPro
   return (
     <section aria-labelledby={`${id}-title`} aria-describedby={`${id}-disclosure ${id}-escaping`} className="overflow-hidden rounded-xl border border-hairline-strong bg-card">
       <div className="px-4 pb-3.5 pt-3">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-warning">On {yourComputer}</p>
+        <p className="text-2xs font-medium uppercase tracking-wide text-warning">On {yourComputer}</p>
         <h3 id={`${id}-title`} className="mt-1 text-sm font-medium text-foreground">Run this command on {yourComputer}?</h3>
         <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">{status}</p>
         <dl className="mt-3 space-y-2 text-xs">

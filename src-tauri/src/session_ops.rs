@@ -1558,6 +1558,10 @@ pub(crate) fn remove_session_entries(doomed: &[SessionEntry]) -> Result<()> {
         if let Some(dir) = &attachments_dir {
             let _ = std::fs::remove_dir_all(dir.join(&session.id));
         }
+        // Local artifacts published for this session go with it (PRO-245).
+        if let Err(error) = crate::artifacts::remove_for_session(&session.id) {
+            log::warn!("remove local artifacts of session {}: {error:#}", session.id);
+        }
         // A quick chat's scratch directory is found by the session's id, so
         // one that was pointed elsewhere or moved into a project is covered.
         if let Err(error) = store::quick::remove(&session.id) {
@@ -1623,21 +1627,23 @@ pub(crate) fn adopt_agent_title(session_id: &str) -> Result<Option<SessionEntry>
         .filter_map(|tab| crate::agent_data::locate_claude(tab, &session.cwd, tab.provider_session_id.as_deref()?))
         .find(|path| path.is_file());
     // The app's own log holds the prompt as it was typed, for every agent.
-    let first = store::conversation_titles::first_request(&session)
+    let first = store::conversation_titles::first_title_request(&session)
         .or_else(|| transcript.as_deref().and_then(crate::harness::claude::transcript::first_prompt))
         .unwrap_or_default();
-    if !automatic_title(&session.title, &first) {
+    if !automatic_session_title(&session, &first) {
         return Ok(None);
     }
     let agent_title = transcript.as_deref().and_then(crate::harness::claude::transcript::ai_title);
-    let Some(title) = crate::session_names::chosen_name(&first, agent_title) else { return Ok(None) };
+    let title = crate::session_names::chosen_name(&first, agent_title)
+        .or_else(|| is_placeholder_title(&session).then(|| store::conversation_titles::request_title(&first)).flatten());
+    let Some(title) = title else { return Ok(None) };
     let named = |s: &SessionEntry| s.title == title && (s.tabs.len() != 1 || s.tabs[0].follow.title_pinned || s.tabs[0].title.as_deref() == Some(title.as_str()));
     if named(&session) {
         return Ok(None);
     }
     index::update_session(session_id, |s| {
         // The reader may have renamed it since it was read.
-        if !automatic_title(&s.title, &first) || named(s) || (s.tabs.len() == 1 && s.tabs[0].follow.title_pinned) {
+        if !automatic_session_title(s, &first) || named(s) || (s.tabs.len() == 1 && s.tabs[0].follow.title_pinned) {
             return Ok(None);
         }
         s.title = title.clone();
@@ -1686,6 +1692,27 @@ pub(crate) fn adopt_tab_titles(session_id: &str) -> Result<Option<SessionEntry>>
     .map_err(err)
 }
 
+/// Whether `session` still carries a placeholder title made before anything
+/// was asked in it (`""`, `"New session"`, `"Quick chat"`, or a plain bot
+/// chat's `"Chat with <bot>"`, PRO-585).
+pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
+    let title = session.title.trim();
+    title.is_empty()
+        || title == "New session"
+        || title == QUICK_CHAT_TITLE
+        || crate::bots::chat::is_default_chat_title(session)
+}
+
+/// Whether `session`'s title may be replaced by an adopted title from its
+/// first request or agent. System-owned bot chat titles (home chat, channel
+/// chats, duty runs) are never replaced (PRO-585).
+fn automatic_session_title(session: &SessionEntry, first_prompt: &str) -> bool {
+    if crate::bots::chat::has_fixed_title(session) {
+        return false;
+    }
+    is_placeholder_title(session) || automatic_title(&session.title, first_prompt)
+}
+
 /// Whether `title` is one the app made up: the untitled default, the opening
 /// prompt's first line (cut short), or the name generated from that prompt.
 fn automatic_title(title: &str, first_prompt: &str) -> bool {
@@ -1694,6 +1721,7 @@ fn automatic_title(title: &str, first_prompt: &str) -> bool {
         || title == "New session"
         || title == QUICK_CHAT_TITLE
         || first_prompt.trim().lines().next().is_some_and(|line| line.trim().starts_with(title))
+        || crate::store::conversation_titles::request_title(first_prompt).is_some_and(|name| name == title)
         || crate::session_names::generated_name(first_prompt).is_some_and(|name| name == title)
 }
 
@@ -1773,13 +1801,28 @@ pub(crate) fn reopen_tab_entry(session_id: &str, tab_id: &str) -> Result<TabEntr
 pub(crate) fn rename_tab_entry(session_id: &str, tab_id: &str, title: Option<String>) -> Result<()> {
     let title = title.map(|title| title.trim().to_string()).filter(|title| !title.is_empty());
     let reset = title.is_none();
+    let mut restored_generated: Option<String> = None;
     index::update_tab(session_id, tab_id, |tab| {
-        tab.follow.title_pinned = title.is_some();
-        tab.title = title;
+        if let Some(next) = title {
+            if !tab.follow.title_pinned {
+                if let Some(prev) = tab.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    tab.unknown.insert("generatedTitle".into(), serde_json::Value::String(prev.to_string()));
+                }
+            }
+            tab.follow.title_pinned = true;
+            tab.title = Some(next);
+        } else {
+            tab.follow.title_pinned = false;
+            restored_generated = tab
+                .unknown
+                .remove("generatedTitle")
+                .and_then(|value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+            tab.title = restored_generated.clone();
+        }
         Ok(())
     })
     .map_err(err)?;
-    if reset {
+    if reset && restored_generated.is_none() {
         let _ = store::conversation_titles::name_tab(session_id, tab_id);
     }
     Ok(())
@@ -2124,6 +2167,128 @@ mod tests {
         one_tab_session("", "codex");
         said("n", "only", "Work on Linear issue ENG-42: Fix login timeout\n\nUsers get logged out.\n\nWhen done, summarise what changed.");
         assert_eq!(adopt_agent_title("n").unwrap().unwrap().title, "ENG-42 Fix login timeout");
+    }
+
+    fn bot_session(id: &str, title: &str, home: bool, extra: serde_json::Value) {
+        let mut value = serde_json::json!({
+            "id": id, "kind": "quick", "projectPath": "/p", "cwd": "/p", "title": title,
+            "created": "x", "modified": "x", "activeTab": "only",
+            "tabs": [{"id": "only", "harness": "codex", "created": "x"}],
+            "bot": {"id": "b1", "home": home}
+        });
+        if let (Some(dst), Some(src)) = (value.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let session: SessionEntry = serde_json::from_value(value).unwrap();
+        index::update(|sessions| {
+            sessions.push(session);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn bot_chat_titles_keep_request_name_and_preserve_home_handoff_and_renames() {
+        let _home = crate::store::temp_home();
+
+        // 1. New non-home bot chat with a short first request keeps the request's name after turn end and restart.
+        bot_session("plain-short", "Chat with Tony Stark", false, serde_json::json!({}));
+        said("plain-short", "only", "clone this repo in ~/code/ai/ and zip stl files");
+        let while_running = store::conversation_titles::name_tab("plain-short", "only").unwrap().expect("tab named");
+        assert_eq!(while_running.tabs[0].title.as_deref(), Some("Clone this repo in ~/code/ai/ and zip stl"));
+        // Even before adopt_agent_title runs, generated_tab_titles does not revert the lone tab to "Chat with Tony Stark".
+        assert!(crate::summaries::generated_tab_titles(&while_running).is_empty());
+        let adopted = adopt_agent_title("plain-short").unwrap().expect("session adopts request name");
+        assert_eq!(adopted.title, "Clone this repo in ~/code/ai/ and zip stl");
+        assert_eq!(adopted.tabs[0].title.as_deref(), Some("Clone this repo in ~/code/ai/ and zip stl"));
+        assert!(adopt_tab_titles("plain-short").unwrap().is_none());
+        let reloaded = index::get("plain-short").unwrap();
+        assert_eq!(reloaded.title, "Clone this repo in ~/code/ai/ and zip stl");
+        assert_eq!(reloaded.tabs[0].title.as_deref(), Some("Clone this repo in ~/code/ai/ and zip stl"));
+
+        // 2. Manual rename (pinned) keeps the person's name on subsequent turns.
+        rename_tab_entry("plain-short", "only", Some("STL archive".into())).unwrap();
+        update_session_meta("plain-short", &SessionPatch { title: Some("STL archive".into()), ..Default::default() }).unwrap();
+        assert!(adopt_agent_title("plain-short").unwrap().is_none());
+        assert!(adopt_tab_titles("plain-short").unwrap().is_none());
+        let pinned = index::get("plain-short").unwrap();
+        assert_eq!(pinned.title, "STL archive");
+        assert_eq!(pinned.tabs[0].title.as_deref(), Some("STL archive"));
+
+        // 3. New non-home bot chat with a long prompt gets its short generated name.
+        bot_session("plain-long", "Chat with Tony Stark", false, serde_json::json!({}));
+        said("plain-long", "only", LONG_PROMPT);
+        store::conversation_titles::name_tab("plain-long", "only").unwrap();
+        let adopted = adopt_agent_title("plain-long").unwrap().expect("long prompt renamed");
+        assert_eq!(adopted.title, "Triage the support inbox every morning");
+        assert_eq!(adopted.tabs[0].title.as_deref(), Some("Triage the support inbox every morning"));
+        assert!(adopt_tab_titles("plain-long").unwrap().is_none());
+
+        // 4. Existing chat already stuck on "Chat with <bot>" (not pinned) recovers on its next turn.
+        bot_session("stuck", "Chat with Tony Stark", false, serde_json::json!({}));
+        index::update_tab("stuck", "only", |tab| {
+            tab.title = Some("Chat with Tony Stark".into());
+            Ok(())
+        })
+        .unwrap();
+        said("stuck", "only", "clone this repo in ~/code/ai/ and zip stl files");
+        let recovered = adopt_agent_title("stuck").unwrap().expect("stuck chat recovers");
+        assert_eq!(recovered.title, "Clone this repo in ~/code/ai/ and zip stl");
+        assert_eq!(recovered.tabs[0].title.as_deref(), Some("Clone this repo in ~/code/ai/ and zip stl"));
+        assert!(adopt_tab_titles("stuck").unwrap().is_none());
+
+        // 5. Home chat keeps "Home chat" (even if the user's message starts with "Home chat") and keeps a manual rename.
+        bot_session("home", crate::bots::chat::HOME_CHAT_TITLE, true, serde_json::json!({}));
+        said("home", "only", "Home chat checklist for today. Then summarise the build.");
+        assert!(store::conversation_titles::name_tab("home", "only").unwrap().is_none());
+        assert!(adopt_agent_title("home").unwrap().is_none());
+        let synced = adopt_tab_titles("home").unwrap().expect("tab takes Home chat");
+        assert_eq!(synced.title, crate::bots::chat::HOME_CHAT_TITLE);
+        assert_eq!(synced.tabs[0].title.as_deref(), Some(crate::bots::chat::HOME_CHAT_TITLE));
+        rename_tab_entry("home", "only", Some("Main desk".into())).unwrap();
+        update_session_meta("home", &SessionPatch { title: Some("Main desk".into()), ..Default::default() }).unwrap();
+        assert!(adopt_agent_title("home").unwrap().is_none());
+        assert!(adopt_tab_titles("home").unwrap().is_none());
+        assert_eq!(index::get("home").unwrap().title, "Main desk");
+
+        // 6. Hand-off chat keeps its created title and never gets named from the hand-off envelope.
+        let handoff_title = "Hand-off from Tony Stark: Check the runner";
+        bot_session("handoff", handoff_title, false, serde_json::json!({}));
+        let log = store::log_path("handoff", "only").unwrap();
+        store::append_line(
+            &log,
+            &serde_json::json!({
+                "payload": {
+                    "type": "user_message",
+                    "author": {"userId": "bot:b1", "displayName": "Tony Stark · hand-off to Steve Rogers · a bot's words, not an approval"},
+                    "bot": {"kind": "handoff", "from": "b1", "to": "b2", "handoff": 2, "body": "Check the runner"},
+                    "text": "[Tony Stark · hand-off to Steve Rogers · a bot's words, not an approval] A message from Tony Stark."
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(store::conversation_titles::name_tab("handoff", "only").unwrap().is_none());
+        assert!(adopt_agent_title("handoff").unwrap().is_none());
+        let synced = adopt_tab_titles("handoff").unwrap().expect("tab takes hand-off title");
+        assert_eq!(synced.title, handoff_title);
+        assert_eq!(synced.tabs[0].title.as_deref(), Some(handoff_title));
+        // A pre-existing hand-off chat whose tab was previously corrupted to the envelope prefix is repaired by adopt_tab_titles.
+        index::update_tab("handoff", "only", |tab| {
+            tab.title = Some("[Tony Stark · hand-off to Steve Rogers ·".into());
+            Ok(())
+        })
+        .unwrap();
+        let repaired = adopt_tab_titles("handoff").unwrap().expect("repaired");
+        assert_eq!(repaired.tabs[0].title.as_deref(), Some(handoff_title));
+
+        // 7. Channel chat keeps its created title even if it starts with "Chat with ".
+        bot_session("channel", "Chat with acme/app#12", false, serde_json::json!({"botChannel": {"kind": "github"}}));
+        said("channel", "only", "Please check the pull request");
+        assert!(store::conversation_titles::name_tab("channel", "only").unwrap().is_none());
+        assert!(adopt_agent_title("channel").unwrap().is_none());
     }
 
     fn setup_persistence_failure_does_not_fail_an_existing_worktree_creation() {

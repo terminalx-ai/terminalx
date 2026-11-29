@@ -311,7 +311,7 @@ try {
         "Add a machine is the primary button with +, 32 px tall, beside Your machines": !!section.add && section.add.primary && section.add.plus && section.add.besideHeading && Math.abs(section.add.height - 32) <= 0.5,
         "no pairing code sits between the switch and Your machines": section.codeAfterYours,
         "a Mac has the monitor icon": section.macIcons.length > 0 && section.macIcons.every((icon) => icon === "monitor"),
-        "Revoke is 13 px": section.revoke?.size === 13,
+        "Revoke is 12 px": section.revoke?.size === 12,
         "no text in the two lists is under 12 px": section.small.length === 0,
         "last-seen times are on the 24-hour clock": !/\d [AP]M\b/.test(section.text),
       }, section);

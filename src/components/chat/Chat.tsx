@@ -7,14 +7,17 @@ import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock } from "./TurnBlock";
 import { PermissionCard, QuestionCard } from "./AskCards";
+import { PlanCard } from "./PlanCard";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { RaccoonRunner, RaccoonScene } from "@/components/raccoon/Raccoon";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
 import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
-import { DisclosureMemory, SearchDisclosures, type Disclosures } from "./disclosures";
+import { DisclosureBulk, DisclosureMemory, SearchDisclosures, type DisclosureBulkState, type Disclosures } from "./disclosures";
 import { useChatFind } from "./ChatFind";
 import { usePrefs } from "@/lib/prefs";
+import { useShortcut } from "@/lib/hotkeys";
 import { PromptMap } from "./PromptMap";
+import { ReadingAloudBar } from "./ReadingAloudBar";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
 
@@ -100,6 +103,10 @@ export const Chat = memo(function Chat({
   progressing = live,
   onAnswerPermission,
   onAnswerQuestions,
+  onCancelAsk,
+  onHandOffPlan,
+  onSavePlan,
+  onLeavePlanMode,
   answering,
   answerBlockedReason,
   askDetail = false,
@@ -120,6 +127,7 @@ export const Chat = memo(function Chat({
   onReset,
   onRetryInNewChat,
   onRetry,
+  onCompact,
   unavailable,
   agent,
   onGoalCommand,
@@ -138,8 +146,12 @@ export const Chat = memo(function Chat({
   cwd?: string;
   live: boolean;
   progressing?: boolean;
-  onAnswerPermission: (requestId: string, optionId: string) => void;
-  onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void;
+  onAnswerPermission: (requestId: string, optionId: string, message?: string) => void | Promise<void>;
+  onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void | Promise<void>;
+  onCancelAsk?: () => void;
+  onHandOffPlan?: (plan: string) => void;
+  onSavePlan?: (filename: string, content: string) => Promise<string | null>;
+  onLeavePlanMode?: () => void;
   answering: boolean;
   /** Set when this reader may not answer permission requests or questions (a shared workspace's viewer). */
   answerBlockedReason?: string | null;
@@ -185,6 +197,8 @@ export const Chat = memo(function Chat({
    * standing leaves the tab idle, and sending wakes the agent as the composer would.
    */
   onRetry?: (seq: number) => void;
+  /** Compact the conversation in place on a context-limit failure (PRO-232). */
+  onCompact?: () => void;
   /**
    * Why each turn action this session cannot take here is off (#1289): it is
    * shown disabled, with the reason, where it would have been offered.
@@ -225,6 +239,12 @@ export const Chat = memo(function Chat({
   /** The turns this render drew from, for working `tops` out again between renders. */
   const turnList = useRef(turns);
   const [disclosures] = useState<Disclosures>(() => new Map());
+  const [bulkDisclosures, setBulkDisclosures] = useState<DisclosureBulkState>({ open: false, version: 0 });
+  const toggleAllToolCalls = useCallback(() => {
+    disclosures.clear();
+    setBulkDisclosures((was) => ({ open: !was.open, version: was.version + 1 }));
+  }, [disclosures]);
+  useShortcut("session.expandAllToolCalls", toggleAllToolCalls, { enabled: takesKeys });
   /** An off-screen anchor. Search names its turn; ordinary links may need every turn drawn to locate it. */
   const [seeking, setSeeking] = useState<{ id: string; turnKey?: string } | null>(null);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -502,6 +522,7 @@ export const Chat = memo(function Chat({
       <div ref={scroller} data-chat-scroller className="min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]">
         <div ref={content} className="mx-auto w-full max-w-3xl px-6 pb-4 pt-5">
           <DisclosureMemory value={disclosures}>
+          <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>
           {!turns.length && !live && !sending && !pending && !firstMessage && loading && (
             // Loading is a label alone; the scene is for a conversation that really is empty.
@@ -545,6 +566,7 @@ export const Chat = memo(function Chat({
                 // A failed last turn can go again: its prompt, sent as a new message.
                 onRetry={isLast && !t.live && !sending ? onRetry : undefined}
                 onRetryInNewChat={isLast && !sending ? onRetryInNewChat : undefined}
+                onCompact={isLast && !sending ? onCompact : undefined}
                 forkUnavailable={unavailable?.fork}
                 resetUnavailable={!isLast && !live && !sending ? unavailable?.reset : undefined}
                 secondOpinionUnavailable={unavailable?.secondOpinion}
@@ -559,26 +581,40 @@ export const Chat = memo(function Chat({
           {sending && <SendingMessage message={sending} cwd={cwd} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-[13px] text-shimmer">{COMPACTING_LINE}</div>
+            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-shimmer">{COMPACTING_LINE}</div>
           )}
           {transcript.retry && progressing && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-[13px] text-warning">
+            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-warning">
               Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
               {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
             </div>
           )}
           {transcript.pendingAsks.map((ask) => (
             <div key={ask.requestId} className="mb-3">
-              {ask.kind === "permission" ? (
-                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => onAnswerPermission(ask.requestId, o)} />
+              {ask.kind === "permission" && ask.toolName === "ExitPlanMode" ? (
+                <PlanCard
+                  ask={ask}
+                  busy={answering}
+                  blockedReason={answerBlockedReason}
+                  meta={askMeta}
+                  takesKeys={takesKeys}
+                  linkContext={cwd ? { sessionId, cwd } : undefined}
+                  onAnswer={(o, msg) => onAnswerPermission(ask.requestId, o, msg)}
+                  onHandOff={onHandOffPlan}
+                  onSavePlan={onSavePlan}
+                  onLeavePlanMode={onLeavePlanMode}
+                />
+              ) : ask.kind === "permission" ? (
+                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => void onAnswerPermission(ask.requestId, o)} />
               ) : (
-                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
+                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} takesKeys={takesKeys} onCancel={onCancelAsk} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
               )}
             </div>
           ))}
           {/* Room to scroll the last of the transcript out from under the footer. Inside the content, so growing it re-pins. */}
           <div aria-hidden style={{ height: footerHeight }} />
           </SearchDisclosures>
+          </DisclosureBulk>
           </DisclosureMemory>
         </div>
       </div>
@@ -617,6 +653,7 @@ export const Chat = memo(function Chat({
           </Button>
         </div>
         <RaccoonRunner active={progressing} obstacle={!atBottom} />
+        <ReadingAloudBar sessionId={sessionId} tabId={tabId} />
         {footer}
       </div>
     </div>

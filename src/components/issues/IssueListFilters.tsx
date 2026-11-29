@@ -71,7 +71,7 @@ export function IssueListFilters({
             <DropdownMenuItem onSelect={() => set({ teamId: null })}>All teams</DropdownMenuItem>
             {teams.map((t) => (
               <DropdownMenuItem key={t.id} onSelect={() => set({ teamId: t.id })}>
-                <span className="font-mono text-[11px] text-faint">{t.key}</span>
+                <span className="font-mono text-2xs text-faint">{t.key}</span>
                 <span>{t.name}</span>
               </DropdownMenuItem>
             ))}
@@ -311,7 +311,7 @@ function LabelFilterMenu({
                   onMouseEnter={() => setActive(index)}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => toggle(each.name)}
-                  className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1 text-[13px]", index === active && "bg-veil-strong")}
+                  className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1 text-xs", index === active && "bg-veil-strong")}
                 >
                   <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: each.color ? `#${each.color}` : "var(--ink-faint)" }} />
                   <span className="min-w-0 flex-1 truncate">{each.name}</span>
@@ -320,7 +320,7 @@ function LabelFilterMenu({
               );
             })}
           </div>
-          <div className="flex items-center gap-2 border-t border-hairline px-3 py-1.5 text-[11px] text-faint">
+          <div className="flex items-center gap-2 border-t border-hairline px-3 py-1.5 text-2xs text-faint">
             <span className="min-w-0 flex-1">{provider === "github" ? "Issues with all of these" : "Issues with any of these"}</span>
             {labels.length > 0 && (
               <button type="button" onClick={() => onChange([])} className="shrink-0 hover:text-foreground">

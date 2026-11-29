@@ -106,6 +106,7 @@ beforeEach(() => {
   store.selectedProject = project.path;
   project.kind = "git";
   delete project.issuePipeline;
+  delete project.repositorySettings;
   vi.stubGlobal("crypto", { randomUUID: vi.fn(() => "attachment-1") });
   vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => "blob:preview"), revokeObjectURL: vi.fn() }));
 });
@@ -1099,5 +1100,35 @@ describe("agent accounts", () => {
     fireEvent.click(create);
     await waitFor(() => expect(createQuickChat).toHaveBeenCalled());
     expect(createQuickChat.mock.calls[0][0]).toMatchObject({ account: WORK });
+  });
+});
+
+describe("repository default base branch (PRO-181)", () => {
+  it("shows the repository's configured defaultBaseBranch in new-worktree controls while letting the backend resolve baseRef", async () => {
+    project.repositorySettings = { filesToCopy: [], defaultBaseBranch: "origin/develop" };
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "check_agent_readiness") return { state: "ready", checkedAt: null, version: null };
+      if (cmd === "work_status") return { branch: "main", defaultBranch: "main" };
+      if (cmd === "preview_workspace_name") return "fix-login";
+      if (cmd === "create_session") return created;
+      if (cmd === "agent_accounts_list") return { agent: "claude", accounts: [], defaultAccount: "local", projectDefaults: {} };
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    render(<NewSessionView onCreated={vi.fn()} useWorktree={true} onUseWorktreeChange={vi.fn()} />);
+
+    const header = screen.getByTestId("new-session-header");
+    await waitFor(() => expect(within(header).getByTestId("base-branch-chip").textContent).toContain("from origin/develop"));
+    expect(within(header).getByTestId("base-branch-chip").getAttribute("aria-label")).toBe("Base branch: origin/develop");
+
+    fireEvent.click(within(header).getByTestId("worktree-chip"));
+    await waitFor(() => expect(screen.getByText("New branch from origin/develop")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix login" } });
+    const start = screen.getByRole("button", { name: "Create" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_session", expect.objectContaining({
+      req: expect.objectContaining({ projectPath: project.path, useWorktree: true, baseRef: null }),
+    })));
   });
 });

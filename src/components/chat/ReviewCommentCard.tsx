@@ -31,7 +31,7 @@ export function ReviewCommentCard({ call, comment, linkContext }: { call: ToolCa
   const count = comment.endLine - comment.startLine + 1;
   const truncated = comment.quoteTruncated === true || count > 20 || quote.length < comment.lineText.length;
   return (
-    <div className="my-1 rounded-md border border-border bg-well px-3 py-2 text-[13px]" data-testid="review-comment-card">
+    <div className="my-1 rounded-md border border-border bg-well px-3 py-2 text-xs" data-testid="review-comment-card">
       <div className="flex items-center gap-2">
         <Icon className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="shrink-0 text-muted-foreground">{label}{" "}</span>

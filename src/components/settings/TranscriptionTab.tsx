@@ -220,7 +220,7 @@ export function TranscriptionTab() {
                     >
                       <span className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${percent}%` }} />
                     </span>
-                    <span className="w-10 text-right text-[11px] tabular-nums text-faint">{p && p.total ? `${percent}%` : ""}</span>
+                    <span className="w-10 text-right text-2xs tabular-nums text-faint">{p && p.total ? `${percent}%` : ""}</span>
                     <WithTooltip label="Cancel download">
                       <Button variant="ghost" size="icon-xs" aria-label={`Cancel download of ${m.name}`} disabled={Boolean(busyAction)} onClick={() => void transcription.cancelDownload(m.id)}>
                         <X />
@@ -229,7 +229,7 @@ export function TranscriptionTab() {
                   </div>
                 ) : m.installed ? (
                   <div className="flex items-center gap-1">
-                    <span className="flex items-center gap-1 text-[11px] text-add">
+                    <span className="flex items-center gap-1 text-2xs text-add">
                       <Check className="size-3" /> Downloaded
                     </span>
                     <WithTooltip label="Delete model">
@@ -328,8 +328,8 @@ function ModelCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{name}</span>
-            {badge && <span className="rounded-full bg-veil-strong px-2 py-0.5 text-[10.5px] text-muted-foreground">{badge}</span>}
-            {selected && <span className="text-[11px] text-faint">in use</span>}
+            {badge && <span className="rounded-full bg-veil-strong px-2 py-0.5 text-2xs text-muted-foreground">{badge}</span>}
+            {selected && <span className="text-2xs text-faint">in use</span>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
           <div className="mt-1 text-xs text-muted-foreground">{meta}</div>

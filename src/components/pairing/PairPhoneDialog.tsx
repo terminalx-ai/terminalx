@@ -25,8 +25,8 @@ const MODE_COPY: Record<PairingConnectionMode, string> = {
   "local-only": `Phone must be on this Wi-Fi or reach ${thisComputer} through Tailscale. No Relay invite is made. The connection is end-to-end encrypted.`,
 };
 
-const sectionLabel = "text-[11px] uppercase tracking-[.08em] text-faint";
-const soft = "text-[12.5px] leading-[19px] text-muted-foreground";
+const sectionLabel = "text-2xs uppercase tracking-[.08em] text-faint";
+const soft = "text-xs leading-[19px] text-muted-foreground";
 
 /** The Pair a phone dialog, wherever it was opened from. It also opens by itself while a phone waits for approval. */
 export function PairPhoneDialogHost() {
@@ -54,7 +54,7 @@ function PairPhoneDialog() {
           <Smartphone className="size-[17px] shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0 leading-4">
             <DialogTitle className="text-sm font-semibold">Pair a phone</DialogTitle>
-            <DialogDescription className="truncate text-[11.5px] text-faint">
+            <DialogDescription className="truncate text-xs text-faint">
               Drive {thisComputer}'s sessions and your cloud workspaces from the TerminalX phone app
             </DialogDescription>
           </div>
@@ -135,7 +135,7 @@ function PairPhoneBody() {
             <li>Approve here when the phone asks</li>
           </ol>
           <label className="mt-1 flex items-center gap-3">
-            <span className="text-[12.5px]">Keep {thisComputer} awake while a phone is connected{!isMac && <span className="block text-xs text-muted-foreground">Available on macOS only.</span>}</span>
+            <span className="text-xs">Keep {thisComputer} awake while a phone is connected{!isMac && <span className="block text-xs text-muted-foreground">Available on macOS only.</span>}</span>
             <Switch
               className="ml-auto"
               aria-label={`Keep ${thisComputer} awake while a phone is connected`}
@@ -155,7 +155,7 @@ function PairPhoneBody() {
 function RelayLine({ signedIn, accountReady, accountBusy, status }: { signedIn: boolean; accountReady: boolean; accountBusy: boolean; status: PairingStatus }) {
   if (accountReady && !signedIn) {
     return (
-      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="size-1.5 shrink-0 rounded-full bg-faint" aria-hidden />
         <span className="min-w-0 flex-1">Sign in to pair through Relay, or choose Only this network.</span>
         <Button size="xs" variant="outline" disabled={accountBusy} onClick={() => void signIn()}>
@@ -173,14 +173,14 @@ function RelayLine({ signedIn, accountReady, accountBusy, status }: { signedIn: 
       : (message ?? "Relay is not connected");
   return (
     <div className="grid gap-1" data-testid="relay-status">
-      <div className="flex items-start gap-2 text-[12.5px] leading-[19px]">
+      <div className="flex items-start gap-2 text-xs leading-[19px]">
         <span
           aria-hidden
           className={cn("mt-[7px] size-1.5 shrink-0 rounded-full", ready ? "bg-add" : phase === "connecting" ? "bg-warning" : "bg-destructive")}
         />
         <span>{text}</span>
       </div>
-      {!ready && <p className="pl-3.5 text-[11.5px] text-faint">Choose Only this network to pair a phone nearby meanwhile.</p>}
+      {!ready && <p className="pl-3.5 text-xs text-faint">Choose Only this network to pair a phone nearby meanwhile.</p>}
     </div>
   );
 }
@@ -253,7 +253,7 @@ function CodeColumn({ mode, signedIn, canGenerate }: { mode: PairingConnectionMo
               : ""}
       </span>
       {showing && offer.connectionMode === "automatic" && !offer.directAvailable && (
-        <p className="text-center text-[11px] text-faint">Nearby connections are unavailable right now. This code works through Relay.</p>
+        <p className="text-center text-2xs text-faint">Nearby connections are unavailable right now. This code works through Relay.</p>
       )}
       <Button variant="outline" size="sm" disabled={pairing.busy || !canGenerate} onClick={() => void generatePairing(mode)}>
         {pairing.busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Generate a new code
@@ -279,8 +279,8 @@ function EmptyCode({ expired, busy, error, mode, signedIn }: { expired: boolean;
         : ["No code yet", "Generate a code to pair a phone."];
   return (
     <div className="grid gap-1">
-      <div className="text-[12.5px] font-medium">{title}</div>
-      <div className="text-[11.5px] leading-4 text-muted-foreground">{detail}</div>
+      <div className="text-xs font-medium">{title}</div>
+      <div className="text-xs leading-4 text-muted-foreground">{detail}</div>
     </div>
   );
 }
@@ -294,15 +294,15 @@ function ApprovalPrompt({ request }: { request: PairingApprovalRequest }) {
   return (
     <section role="group" aria-label="Approve this phone" data-testid="pairing-approval" className="grid w-full justify-items-center gap-3 text-center">
       <div className="grid gap-1">
-        <div className="text-[13px] font-medium">{name} wants to pair</div>
-        <p className="text-[11.5px] leading-4 text-muted-foreground">Approve only if the phone shows the same fingerprint.</p>
+        <div className="text-xs font-medium">{name} wants to pair</div>
+        <p className="text-xs leading-4 text-muted-foreground">Approve only if the phone shows the same fingerprint.</p>
       </div>
-      <div className="grid w-full gap-0.5 rounded-xl bg-well py-3 font-mono text-[20px] leading-7 tracking-[.06em]" aria-label={`Fingerprint ${request.fingerprint}`}>
+      <div className="grid w-full gap-0.5 rounded-xl bg-well py-3 font-mono text-xl leading-7 tracking-[.06em]" aria-label={`Fingerprint ${request.fingerprint}`}>
         {fingerprintLines(request.fingerprint).map((line) => (
           <span key={line} aria-hidden>{line}</span>
         ))}
       </div>
-      <div className="text-[11.5px] text-faint">
+      <div className="text-xs text-faint">
         Scanned {pathLabel(request.transport)} · declines in {minutesSeconds(remaining)}
       </div>
       <div className="grid w-full grid-cols-2 gap-2">

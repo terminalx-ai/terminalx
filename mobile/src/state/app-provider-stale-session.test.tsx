@@ -13,7 +13,7 @@ const fake = vi.hoisted(() => ({
   listeners: [] as ((state: string) => void)[],
   now: 1_800_000_000_000,
   // The server's sign-in, as `cloudTokens.rotateRefresh` keeps it.
-  server: { refresh: "", previous: null as string | null, replayEndsAt: 0, issued: null as null | Record<string, unknown>, revoked: false, minted: 0 },
+  server: { refresh: "", previous: null as string | null, replayEndsAt: 0, issued: null as null | Record<string, unknown>, revoked: false, unavailable: null as string | null, minted: 0 },
   refreshes: [] as string[],
 }));
 vi.mock("@react-native-community/netinfo", () => ({ default: { addEventListener: () => () => undefined } }));
@@ -42,6 +42,7 @@ vi.mock("../auth/protocol", async (original) => ({
   refreshSession: async (_config: unknown, session: { refreshToken: string; user: unknown }) => {
     fake.refreshes.push(session.refreshToken);
     const server = fake.server;
+    if (server.unavailable) return { status: "unavailable", reason: server.unavailable };
     if (server.revoked) return { status: "rejected" };
     if (session.refreshToken === server.previous) {
       if (fake.now < server.replayEndsAt) return { status: "refreshed", session: server.issued };
@@ -100,7 +101,7 @@ beforeEach(async () => {
   fake.storage.clear();
   fake.listeners = [];
   fake.refreshes = [];
-  fake.server = { refresh: "refresh-0", previous: null, replayEndsAt: 0, issued: null, revoked: false, minted: 0 };
+  fake.server = { refresh: "refresh-0", previous: null, replayEndsAt: 0, issued: null, revoked: false, unavailable: null, minted: 0 };
   fake.storage.set(SESSION_KEY, JSON.stringify({ accessToken: "access-0", refreshToken: "refresh-0", expiresAt: fake.now + 30 * 60_000, user: { userId: "user-ada", email: "ada@example.com" } }));
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(<AppProvider><Probe /></AppProvider>));
@@ -157,4 +158,38 @@ it("still signs out when the server refuses the stored session's own refresh tok
   expect(fake.storage.has("terminalx:draft:host-1:s-1:t-1")).toBe(false);
   expect(fake.storage.has("terminalx:draft-id:host-1:s-1:t-1")).toBe(false);
   expect(fake.storage.has("secure:terminalx.local.storage.key.v1")).toBe(false);
+});
+
+it("stays signed in and preserves Keychain when foreground refresh hits a temporary network or 5xx error (PRO-600)", async () => {
+  minutes(31);
+  fake.server.unavailable = "refresh_failed_503";
+  await appState("inactive");
+  await appState("active");
+  expect(fake.refreshes).toEqual(["refresh-0"]);
+  expect(fake.server.revoked).toBe(false);
+  expect(seen.current!.session?.refreshToken).toBe("refresh-0");
+  expect(JSON.parse(fake.storage.get(SESSION_KEY)!).refreshToken).toBe("refresh-0");
+  // Once the service recovers, the next foreground refresh succeeds with the preserved token.
+  fake.server.unavailable = null;
+  await appState("active");
+  expect(fake.refreshes).toEqual(["refresh-0", "refresh-0"]);
+  expect(seen.current!.session?.refreshToken).toBe("refresh-1");
+});
+
+it("coalesces concurrent foreground active + cloud screen refresh after Cancel on GitHub prompt into one rotation (PRO-600)", async () => {
+  // Stored session is due right as Cancel brings the app back to active while GitHub connect polls/cancels.
+  minutes(30);
+  await act(async () => {
+    const cloudCall = refreshStoredSession();
+    const cancelCall = refreshStoredSession();
+    for (const listener of [...fake.listeners]) listener("active");
+    const [a, b] = await Promise.all([cloudCall, cancelCall]);
+    expect(a.status).toBe("refreshed");
+    expect(b.status).toBe("refreshed");
+  });
+  await settle();
+  expect(fake.refreshes).toEqual(["refresh-0"]);
+  expect(fake.server.revoked).toBe(false);
+  expect(seen.current!.session?.refreshToken).toBe("refresh-1");
+  expect((await readSession())?.refreshToken).toBe("refresh-1");
 });

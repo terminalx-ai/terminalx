@@ -3,7 +3,9 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, ty
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { FileLock, Info, Lock, Play, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EnvironmentInfo } from "@/components/cloud/EnvironmentInfo";
 import { errorMessage } from "@/lib/api";
+import { useEnvironmentInfoRuntime } from "@/lib/environmentInfoRuntime";
 import { configuration, type Configuration, type ConfigurationLayer } from "@/lib/configuration";
 import { updateProject, useSessionStore } from "@/lib/sessions";
 import { rerunSetup, useWorkspaceSetups } from "@/lib/workspaceSetup";
@@ -93,11 +95,11 @@ function ScriptsPage({ project }: { project: Project }) {
   return <section aria-label={`${project.name} scripts`} className="flex flex-col gap-6">
     <header className="min-w-0">
       <h3 className="text-sm font-medium">Scripts</h3>
-      <p className="mt-0.5 text-[12.5px] text-muted-foreground">Commands that run when a workspace is set up, run or removed.</p>
+      <p className="mt-0.5 text-xs text-muted-foreground">Commands that run when a workspace is set up, run or removed.</p>
     </header>
     {scriptsNeedTrust && !notNow && <div role="region" aria-label="Repository trust" className="-mt-2 flex items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3">
       <ShieldAlert className="size-4 shrink-0 self-start text-warning" aria-hidden />
-      <p className="min-w-0 flex-1 text-[13px] leading-5"><span className="font-mono font-medium">{SHARED_FILE}</span> in this repository wants to run commands when a workspace is created or removed. Nothing runs until you trust it.</p>
+      <p className="min-w-0 flex-1 text-xs leading-5"><span className="font-mono font-medium">{SHARED_FILE}</span> in this repository wants to run commands when a workspace is created or removed. Nothing runs until you trust it.</p>
       <Button variant="outline" size="sm" className="shrink-0 whitespace-nowrap" disabled={trusting} onClick={() => setNotNow(true)}>Not now</Button>
       <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={trusting} onClick={() => void review()}>{trusting ? "Reviewing…" : "Review and trust"}</Button>
     </div>}
@@ -117,8 +119,8 @@ function ScriptsPage({ project }: { project: Project }) {
     </div> : !error && <p role="status" className="text-xs text-muted-foreground">Loading scripts…</p>}
     <section id={environmentId} aria-labelledby={`${environmentId}-title`} className="flex min-w-0 scroll-mt-6 flex-col gap-3">
       <div>
-        <h4 id={`${environmentId}-title`} className="text-[15px] font-semibold">Environment variables</h4>
-        <p className="mt-1 text-[13px] text-muted-foreground">Passed to scripts, agents and terminals in {project.name}, over your personal ones.</p>
+        <h4 id={`${environmentId}-title`} className="text-sm font-semibold">Environment variables</h4>
+        <p className="mt-1 text-xs text-muted-foreground">Passed to scripts, agents and terminals in {project.name}, over your personal ones.</p>
       </div>
       <EnvironmentTable key={project.path} project={project.path} projects={[project]} emptyText={`No variables set for ${project.name}.`} />
     </section>
@@ -138,7 +140,7 @@ const CARD_HEADER = "flex min-h-10 items-center gap-2 border-b border-hairline p
 /** A script card's header: its name, what it does, and its controls on the right. */
 function CardHeader({ title, description, children }: { title: string; description: string; children?: ReactNode }) {
   return <div className={CARD_HEADER}>
-    <h4 className="shrink-0 text-[13px] font-semibold">{title}</h4>
+    <h4 className="shrink-0 text-xs font-semibold">{title}</h4>
     <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{description}</span>
     {children}
   </div>;
@@ -214,8 +216,8 @@ function ScriptCard({ kind, project, resolved, reload, untrusted, environmentId 
       <CardHeader title={kind === "setup" ? "Setup" : "Archive"} description={kind === "setup" ? "runs once when a worktree is created" : "runs before a worktree is removed"}>
         {!locked && (dirty || busy) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : `Save ${kind} script`}</Button>}
         {locked && <Lock className="size-3.5 shrink-0 text-warning" aria-label="Locked" />}
-        {chip && <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-mention/10 px-1.5 py-0.5 text-[11px] text-mention"><FileLock className="size-3" aria-hidden />{chip}</span>}
-        {kind === "setup" ? <EnvironmentInfo environmentId={environmentId} /> : <label className="flex shrink-0 items-center gap-2 text-xs text-faint" title="If it fails or times out, TerminalX asks before removing the worktree.">timeout
+        {chip && <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-mention/10 px-1.5 py-0.5 text-2xs text-mention"><FileLock className="size-3" aria-hidden />{chip}</span>}
+        {kind === "setup" ? <SetupEnvironmentInfo projectPath={project.path} environmentId={environmentId} /> : <label className="flex shrink-0 items-center gap-2 text-xs text-faint" title="If it fails or times out, TerminalX asks before removing the worktree.">timeout
           <select aria-label="Archive timeout" disabled={busy || timeoutLocked} value={draftTimeout} onChange={(event) => {
             const minutes = Number(event.target.value);
             setEdited(true); setDraftTimeout(minutes); setMessage(null);
@@ -303,21 +305,27 @@ function RunCard({ project }: { project: Project }) {
   </div>;
 }
 
-function EnvironmentInfo({ environmentId }: { environmentId: string }) {
+function SetupEnvironmentInfo({ projectPath, environmentId }: { projectPath: string; environmentId: string }) {
+  const { enabled, scopeKey, target } = useEnvironmentInfoRuntime({ projectPath });
+  const trigger = <button type="button" className="flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-hairline-strong px-2 text-xs text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
+    <Info className="size-3.5" aria-hidden /> Environment info
+  </button>;
+  const help = <ul className="flex list-disc flex-col gap-1.5 pl-4 text-xs leading-5 text-muted-foreground marker:text-faint">
+    <li>Runs in the new workspace’s folder, in a visible Setup tab.</li>
+    <li>Loads <PopoverPrimitive.Close asChild><button type="button" className="text-foreground underline underline-offset-2 hover:opacity-80" onClick={() => document.getElementById(environmentId)?.scrollIntoView({ block: "start", behavior: "smooth" })}>your and the project’s variables</button></PopoverPrimitive.Close>.</li>
+    <li><span className="font-mono">$TERMINALX_REPO_ROOT</span> is the project root; <span className="font-mono">$TERMINALX_WORKSPACE_PATH</span> the workspace.</li>
+  </ul>;
+
+  if (enabled) return <EnvironmentInfo scopeKey={scopeKey} trigger={trigger} {...target}>
+    <div className="mt-3 border-t border-hairline pt-3">{help}</div>
+  </EnvironmentInfo>;
+
   return <PopoverPrimitive.Root>
-    <PopoverPrimitive.Trigger asChild>
-      <button type="button" className="flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-hairline-strong px-2 text-xs text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
-        <Info className="size-3.5" aria-hidden /> Environment info
-      </button>
-    </PopoverPrimitive.Trigger>
+    <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content side="bottom" align="end" sideOffset={6} aria-label="Environment info"
         className="z-(--z-menu) w-[20.5rem] max-w-[calc(100vw-2rem)] rounded-lg bg-popover px-4 py-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in">
-        <ul className="flex list-disc flex-col gap-1.5 pl-4 text-xs leading-5 text-muted-foreground marker:text-faint">
-          <li>Runs in the new workspace’s folder, in a visible Setup tab.</li>
-          <li>Loads <PopoverPrimitive.Close asChild><button type="button" className="text-foreground underline underline-offset-2 hover:opacity-80" onClick={() => document.getElementById(environmentId)?.scrollIntoView({ block: "start", behavior: "smooth" })}>your and the project’s variables</button></PopoverPrimitive.Close>.</li>
-          <li><span className="font-mono">$TERMINALX_REPO_ROOT</span> is the project root; <span className="font-mono">$TERMINALX_WORKSPACE_PATH</span> the workspace.</li>
-        </ul>
+        {help}
       </PopoverPrimitive.Content>
     </PopoverPrimitive.Portal>
   </PopoverPrimitive.Root>;

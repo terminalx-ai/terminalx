@@ -82,7 +82,7 @@ fn row_status_distinguishes_live_permission_question_and_plan_and_clears_after_a
         let mut rt = rig.rt.lock().unwrap();
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             request_id: tool.into(), tool_use_id: tool.into(), tool_name: tool.into(), input: json!({}),
-            title: None, description: None, reason: None, cwd: None, options: vec![],
+            title: None, description: None, reason: None, cwd: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
         assert_eq!(rt.status, TabStatus::Waiting);
         assert_eq!(row_status::activity(&rt), Some(expected));
@@ -412,6 +412,7 @@ impl Rig {
                 by_hand: None,
             }),
             pending: HashMap::new(),
+            mcp_questions: HashMap::new(),
             queued: Vec::new(),
             held_queue: Default::default(),
             turn_open: false,
@@ -433,6 +434,12 @@ impl Rig {
             last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
+            route_switch_after_turn: false,
+            route_turn_unfinished: false,
+            route_notice: None,
+            route_sign_in: false,
+            route_unsettled_since: None,
+            route_unsettled_told: false,
             stopping: false,
             stop_in_flight: false,
             stopping_pid: None,
@@ -1872,7 +1879,7 @@ fn a_silent_turn_waiting_for_approval_is_counted_separately() {
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             cwd: None,
             request_id: "r1".into(), tool_use_id: "call-2".into(), tool_name: "Bash".into(),
-            input: json!({ "command": "ls" }), title: None, description: None, reason: None, options: vec![],
+            input: json!({ "command": "ls" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
     }
     assert_eq!(rig.counts(), (0, 1));
@@ -2670,7 +2677,7 @@ fn an_open_turn_recovers_on_its_next_tool_or_reasoning_event() {
         assert_eq!(rt.recovery, None, "a repeated nonfatal report stays in the transcript");
         rig.manager.apply(&mut rt, error, None);
         rig.manager.apply(&mut rt, Payload::PermissionRequested { cwd: None, request_id: "ask".into(), tool_use_id: "call-2".into(),
-            tool_name: "Bash".into(), input: json!({}), title: None, description: None, reason: None, options: vec![] }, None);
+            tool_name: "Bash".into(), input: json!({}), title: None, description: None, reason: None, options: vec![], agent_id: None, agent_type: None }, None);
         let child = Some(SubagentRef { id: "child".into(), label: None });
         rig.manager.apply(&mut rt, completed, child);
         assert!(rt.pending.contains_key("ask"));
@@ -2801,7 +2808,7 @@ fn a_pending_permission_still_waits_for_input_after_a_failed_command() {
     rig.append(&failed_command(CliKind::Claude, "call-1"));
     {
         let mut rt = rig.rt.lock().unwrap();
-        rig.manager.apply(&mut rt, Payload::PermissionRequested { cwd: None, request_id: "r1".into(), tool_use_id: "call-2".into(), tool_name: "Bash".into(), input: json!({ "command": "rm file" }), title: None, description: None, reason: None, options: vec![] }, None);
+        rig.manager.apply(&mut rt, Payload::PermissionRequested { cwd: None, request_id: "r1".into(), tool_use_id: "call-2".into(), tool_name: "Bash".into(), input: json!({ "command": "rm file" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![] }, None);
     }
     assert_eq!(rig.status(), TabStatus::Waiting);
     assert_eq!(rig.recovery(), None);
@@ -3191,7 +3198,7 @@ fn the_readers_enter_goes_only_where_a_nudge_would() {
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             cwd: None,
             request_id: "r1".into(), tool_use_id: "call-9".into(), tool_name: "Bash".into(),
-            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, options: vec![],
+            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
     }
     let asking = rig.manager.submit_waiting(SESSION, TAB, 6).unwrap_err().to_string();
@@ -3207,7 +3214,7 @@ fn no_enter_is_written_while_the_cli_is_asking_something_an_enter_would_answer()
         rig.manager.apply(&mut rt, Payload::PermissionRequested {
             cwd: None,
             request_id: "r1".into(), tool_use_id: "call-9".into(), tool_name: "Bash".into(),
-            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, options: vec![],
+            input: json!({ "command": "rm -rf build" }), title: None, description: None, reason: None, agent_id: None, agent_type: None, options: vec![],
         }, None);
         assert!(!rt.pending.is_empty());
     }
@@ -4360,6 +4367,366 @@ fn wait_for_card(rig: &Rig, worker: &std::thread::JoinHandle<HookReply>) -> Stri
         assert!(Instant::now() < deadline, "the call must publish a card");
         std::thread::sleep(MOMENT);
     }
+}
+
+// ------------------------------------------------- organization routes (PRO-310)
+
+use crate::cloud_grants::{Replacement, RouteSwitch};
+
+const OWN_ROUTE: &str = "The organization's Claude Code route no longer applies to this workspace, so Claude Code in this session now uses the workspace creator's own route.";
+const SIGN_IN: &str = "The organization's Claude Code route no longer applies to this workspace, and Claude Code has no other login in this workspace. Sign in to continue.";
+const AFTER_TURN_LOGIN: &str = "The organization's Claude Code route no longer applies to this workspace. The turn that was running finished on it; Claude Code in this session now uses the organization's login.";
+const AFTER_TURN_SIGN_IN: &str = "The organization's Claude Code route no longer applies to this workspace. The turn that was running finished on it, and Claude Code has no other login in this workspace. Sign in to continue.";
+
+impl Rig {
+    /// Say `switch` of the tab's organization route, and record each move
+    /// (left under way when `hold`) instead of doing it.
+    fn route(&self, switch: Option<RouteSwitch>, hold: bool) {
+        let mut stand_in = self.manager.route_stand_in.lock().unwrap();
+        let taken = stand_in.take().map(|stand_in| stand_in.taken).unwrap_or_default();
+        *stand_in = Some(super::RouteStandIn { switch, record: true, hold, taken, unsettled: false });
+    }
+
+    /// The moves recorded so far, once there are `count` of them.
+    fn moves(&self, count: usize) -> Vec<(RouteAction, std::thread::ThreadId)> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let taken = self.manager.route_stand_in.lock().unwrap().as_ref().map(|stand_in| stand_in.taken.clone()).unwrap_or_default();
+            if taken.len() >= count || Instant::now() > until { return taken; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn route_notices(&self) -> Vec<String> {
+        self.notices().into_iter().filter(|text| text.starts_with("The organization's")).collect()
+    }
+
+    fn save_entry(&self) {
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": self._dir.path(), "cwd": self._dir.path(),
+            "title": "routed", "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "claude", "created": index::now() }]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+    }
+}
+
+/// A route removed while the tab is between turns: the agent moves at once,
+/// starting again on the next login or, with none, stopping at "Sign in to
+/// continue", off the calling thread; the session is told once it moved. A
+/// route that still applies moves nothing.
+#[test]
+fn an_idle_tab_leaves_an_organization_route_that_went_for_the_next_login() {
+    for (switch, action, notice) in [(RouteSwitch::Login(Replacement::OwnRoute), RouteAction::Restart, OWN_ROUTE), (RouteSwitch::SignIn, RouteAction::Stop, SIGN_IN)] {
+        let rig = Rig::new();
+        rig.route(None, false);
+        rig.manager.switch_organization_routes();
+        assert!(rig.moves(0).is_empty() && rig.route_notices().is_empty(), "the route still applies");
+        rig.route(Some(switch), false);
+        rig.manager.switch_organization_routes();
+        let moves = rig.moves(1);
+        assert_eq!(moves.iter().map(|(action, _)| *action).collect::<Vec<_>>(), [action]);
+        assert_ne!(moves[0].1, std::thread::current().id(), "the CLI is moved off the calling thread");
+        let until = Instant::now() + Duration::from_secs(10);
+        while rig.route_notices().is_empty() && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(rig.route_notices(), [notice]);
+        assert!(!rig.manager.switching_route(SESSION, TAB));
+    }
+}
+
+/// A route removed while a turn runs: the turn is left to finish on the
+/// route it started with, the tab stays busy to whatever would start the
+/// next turn, and the turn's end moves the agent with a notice that says
+/// the turn finished on the route. Through the transcript watcher.
+#[test]
+fn a_turn_running_when_its_organization_route_goes_finishes_on_it() {
+    for (switch, action, notice) in [(RouteSwitch::Login(Replacement::OrganizationLogin), RouteAction::Restart, AFTER_TURN_LOGIN), (RouteSwitch::SignIn, RouteAction::Stop, AFTER_TURN_SIGN_IN)] {
+        let rig = Rig::new();
+        rig.start_turn();
+        rig.route(Some(switch), false);
+        rig.manager.switch_organization_routes();
+        assert!(rig.moves(0).is_empty(), "nothing interrupts the running turn");
+        assert!(rig.route_notices().is_empty());
+        assert!(rig.turn_open());
+        assert!(rig.manager.switching_route(SESSION, TAB), "busy for the next message");
+        rig.end_turn_in_transcript();
+        rig.advance(PATIENCE.settle);
+        rig.tick();
+        assert!(!rig.turn_open());
+        assert_eq!(rig.completed_turns(), 1, "the turn completed as it would have");
+        assert_eq!(rig.moves(1).iter().map(|(action, _)| *action).collect::<Vec<_>>(), [action]);
+        let until = Instant::now() + Duration::from_secs(10);
+        while rig.route_notices().is_empty() && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(rig.route_notices(), [notice]);
+        assert!(!rig.manager.switching_route(SESSION, TAB));
+    }
+}
+
+/// The same through Claude Code's Stop hook: its reply goes back before
+/// anything stops the CLI, which is moved on another thread.
+#[test]
+fn a_stop_hook_replies_before_the_cli_leaves_an_organization_route() {
+    let rig = Rig::new();
+    rig.start_turn();
+    rig.route(Some(RouteSwitch::Login(Replacement::OrganizationLogin)), false);
+    rig.manager.switch_organization_routes();
+    let reply = rig.manager.on_hook(HookFrame { tab: TAB.into(), session: SESSION.into(), token: rig.token.clone(), event: "Stop".into(), payload: json!({}) });
+    assert!(reply.refused.is_none(), "{reply:?}");
+    let moves = rig.moves(1);
+    assert_eq!(moves.iter().map(|(action, _)| *action).collect::<Vec<_>>(), [RouteAction::Restart]);
+    assert_ne!(moves[0].1, std::thread::current().id(), "not on the hook's thread");
+    let until = Instant::now() + Duration::from_secs(10);
+    while rig.route_notices().is_empty() && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+    assert_eq!(rig.route_notices(), [AFTER_TURN_LOGIN]);
+}
+
+/// A turn that ends stopped is not said to have finished on the route; a
+/// route that applies again by the turn's end moves nothing.
+#[test]
+fn an_interrupted_turn_or_a_route_back_is_not_reported_as_finished() {
+    {
+        let rig = Rig::new();
+        rig.start_turn();
+        rig.route(Some(RouteSwitch::SignIn), false);
+        rig.manager.switch_organization_routes();
+        rig.manager.end_open_turn(&mut rig.rt.lock().unwrap(), TurnStatus::Aborted, None);
+        rig.manager.switch_organization_routes();
+        assert_eq!(rig.moves(1).iter().map(|(action, _)| *action).collect::<Vec<_>>(), [RouteAction::Stop]);
+        let until = Instant::now() + Duration::from_secs(10);
+        while rig.route_notices().is_empty() && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(rig.route_notices(), [SIGN_IN]);
+    }
+    // One rig at a time: each holds the test home.
+    let rig = Rig::new();
+    rig.start_turn();
+    rig.route(Some(RouteSwitch::SignIn), false);
+    rig.manager.switch_organization_routes();
+    assert!(rig.manager.switching_route(SESSION, TAB));
+    rig.route(None, false);
+    rig.end_turn_in_transcript();
+    rig.advance(PATIENCE.settle);
+    rig.tick();
+    assert!(!rig.manager.switching_route(SESSION, TAB), "the route applies again");
+    assert!(rig.moves(0).is_empty() && rig.route_notices().is_empty());
+}
+
+/// What would start the next turn while the agent moves goes to the agent
+/// on the next login: a message sent to the tab is held rather than typed
+/// into the old CLI, a prompt Claude Code starts from its own queue is
+/// refused there and held, and the session is told once, when the move is
+/// done.
+#[test]
+fn a_message_sent_while_the_agent_moves_waits_for_the_next_login() {
+    let rig = Rig::new();
+    rig.save_entry();
+    rig.start_turn();
+    rig.route(Some(RouteSwitch::Login(Replacement::OrganizationLogin)), true);
+    rig.manager.switch_organization_routes();
+    // Sent during the turn, once the removal is known.
+    let outcome = rig.manager.send(SESSION, TAB, "sent mid-turn".into(), Vec::new()).unwrap();
+    assert!(outcome.queued);
+    rig.end_turn_in_transcript();
+    rig.advance(PATIENCE.settle);
+    rig.tick();
+    assert_eq!(rig.moves(1).len(), 1);
+    assert!(rig.manager.switching_route(SESSION, TAB), "the move is under way");
+    // Claude Code starts the turn it queued itself.
+    let reply = rig.manager.on_hook(HookFrame { tab: TAB.into(), session: SESSION.into(), token: rig.token.clone(), event: "UserPromptSubmit".into(), payload: json!({ "prompt": "typed in its terminal", "source": "user" }) });
+    assert_eq!(reply.output.as_ref().unwrap()["decision"], "block");
+    assert!(!rig.turn_open(), "no turn runs on the old route");
+    let held: Vec<String> = rig.rt.lock().unwrap().held_queue.items.iter().map(|item| item.text.clone()).collect();
+    assert_eq!(held, ["sent mid-turn", "typed in its terminal"]);
+    {
+        let rt = rig.rt.lock().unwrap();
+        let Engine::Cli(cli) = &rt.engine else { panic!("the CLI is still the old one") };
+        assert!(cli.echoed.is_empty(), "nothing was typed into the old CLI");
+    }
+    // Asked again while under way: one move, and nothing said yet.
+    rig.manager.switch_organization_routes();
+    assert_eq!(rig.moves(1).len(), 1);
+    assert!(rig.route_notices().is_empty());
+    // Done: told once.
+    rig.manager.route_switch_done(&mut rig.rt.lock().unwrap(), RouteAction::Restart, true);
+    rig.manager.route_switch_done(&mut rig.rt.lock().unwrap(), RouteAction::Restart, true);
+    assert_eq!(rig.route_notices(), [AFTER_TURN_LOGIN]);
+    assert!(!rig.manager.switching_route(SESSION, TAB));
+}
+
+/// A move that did not happen says nothing, and the tab is not left busy.
+#[test]
+fn a_move_that_failed_is_not_announced() {
+    let rig = Rig::new();
+    rig.route(Some(RouteSwitch::SignIn), true);
+    rig.manager.switch_organization_routes();
+    assert_eq!(rig.moves(1).len(), 1);
+    rig.manager.route_switch_done(&mut rig.rt.lock().unwrap(), RouteAction::Stop, false);
+    assert!(rig.route_notices().is_empty());
+    assert!(!rig.manager.switching_route(SESSION, TAB));
+}
+
+/// Prompts that reach Claude Code's own queue before the move: one the app
+/// typed into it before the removal was known is held with its message,
+/// which it joins once delivered, so the chat shows it once; one that came
+/// with a receipt of its own (a handoff) is withdrawn and its sender told,
+/// never sent again under the host's authority; a wakeup the CLI starts
+/// itself is held, not dropped.
+#[test]
+fn prompts_already_in_the_cli_are_held_once_or_withdrawn() {
+    let rig = Rig::new();
+    rig.save_entry();
+    rig.start_turn();
+    let message = |rig: &Rig, text: &str| {
+        let mut rt = rig.rt.lock().unwrap();
+        let event = rig.manager.publish(&mut rt, Payload::UserMessage { author: None, bot: None, text: text.into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: true, cwd: None }, None);
+        event.seq
+    };
+    let (typed, handoff) = (message(&rig, "typed before the removal"), message(&rig, "a handoff"));
+    let (sent, told) = std::sync::mpsc::channel();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        let Engine::Cli(cli) = &mut rt.engine else { panic!("a CLI tab") };
+        cli.echoed.push_back(ComposerEcho { queued: true, submitted: true, seq: typed, ..ComposerEcho::new("typed before the removal".into(), 0) });
+        cli.echoed.push_back(ComposerEcho { queued: true, submitted: true, seq: handoff, receipt: Some(sent), ..ComposerEcho::new("a handoff".into(), 0) });
+    }
+    rig.route(Some(RouteSwitch::Login(Replacement::OrganizationLogin)), true);
+    rig.manager.switch_organization_routes();
+    rig.end_turn_in_transcript();
+    rig.advance(PATIENCE.settle);
+    rig.tick();
+    assert_eq!(rig.moves(1).len(), 1);
+    let submit = |prompt: &str, source: &str| rig.manager.on_hook(HookFrame { tab: TAB.into(), session: SESSION.into(), token: rig.token.clone(), event: "UserPromptSubmit".into(), payload: json!({ "prompt": prompt, "source": source }) });
+    for (prompt, source) in [("typed before the removal", "user"), ("a handoff", "user"), ("check the build again", "loop_wakeup")] {
+        assert_eq!(submit(prompt, source).output.as_ref().unwrap()["decision"], "block", "{prompt}");
+    }
+    assert!(!rig.turn_open(), "no turn runs on the old route");
+    let held: Vec<(String, Option<u64>)> = rig.rt.lock().unwrap().held_queue.items.iter().map(|item| (item.text.clone(), item.replaces)).collect();
+    assert_eq!(held, [("typed before the removal".to_string(), Some(typed)), ("check the build again".to_string(), None)]);
+    assert!(told.try_recv().unwrap().is_err(), "the handoff's sender is told it did not go");
+    assert!(rig.events().iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, .. } if prompt_seq == handoff)));
+    assert!(!rig.events().iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, .. } if prompt_seq == typed)));
+    let rt = rig.rt.lock().unwrap();
+    let Engine::Cli(cli) = &rt.engine else { panic!("a CLI tab") };
+    assert!(cli.echoed.is_empty(), "neither is awaited from the old CLI any more");
+}
+
+/// A sync that failed says nothing of the route: a tab marked to move keeps
+/// its mark (and stays busy) until a sync that gets through answers; the
+/// route applying again then clears it.
+#[test]
+fn a_failed_sync_keeps_the_mark_until_one_answers() {
+    let rig = Rig::new();
+    rig.start_turn();
+    rig.route(Some(RouteSwitch::SignIn), false);
+    rig.manager.switch_organization_routes();
+    assert!(rig.manager.switching_route(SESSION, TAB));
+    rig.route(None, false);
+    rig.manager.route_stand_in.lock().unwrap().as_mut().unwrap().unsettled = true;
+    rig.end_turn_in_transcript();
+    rig.advance(PATIENCE.settle);
+    rig.tick();
+    rig.manager.switch_organization_routes();
+    assert!(rig.manager.switching_route(SESSION, TAB), "no answer is not the route back");
+    assert!(rig.moves(0).is_empty());
+    rig.manager.route_stand_in.lock().unwrap().as_mut().unwrap().unsettled = false;
+    rig.manager.switch_organization_routes();
+    assert!(!rig.manager.switching_route(SESSION, TAB), "the route applies again");
+    assert!(rig.moves(0).is_empty() && rig.route_notices().is_empty());
+}
+
+/// A settings restart already under way when the move runs starts the CLI
+/// again on the login there is now: the move counts as done and is told.
+/// A move that did not happen sends what was held to the agent still there.
+#[test]
+fn a_restart_under_way_moves_the_agent_and_a_failed_move_lets_held_go() {
+    let rig = Rig::new();
+    rig.route(Some(RouteSwitch::Login(Replacement::OwnRoute)), false);
+    let tail = {
+        let mut rt = rig.rt.lock().unwrap();
+        assert_eq!(rig.manager.route_switch_now(&mut rt), Some(RouteAction::Restart));
+        let Engine::Cli(cli) = &rt.engine else { panic!("a CLI tab") };
+        let tail = cli.tail.clone();
+        rt.restart_claim = Some(tail.clone());
+        tail
+    };
+    assert!(rig.manager.move_cli_off_route(&rig.rt, &tail, RouteAction::Restart));
+    rig.manager.route_switch_done(&mut rig.rt.lock().unwrap(), RouteAction::Restart, true);
+    assert_eq!(rig.route_notices(), [OWN_ROUTE]);
+    drop(rig);
+
+    let rig = Rig::new();
+    rig.save_entry();
+    rig.route(Some(RouteSwitch::SignIn), true);
+    rig.manager.switch_organization_routes();
+    assert_eq!(rig.moves(1).len(), 1);
+    assert!(rig.manager.send(SESSION, TAB, "while it moves".into(), Vec::new()).unwrap().queued);
+    rig.manager.route_switch_done(&mut rig.rt.lock().unwrap(), RouteAction::Stop, false);
+    let rt = rig.rt.lock().unwrap();
+    assert!(!rt.switching_route());
+    assert!(rt.held_queue.blocked(&rt).is_none(), "nothing holds it back from the agent still there");
+}
+
+/// The CLI side of a grant-sync outage: a tab marked to move keeps what is
+/// sent to it held, says once past the wait that it is waiting and what the
+/// person can do, and once a sync answers that the route applies again it
+/// lets what waited go and says so.
+#[test]
+fn a_tab_waiting_on_failed_syncs_says_so_and_lets_go_when_answered() {
+    let rig = Rig::new();
+    rig.save_entry();
+    rig.start_turn();
+    rig.route(Some(RouteSwitch::Login(Replacement::OrganizationLogin)), false);
+    rig.manager.switch_organization_routes();
+    assert!(rig.manager.send(SESSION, TAB, "while it waits".into(), Vec::new()).unwrap().queued);
+    rig.route(None, false);
+    rig.manager.route_stand_in.lock().unwrap().as_mut().unwrap().unsettled = true;
+    rig.end_turn_in_transcript();
+    rig.advance(PATIENCE.settle);
+    rig.tick();
+    rig.manager.switch_organization_routes();
+    let waiting = "TerminalX can't reach the cloud to confirm whether the organization's Claude Code route still applies to this workspace. Claude Code waits, and so does anything sent to it, rather than run on a route that may have been removed. Stop the agent to start it again on the login the workspace had last, or keep waiting.";
+    assert!(!rig.notices().iter().any(|text| text == waiting), "not before the wait");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        let since = rt.route_unsettled_since.expect("the wait is timed");
+        rt.route_unsettled_since = since.checked_sub(ROUTE_ANSWER_WAIT);
+    }
+    rig.manager.switch_organization_routes();
+    rig.manager.switch_organization_routes();
+    assert_eq!(rig.notices().iter().filter(|text| *text == waiting).count(), 1);
+    {
+        let rt = rig.rt.lock().unwrap();
+        assert!(rt.switching_route());
+        assert!(matches!(rt.held_queue.blocked(&rt), Some(held::Block::WaitingForCli)), "never sent on a route that may have gone");
+        assert_eq!(rt.held_queue.items.len(), 1);
+    }
+    rig.manager.route_stand_in.lock().unwrap().as_mut().unwrap().unsettled = false;
+    rig.manager.switch_organization_routes();
+    let rt = rig.rt.lock().unwrap();
+    assert!(!rt.switching_route());
+    assert!(rt.held_queue.blocked(&rt).is_none(), "what waited goes");
+    drop(rt);
+    assert!(rig.notices().iter().any(|text| text == "The cloud answered: the organization's Claude Code route still applies to this workspace, so Claude Code stays on it, and what waited goes now."));
+    assert!(rig.moves(0).is_empty());
+}
+
+/// Deleting a held follow-up that stands for a message in the chat says
+/// that message was not sent either.
+#[test]
+fn deleting_a_held_stand_in_withdraws_its_message() {
+    let rig = Rig::new();
+    rig.save_entry();
+    rig.start_turn();
+    let seq = {
+        let mut rt = rig.rt.lock().unwrap();
+        let event = rig.manager.publish(&mut rt, Payload::UserMessage { author: None, bot: None, text: "typed before".into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: true, cwd: None }, None);
+        let item = rig.manager.held_item_of_message(&rt, event.seq).expect("the host's own message");
+        rig.manager.hold_item(&mut rt, item).unwrap();
+        event.seq
+    };
+    let id = rig.rt.lock().unwrap().held_queue.items[0].id.clone();
+    rig.manager.change_held(SESSION, TAB, held::Change::Delete { id }).unwrap();
+    assert!(rig.rt.lock().unwrap().held_queue.items.is_empty());
+    assert!(rig.events().iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, .. } if prompt_seq == seq)));
 }
 
 #[test]

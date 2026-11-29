@@ -143,7 +143,7 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label={`More ways to open ${name}`} className={cn(part, "border-l border-hairline px-1.5 [&_svg]:size-3.5")}><ChevronDown aria-hidden /></button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-[18rem]" onKeyDown={(event) => {
+      <DropdownMenuContent align="end" data-custom-digit-menu="" className="w-[18rem]" onKeyDown={(event) => {
         const digit = /^[1-4]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey;
         const copyKeys = (isMac ? event.metaKey : event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "c";
         if (!digit && !copyKeys) return;
@@ -157,7 +157,7 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
           const Icon = target.icon;
           return <DropdownMenuItem key={target.key} disabled={!target.exists} data-current={target === current ? "" : undefined} onSelect={() => open(target)} className="items-start data-current:bg-selected">
             <Icon className="mt-0.5" />
-            <span className="flex min-w-0 flex-col"><span>{target.title}</span><span className="truncate text-[11.5px] text-faint">{target.detail}</span></span>
+            <span className="flex min-w-0 flex-col"><span>{target.title}</span><span className="truncate text-xs text-faint">{target.detail}</span></span>
           </DropdownMenuItem>;
         })}
         <DropdownMenuSeparator />
@@ -167,11 +167,11 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
           return <DropdownMenuItem key={app.label} onSelect={() => openIn(index)}>
             <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
             {app.label}
-            <span aria-hidden className="ml-auto pl-4 text-[11px] text-faint">{index + 1}</span>
+            <span aria-hidden className="ml-auto pl-4 text-2xs text-faint">{index + 1}</span>
           </DropdownMenuItem>;
         })}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={copy}><Copy />Copy path<kbd aria-hidden className="ml-auto rounded border border-hairline px-1 font-sans text-[10px] text-faint">{bindingText("mod+shift+c")}</kbd></DropdownMenuItem>
+        <DropdownMenuItem onSelect={copy}><Copy />Copy path<kbd aria-hidden className="ml-auto rounded border border-hairline px-1 font-sans text-2xs text-faint">{bindingText("mod+shift+c")}</kbd></DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </div>;

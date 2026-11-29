@@ -180,6 +180,7 @@ pub(crate) fn gh() -> Result<Command> {
     c.env("PATH", crate::binpath::login_path());
     c.env("GH_PROMPT_DISABLED", "1");
     c.env("NO_COLOR", "1");
+    crate::github_pat::apply_to_command(&mut c);
     Ok(c)
 }
 
@@ -188,7 +189,7 @@ pub(crate) fn run_gh(cwd: &Path, args: &[&str]) -> Result<String> {
     command.current_dir(gh_dir(cwd)).args(args);
     let out = crate::github_process::output(command, crate::github_process::TIMEOUT, None).with_context(|| format!("gh {}", args.join(" ")))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim());
         bail!("{}", if err.is_empty() { format!("gh {} failed", args.join(" ")) } else { err });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())

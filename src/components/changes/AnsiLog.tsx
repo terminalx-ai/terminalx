@@ -69,5 +69,5 @@ export function plainLog(text: string): string { return ansiSpans(text).map((spa
 export function AnsiLog({ text }: { text: string }) {
   const { resolvedMode } = useTheme();
   const spans = useMemo(() => ansiSpans(text, resolvedMode), [text, resolvedMode]);
-  return <pre tabIndex={0} aria-label="Check log" className="max-h-80 overflow-auto whitespace-pre bg-terminal p-2 font-mono text-[11px] leading-4 text-foreground select-text">{spans.map((span, i) => <span key={i} style={span.style}>{span.text}</span>)}</pre>;
+  return <pre tabIndex={0} aria-label="Check log" className="max-h-80 overflow-auto whitespace-pre bg-terminal p-2 font-mono text-2xs leading-4 text-foreground select-text">{spans.map((span, i) => <span key={i} style={span.style}>{span.text}</span>)}</pre>;
 }

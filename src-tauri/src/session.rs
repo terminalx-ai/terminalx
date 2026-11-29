@@ -50,6 +50,9 @@ use crate::remote::collab::v2::{self as collaboration_v2, Permit as Collaboratio
 
 #[cfg(test)]
 static ACP_FULL_PIPE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+/// Open cloud browser cards in Codex app-server tabs (PRO-209), by request
+/// id: the waiting hook's answer. Codex never sees these cards.
+static BROWSER_ASKS: std::sync::LazyLock<Mutex<HashMap<String, std::sync::mpsc::Sender<bool>>>> = std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
 static COLLABORATION_PTY_CAPACITY: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
 
@@ -95,10 +98,11 @@ fn computer_launch(
 /// session launches as it did before Bots, as does a bot's chat whose
 /// workspace prompts were already too long without the bot's note.
 pub(crate) fn cli_prompt(entry: &index::SessionEntry, tab: &TabEntry, workspace: Option<&str>, computer: Option<&str>) -> Result<crate::cloud_config::AppendedPrompt> {
+    let repo_prompt = crate::store::projects::repository_general_prompt(Path::new(&entry.project_path));
     let sparse = crate::sparse_checkout::agent_note(Path::new(&entry.cwd));
     let bot = crate::bots::chat::launch_note(entry, tab);
-    let prompt = crate::cloud_config::prompt_args(&tab.harness, &[workspace, computer, sparse.as_deref(), bot.as_deref()]);
-    if bot.is_some() && !prompt.fits() && crate::cloud_config::prompt_args(&tab.harness, &[workspace, computer, sparse.as_deref()]).fits() {
+    let prompt = crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref(), bot.as_deref()]);
+    if bot.is_some() && !prompt.fits() && crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref()]).fits() {
         prompt.fits_for_bot()?;
     }
     Ok(prompt)
@@ -211,6 +215,8 @@ pub enum Decision {
     /// Run a replacement input whose guard enforces the approval's scope.
     Execute(Value),
     Deny,
+    /// Deny with explicit feedback for the agent (e.g. plan rejection feedback).
+    DenyWithMessage(String),
 }
 
 pub(crate) struct DecisionSender {
@@ -1262,6 +1268,40 @@ pub enum Engine {
     None,
 }
 
+/// How a tab's agent leaves an organization route that no longer applies
+/// (PRO-310), between turns. Each keeps the conversation.
+/// How long a tab marked to move off an organization route waits on grant
+/// syncs that fail before it says so (PRO-310). Said at the first sync
+/// attempt after it, which backs off up to five minutes.
+const ROUTE_ANSWER_WAIT: Duration = Duration::from_secs(2 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteAction {
+    /// A CLI starts again at once, on the next login.
+    Restart,
+    /// A CLI with no login to start on stops; its tab says "Sign in to
+    /// continue", and the next prompt starts it on whatever login is there then.
+    Stop,
+    /// Codex's app server lets go of its connection; the next message starts
+    /// it again on the next login (as after a refused sign-in, #644).
+    Retire,
+}
+
+/// What a test's tabs are told of their organization route (PRO-310), in
+/// place of the grant store, and what became of each move.
+#[cfg(test)]
+#[derive(Default)]
+struct RouteStandIn {
+    switch: Option<crate::cloud_grants::RouteSwitch>,
+    /// Record each move, and the thread it ran on, instead of doing it.
+    record: bool,
+    /// Leave a recorded move under way.
+    hold: bool,
+    /// The last sync failed: no answer either way.
+    unsettled: bool,
+    taken: Vec<(RouteAction, std::thread::ThreadId)>,
+}
+
 pub struct TabRuntime {
     pub session_id: String,
     pub tab_id: String,
@@ -1303,6 +1343,8 @@ pub struct TabRuntime {
     pub environment: crate::store::environment::Stamp,
     pub engine: Engine,
     pub pending: HashMap<String, PendingAsk>,
+    /// Parked MCP `ask_user_question` waiters (PRO-229), answered through `answer_questions`.
+    mcp_questions: HashMap<String, std::sync::mpsc::Sender<HashMap<String, String>>>,
     pub queued: Vec<PendingMessage>,
     pub held_queue: held::Queue,
     pub turn_open: bool,
@@ -1350,6 +1392,24 @@ pub struct TabRuntime {
     reported_mode_to_judge: Option<String>,
     /// The released launch whose settings restart still owns the empty slot.
     restart_claim: Option<Arc<tui::Tail>>,
+    /// The organization route (PRO-310) this tab's agent runs on went while
+    /// a turn was running: the turn finishes on it, and the switch to the
+    /// next login waits for its end and says so. Until the switch is done
+    /// the tab is busy to whatever would start its next turn.
+    route_switch_after_turn: bool,
+    /// That turn ended other than finished (stopped, failed): its notice
+    /// does not say it finished on the route.
+    route_turn_unfinished: bool,
+    /// A switch off an organization route under way, and the one line the
+    /// session is told once it worked.
+    route_notice: Option<String>,
+    /// That switch is to the "Sign in to continue" stop: what waited on it
+    /// stays held, as for a stopped CLI.
+    route_sign_in: bool,
+    /// Since when the mark has waited on grant syncs that failed, and
+    /// whether the tab was told it is waiting ([`ROUTE_ANSWER_WAIT`]).
+    route_unsettled_since: Option<Instant>,
+    route_unsettled_told: bool,
     pub stopping: bool,
     pub stop_in_flight: bool,
     pub stopping_pid: Option<u32>,
@@ -1551,6 +1611,19 @@ impl TabRuntime {
 
     /// What the agent's launch is recorded under in `cloud_grants` and
     /// `cloud_config`: a CLI's pane, else the tab.
+    /// [`SessionManager::switching_route`].
+    fn switching_route(&self) -> bool {
+        self.route_switch_after_turn || self.route_notice.is_some()
+    }
+
+    /// Whatever starts next starts on the login there is then (PRO-310).
+    fn clear_route_mark(&mut self) {
+        self.route_switch_after_turn = false;
+        self.route_turn_unfinished = false;
+        self.route_unsettled_since = None;
+        self.route_unsettled_told = false;
+    }
+
     fn launch_key(&self) -> String {
         match &self.engine {
             Engine::Cli(cli) => cli.pane_id.clone(),
@@ -1593,6 +1666,8 @@ pub struct SessionManager {
     pub(crate) typing: Arc<crate::local_runtime::typing::Typing>,
     pub(crate) mobile: Arc<crate::local_runtime::mobile::Registry>,
     pub(crate) sharing: Arc<Mutex<crate::local_sharing::Sharing>>,
+    #[cfg(test)]
+    route_stand_in: Arc<Mutex<Option<RouteStandIn>>>,
     sink: Arc<dyn EventSink>,
     observer: Arc<dyn SessionObserver>,
     host: Arc<Host>,
@@ -2174,15 +2249,16 @@ fn reply_for(kind: CliKind, event: &str, decision: Decision) -> HookReply {
         };
         return HookReply { output: Some(output), refused: None };
     }
-    let allow = !matches!(decision, Decision::Deny);
+    let allow = !matches!(decision, Decision::Deny | Decision::DenyWithMessage(_));
     let output = match (kind, event) {
         (CliKind::Claude, _) => {
-            let (input, perms) = match decision {
-                Decision::AllowWith(s) => (None, vec![s]),
-                Decision::Answers(v) => (Some(v), Vec::new()),
-                _ => (None, Vec::new()),
+            let (input, perms, deny_msg) = match decision {
+                Decision::AllowWith(s) => (None, vec![s], None),
+                Decision::Answers(v) => (Some(v), Vec::new(), None),
+                Decision::DenyWithMessage(msg) => (None, Vec::new(), Some(msg)),
+                _ => (None, Vec::new(), None),
             };
-            claude::pty::permission_decision(allow, input, perms)
+            claude::pty::permission_decision_with_message(allow, input, perms, deny_msg.as_deref())
         }
         (CliKind::Codex, "PreToolUse") => codex::pty::pre_tool_decision(allow),
         (CliKind::Codex, _) => codex::pty::permission_decision(allow),
@@ -2237,6 +2313,8 @@ impl SessionManager {
             writers: Arc::new(Mutex::new(HashMap::new())),
             starts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            route_stand_in: Default::default(),
             watcher_lifetime: Some(watcher_lifetime),
             history_downloads: Arc::default(),
             typing: Arc::default(),
@@ -2979,6 +3057,7 @@ impl SessionManager {
             environment: Default::default(),
             engine: Engine::None,
             pending: HashMap::new(),
+            mcp_questions: HashMap::new(),
             queued: Vec::new(),
             held_queue,
             turn_open: false,
@@ -3006,6 +3085,12 @@ impl SessionManager {
             collaboration_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
+            route_switch_after_turn: false,
+            route_turn_unfinished: false,
+            route_notice: None,
+            route_sign_in: false,
+            route_unsettled_since: None,
+            route_unsettled_told: false,
             stopping: false,
             stop_in_flight: false,
             stopping_pid: None,
@@ -3112,6 +3197,9 @@ impl SessionManager {
         prompt_request_id: Option<uuid::Uuid>,
         observed: Option<ObservedCheckpoint>,
     ) -> AgentEvent {
+        if rt.route_switch_after_turn && matches!(&payload, Payload::TurnCompleted { status, .. } if *status != TurnStatus::Ok) {
+            rt.route_turn_unfinished = true;
+        }
         if matches!(&payload, Payload::Error { .. } | Payload::TurnCompleted { status: TurnStatus::Error, .. } | Payload::ApiRetry { .. } | Payload::RateLimited { .. } | Payload::PermissionDenied { .. })
             || matches!(&payload, Payload::ToolCallCompleted { result, .. } if result.is_error) {
             recovery::diagnose(&rt.diagnostics_path(), &payload);
@@ -3786,6 +3874,14 @@ impl SessionManager {
         crate::cloud_grants::sign_in_required_for_launch(harness, &launch)
     }
 
+    /// Which login the tab's agent started with in this cloud workspace:
+    /// `organization` or `route` (PRO-200). `None` when none, or not yet.
+    pub fn agent_login(&self, session_id: &str, tab_id: &str) -> Option<&'static str> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        let launch = runtime.map_or_else(|| key_of(session_id, tab_id), |runtime| runtime.lock().unwrap().launch_key());
+        crate::cloud_grants::login_for_launch(&launch)
+    }
+
     /// Whether an earlier stop of this tab is still unconfirmed: retained
     /// launches a Stop has to finish before anything is removed (#467).
     pub(crate) fn stop_unconfirmed(&self, session_id: &str, tab_id: &str) -> bool {
@@ -4091,7 +4187,7 @@ impl SessionManager {
             let turn = running
                 && (runtime.status == TabStatus::InProgress || silence_warning)
                 && now.saturating_duration_since(last_activity) < crate::cloud_activity::MAX_TURN_SILENCE
-                && crate::cloud_grants::sign_in_required_for_launch(&runtime.harness, &runtime.launch_key()).is_none();
+                && !crate::cloud_grants::at_sign_in_screen(&runtime.harness, &runtime.launch_key());
             (active + usize::from(turn), pending + runtime.pending.len())
         })
     }
@@ -4396,12 +4492,24 @@ impl SessionManager {
     ) -> Result<SendOutcome> {
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id)
+            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None)
+        })
+    }
+
+    /// A cloud workspace member's message from the mailbox (PRO-141): sent as
+    /// [`Self::send_pressed`] sends one, and recorded in the transcript as
+    /// that member's. `user_id` is the verified sender of the leased command,
+    /// never anything the message says; the runtime has no name for them.
+    pub(crate) fn send_from_member(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, user_id: &str) -> Result<SendOutcome> {
+        let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
+        let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
+        crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
+            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author))
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>) -> Result<SendOutcome> {
+    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>) -> Result<SendOutcome> {
         let files = crate::attachments::admit_refs(session_id, &files, images.len())?;
         if !files.is_empty() && tui::is_slash_command(&text) {
             bail!("A command cannot carry attached files.");
@@ -4421,12 +4529,27 @@ impl SessionManager {
         } else {
             drop(sharing);
             let origin = if pressed_at.is_some() { crate::recovery_log::Origin::Composer } else { crate::recovery_log::Origin::Programmatic };
-            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, origin, request_id)
+            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, origin, request_id, author)
         };
         drop(admission);
         self.forget_baseline(session_id, tab_id);
         if let Ok(outcome) = &outcome {
             self.note_received(session_id, tab_id, outcome, &received, admitted);
+            #[cfg(feature = "desktop")]
+            if !outcome.queued {
+                if let Some(prompt_text) = outcome.events.iter().find_map(|e| match &e.payload {
+                    Payload::UserMessage { text, .. } => Some((e.harness.clone(), text.clone())),
+                    _ => None,
+                }) {
+                    crate::branch_rename::maybe_rename_after_first_message(
+                        Arc::clone(&self.sink),
+                        session_id.to_string(),
+                        tab_id.to_string(),
+                        prompt_text.0,
+                        prompt_text.1,
+                    );
+                }
+            }
         }
         outcome
     }
@@ -4650,9 +4773,9 @@ impl SessionManager {
     /// representation to the transcript.
     #[allow(clippy::too_many_arguments)]
     fn send_display_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
-        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, origin: crate::recovery_log::Origin, request_id: Option<uuid::Uuid>,
+        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, origin: crate::recovery_log::Origin, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>,
     ) -> Result<SendOutcome> {
-        let outcome = self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text, display: display_text, author: None, shared_connection: None }, images, None, origin);
+        let outcome = self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text, display: display_text, author, shared_connection: None }, images, None, origin);
         // The app declining to type into the tab's terminal is no error of
         // the agent's: nothing is raised in the tab, and the reason is said.
         if outcome.as_ref().is_err_and(|error| error.is::<follow::Refusal>()) {
@@ -4813,6 +4936,16 @@ impl SessionManager {
         self.accepting_work()?;
         if rt.stopping { bail!("Stop has not confirmed local process exit. Retry Stop before resuming."); }
         if rt.restart_claim.is_some() { bail!("The agent is restarting to apply its settings. Try again shortly."); }
+        // The agent is moving off an organization route (PRO-310): what is
+        // sent now waits for the next login, never reaching the old agent.
+        // Held as the host's; a prompt with an authority of its own is not
+        // held under another, and is sent again once the move is done.
+        if rt.switching_route() && matches!(rt.engine, Engine::Cli(_) | Engine::CodexStdio(_)) {
+            if prompt.collaboration.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || receipt.is_some() {
+                bail!("The agent is moving to another login. Send again in a moment.");
+            }
+            return self.enqueue_held(session_id, tab_id, &rt_arc, rt, prompt.display, images, prompt.files, false);
+        }
         // Admission orders app sends; the terminal can still start a turn
         // between change_held's idle check and this lock. Hold it here too.
         if let Some(send_now) = prompt.hold_if_busy.filter(|_| rt.turn_open_for_prompts()) {
@@ -5992,6 +6125,7 @@ impl SessionManager {
             for request_id in rt.pending.drain().map(|(id, _)| id).collect::<Vec<_>>() {
                 self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
             }
+            rt.mcp_questions.clear();
             rt.stopping_pid = pid;
             // Unsent ACP prompts have no provider turn to cancel and cannot
             // be handed to the next launch as local input.
@@ -6065,7 +6199,19 @@ impl SessionManager {
 
     /// Closing a tab is an owner operation: confirm its agent stopped before
     /// removing the open entry, while retaining provider history for reopening.
+    /// Whether this CLI launch is still the tab's running one (PRO-209): a
+    /// cloud browser session never outlives it.
+    pub fn cli_launch_alive(&self, session_id: &str, tab_id: &str, token: &str) -> bool {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        runtime.is_some_and(|rt| match &rt.lock().unwrap().engine {
+            Engine::Cli(cli) => cli.origin.token == token,
+            Engine::CodexStdio(engine) => !engine.exited && !engine.hook_token.is_empty() && crate::hooks::token_matches(&engine.hook_token, token),
+            _ => false,
+        })
+    }
+
     pub fn close_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        crate::cloud_browser::end_tab(session_id, tab_id);
         // Send/queue admission and view-triggered starts cannot reopen the
         // process between its confirmed exit and removal of the open entry.
         // Fenced, so other tabs' prompts do not wait for the stop (#727).
@@ -6234,21 +6380,53 @@ impl SessionManager {
     }
 
     pub fn respond_permission(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, None)
+        self.respond_permission_with_message(session_id, tab_id, request_id, option_id, None)
+    }
+
+    pub fn respond_permission_with_message(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        request_id: &str,
+        option_id: &str,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, None)
     }
 
     pub(crate) fn respond_permission_from_phone(&self, session_id: &str, tab_id: &str, request_id: &str,
         option_id: &str, permit: &crate::local_runtime::mobile::WritePermit) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, Some(permit))
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, Some(permit))
     }
 
     fn respond_permission_with(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str,
+        message: Option<&str>,
         mobile: Option<&crate::local_runtime::mobile::WritePermit>) -> Result<()> {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
+        // A cloud browser card in a Codex app-server tab (PRO-209): its hook
+        // waits for the answer, which never goes to Codex.
+        if rt.pending.contains_key(request_id) && BROWSER_ASKS.lock().unwrap().contains_key(request_id) {
+            let allow = match option_id {
+                "allow" => true,
+                "deny" => false,
+                _ => bail!("unknown option"),
+            };
+            let tx = BROWSER_ASKS.lock().unwrap().remove(request_id).ok_or_else(|| anyhow!("the agent stopped waiting for that request"))?;
+            tx.send(allow).map_err(|_| anyhow!("the agent stopped waiting for that request"))?;
+            rt.pending.remove(request_id);
+            let label = if allow { "Allowed for this browser session" } else { "Denied" };
+            self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: None, allowed: allow, label: label.into(), automatic: false }, None);
+            if rt.pending.is_empty() {
+                self.set_status(&mut rt, TabStatus::InProgress);
+            }
+            drop(rt);
+            self.observer.answered(session_id, tab_id);
+            return Ok(());
+        }
         if rt.child.is_none() && !matches!(rt.engine, Engine::Cli(_)) {
             rt.pending.remove(request_id);
             self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
@@ -6289,8 +6467,14 @@ impl SessionManager {
         let (allow, label) = match &mut rt.engine {
             Engine::Cli(p) => {
                 let (decision, label) = match option_id {
-                    "deny" => (Decision::Deny, "Denied".to_string()),
-                    "allow" => (Decision::Allow, "Allowed".to_string()),
+                    "deny" => match message.map(str::trim).filter(|m| !m.is_empty()) {
+                        Some(msg) => (
+                            Decision::DenyWithMessage(msg.to_string()),
+                            if ask.tool_name == "ExitPlanMode" { "Requested changes".to_string() } else { "Denied".to_string() },
+                        ),
+                        None => (Decision::Deny, "Denied".to_string()),
+                    },
+                    "allow" => (Decision::Allow, if ask.tool_name == "ExitPlanMode" { "Approved plan".to_string() } else { "Allowed".to_string() }),
                     crate::harness::read_only::SESSION_OPTION => {
                         let input = crate::harness::read_only::session_input(&ask.tool_name, &ask.input, &session_command)
                             .ok_or_else(|| anyhow!("the command's session allowance has no valid directory scope"))?;
@@ -6299,11 +6483,21 @@ impl SessionManager {
                     s if s.starts_with("suggest:") => {
                         let i: usize = s[8..].parse().unwrap_or(usize::MAX);
                         let sugg = ask.suggestions.get(i).cloned().ok_or_else(|| anyhow!("unknown option"))?;
-                        (Decision::AllowWith(sugg), "Allowed always".to_string())
+                        let label = if sugg.get("type").and_then(|t| t.as_str()) == Some("setMode") {
+                            let mode = sugg.get("mode").and_then(|m| m.as_str()).unwrap_or_default();
+                            if ask.tool_name == "ExitPlanMode" {
+                                format!("Approved plan · {}", claude::mapper::mode_label(mode))
+                            } else {
+                                format!("Allowed · {}", claude::mapper::mode_label(mode))
+                            }
+                        } else {
+                            "Allowed always".to_string()
+                        };
+                        (Decision::AllowWith(sugg), label)
                     }
                     _ => bail!("unknown option"),
                 };
-                let allow = !matches!(decision, Decision::Deny);
+                let allow = !matches!(decision, Decision::Deny | Decision::DenyWithMessage(_));
                 let tx = p.decisions.remove(request_id).ok_or_else(|| anyhow!("the agent stopped waiting for that request"))?;
                 if let Some(permit) = mobile {
                     tx.queue(QueuedDecision { decision, mobile: Some(MobileDecision {
@@ -6372,6 +6566,17 @@ impl SessionManager {
         let ask = rt.pending.get(request_id).ok_or_else(|| anyhow!("that question is no longer open"))?;
         let tool_use_id = ask.tool_use_id.clone();
         let mut input = ask.input.clone();
+        if let Some(tx) = rt.mcp_questions.remove(request_id) {
+            tx.send(answers).map_err(|_| anyhow!("the agent stopped waiting for that question"))?;
+            rt.pending.remove(request_id);
+            self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(tool_use_id), allowed: true, label: "Answered".into(), automatic: false }, None);
+            if rt.pending.is_empty() {
+                self.set_status(&mut rt, TabStatus::InProgress);
+            }
+            drop(rt);
+            self.observer.answered(session_id, tab_id);
+            return Ok(());
+        }
         input["answers"] = serde_json::to_value(&answers)?;
         match &mut rt.engine {
             Engine::Cli(p) if p.harness == CliKind::Claude => {
@@ -6391,6 +6596,71 @@ impl SessionManager {
         drop(rt);
         self.observer.answered(session_id, tab_id);
         Ok(())
+    }
+
+    /// Ask a structured question from the built-in TerminalX MCP server
+    /// (`ask_user_question`, PRO-229) and park until answered, cancelled, or timed out.
+    pub(crate) fn ask_mcp_question(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        input: serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> Result<HashMap<String, String>> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let request_id = format!("mcp-q:{}", uuid::Uuid::now_v7());
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            let questions = claude::mapper::questions_from_input(&input);
+            rt.pending.insert(
+                request_id.clone(),
+                PendingAsk {
+                    tool_use_id: String::new(),
+                    tool_name: "AskUserQuestion".into(),
+                    input,
+                    suggestions: Vec::new(),
+                },
+            );
+            rt.mcp_questions.insert(request_id.clone(), tx);
+            self.apply(
+                &mut rt,
+                Payload::QuestionsAsked {
+                    request_id: request_id.clone(),
+                    tool_use_id: String::new(),
+                    questions,
+                },
+                None,
+            );
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(answers) => Ok(answers),
+            Err(err) => {
+                let mut rt = rt_arc.lock().unwrap();
+                rt.mcp_questions.remove(&request_id);
+                if rt.pending.remove(&request_id).is_some() {
+                    let label = match err {
+                        std::sync::mpsc::RecvTimeoutError::Timeout => "Lapsed",
+                        std::sync::mpsc::RecvTimeoutError::Disconnected => "Cancelled",
+                    };
+                    self.publish(
+                        &mut rt,
+                        Payload::PermissionDecided {
+                            request_id,
+                            tool_use_id: None,
+                            allowed: false,
+                            label: label.into(),
+                            automatic: true,
+                        },
+                        None,
+                    );
+                    if rt.pending.is_empty() {
+                        self.set_status(&mut rt, TabStatus::InProgress);
+                    }
+                }
+                bail!("question was not answered ({err})")
+            }
+        }
     }
 
     /// The app asks for another model. What every view shows as current only
@@ -6546,13 +6816,17 @@ impl SessionManager {
     /// its picker, Shift+Tab, a default it resolved at startup — reaches the
     /// tab.
     fn provider_settings(&self, rt: &mut TabRuntime, signal: Signal) {
+        self.provider_settings_with_fast_mode(rt, signal, None);
+    }
+
+    fn provider_settings_with_fast_mode(&self, rt: &mut TabRuntime, signal: Signal, fast_mode: Option<bool>) {
         // Identical reports from a replacement launch are still fresh
         // witnesses. Deduplicating the settings update must not retain the
         // previous launch's stance identity.
         if let (Signal::Permissions { stance }, Engine::Cli(cli)) = (&signal, &rt.engine) {
             rt.collaboration_stance = Some((cli.tail.clone(), stance.clone()));
         }
-        if rt.last_settings_report.as_ref() == Some(&signal) {
+        if fast_mode.is_none() && rt.last_settings_report.as_ref() == Some(&signal) {
             return;
         }
         let agent = agent_name(&rt.harness);
@@ -6586,6 +6860,9 @@ impl SessionManager {
                 self.update_settings(rt, |s| {
                     let model = model.as_deref().map(|reported| settings::canonical_model(s, reported, &models));
                     s.reported(model.as_deref(), effort.as_deref());
+                    if let Some(enabled) = fast_mode {
+                        s.reported_fast_mode(enabled);
+                    }
                 })
                 .map(|(_, now)| {
                     // A restart was meant to put the tab on something, and
@@ -6605,6 +6882,7 @@ impl SessionManager {
             }
             Signal::Accepted { setting } => self.update_settings(rt, |s| s.accepted(*setting)).map(|(_, now)| now),
             Signal::Refused { setting, value, message } => self.refuse_setting(rt, *setting, value.as_deref(), message),
+            Signal::FastMode { enabled } => self.update_settings(rt, |s| s.reported_fast_mode(*enabled)).map(|(_, now)| now),
             Signal::Permissions { stance } => {
                 // The last words of a CLI that has been let go of say nothing
                 // about the one that replaces it.
@@ -6648,7 +6926,13 @@ impl SessionManager {
     /// told why.
     fn refuse_setting(&self, rt: &mut TabRuntime, setting: Setting, value: Option<&str>, why: &str) -> Result<Settings> {
         let mut dropped = None;
-        let (_, now) = self.update_settings(rt, |s| dropped = s.refused(setting, value))?;
+        let notice = (setting == Setting::FastMode).then(|| why.trim().to_string());
+        let (_, now) = self.update_settings(rt, |s| {
+            dropped = s.refused(setting, value);
+            if let Some(ref msg) = notice {
+                s.set_fast_mode_notice(Some(msg.clone()));
+            }
+        })?;
         if let Some(value) = dropped {
             let agent = agent_name(&rt.harness);
             let why = why.trim().trim_end_matches('.');
@@ -6815,7 +7099,13 @@ impl SessionManager {
         }
         let turn_open = rt.turn_open;
         let stdio = self.codex_stdio_mode_change(session_id, tab_id, mode, turn_open)?;
-        let waits = self.carried_opencode(&rt) || (turn_open && matches!(rt.engine, Engine::Cli(_))) || matches!(&rt.engine, Engine::Acp(a) if !a.ready || a.writing.is_some());
+        let live_claude_plan = !turn_open
+            && mode == "plan"
+            && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none());
+        let waits = self.carried_opencode(&rt)
+            || live_claude_plan
+            || (turn_open && matches!(rt.engine, Engine::Cli(_)))
+            || matches!(&rt.engine, Engine::Acp(a) if !a.ready || a.writing.is_some());
         let carried = self.carried_acp(&rt) || self.carried_opencode(&rt);
         let original_privacy = crate::data_privacy::remote_ticket();
         let (before, after) = self.update_settings(&mut rt, |s| {
@@ -6846,6 +7136,11 @@ impl SessionManager {
         }
         let mut restart = false;
         match &mut rt.engine {
+            Engine::Cli(p) if live_claude_plan => {
+                // Switch Claude to plan mode live via `/plan` without restarting (PRO-216).
+                // The next hook frame confirms `permission_mode: "plan"`.
+                self.type_command(p, &rt_arc, "/plan".into());
+            }
             Engine::Cli(p) => {
                 if turn_open {
                     // Asking for the mode it is in takes a waiting change
@@ -6877,6 +7172,235 @@ impl SessionManager {
         drop(sharing);
         Ok(())
     }
+
+    /// Link an extra directory to a tab and apply it to the running CLI (PRO-213).
+    /// Claude takes `/add-dir <path>` live in its PTY; Codex relaunches with
+    /// `--add-dir <path>` once idle.
+    pub fn add_tab_directory(&self, session_id: &str, tab_id: &str, path: &str) -> Result<Vec<String>> {
+        let trimmed = path.trim();
+        anyhow::ensure!(!trimmed.is_empty(), "Choose a folder to link.");
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            dirs::home_dir()
+                .ok_or_else(|| anyhow!("no home directory"))?
+                .join(rest)
+        } else {
+            PathBuf::from(trimmed)
+        };
+        let canonical = crate::paths::canonicalize(&expanded)
+            .with_context(|| format!("Folder not found: {trimmed}"))?;
+        anyhow::ensure!(canonical.is_dir(), "Not a folder: {trimmed}");
+        let canonical_str = canonical.to_string_lossy().into_owned();
+
+        let (dirs, added) = index::update_tab(session_id, tab_id, |t| {
+            let mut dirs = t.added_dirs();
+            let added = if dirs.iter().any(|existing| existing == &canonical_str) {
+                false
+            } else {
+                dirs.push(canonical_str.clone());
+                t.set_added_dirs(dirs.clone());
+                true
+            };
+            Ok((dirs, added))
+        })?;
+        if let Ok(session) = index::get(session_id) {
+            self.sink.emit("session_updated", &session);
+        }
+        if !added {
+            return Ok(dirs);
+        }
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut restart = false;
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            let turn_open = rt.turn_open;
+            match &mut rt.engine {
+                Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => {
+                    let arg = if canonical_str.chars().any(char::is_whitespace) {
+                        format!("\"{}\"", canonical_str.replace('"', "\\\""))
+                    } else {
+                        canonical_str.clone()
+                    };
+                    self.type_command(p, &rt_arc, format!("/add-dir {arg}"));
+                }
+                Engine::Cli(p) if p.harness == CliKind::Codex && p.by_hand.is_none() => {
+                    if turn_open {
+                        p.restart_when_idle = true;
+                    } else {
+                        restart = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if restart {
+            self.restart_for_settings(session_id, tab_id)?;
+        }
+        Ok(dirs)
+    }
+
+    /// Unlink an extra directory from a tab (PRO-213). Persists the updated list
+    /// and schedules a relaunch for running CLIs so the removal takes effect.
+    pub fn remove_tab_directory(&self, session_id: &str, tab_id: &str, path: &str) -> Result<Vec<String>> {
+        let target = path.trim();
+        let (dirs, removed) = index::update_tab(session_id, tab_id, |t| {
+            let mut dirs = t.added_dirs();
+            let before = dirs.len();
+            dirs.retain(|existing| existing != target);
+            let removed = dirs.len() != before;
+            if removed {
+                t.set_added_dirs(dirs.clone());
+            }
+            Ok((dirs, removed))
+        })?;
+        if let Ok(session) = index::get(session_id) {
+            self.sink.emit("session_updated", &session);
+        }
+        if !removed {
+            return Ok(dirs);
+        }
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut restart = false;
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            let turn_open = rt.turn_open;
+            if let Engine::Cli(p) = &mut rt.engine {
+                if p.by_hand.is_none() {
+                    if turn_open {
+                        p.restart_when_idle = true;
+                    } else {
+                        restart = true;
+                    }
+                }
+            }
+        }
+        if restart {
+            self.restart_for_settings(session_id, tab_id)?;
+        }
+        Ok(dirs)
+    }
+
+    /// Dump a terminal pane's recent vt100 scrollback into a private session
+    /// attachment file so the composer can insert `@path` (PRO-213).
+    pub fn dump_terminal_output(&self, session_id: &str, tab_id: &str, pane_id: &str, max_lines: usize) -> Result<TerminalOutputDump> {
+        let text = self.terminals.dump_scrollback(pane_id, max_lines.clamp(1, 2000))?;
+        save_terminal_scrollback_file(session_id, tab_id, &text)
+    }
+
+    /// Cycle permission mode live via Shift+Tab on a running Claude PTY tab,
+    /// reading the confirmed mode back from the next hook frame (PRO-216).
+    /// Falls back to `set_permission_mode` (restart) if not running, if the PTY
+    /// write fails, or on Codex (which keeps restart-after-turn).
+    pub fn cycle_permission_mode(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let entry = index::get(session_id)?;
+        let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
+        let current = tab.requested_permission_mode.as_deref().unwrap_or(&tab.permission_mode);
+        let next = next_cycle_permission_mode(&tab.harness, current);
+        if let Some(refusal) = crate::bots::chat::refuses_mode(&entry, Some(tab), next) {
+            bail!(refusal);
+        }
+
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let live_pane = {
+            let mut rt = rt_arc.lock().unwrap();
+            match &rt.engine {
+                Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => {
+                    let pane_id = p.pane_id.clone();
+                    let _ = self.update_settings(&mut rt, |s| s.request_mode_explicit(next, true, None, None))?;
+                    Some(pane_id)
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(pane_id) = live_pane {
+            // Send Shift+Tab (`\x1b[Z`) directly to Claude's PTY; fall back to restart only on write failure.
+            if self.terminals.write(&pane_id, b"\x1b[Z").is_ok() {
+                return Ok(());
+            }
+        }
+        self.set_permission_mode(session_id, tab_id, next)
+    }
+
+    /// Toggle Claude Fast mode live by typing `/fast on` or `/fast off` into the
+    /// PTY and reading the effective state back from the status line (PRO-216).
+    pub fn set_fast_mode(&self, session_id: &str, tab_id: &str, enabled: bool) -> Result<()> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        if HarnessId::parse(&rt.harness).settings().fast_mode == Apply::Unsupported {
+            bail!("{} does not support Fast mode.", agent_name(&rt.harness));
+        }
+        let running = matches!(rt.engine, Engine::Cli(_));
+        let (before, after) = self.update_settings(&mut rt, |s| s.request_fast_mode(enabled, running))?;
+        if let Engine::Cli(p) = &mut rt.engine {
+            if p.harness == CliKind::Claude && (after.requested_fast_mode.is_some() || before.requested_fast_mode.is_some()) {
+                p.settings_asked_at = after.waiting().then(Instant::now);
+                let cmd = if enabled { "/fast on" } else { "/fast off" };
+                self.type_command(p, &rt_arc, cmd.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Dismiss a Fast mode credit/availability warning banner on a tab (PRO-216).
+    pub fn dismiss_fast_mode_notice(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        let _ = self.update_settings(&mut rt, |s| s.set_fast_mode_notice(None))?;
+        Ok(())
+    }
+}
+
+/// The next permission mode in a Shift+Tab cycle (PRO-216).
+/// Claude Code cycles `manual -> acceptEdits -> plan -> auto -> manual`;
+/// Codex toggles between `plan` and `auto`.
+pub(crate) fn next_cycle_permission_mode(harness: &str, current: &str) -> &'static str {
+    if harness == "claude" {
+        match claude::normalize_mode(current) {
+            "manual" => "acceptEdits",
+            "acceptEdits" => "plan",
+            "plan" => "auto",
+            "auto" => "manual",
+            "bypassPermissions" => "plan",
+            _ => "plan",
+        }
+    } else if current.trim() == "plan" {
+        "auto"
+    } else {
+        "plan"
+    }
+}
+
+/// Result of dumping a shell pane's recent scrollback to an attachment file (PRO-213).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOutputDump {
+    pub path: Option<String>,
+    pub line_count: usize,
+    pub empty: bool,
+}
+
+/// Write rendered terminal scrollback text privately alongside a session's attachments.
+pub fn save_terminal_scrollback_file(session_id: &str, tab_id: &str, text: &str) -> Result<TerminalOutputDump> {
+    uuid::Uuid::parse_str(session_id)?;
+    if text.trim().is_empty() {
+        return Ok(TerminalOutputDump { path: None, line_count: 0, empty: true });
+    }
+    anyhow::ensure!(text.len() <= 4 * 1024 * 1024, "Terminal output exceeds 4 MB attachment limit.");
+    let _admission = crate::issue_pipeline::admission::lock();
+    crate::issue_pipeline::admission::open(session_id, Some(tab_id))?;
+    let entry = index::get(session_id)?;
+    anyhow::ensure!(entry.tabs.iter().any(|tab| tab.id == tab_id), "The destination agent tab is closed.");
+    let path = crate::store::attachments_dir(session_id)?.join(format!("terminal-output-{}.txt", uuid::Uuid::now_v7()));
+    crate::store::write_atomic(&path, text.as_bytes())?;
+    let line_count = text.lines().count();
+    Ok(TerminalOutputDump {
+        path: Some(path.to_string_lossy().into_owned()),
+        line_count,
+        empty: false,
+    })
+}
+
+impl SessionManager {
 
     /// Claude takes effort live through its own `/effort`. Codex has no such
     /// command, so its tab is restarted on the same conversation; the
@@ -7339,7 +7863,9 @@ impl SessionManager {
             env.push((crate::cloud_config::APPENDED_PROMPT_ENV.to_string(), value));
             unset.push(crate::cloud_config::APPENDED_PROMPT_ENV.to_string());
         }
-        let spawned = crate::cloud_grants::env_prefix(&format!("{}{}{}{}", launch.command, config.args, computer.args, prompt.args), &unset, &after_profile);
+        // The cloud desktop's browser, only while the workspace offers it (PRO-209).
+        let browser = crate::cloud_browser::launch_args(&tab.harness, &exe.to_string_lossy(), &token, &rt.session_id, &rt.tab_id);
+        let spawned = crate::cloud_grants::env_prefix(&format!("{}{}{}{}{}", launch.command, config.args, computer.args, browser, prompt.args), &unset, &after_profile);
         let usage_account = (kind == CliKind::Claude).then(crate::status::usage::claude_account_identity).flatten();
         let tail = Arc::new(launch.tail);
         // Kept up with the file this tab's tail follows, wherever it moves,
@@ -7500,9 +8026,27 @@ impl SessionManager {
         }
         // A session acting for a bot runs no skill's inline command, which no hook would see (PRO-494).
         crate::bots::access::claude_settings(rt.acting_bot.as_deref(), &mut settings);
+        // Default output style for new Claude chats via `--settings` `outputStyle` (PRO-219).
+        let loaded_settings = store::settings::load();
+        if let Some(style) = store::settings::claude_output_style_setting_value(&loaded_settings.agents.claude_output_style) {
+            settings["outputStyle"] = serde_json::Value::String(style.to_string());
+        }
+        // Built-in TerminalX MCP server (`raccoon mcp`, PRO-229), gated by Experimental › Agent tools over MCP.
+        let mcp_config = if loaded_settings.experimental.agent_tools_mcp {
+            match crate::mcp_server::write_claude_mcp_config(exe) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    log::warn!("write TerminalX MCP config for Claude launch: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // A route that names its model runs on it: the endpoint may serve no
         // model of the tab's name.
         let route_model = route.and_then(|route| route.model.clone());
+        let added_dirs = tab.added_dirs();
         let command = claude::pty::launch_command(claude::pty::LaunchOptions {
             provider_session_id: &provider_id,
             resume,
@@ -7512,6 +8056,8 @@ impl SessionManager {
             permission_mode: &tab.permission_mode,
             title: tab.title.as_deref(),
             settings: &settings,
+            added_dirs: &added_dirs,
+            mcp_config: mcp_config.as_deref(),
         })
         .ok_or_else(|| anyhow!("Claude Code is not installed. Install it and log in, then try again."))?;
 
@@ -7641,11 +8187,15 @@ impl SessionManager {
         if crate::orchestration::guard::limited(entry) {
             crate::orchestration::guard::write_codex_rules(Path::new(&entry.cwd)).context("write the run worker's deny rules")?;
         }
+        let added_dirs = tab.added_dirs();
+        let codex_personality = store::settings::load().agents.codex_personality;
         let command = launcher.command(codex::pty::LaunchOptions {
             resume: resume.as_deref(),
             model: &model,
             effort: tab.effort.as_deref(),
             permission_mode: &tab.permission_mode,
+            added_dirs: &added_dirs,
+            personality: Some(codex_personality.as_str()),
         });
         // The route's model provider, as user-level overrides.
         let command = format!("{command}{}", route.map(|route| route.codex_args.as_str()).unwrap_or_default());
@@ -7818,6 +8368,7 @@ impl SessionManager {
     /// settle: a stop for idleness keeps a reply nobody has read unread.
     fn let_go_of_cli(&self, rt: &mut TabRuntime) -> Option<String> {
         rt.restart_claim = None;
+        rt.clear_route_mark();
         rt.background = None;
         self.cli_panes.lock().unwrap_or_else(|e| e.into_inner()).remove(&rt.key());
         let Engine::Cli(p) = &rt.engine else { return None };
@@ -9213,6 +9764,11 @@ impl SessionManager {
             Ok(rt_arc) => rt_arc,
             Err(error) => return refuse(format!("this TerminalX has no such tab ({error:#})")),
         };
+        // A Codex app-server tab's cloud browser calls (PRO-209): the only
+        // hook frames such a tab sends.
+        if frame.event == crate::cloud_browser::HOOK_EVENT && matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
+            return self.cloud_browser_stdio_hook(&rt_arc, &frame);
+        }
         let (kind, tail, asks_every_tool, origin, usage_account) = {
             let rt = rt_arc.lock().unwrap();
             match &rt.engine {
@@ -9313,15 +9869,24 @@ impl SessionManager {
             let mut rt = rt_arc.lock().unwrap();
             if !mine(&rt) { return HookReply::default(); }
             let Engine::Cli(cli) = &mut rt.engine else { return HookReply::default() };
-            let signal = claude::transcript::status_settings(&frame.payload);
-            cli.status_names_model |= matches!(&signal, Some(Signal::Current { model: Some(_), .. }));
+            let settings_signal = claude::transcript::status_settings(&frame.payload);
+            let fast_signal = claude::transcript::status_fast_mode(&frame.payload);
+            let fast_enabled = match fast_signal {
+                Some(Signal::FastMode { enabled }) => Some(enabled),
+                _ => None,
+            };
+            cli.status_names_model |= matches!(&settings_signal, Some(Signal::Current { model: Some(_), .. }));
             if let Some(max) = claude::transcript::status_context_max(&frame.payload).filter(|max| Some(*max) != cli.status_context_max) {
                 cli.status_context_max = Some(max);
                 self.publish(&mut rt, Payload::ContextWindowChanged { context_max: max }, None);
             }
-            // The same frame names the model and effort in force, and the
-            // CLI sends it again whenever either changes, from either side.
-            if let Some(signal) = signal {
+            // The same frame names the model, effort and Fast mode in force, and
+            // the CLI sends it again whenever any changes, from either side.
+            // Combine them into one update so a single StatusLine frame emits
+            // at most one `session_updated` event.
+            if let Some(signal) = settings_signal {
+                self.provider_settings_with_fast_mode(&mut rt, signal, fast_enabled);
+            } else if let Some(signal) = fast_signal {
                 self.provider_settings(&mut rt, signal);
             }
             return HookReply::default();
@@ -9435,6 +10000,13 @@ impl SessionManager {
                     }
                 }
             }
+            // The cloud browser for agents (PRO-209): its MCP server's calls.
+            crate::cloud_browser::HOOK_EVENT => return self.cloud_browser_hook(&rt_arc, &frame, kind),
+            // The tools of the server this launch was given decide their own
+            // approval, once per browser session; Codex asks at this gate.
+            "PreToolUse" if asks_every_tool && frame.payload["tool_name"].as_str().is_some_and(|name| crate::cloud_browser::is_tool_of_launch(&frame.token, name)) => {
+                return reply_for(kind, &frame.event, Decision::Allow);
+            }
             "SubagentStop" if kind == CliKind::Claude => {
                 let mut rt = rt_arc.lock().unwrap();
                 if !mine(&rt) || !rt.turn_open || rt.stopping { return HookReply::default(); }
@@ -9459,6 +10031,11 @@ impl SessionManager {
                     crate::bots::access::Gate::Ask(reason) => Some(reason),
                     crate::bots::access::Gate::Leave => None,
                 };
+                // After the bot's gate: the cloud browser's own tools (PRO-209),
+                // of exactly the server this launch was given, while it is on.
+                if because.is_none() && frame.payload["tool_name"].as_str().is_some_and(|name| crate::cloud_browser::is_tool_of_launch(&frame.token, name)) {
+                    return reply_for(kind, &frame.event, Decision::Allow);
+                }
                 return self.ask_permission_because(&rt_arc, &frame, kind, because);
             }
             // Codex asks twice about one escalating command: once here for
@@ -9467,6 +10044,10 @@ impl SessionManager {
             "PreToolUse" if asks_every_tool => return self.ask_permission(&rt_arc, &frame, kind),
             // An event the CLI is only being offered: no turn has started.
             "UserPromptSubmit" if source == claude::transcript::PromptSource::Enqueued => {}
+            // A turn the CLI starts itself must not run on a route that went.
+            "UserPromptSubmit" if kind == CliKind::Claude && { let rt = rt_arc.lock().unwrap(); mine(&rt) && rt.switching_route() } => {
+                return self.refuse_prompt_off_route(&rt_arc, &frame);
+            }
             "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => {
                 let mut rt = rt_arc.lock().unwrap();
                 // A settings restart/teardown may have replaced this launch
@@ -9663,11 +10244,295 @@ impl SessionManager {
         self.restart_if_due(rt_arc, &session, &tab, tail.as_deref());
     }
 
+    /// Every tab whose agent runs on an organization route (PRO-310) the
+    /// workspace no longer has: one between turns moves to the next login
+    /// now, one mid-turn when its turn ends. After the grant sync that
+    /// found it gone (`cloud_grants::on_organization_route_gone`).
+    pub fn switch_organization_routes(&self) {
+        let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
+        for rt_arc in tabs {
+            self.switch_route_if_due(&rt_arc);
+        }
+    }
+
+    /// Move the tab off an organization route that no longer applies, if it
+    /// is between turns ([`RouteAction`]): decided here, under the tab's
+    /// lock, and done off this thread, so a hook's reply reaches the CLI
+    /// before anything stops it. The session is told in one line once the
+    /// move worked.
+    fn switch_route_if_due(&self, rt_arc: &Arc<Mutex<TabRuntime>>) {
+        let mut rt = rt_arc.lock().unwrap();
+        let Some(action) = self.route_switch_now(&mut rt) else { return };
+        if action == RouteAction::Retire {
+            return self.retire_off_route(&mut rt);
+        }
+        let Engine::Cli(p) = &rt.engine else { return self.route_switch_done(&mut rt, action, false) };
+        let tail = p.tail.clone();
+        drop(rt);
+        let (manager, rt_arc) = (self.clone(), rt_arc.clone());
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            if let Some(finish) = manager.record_route_action(action) {
+                if finish { manager.route_switch_done(&mut rt_arc.lock().unwrap(), action, true); }
+                return;
+            }
+            let done = manager.move_cli_off_route(&rt_arc, &tail, action);
+            manager.route_switch_done(&mut rt_arc.lock().unwrap(), action, done);
+        });
+    }
+
+    /// Let Codex's connection go for a switch off an organization route
+    /// ([`RouteAction::Retire`]), on a thread of its own, between turns.
+    fn retire_off_route(&self, rt: &mut TabRuntime) {
+        #[cfg(test)]
+        if let Some(finish) = self.record_route_action(RouteAction::Retire) {
+            if finish { self.route_switch_done(rt, RouteAction::Retire, true); }
+            return;
+        }
+        self.retire_codex_stdio_later(rt);
+        if rt.stdio_retiring.is_none() {
+            self.route_switch_done(rt, RouteAction::Retire, false);
+        }
+    }
+
+    /// Restart or stop the CLI for [`Self::switch_route_if_due`]. False when
+    /// that did not happen: a turn started since (the switch then waits for
+    /// its end), the CLI was replaced, or the restart or stop failed.
+    fn move_cli_off_route(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tail: &Arc<tui::Tail>, action: RouteAction) -> bool {
+        let (session, tab) = {
+            let mut rt = rt_arc.lock().unwrap();
+            // A restart already under way (a setting the CLI reads at startup,
+            // applied while idle) starts the agent again on the login there is
+            // now: the move happens through it.
+            if rt.restart_claim.is_some() { return true; }
+            if !Self::has_tail(&rt, tail) { return false; }
+            if rt.turn_open || !rt.pending.is_empty() {
+                rt.route_switch_after_turn = true;
+                return false;
+            }
+            if action == RouteAction::Restart {
+                let Some(work) = self.prepare_cli_restart(&mut rt, tail, false) else { return false };
+                drop(rt);
+                return match self.complete_cli_restart(rt_arc, work) {
+                    Ok(()) => true,
+                    Err(error) => { log::warn!("restart off an organization route: {error:#}"); false }
+                };
+            }
+            (rt.session_id.clone(), rt.tab_id.clone())
+        };
+        match self.stop_with(&session, &tab, true) {
+            Ok(()) => true,
+            Err(error) => { log::warn!("stop {session}/{tab} off an organization route: {error:#}"); false }
+        }
+    }
+
+    /// The switch off an organization route ended: told once, if it worked.
+    /// A follow-up held while it was under way goes to the agent now
+    /// running, or, when the move did not happen, to the one still there
+    /// rather than waiting for nothing; one stopped for a sign-in keeps its
+    /// follow-ups held.
+    fn route_switch_done(&self, rt: &mut TabRuntime, action: RouteAction, done: bool) {
+        let Some(text) = rt.route_notice.take() else { return };
+        if done {
+            self.publish(rt, Payload::Status { text, handoff: None }, None);
+        } else {
+            log::warn!("[{}] the move off an organization route did not happen", rt.key());
+        }
+        let for_sign_in = action == RouteAction::Stop || (action == RouteAction::Retire && rt.route_sign_in);
+        if !(done && for_sign_in) {
+            self.schedule_held(rt);
+        }
+        // No longer busy for it: a cloud message waiting on it looks again.
+        self.sink.emit("tab_status", &TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status: rt.status });
+    }
+
+    /// Claude Code starting a turn of its own (input typed in its terminal
+    /// and queued there, a wakeup, a prompt the app typed before the removal
+    /// was known) while it is to move off an organization route (PRO-310):
+    /// that turn would run on the route, so the prompt is refused
+    /// (`decision: block`, which keeps it out of the conversation) and held
+    /// for the agent on the next login. The move, which waited for this
+    /// turn, goes ahead.
+    fn refuse_prompt_off_route(&self, rt_arc: &Arc<Mutex<TabRuntime>>, frame: &HookFrame) -> HookReply {
+        let text = frame.payload["prompt"].as_str().unwrap_or_default().to_string();
+        let mut rt = rt_arc.lock().unwrap();
+        let held = self.hold_prompt_off_route(&mut rt, text);
+        drop(rt);
+        self.switch_route_if_due(rt_arc);
+        let reason = if held {
+            "TerminalX is starting Claude Code again on another login, because the organization's route no longer applies here. This prompt is held and goes to it."
+        } else {
+            "TerminalX is starting Claude Code again on another login, because the organization's route no longer applies here. This prompt was not sent; send it again once it has started."
+        };
+        HookReply { output: Some(serde_json::json!({ "decision": "block", "reason": reason })), refused: None }
+    }
+
+    /// The host's own message at `seq` in the tab's log, as a held follow-up
+    /// that stands for it ([`held::Item::replaces`]), with its images and
+    /// files. `None` for anyone else's (a share author's, a bot's).
+    pub(super) fn held_item_of_message(&self, rt: &TabRuntime, seq: u64) -> Option<held::Item> {
+        let events = store::read_lines::<AgentEvent>(&rt.log_path).ok()?;
+        match events.into_iter().find(|event| event.seq == seq)?.payload {
+            Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
+                Some(held::Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: Some(seq) })
+            }
+            _ => None,
+        }
+    }
+
+    /// Hold the prompt [`Self::refuse_prompt_off_route`] refused: whether it is.
+    /// One the app typed into the CLI is in the chat already: its message is
+    /// held with its images and files, and joins the one it is delivered as.
+    /// One that carries authority of its own (a phone's, a share's, a
+    /// collaborator's, a continuation's) is not sent again under the host's:
+    /// it is withdrawn, its sender told, and the chat offers to send it again.
+    fn hold_prompt_off_route(&self, rt: &mut TabRuntime, text: String) -> bool {
+        let echo = match &mut rt.engine {
+            Engine::Cli(p) => p.echoed.iter().position(|echo| echo.matches(&text)).and_then(|at| p.echoed.remove(at)),
+            _ => None,
+        };
+        let item = match echo {
+            Some(mut echo) => {
+                if let Engine::Cli(p) = &mut rt.engine {
+                    if p.awaiting_delivery == Some(echo.seq) { p.awaiting_delivery = None; }
+                    forget_taken(p);
+                }
+                match self.held_item_of_message(rt, echo.seq) {
+                    Some(item) if echo.receipt.is_none() && !echo.continuation && !echo.collaboration_required => item,
+                    _ => {
+                        self.prompt_withdrawn(rt, echo.seq, echo.receipt.take());
+                        return false;
+                    }
+                }
+            }
+            None if text.trim().is_empty() => return false,
+            None => held::Item { id: uuid::Uuid::now_v7().to_string(), text, images: Vec::new(), files: Vec::new(), replaces: None },
+        };
+        match self.hold_item(rt, item) {
+            Ok(()) => true,
+            Err(error) => { log::warn!("[{}] hold a prompt off an organization route: {error:#}", rt.key()); false }
+        }
+    }
+
+    /// Whether the tab's agent is to leave an organization route (PRO-310)
+    /// now, and how; the line the session is told once it has is kept with
+    /// the tab until then. A turn running (or a card waiting) is left to
+    /// finish on the route it started with, and marked so the tab stays busy
+    /// and its end moves the agent.
+    fn route_switch_now(&self, rt: &mut TabRuntime) -> Option<RouteAction> {
+        if rt.stopping || rt.stop_in_flight || rt.restart_claim.is_some() || rt.route_notice.is_some() {
+            return None;
+        }
+        let stdio = match &rt.engine {
+            Engine::Cli(p) if p.by_hand.is_none() => Some(false),
+            Engine::CodexStdio(engine) if !engine.exited && !engine.blocked && rt.stdio_retiring.is_none() => Some(true),
+            _ => None,
+        };
+        // The route applies again, or nothing here runs on it any more. Not
+        // known while the last sync failed: a mark stays, and the next sync
+        // that gets through asks again.
+        let Some((stdio, switch)) = stdio.zip(self.route_switch_of(rt)) else {
+            if stdio.is_some() && self.routes_unsettled() {
+                self.route_answer_awaited(rt);
+            } else if rt.route_switch_after_turn {
+                self.route_mark_released(rt, stdio.is_some());
+            }
+            return None;
+        };
+        rt.route_unsettled_since = None;
+        if rt.turn_open || !rt.pending.is_empty() {
+            rt.route_switch_after_turn = true;
+            return None;
+        }
+        let after_turn = std::mem::take(&mut rt.route_switch_after_turn) && !std::mem::take(&mut rt.route_turn_unfinished);
+        rt.route_turn_unfinished = false;
+        rt.route_notice = Some(crate::cloud_grants::route_switch_notice(&rt.harness, switch, after_turn));
+        rt.route_sign_in = switch == crate::cloud_grants::RouteSwitch::SignIn;
+        rt.route_unsettled_told = false;
+        Some(match (stdio, switch) {
+            (true, _) => RouteAction::Retire,
+            (false, crate::cloud_grants::RouteSwitch::Login(_)) => RouteAction::Restart,
+            (false, crate::cloud_grants::RouteSwitch::SignIn) => RouteAction::Stop,
+        })
+    }
+
+    /// A tab marked to move while the grant syncs fail: it keeps waiting,
+    /// never sending on a route that may have gone, and past
+    /// [`ROUTE_ANSWER_WAIT`] it says so, once, and what the person can do.
+    fn route_answer_awaited(&self, rt: &mut TabRuntime) {
+        if !rt.route_switch_after_turn || rt.turn_open || rt.route_unsettled_told { return; }
+        let since = *rt.route_unsettled_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < ROUTE_ANSWER_WAIT { return; }
+        rt.route_unsettled_told = true;
+        let agent = crate::cloud_grants::agent_name(&rt.harness);
+        let text = format!("TerminalX can't reach the cloud to confirm whether the organization's {agent} route still applies to this workspace. {agent} waits, and so does anything sent to it, rather than run on a route that may have been removed. Stop the agent to start it again on the login the workspace had last, or keep waiting.");
+        self.publish(rt, Payload::Status { text, handoff: None }, None);
+    }
+
+    /// The mark to move is cleared without a move: the route applies again,
+    /// or nothing runs on it now. What waited on it goes, in order (Codex's
+    /// queued follow-ups, then the held ones), and a cloud message waiting
+    /// on the tab looks again.
+    fn route_mark_released(&self, rt: &mut TabRuntime, applies: bool) {
+        let told = rt.route_unsettled_told;
+        rt.clear_route_mark();
+        if told && applies {
+            let agent = crate::cloud_grants::agent_name(&rt.harness);
+            let text = format!("The cloud answered: the organization's {agent} route still applies to this workspace, so {agent} stays on it, and what waited goes now.");
+            self.publish(rt, Payload::Status { text, handoff: None }, None);
+        }
+        if matches!(rt.engine, Engine::CodexStdio(_)) {
+            if let Err(error) = self.deliver_codex_followup(rt) {
+                log::warn!("[{}] send what waited on the organization route: {error:#}", rt.key());
+            }
+        }
+        self.schedule_held(rt);
+        self.sink.emit("tab_status", &TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status: rt.status });
+    }
+
+    /// [`crate::cloud_grants::route_switch_for_launch`] for the tab's agent.
+    fn route_switch_of(&self, rt: &TabRuntime) -> Option<crate::cloud_grants::RouteSwitch> {
+        #[cfg(test)]
+        if let Some(stand_in) = &*self.route_stand_in.lock().unwrap() {
+            return stand_in.switch;
+        }
+        crate::cloud_grants::route_switch_for_launch(&rt.harness, &rt.launch_key())
+    }
+
+    /// [`crate::cloud_grants::routes_unsettled`].
+    fn routes_unsettled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(stand_in) = &*self.route_stand_in.lock().unwrap() {
+            return stand_in.unsettled;
+        }
+        crate::cloud_grants::routes_unsettled()
+    }
+
+    /// A test's move recorded in place of being done: whether to call it done.
+    #[cfg(test)]
+    fn record_route_action(&self, action: RouteAction) -> Option<bool> {
+        let mut stand_in = self.route_stand_in.lock().unwrap();
+        let stand_in = stand_in.as_mut().filter(|stand_in| stand_in.record)?;
+        stand_in.taken.push((action, std::thread::current().id()));
+        Some(!stand_in.hold)
+    }
+
+    /// Whether the tab is moving off an organization route (PRO-310), or will
+    /// once its turn ends: what would start its next turn waits, so that
+    /// turn runs on the next login.
+    pub(crate) fn switching_route(&self, session_id: &str, tab_id: &str) -> bool {
+        self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).is_some_and(|runtime| runtime.lock().unwrap().switching_route())
+    }
+
     /// A setting the CLI only reads at startup changed mid-turn: the restart
     /// it needs waits here, until the turn it would have interrupted is over.
     /// Off this thread, so the hook's reply reaches the CLI before the CLI is
     /// replaced.
     fn restart_if_due(&self, rt_arc: &Arc<Mutex<TabRuntime>>, session_id: &str, tab_id: &str, tail: Option<&tui::Tail>) {
+        // A route that went mid-turn moves the agent once the turn is over.
+        if rt_arc.lock().unwrap().route_switch_after_turn {
+            self.switch_route_if_due(rt_arc);
+        }
         let expected = {
             let rt = rt_arc.lock().unwrap();
             if rt.stopping || tail.is_some_and(|tail| !Self::has_tail(&rt, tail)) { return; }
@@ -9715,6 +10580,143 @@ impl SessionManager {
 
     /// [`Self::ask_permission`], with `because` as why the card is up when the
     /// app itself is the one asking (a bot's outward call, PRO-478).
+    /// A cloud browser tool call from this tab's agent (PRO-209). A tab that
+    /// asks first shows one card when a browser session opens.
+    fn cloud_browser_hook(&self, rt_arc: &Arc<Mutex<TabRuntime>>, frame: &HookFrame, kind: CliKind) -> HookReply {
+        let (mode, key) = {
+            let rt = rt_arc.lock().unwrap();
+            let Engine::Cli(p) = &rt.engine else { return HookReply::default() };
+            if !p.origin.accepts(frame) { return HookReply::default(); }
+            // One browser session per CLI launch: a restarted or resumed CLI has another token.
+            (p.mode.clone(), format!("{}/{}/{}", rt.session_id, rt.tab_id, p.origin.token))
+        };
+        // Only a launch that was given the tool may use it.
+        if !crate::cloud_browser::launched_with_tool(&frame.token) {
+            return HookReply::refused("This agent was not started with the cloud browser.");
+        }
+        let tab_title = index::get(&frame.session).ok().and_then(|entry| entry.tab(&frame.tab).and_then(|tab| tab.title.clone()));
+        let agent = match kind {
+            CliKind::Claude => "Claude Code",
+            CliKind::Codex => "Codex",
+        };
+        let approve = |input: Value| self.ask_cloud_browser(rt_arc, frame, kind, input);
+        let caller = crate::cloud_browser::Caller { key, agent, tab_title, asks: !crate::cloud_browser::runs_without_asking(&mode) };
+        HookReply { output: Some(crate::cloud_browser::call(caller, &frame.payload, &approve)), refused: None }
+    }
+
+    /// The cloud browser's calls from a Codex app-server tab: the same rules as
+    /// a terminal tab's, its launch token naming the launch.
+    fn cloud_browser_stdio_hook(&self, rt_arc: &Arc<Mutex<TabRuntime>>, frame: &HookFrame) -> HookReply {
+        let (mode, key) = {
+            let rt = rt_arc.lock().unwrap();
+            let Engine::CodexStdio(engine) = &rt.engine else { return HookReply::default() };
+            if engine.exited || engine.hook_token.is_empty() || !crate::hooks::token_matches(&engine.hook_token, &frame.token) {
+                return HookReply::refused("the frame's token is not the one this tab's Codex launch was given");
+            }
+            (engine.mode().to_string(), format!("{}/{}/{}", rt.session_id, rt.tab_id, engine.hook_token))
+        };
+        if !crate::cloud_browser::launched_with_tool(&frame.token) {
+            return HookReply::refused("This agent was not started with the cloud browser.");
+        }
+        let tab_title = index::get(&frame.session).ok().and_then(|entry| entry.tab(&frame.tab).and_then(|tab| tab.title.clone()));
+        let approve = |input: Value| self.ask_cloud_browser_stdio(rt_arc, frame, input);
+        let caller = crate::cloud_browser::Caller { key, agent: "Codex", tab_title, asks: !crate::cloud_browser::runs_without_asking(&mode) };
+        HookReply { output: Some(crate::cloud_browser::call(caller, &frame.payload, &approve)), refused: None }
+    }
+
+    /// The browser session's one card in a Codex app-server tab. Its answer
+    /// comes back through `respond_permission` (`BROWSER_ASKS`), not Codex.
+    fn ask_cloud_browser_stdio(&self, rt_arc: &Arc<Mutex<TabRuntime>>, frame: &HookFrame, input: Value) -> bool {
+        let request_id = uuid::Uuid::now_v7().to_string();
+        let tool_name = crate::cloud_browser::OPEN_TOOL.to_string();
+        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+        let current = |rt: &TabRuntime| matches!(&rt.engine, Engine::CodexStdio(engine) if !engine.exited && crate::hooks::token_matches(&engine.hook_token, &frame.token));
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            if !current(&rt) { return false; }
+            BROWSER_ASKS.lock().unwrap().insert(request_id.clone(), tx);
+            let options = vec![
+                crate::events::PermissionOption { id: "allow".into(), label: "Allow for this browser session".into(), kind: crate::events::PermissionOptionKind::AllowOnce },
+                crate::events::PermissionOption { id: "deny".into(), label: "Deny".into(), kind: crate::events::PermissionOptionKind::Deny },
+            ];
+            let payload = Payload::PermissionRequested {
+                request_id: request_id.clone(),
+                tool_use_id: String::new(),
+                title: Some("Use the browser on the cloud desktop?".into()),
+                description: input["plan"].as_str().filter(|plan| !plan.trim().is_empty()).map(String::from),
+                reason: None,
+                cwd: None,
+                options,
+                tool_name: tool_name.clone(),
+                input: input.clone(),
+                agent_id: None,
+                agent_type: None,
+            };
+            rt.pending.insert(request_id.clone(), PendingAsk { tool_use_id: String::new(), tool_name, input, suggestions: Vec::new() });
+            self.apply(&mut rt, payload, None);
+        }
+        // Answered, or lapsed: the hook's own wait ends first, or the launch is gone.
+        let deadline = std::time::Instant::now() + crate::cloud_browser::HOOK_WAIT.saturating_sub(Duration::from_secs(10));
+        loop {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(allow) => return allow,
+                // Its card still open (a stop or a reset clears it), its launch still running.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline && {
+                    let rt = rt_arc.lock().unwrap();
+                    current(&rt) && rt.pending.contains_key(&request_id)
+                } => continue,
+                Err(_) => break,
+            }
+        }
+        BROWSER_ASKS.lock().unwrap().remove(&request_id);
+        let mut rt = rt_arc.lock().unwrap();
+        if rt.pending.remove(&request_id).is_some() {
+            self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
+        }
+        false
+    }
+
+    /// The browser session's one card: allowed or not.
+    fn ask_cloud_browser(&self, rt_arc: &Arc<Mutex<TabRuntime>>, frame: &HookFrame, kind: CliKind, input: Value) -> bool {
+        let gate = "PermissionRequest";
+        let request_id = uuid::Uuid::now_v7().to_string();
+        let tool_name = crate::cloud_browser::OPEN_TOOL.to_string();
+        let (tx, rx) = std::sync::mpsc::channel::<QueuedDecision>();
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            let Engine::Cli(p) = &mut rt.engine else { return false };
+            if !p.origin.accepts(frame) { return false; }
+            p.decisions.insert(request_id.clone(), DecisionSender {
+                sender: tx,
+                caller: crate::hooks::Caller::default(),
+                gate: gate.to_string(),
+                session_command: None,
+            });
+            let options = claude::mapper::build_options(&[]).into_iter().map(|option| match option.kind {
+                crate::events::PermissionOptionKind::AllowOnce => crate::events::PermissionOption { label: "Allow for this browser session".into(), ..option },
+                _ => option,
+            }).collect();
+            let payload = Payload::PermissionRequested {
+                request_id: request_id.clone(),
+                tool_use_id: String::new(),
+                title: Some("Use the browser on the cloud desktop?".into()),
+                description: input["plan"].as_str().filter(|plan| !plan.trim().is_empty()).map(String::from),
+                reason: None,
+                cwd: None,
+                options,
+                tool_name: tool_name.clone(),
+                input: input.clone(),
+                agent_id: None,
+                agent_type: None,
+            };
+            rt.pending.insert(request_id.clone(), PendingAsk { tool_use_id: String::new(), tool_name, input, suggestions: Vec::new() });
+            self.apply(&mut rt, payload, None);
+        }
+        let waiting = Waiting { kind, gate: gate.to_string(), request_id, local_owner: false };
+        let reply = self.await_decision(rt_arc, waiting, rx, |rt| matches!(&rt.engine, Engine::Cli(p) if p.origin.accepts(frame)));
+        reply.output.as_ref().is_some_and(|output| output["hookSpecificOutput"]["decision"]["behavior"] == "allow")
+    }
+
     fn ask_permission_because(&self, rt_arc: &Arc<Mutex<TabRuntime>>, frame: &HookFrame, kind: CliKind, because: Option<String>) -> HookReply {
         let local_owner = crate::local_runtime::permissions::enabled();
         let _waiter = if local_owner {
@@ -9828,6 +10830,8 @@ impl SessionManager {
                         })
                     } else { asked_because(kind, gate, &frame.payload, &p.mode, &tool_name) },
                     cwd: frame.payload["cwd"].as_str().filter(|s| !s.trim().is_empty()).map(String::from),
+                    agent_id: frame.payload["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+                    agent_type: frame.payload["agent_type"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
                     options: {
                         let mut options = claude::mapper::build_options(&suggestions);
                         if session_command.is_some() {
@@ -10453,6 +11457,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
 
+
     #[test]
     fn a_bound_guest_provider_never_receives_or_probes_the_host_container() {
         use crate::cloud_config::LaunchConfig;
@@ -10476,6 +11481,95 @@ mod tests {
         let prompt = crate::cloud_config::prompt_argv("claude", &[Some("workspace"), computer.note]);
         assert_eq!(prompt.iter().filter(|word| *word == "--append-system-prompt").count(), 1);
         assert!(prompt[1].contains("workspace") && prompt[1].contains("host.docker.internal"));
+    }
+
+    #[test]
+    fn repository_general_prompt_reaches_both_claude_and_codex_launch_flags() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::store::projects::add(dir.path().to_str().unwrap()).unwrap();
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    prompts: crate::store::projects::RepositoryPrompts {
+                        general: Some("Always run pnpm vitest run before finishing.".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let entry = index::SessionEntry {
+            id: "s-repo-prompt".into(),
+            kind: index::SessionKind::Project,
+            project_path: project.path.clone(),
+            cwd: project.path.clone(),
+            worktree_name: None,
+            branch: None,
+            base_ref: None,
+            worktree_base: None,
+            worktree_removed: false,
+            removed_workspace: None,
+            issue: None,
+            issue_work: Default::default(),
+            automation: None,
+            title: "Test".into(),
+            created: String::new(),
+            modified: String::new(),
+            archived: false,
+            archive: Default::default(),
+            pinned: false,
+            manual_status: Default::default(),
+            active_tab: None,
+            link: None,
+            parent: None,
+            tabs: Vec::new(),
+            unknown: Default::default(),
+        };
+
+        let claude_tab: TabEntry = serde_json::from_value(serde_json::json!({
+            "id": "t-claude",
+            "harness": "claude",
+            "model": "claude-sonnet",
+            "permissionMode": "manual",
+            "status": "idle",
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
+        let claude = cli_prompt(&entry, &claude_tab, None, None).unwrap();
+        assert!(claude.args.contains("--append-system-prompt"), "claude args: {}", claude.args);
+        assert!(
+            claude.args.contains("Always run pnpm vitest run before finishing.")
+                || claude.value.as_deref().is_some_and(|v| v.contains("Always run pnpm vitest run before finishing.")),
+            "claude prompt missing general instructions: args={:?} value={:?}",
+            claude.args,
+            claude.value
+        );
+
+        let codex_tab: TabEntry = serde_json::from_value(serde_json::json!({
+            "id": "t-codex",
+            "harness": "codex",
+            "model": "gpt-5",
+            "permissionMode": "manual",
+            "status": "idle",
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
+        let codex = cli_prompt(&entry, &codex_tab, None, None).unwrap();
+        assert!(codex.args.contains("developer_instructions="), "codex args: {}", codex.args);
+        assert!(
+            codex.args.contains("Always run pnpm vitest run before finishing.")
+                || codex.value.as_deref().is_some_and(|v| v.contains("Always run pnpm vitest run before finishing.")),
+            "codex prompt missing general instructions: args={:?} value={:?}",
+            codex.args,
+            codex.value
+        );
     }
 
     #[test]
@@ -11824,7 +12918,7 @@ while True:
         }
         fn revision(&self, revision: &str) {
             self.policy.install_v2(serde_json::from_value::<Snapshot>(json!({"v":2,"revision":revision,"members":[
-                {"userId":"explicit","role":"manager","canApprove":true,"writeSource":"explicit"},
+                {"userId":"explicit","role":"manager","canApprove":true,"approvalSource":"explicit", "writeSource":"explicit"},
                 {"userId":"everyone","role":"driver","canApprove":false,"writeSource":"everyone"}]})).unwrap()).unwrap();
         }
         fn permit(&self, right: Right) -> Permit { Permit::new(self.policy.clone(), "explicit", self.policy.runtime_policy.stamp("explicit"), right) }

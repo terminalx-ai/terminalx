@@ -1,5 +1,5 @@
-//! Coordinated PRO-167 contract. No production capability advertises
-//! this implementation. In particular a snapshot is not a mode witness, and
+//! Native collaboration v2 and PRO-587 per-tab enforcement. A snapshot is
+//! distinct from a mode witness, and
 //! an admission at dispatch is not a permit at the final asynchronous writer.
 
 use std::collections::{HashMap, HashSet};
@@ -20,12 +20,25 @@ pub(crate) enum WriteSource {
     Implicit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ApprovalSource {
+    Explicit,
+    Implicit,
+}
+
+fn present_approval_source<'de, D: serde::Deserializer<'de>>(decoder: D) -> std::result::Result<Option<ApprovalSource>, D::Error> {
+    ApprovalSource::deserialize(decoder).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Member {
     pub user_id: String,
     pub role: Role,
     pub can_approve: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_approval_source")]
+    pub approval_source: Option<ApprovalSource>,
     // Required even when null: omission must not become explicit drive.
     #[serde(deserialize_with = "required_source")]
     pub write_source: Option<WriteSource>,
@@ -47,6 +60,14 @@ pub(crate) struct Snapshot {
     pub v: u8,
     pub revision: String,
     pub members: Vec<Member>,
+}
+
+#[cfg(test)]
+pub(crate) fn member_fixture(mut member: serde_json::Value) -> serde_json::Value {
+    if member["canApprove"] == true {
+        member["approvalSource"] = serde_json::json!("explicit");
+    }
+    member
 }
 
 fn canonical_revision(revision: &str) -> bool {
@@ -75,6 +96,15 @@ impl Snapshot {
                 | (Role::Driver, Some(_))
                 | (Role::Manager, Some(WriteSource::Explicit | WriteSource::Implicit)));
             ensure!(valid, "invalid collaboration drive provenance");
+            let valid_approval = match (member.can_approve, member.approval_source) {
+                (false, None) | (true, Some(ApprovalSource::Explicit)) => true,
+                (true, Some(ApprovalSource::Implicit)) => {
+                    member.role == Role::Manager && member.write_source == Some(WriteSource::Implicit)
+                }
+                _ => false,
+            };
+            ensure!(valid_approval,
+                "invalid collaboration approval provenance");
         }
         self.members.sort_by(|a, b| a.user_id.cmp(&b.user_id));
         Ok(())
@@ -107,6 +137,13 @@ pub(crate) enum Action {
     Configure,
 }
 
+pub(crate) const EVERYONE_TAB_READ_ONLY: &str = "everyone-tab-read-only";
+pub(crate) const EVERYONE_EXPLICIT_ACCESS_REQUIRED: &str = "everyone-explicit-access-required";
+
+#[derive(Debug, thiserror::Error)]
+#[error("Everyone Write requires an owned tab that asks before running commands")]
+pub(crate) struct EveryoneTabReadOnly;
+
 /// A current owned supported engine's raw report, kept distinct from saved
 /// settings and next-start intent. None, adopted/by-hand/shell or unsupported
 /// engines provide no witness. Approval counts do not appear here.
@@ -121,12 +158,12 @@ pub(crate) struct TabWitness {
 
 impl TabWitness {
     pub fn allows_everyone(&self) -> bool {
-        let known = |mode: &str| matches!(mode, "plan" | "manual" | "default" | "ask" | "auto" | "acceptEdits" | "accept_edits");
-        if !self.owned || !known(&self.stored_mode) || self.pending_mode.as_deref().is_some_and(|mode| !known(mode)) {
+        let asks = |mode: &str| matches!(mode, "plan" | "manual" | "default" | "ask" | "acceptEdits" | "accept_edits");
+        if !self.owned || !asks(&self.stored_mode) || self.pending_mode.as_deref().is_some_and(|mode| !asks(mode)) {
             return false;
         }
         match (self.harness.as_str(), &self.actual) {
-            ("claude", Some(Stance::Mode { mode })) => known(mode),
+            ("claude", Some(Stance::Mode { mode })) => asks(mode),
             ("codex", Some(Stance::Sandboxed { approval, sandbox })) => {
                 approval == "on-request" && matches!(sandbox.as_str(), "read-only" | "workspace-write")
             }
@@ -162,6 +199,73 @@ impl Default for RuntimePolicy {
             generation: 0, path: None, store_failed: false, attachments: HashMap::new(),
         }))
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceSshGrantBatch {
+    v: u8,
+    workspace_id: String,
+    runtime_generation: u64,
+    revision: String,
+    grants: Vec<WorkspaceSshGrant>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceSshGrant {
+    user_id: String,
+    ssh_public_keys: Vec<String>,
+    ssh_expires_at: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct VerifiedWorkspaceSshKey {
+    pub(crate) public_key: String,
+    pub(crate) expires_at: u64,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn verified_legacy_workspace_ssh_keys(
+    snapshot: serde_json::Value, now_ms: u64,
+) -> Result<HashMap<String, VerifiedWorkspaceSshKey>> {
+    #[derive(Deserialize)]
+    struct LegacySnapshot {
+        v: u8,
+        members: Vec<LegacySshMember>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LegacySshMember {
+        #[serde(flatten)]
+        member: super::Member,
+        ssh_public_keys: Option<Vec<String>>,
+        ssh_expires_at: Option<u64>,
+    }
+
+    let snapshot: LegacySnapshot = serde_json::from_value(snapshot)?;
+    ensure!(snapshot.v == 1 && snapshot.members.len() <= MAX_MEMBERS, "invalid legacy SSH snapshot");
+    let mut users = HashSet::new();
+    let mut keys = HashMap::new();
+    for entry in snapshot.members {
+        let member = entry.member;
+        ensure!(!member.user_id.is_empty() && users.insert(member.user_id.clone()), "invalid legacy SSH member");
+        if member.role != Role::Manager && (member.role != Role::Driver || !member.can_approve) {
+            continue;
+        }
+        let (Some(keys_for_member), Some(expires_at)) = (entry.ssh_public_keys, entry.ssh_expires_at) else {
+            continue;
+        };
+        let [key] = keys_for_member.as_slice() else {
+            anyhow::bail!("invalid legacy SSH grant cardinality");
+        };
+        if expires_at <= now_ms || expires_at - now_ms > 60_000 {
+            continue;
+        }
+        let public_key = crate::workspace_ssh::parse_public_key(key).context("invalid legacy SSH grant key")?;
+        keys.insert(member.user_id, VerifiedWorkspaceSshKey { public_key, expires_at });
+    }
+    Ok(keys)
 }
 
 impl RuntimePolicy {
@@ -273,6 +377,46 @@ impl RuntimePolicy {
         Ok(Stamp { revision: revision.into(), generation: state.generation, epoch: state.epoch.clone(), member, attachment: None })
     }
 
+    /// Validate the authenticated refresh extension against the installed
+    /// snapshot. Keep each key under its authenticated user ID so the
+    /// attachment cannot try another member's SSH identity.
+    #[allow(dead_code)]
+    pub(crate) fn verified_workspace_ssh_keys(
+        &self, extension: Option<serde_json::Value>, workspace_id: &str,
+        generation: u64, requested_ssh_v2: bool, now_ms: u64,
+    ) -> Result<HashMap<String, VerifiedWorkspaceSshKey>> {
+        let Some(extension) = extension.filter(|_| requested_ssh_v2) else {
+            return Ok(HashMap::new());
+        };
+        let batch: WorkspaceSshGrantBatch = serde_json::from_value(extension)?;
+        ensure!(batch.v == 1 && batch.workspace_id == workspace_id && batch.runtime_generation == generation,
+            "SSH grant scope mismatch");
+        ensure!(batch.grants.len() <= MAX_MEMBERS, "too many SSH grants");
+        let state = self.0.lock().unwrap();
+        let snapshot = state.active.as_ref().context("SSH requires installed collaboration authority")?;
+        ensure!(generation == state.generation && batch.revision == snapshot.revision, "SSH grant policy mismatch");
+        let mut authorities = HashSet::new();
+        let mut keys = HashMap::new();
+        for grant in batch.grants {
+            ensure!(authorities.insert(grant.user_id.clone()) && grant.ssh_public_keys.len() == 1,
+                "invalid SSH grant cardinality");
+            if grant.ssh_expires_at <= now_ms || grant.ssh_expires_at - now_ms > 60_000 {
+                continue;
+            }
+            let allowed = snapshot.members.iter().any(|member| member.user_id == grant.user_id
+                && (member.role == Role::Manager
+                    || (member.role == Role::Driver && member.can_approve && member.write_source == Some(WriteSource::Explicit))));
+            if !allowed { continue; }
+            let public_key = crate::workspace_ssh::parse_public_key(&grant.ssh_public_keys[0])
+                .context("invalid SSH grant key")?;
+            keys.insert(grant.user_id, VerifiedWorkspaceSshKey {
+                public_key,
+                expires_at: grant.ssh_expires_at,
+            });
+        }
+        Ok(keys)
+    }
+
     pub fn stamp(&self, actor: &str) -> Option<Stamp> {
         let state = self.0.lock().unwrap();
         let snapshot = state.active.as_ref()?;
@@ -338,8 +482,8 @@ impl RuntimePolicy {
             Action::Configure => ensure!(member.access().can_configure() && member.write_source != Some(WriteSource::Everyone), "explicit configuration authority required"),
             Action::Drive => {
                 ensure!(member.access().can_drive(), "driver access required");
-                if member.write_source == Some(WriteSource::Everyone) {
-                    ensure!(witness.is_some_and(TabWitness::allows_everyone), "Everyone drive requires a current safe owned tab");
+                if member.write_source == Some(WriteSource::Everyone) && !witness.is_some_and(TabWitness::allows_everyone) {
+                    return Err(EveryoneTabReadOnly.into());
                 }
             }
         }
@@ -414,6 +558,70 @@ impl Permit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_ssh_grants_require_current_scope_and_explicit_drive_authority() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let policy = RuntimePolicy::default();
+        policy.bind(dir.path(), 3).unwrap();
+        let members = [
+            ("manager", "manager", "implicit", false),
+            ("driver", "driver", "explicit", true),
+            ("no-approval", "driver", "explicit", false),
+            ("everyone", "driver", "everyone", true),
+            ("expired", "driver", "explicit", true),
+        ];
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "v": 2, "revision": "7", "members": members.map(|(id, role, source, approval)|
+                member_fixture(json!({"userId":id,"role":role,"writeSource":source,"canApprove":approval})))
+        })).unwrap();
+        policy.install(snapshot).unwrap();
+
+        let key = |byte| {
+            let mut raw = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+            raw.extend([byte; 32]);
+            format!("ssh-ed25519 {}", STANDARD.encode(raw))
+        };
+        let grants: Vec<_> = members.iter().enumerate().map(|(index, (id, ..))|
+            json!({"userId":id, "sshPublicKeys":[key(index as u8)], "sshExpiresAt": if *id == "expired" { 100 } else { 60_100 }})
+        ).collect();
+        let batch = json!({"v":1,"workspaceId":"ws","runtimeGeneration":3,"revision":"7","grants":grants});
+        let accepted = policy.verified_workspace_ssh_keys(Some(batch.clone()), "ws", 3, true, 100).unwrap();
+        assert_eq!(accepted, HashMap::from([
+            ("manager".into(), VerifiedWorkspaceSshKey { public_key: key(0), expires_at: 60_100 }),
+            ("driver".into(), VerifiedWorkspaceSshKey { public_key: key(1), expires_at: 60_100 }),
+        ]));
+        assert!(policy.verified_workspace_ssh_keys(Some(batch.clone()), "ws", 3, false, 100).unwrap().is_empty());
+        assert!(policy.verified_workspace_ssh_keys(Some(batch.clone()), "other", 3, true, 100).is_err());
+        assert!(policy.verified_workspace_ssh_keys(Some(batch.clone()), "ws", 4, true, 100).is_err());
+        let mut stale = batch.clone();
+        stale["revision"] = json!("6");
+        assert!(policy.verified_workspace_ssh_keys(Some(stale), "ws", 3, true, 100).is_err());
+        policy.set_generation(4);
+        assert!(policy.verified_workspace_ssh_keys(Some(batch), "ws", 3, true, 100).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn workspace_ssh_legacy_grants_require_current_explicit_drive() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let mut raw = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+        raw.extend([9; 32]);
+        let key = format!("ssh-ed25519 {}", STANDARD.encode(raw));
+        let snapshot = serde_json::json!({"v":1,"members":[
+            {"userId":"manager","role":"manager","sshPublicKeys":[key],"sshExpiresAt":1000},
+            {"userId":"driver","role":"driver","canApprove":true,"sshPublicKeys":[key],"sshExpiresAt":1000},
+            {"userId":"viewer","role":"viewer","canApprove":true,"sshPublicKeys":[key],"sshExpiresAt":1000},
+            {"userId":"expired","role":"manager","sshPublicKeys":[key],"sshExpiresAt":10},
+        ]});
+        let result = verified_legacy_workspace_ssh_keys(snapshot, 100).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result["manager"].public_key, key);
+        assert_eq!(result["driver"].expires_at, 1000);
+    }
 
     #[test]
     fn phase2_collaboration_v2_revision_matches_canonical_nonnegative_postgres_bigint() {

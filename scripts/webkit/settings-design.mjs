@@ -90,11 +90,11 @@ try {
 
     // Page header: title near the top, subtitle beneath.
     const title = settings.getByRole("heading", { level: 2, name: "General" });
-    checks["title at the design position, ~22px semibold"] = await title.evaluate((node) => {
+    checks["title at the design position, 20px semibold"] = await title.evaluate((node) => {
       const top = node.getBoundingClientRect().top;
-      return top >= 36 && top <= 56 && getComputedStyle(node).fontSize === "22px" && Number(getComputedStyle(node).fontWeight) >= 600;
+      return top >= 36 && top <= 56 && getComputedStyle(node).fontSize === "20px" && Number(getComputedStyle(node).fontWeight) >= 600;
     });
-    checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "13px" && node.getBoundingClientRect().height <= 22);
+    checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "12px" && node.getBoundingClientRect().height <= 22);
 
     // Rows: hairline dividers, ~ path, one “…” shown on hover only.
     const rows = settings.locator('[data-setting-id^="general."]');
@@ -133,8 +133,8 @@ try {
     checks["branch prefix is four choices"] = JSON.stringify(await group.getByRole("radio").evaluateAll((nodes) => nodes.map((node) => node.value))) === JSON.stringify(["default", "github", "custom", "none"]);
     checks["TerminalX default names its prefix"] = (await group.locator("label").first().textContent()) === "TerminalX defaultraccoon/";
     checks["next branch preview"] = (await group.getByText(/^Next branch:/).textContent()) === "Next branch: me/fix-login-bug";
-    checks["Layered configuration labels are 13px"] = await editor.getByText("Repository", { exact: true }).evaluate((node) => getComputedStyle(node).fontSize === "13px")
-      && await editor.locator("select").first().evaluate((node) => getComputedStyle(node).fontSize === "13px");
+    checks["Layered configuration labels are 12px"] = await editor.getByText("Repository", { exact: true }).evaluate((node) => getComputedStyle(node).fontSize === "12px")
+      && await editor.locator("select").first().evaluate((node) => getComputedStyle(node).fontSize === "12px");
     await shoot("09.23-branch-prefix");
 
     // 09.32: the popover's footer on one line, and the legend on the same page.

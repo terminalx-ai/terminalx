@@ -72,8 +72,9 @@ try {
     const r = await page.evaluate(() => {
       const q = (root, selector) => document.querySelector(`${root} ${selector}`);
       const css = el => getComputedStyle(el);
-      const col = q('#pane', '.prose-chat').parentElement.getBoundingClientRect();
-      const pane = q('#pane', '.prose-chat').parentElement.parentElement.getBoundingClientRect();
+      const colEl = q('#pane', '.prose-preview');
+      const col = colEl.getBoundingClientRect();
+      const pane = colEl.parentElement.getBoundingClientRect();
       const boxes = [...document.querySelectorAll('#pane li.task-list-item')];
       return {
         h1: parseFloat(css(q('#pane', 'h1')).fontSize),

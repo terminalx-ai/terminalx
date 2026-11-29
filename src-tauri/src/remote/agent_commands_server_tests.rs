@@ -68,6 +68,7 @@ impl AgentOps for Ops {
             follow_ups: Vec::new(),
             lease: None,
             sign_in: None,
+            login: None,
             last_seq: 0,
             created: String::new(),
             modified: String::new(),
@@ -193,7 +194,7 @@ fn refusal(result: Result<Value, (String, Value)>) -> (String, Value) {
 
 fn v2_policy(revision: &str, role: &str, approve: bool, source: Value) -> collab::v2::Snapshot {
     serde_json::from_value(json!({"v": 2, "revision": revision, "members": [
-        {"userId": "admin", "role": role, "canApprove": approve, "writeSource": source}
+        crate::remote::collab::v2::member_fixture(json!({"userId": "admin", "role": role, "canApprove": approve, "writeSource": source}))
     ]})).unwrap()
 }
 
@@ -209,7 +210,6 @@ async fn phase2_collaboration_v2_durable_rpc_preserves_independent_manager_appro
     assert_eq!(hello["you"]["role"], "manager");
     assert_eq!(hello["you"]["canApprove"], false);
     assert!(!hello["capabilities"].as_array().unwrap().iter().any(|v| v == "collab/2"));
-    assert!(!crate::cloud_bootstrap::CAPABILITIES.split(',').any(|v| v == "collaboration-v2"));
     m.agent.seen.lock().unwrap().pending.push("r1".into());
     let decision = m.params("v2-decide-0001", json!({"requestId": "r1", "optionId": "allow"}));
     assert!(command(&m.rpc, &peer, "session.decide", decision).await.is_err());
@@ -256,12 +256,89 @@ async fn phase2_collaboration_v2_durable_command_rejects_stale_stamp_before_jour
     assert!(m.agent.sends().is_empty());
     // The production ManagerOps equivalent has no raw witness yet; no
     // inference from saved default mode or zero pending approvals is allowed.
-    assert!(command(&m.rpc, &peer, "session.send", params).await.is_err());
+    assert_eq!(
+        refusal(command(&m.rpc, &peer, "session.send", params).await),
+        ("forbidden".into(), json!("everyone-tab-read-only")),
+    );
     assert!(m.agent.sends().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn phase2_collaboration_v2_production_refresh_and_capabilities_stay_v1() {
+async fn phase2_collaboration_v2_everyone_cannot_start_tabs_or_send_terminal_input() {
+    let _home = crate::store::temp_home();
+    let m = machine();
+    m.rpc.collab.install_v2(v2_policy("11", "driver", false, json!("everyone"))).unwrap();
+    let (peer, _events) = Peer::for_user("everyone-configure".into(), Authority::Participate, Some("admin".into()));
+    for method in ["session.addTab", "pty.write"] {
+        let spec = protocol::find_method(method).unwrap();
+        let error = m.rpc.authorize_participant(&peer, spec).unwrap_err();
+        assert_eq!(error.code, "forbidden");
+        assert_eq!(error.data.unwrap()["reason"], "everyone-explicit-access-required");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phase2_collaboration_v2_validates_approval_provenance() {
+    let _home = crate::store::temp_home();
+    for (role, write_source, can_approve, source, valid) in [
+        ("driver", "everyone", false, None, true),
+        ("driver", "everyone", false, Some(json!("explicit")), false),
+        ("driver", "everyone", true, None, false),
+        ("driver", "everyone", true, Some(json!("explicit")), true),
+        ("driver", "everyone", true, Some(Value::Null), false),
+        ("driver", "everyone", true, Some(json!("everyone")), false),
+        ("manager", "implicit", true, Some(json!("implicit")), true),
+        ("manager", "implicit", false, Some(json!("implicit")), false),
+        ("manager", "implicit", true, Some(json!("explicit")), true),
+        ("manager", "explicit", true, Some(json!("implicit")), false),
+        ("driver", "implicit", true, Some(json!("implicit")), false),
+        ("driver", "everyone", true, Some(json!("implicit")), false),
+    ] {
+        let m = machine();
+        let mut member = json!({"userId":"admin", "role":role, "writeSource":write_source, "canApprove":can_approve});
+        if let Some(source) = source { member["approvalSource"] = source; }
+        let result = m.rpc.set_refresh_collaboration(Some(json!({"v":2, "revision":"1", "members":[member]})), 7, true);
+        assert_eq!(result.is_ok(), valid, "{can_approve}: {member}");
+        let stamp = m.rpc.collab.runtime_policy.stamp("admin");
+        assert_eq!(stamp.is_some(), valid);
+        let approval = m.rpc.collab.runtime_policy.admit("admin", stamp.as_ref(), collab::v2::Action::Approve, None);
+        if valid { assert_eq!(approval.is_ok(), can_approve); }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phase2_collaboration_v2_invalid_approval_source_retires_the_previous_policy() {
+    let _home = crate::store::temp_home();
+    for bad_approval in [None, Some(Value::Null), Some(json!("everyone")), Some(json!("implicit"))] {
+        let m = machine();
+        m.rpc.collab.install_v2(v2_policy("1", "manager", true, json!("explicit"))).unwrap();
+        let old = m.rpc.collab.runtime_policy.stamp("admin").unwrap();
+        let mut member = json!({"userId":"admin", "role":"driver", "writeSource":"everyone", "canApprove":true});
+        if let Some(source) = bad_approval { member["approvalSource"] = source; }
+        let response = json!({"v":2, "revision":"2", "members":[member]});
+        assert!(m.rpc.set_refresh_collaboration(Some(response), 7, true).is_err());
+        assert!(m.rpc.collab.runtime_policy.stamp("admin").is_none());
+        assert!(m.rpc.collab.runtime_policy.admit("admin", Some(&old), collab::v2::Action::Approve, None).is_err());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phase2_collaboration_v2_everyone_cannot_acquire_a_lease_without_an_asking_witness() {
+    let _home = crate::store::temp_home();
+    let m = machine();
+    m.rpc.collab.install_v2(v2_policy("11", "driver", false, json!("everyone"))).unwrap();
+    let (peer, _events) = Peer::for_user("everyone-lease".into(), Authority::Participate, Some("admin".into()));
+    call(&m.rpc, &peer, "rpc.hello", json!({"protocol": PROTOCOL, "want": ["collab/1"]})).await.unwrap();
+    let params = json!({ "sessionId": m.session_id, "tabId": m.tab_id });
+    assert_eq!(
+        refusal(command(&m.rpc, &peer, "lease.acquire", params).await),
+        ("forbidden".into(), json!("everyone-tab-read-only")),
+    );
+    assert!(m.rpc.collab.lease(&m.tab_id, crate::cloud_agents::now_ms(), true).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phase2_collaboration_v2_runtime_advertises_enforcement_without_changing_v1_client_capabilities() {
     let _home = crate::store::temp_home();
     let m = machine();
     m.rpc.set_collaboration(members(json!([{"userId": "admin", "role": "manager", "canApprove": false}])));
@@ -269,7 +346,11 @@ async fn phase2_collaboration_v2_production_refresh_and_capabilities_stay_v1() {
     let hello = call(&m.rpc, &peer, "rpc.hello", json!({"protocol": PROTOCOL, "want": ["collab/1", "collab/2", "session/1", "agent-commands/1"]})).await.unwrap();
     assert_eq!(hello["you"]["canApprove"], true, "v1 managers still always approve");
     assert!(!hello["capabilities"].as_array().unwrap().iter().any(|v| v == "collab/2"));
-    assert!(!crate::cloud_bootstrap::CAPABILITIES.contains("collaboration-v2"));
+    let runtime = crate::cloud_bootstrap::CAPABILITIES.split(',').collect::<Vec<_>>();
+    for capability in ["collaboration-v1", "collaboration-v2", "collaboration-v2-everyone-write-per-tab"] {
+        assert!(runtime.contains(&capability));
+        assert!(!hello["capabilities"].as_array().unwrap().iter().any(|v| v == capability));
+    }
     // The legacy-only entry point cannot silently interpret a v2 payload as v1.
     m.rpc.set_collaboration(Some(serde_json::from_value(json!({"v": 2, "revision": "1", "members": [
         {"userId": "admin", "role": "manager", "canApprove": false, "writeSource": "explicit"}
@@ -623,8 +704,12 @@ async fn phase2_collaboration_v2_bootstrap_refresh_installs_before_actual_rpc_an
             access_mode: crate::cloud_bootstrap::AccessMode::Private,
             attachments: vec![], revocations: vec![], quiesce: None, environment: None,
             collaboration: Some(serde_json::to_value(v2_policy(revision, role, approve, source)).unwrap()),
+            workspace_ssh: None,
+                ssh_updater: None,
+            desktop_ready: false,
+                agent_browser_ready: false,
         };
-        crate::remote::bootstrap_link::relay_session(&session, "collaboration-v2")
+        crate::remote::bootstrap_link::relay_session(&session, crate::cloud_bootstrap::CAPABILITIES)
     };
     let mut unsolicited = refresh("1", "manager", false, json!("explicit"));
     unsolicited.collaboration_v2 = false;
@@ -661,5 +746,79 @@ async fn phase2_collaboration_v2_bootstrap_refresh_installs_before_actual_rpc_an
         "a mailbox generation advance also fences a late host response");
     assert_eq!(m.agent.sends(), vec!["explicit reaches agent"]);
     assert!(m.agent.seen.lock().unwrap().decisions.is_empty());
-    assert!(!crate::cloud_bootstrap::CAPABILITIES.contains("collaboration-v2"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_transfer_reauthorizes_each_replayed_chunk() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager)).unwrap();
+    let git = |args: &[&str]| crate::workspace_transfer_bundle::git(&f.root, args).unwrap();
+    git(&["init", "-q", "-b", "topic"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "Initial"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "refs/remotes/origin/main", base.trim()]);
+    git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "Second"]);
+    let session = seed_session(&f.root, "Transfer", None);
+    let agent = Agent::new(&session);
+    let identity = crate::cloud_agents::Identity { organization_id: "org".into(), workspace_id: "workspace".into() };
+    let agents = CloudAgents::open(&agents_dir(&f), Arc::new(Ops(agent)), None, Some((Arc::new(Mailbox), identity)), 7).unwrap();
+    f.rpc.set_agents(agents);
+    listed(&f.rpc);
+    let tab = &session.tabs[0].id;
+    let log = crate::store::log_path(&session.id, tab).unwrap();
+    for (seq, payload) in [
+        (1, json!({"type":"user_message","text":"Visible request"})),
+        (2, json!({"type":"assistant_text","text":"Visible answer"})),
+        (3, json!({"type":"reasoning","text":"Internal reasoning"})),
+    ] {
+        crate::store::append_line(&log, &json!({
+            "id": format!("event-{seq}"), "sessionId": session.id, "tabId": tab,
+            "harness": "claude", "seq": seq, "ts": "2026-11-25T00:00:00Z", "payload": payload,
+        }).to_string()).unwrap();
+    }
+
+    let hello = json!({ "protocol": PROTOCOL, "want": ["workspace-transfer/3"] });
+    let (admin, _admin_notifications) = Peer::for_user("transfer-device".into(), Authority::Manage, Some("admin".into()));
+    let (other, _other_notifications) = Peer::for_user("other-device".into(), Authority::Manage, Some("admin".into()));
+    let (viewer, _viewer_notifications) = Peer::for_user("viewer-device".into(), Authority::Participate, Some("viewer".into()));
+    for peer in [&admin, &other, &viewer] {
+        call(&f.rpc, peer, "rpc.hello", hello.clone()).await.unwrap();
+    }
+
+    let scope = json!({ "sessionId": session.id, "tabId": tab, "requestId": uuid::Uuid::new_v4() });
+    assert_eq!(code(call(&f.rpc, &viewer, "transfer.open", scope.clone()).await), "forbidden");
+    let preview_scope = json!({ "sessionId": session.id, "tabId": tab });
+    assert_eq!(code(call(&f.rpc, &viewer, "transfer.preview", preview_scope.clone()).await), "forbidden");
+    let preview = call(&f.rpc, &admin, "transfer.preview", preview_scope.clone()).await.unwrap();
+    assert_eq!(preview["branch"], "topic");
+    assert_eq!(preview["messages"], 2);
+    assert_eq!(preview["harness"], "claude");
+    assert_eq!((preview["otherTabs"].as_u64(), preview["notes"].as_bool()), (Some(0), Some(false)));
+    assert!(preview["commits"].as_u64().unwrap() > 0);
+    let export = call(&f.rpc, &admin, "transfer.open", scope.clone()).await.unwrap();
+    assert_eq!(call(&f.rpc, &admin, "transfer.open", scope.clone()).await.unwrap(), export);
+    assert_eq!(export["branch"], "topic");
+    assert!(export["bundleBytes"].as_u64().unwrap() > 0);
+    let read = json!({
+        "sessionId": session.id, "tabId": tab, "transferId": export["transferId"],
+        "offset": 0, "part": "transcript",
+    });
+    let first = call(&f.rpc, &admin, "transfer.read", read.clone()).await.unwrap();
+    let messages: Value = serde_json::from_slice(&STANDARD.decode(first["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(messages, json!([
+        { "role": "user", "text": "Visible request" },
+        { "role": "assistant", "text": "Visible answer" },
+    ]));
+    assert_eq!(code(call(&f.rpc, &other, "transfer.read", read.clone()).await), "not_found");
+    f.rpc.set_collaboration(members(json!([{ "userId": "admin", "role": "viewer" }])));
+    assert_eq!(code(call(&f.rpc, &admin, "transfer.read", read).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &admin, "transfer.open", scope).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &admin, "transfer.preview", preview_scope).await), "forbidden");
 }

@@ -11,7 +11,9 @@ const base: PairingStatus = {
   devices: [],
   activePairing: null,
   pendingApproval: null,
+  remoteControl: true,
   keepAwake: true,
+  guestsMayApprovePermissions: false,
   lastError: null,
   accountListing: { state: "pending", reason: "Adding this Mac to your account." },
 };

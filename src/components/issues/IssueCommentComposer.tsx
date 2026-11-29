@@ -86,7 +86,7 @@ function OutgoingItem({ post, author, onRetry, onDiscard }: { post: OutgoingComm
     >
       <UserAvatar user={author} className={cn("mt-0.5", !failed && "opacity-60")} />
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
           <span className="truncate font-medium text-foreground">{author?.name || author?.login || "You"}</span>
           {failed ? (
             <span className="shrink-0 text-destructive">{posted ? "posted · issue not closed" : "not posted"}</span>
@@ -96,11 +96,11 @@ function OutgoingItem({ post, author, onRetry, onDiscard }: { post: OutgoingComm
             </span>
           )}
         </div>
-        <div className={cn("mt-0.5 text-[13px]", !failed && !post.posted && "opacity-60")}>
+        <div className={cn("mt-0.5 text-xs", !failed && !post.posted && "opacity-60")}>
           <Markdown text={post.body} webLinksOnly remoteImages={false} />
         </div>
         {failed && (
-          <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-2 py-1.5 text-[11px] text-destructive">
+          <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive">
             <span className="min-w-0 flex-1 basis-40">{post.error || "The comment couldn’t be posted."}</span>
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               <Button variant="ghost" size="xs" onClick={onDiscard}>

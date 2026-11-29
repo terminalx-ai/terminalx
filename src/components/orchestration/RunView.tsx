@@ -32,9 +32,9 @@ import { WindowControls } from "@/components/layout/WindowControls";
 
 export { PLAN_A_RUN_PROMPT };
 
-const kicker = "text-[10.5px] font-medium uppercase tracking-[.08em] text-faint";
-const chip = "inline-flex h-5 items-center rounded-[5px] bg-veil-raised px-1.5 font-mono text-[11px] text-muted-foreground";
-const code = "rounded bg-veil-raised px-1 font-mono text-[12px]";
+const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
+const chip = "inline-flex h-5 items-center rounded-[5px] bg-veil-raised px-1.5 font-mono text-2xs text-muted-foreground";
+const code = "rounded bg-veil-raised px-1 font-mono text-xs";
 /** A boxed value in a row of limits (18.02): Budget, At once, Workers run in. */
 const valueChip = "inline-flex h-7 items-center rounded-md border border-hairline px-2 text-xs";
 const field = "w-full rounded-md border border-hairline bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
@@ -184,8 +184,8 @@ function RunBoard({ run, lead, onShowChat, column }: { run: Run; lead: SessionEn
               {waiting && <ShieldAlert aria-hidden className="size-3.5" />}
               <span data-testid="run-state">{waitsForReset(run) ? "Run paused until the window resets" : RUN_STATE_LABEL[run.state]}</span>
             </div>
-            <h1 className="mt-0.5 break-words text-[19px] font-semibold leading-7 tracking-tight">{run.goal}</h1>
-            <p className="mt-1 text-[13px] text-muted-foreground" data-testid="run-subtitle">{merging ? mergeSubtitle(run) : (!editable && blockedSubtitle(run)) || subtitle(run)}</p>
+            <h1 className="mt-0.5 break-words text-lg font-semibold leading-7 tracking-tight">{run.goal}</h1>
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="run-subtitle">{merging ? mergeSubtitle(run) : (!editable && blockedSubtitle(run)) || subtitle(run)}</p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {waiting && <>
@@ -403,23 +403,23 @@ function LimitsEditor({ run, busy, act, workers = true }: { run: Run; busy: bool
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2" aria-label="Limits for this run" role="group">
       {workers && (
-        <span className="flex items-center gap-2 text-[13px]">
+        <span className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">Workers at once</span>
           <LimitField label="Workers at once in this run" value={limits.workers} min={1} max={50} disabled={busy} onSave={(workers) => save({ workers })} />
         </span>
       )}
       {apiKey && (
-        <span className="flex items-center gap-2 text-[13px]">
+        <span className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">API key</span>
           <CapLimitField label="Dollars this run may spend" value={limits.dollars} offLabel="No limit" offText="No limit" fallback={DEFAULTS.dollars} min={0.01} max={10000} step={0.01} prefix="$" disabled={busy} onSave={(dollars) => save({ dollars })} />
         </span>
       )}
       {subscription && <>
-        <span className="flex items-center gap-2 text-[13px]">
+        <span className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">Subscription</span>
           <CapLimitField label="Points of a window this run may use" value={limits.points} offLabel="No limit" offText="No limit" fallback={DEFAULTS.points} min={1} max={100} suffix="pts" disabled={busy} onSave={(points) => save({ points })} />
         </span>
-        <span className="flex items-center gap-2 text-[13px]">
+        <span className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">Pause past</span>
           <CapLimitField label="Pause when a window passes" value={limits.ceiling} offLabel="Turn off" offText="Off: can use the whole window" fallback={DEFAULTS.ceiling} min={1} max={100} suffix="%" disabled={busy} onSave={(ceiling) => save({ ceiling })} />
         </span>
@@ -438,7 +438,7 @@ function PausedNotice({ run, busy, act }: { run: Run; busy: boolean; act: Act })
   const byItself = waitsForReset(run);
   return (
     <section role="status" aria-label="Run paused" className="mx-6 mb-3 flex flex-col gap-2.5 rounded-lg bg-warning/10 px-3.5 py-3 hairline" data-testid="run-paused">
-      <div className="flex items-start gap-2 text-[13px]">
+      <div className="flex items-start gap-2 text-xs">
         <Pause aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
         <div className="min-w-0 flex-1">
           <div className="font-medium">{pause?.window ? `Paused: the ${windowName(pause.window)} window` : pause?.kind === "dollars" ? "Paused: the dollar budget" : "Paused"}</div>
@@ -486,7 +486,7 @@ const MERGE_STYLE: Record<MergeRowState, { icon: typeof CircleCheck; className: 
 
 function MergeStateMark({ state }: { state: MergeRowState }) {
   const { icon: Icon, className } = MERGE_STYLE[state];
-  return <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-[13px]", className)}><Icon aria-hidden className={cn("size-3.5 shrink-0", state === "merging" && "animate-spin")} />{MERGE_STATE_LABEL[state]}</span>;
+  return <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", className)}><Icon aria-hidden className={cn("size-3.5 shrink-0", state === "merging" && "animate-spin")} />{MERGE_STATE_LABEL[state]}</span>;
 }
 
 /** How the integration check came out for a row: its result, that it is running, or that it was not run. */
@@ -501,10 +501,10 @@ function checkCell(run: Run, row: MergeRow): { text: string; className: string }
 /** Where the pieces are merged, and with what check: said once, above the branches. */
 function MergeStrip({ run }: { run: Run }) {
   return (
-    <section aria-label="Merge" className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-hairline px-6 py-2.5 text-[13px]" data-testid="merge-strip">
+    <section aria-label="Merge" className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-hairline px-6 py-2.5 text-xs" data-testid="merge-strip">
       <GitMerge aria-hidden className="size-4 shrink-0 text-faint" />
       <span className="text-muted-foreground">Into</span>
-      <span className="font-mono text-[12.5px]" data-testid="merge-into">{run.merge?.into || "the lead's branch"}</span>
+      <span className="font-mono text-xs" data-testid="merge-into">{run.merge?.into || "the lead's branch"}</span>
       <span aria-hidden className="text-faint">·</span>
       <span className="text-muted-foreground">Integration check</span>
       {run.integrationCheck ? <code className={cn(code, "max-w-full break-words")}><Unbroken text={run.integrationCheck} /></code> : <span className="text-faint">the project's own check, when it has one</span>}
@@ -534,10 +534,10 @@ function MergeTable({ run, selected, onSelect }: { run: Run; selected: string | 
           <div key={piece.id} role="row" aria-selected={selected === piece.id} data-piece={piece.id} data-merge-state={row.state}
             className={cn("grid cursor-default items-center gap-x-4 border-b border-hairline px-6 py-2", columns, selected === piece.id ? "bg-selected" : "hover:bg-veil-card")} onClick={() => onSelect(piece.id)}>
             <div role="cell" className="flex min-w-0 items-center gap-3">
-              <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-[11px] text-muted-foreground">{row.number}</span>
+              <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-2xs text-muted-foreground">{row.number}</span>
               <span className="min-w-0">
-                <button type="button" data-testid="piece-title" className="block max-w-full break-words text-left text-[13px] leading-[18px] outline-none focus-visible:underline" onClick={() => onSelect(piece.id)}>{piece.title}</button>
-                <span className="block truncate font-mono text-[11.5px] text-faint">{piece.branch ?? piece.id} → {into}</span>
+                <button type="button" data-testid="piece-title" className="block max-w-full break-words text-left text-xs leading-[18px] outline-none focus-visible:underline" onClick={() => onSelect(piece.id)}>{piece.title}</button>
+                <span className="block truncate font-mono text-xs text-faint">{piece.branch ?? piece.id} → {into}</span>
               </span>
             </div>
             <div role="cell"><MergeStateMark state={row.state} /></div>
@@ -567,7 +567,7 @@ function FinalChecks({ run }: { run: Run }) {
       </p>
       {failed.map((command, index) => (
         <div key={index}>
-          {command.piece && <div className="mt-2 text-[11.5px] text-faint">Done-check of piece {numbers[command.piece] ?? command.piece}</div>}
+          {command.piece && <div className="mt-2 text-xs text-faint">Done-check of piece {numbers[command.piece] ?? command.piece}</div>}
           <CommandCard command={command} label={command.piece ? undefined : "Integration check"} />
         </div>
       ))}
@@ -586,7 +586,7 @@ function PlanSummary({ run, busy, act }: { run: Run; busy: boolean; act: Act }) 
   const without = run.unestimated;
   return (
     <section aria-label="Plan summary" className="mx-6 rounded-lg bg-well hairline">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 py-2.5 text-[13px]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 py-2.5 text-xs">
         <Gauge aria-hidden className="size-4 shrink-0 text-faint" />
         <span className="text-muted-foreground">Estimated use</span>
         {estimate ? <>
@@ -595,7 +595,7 @@ function PlanSummary({ run, busy, act }: { run: Run; busy: boolean; act: Act }) 
         </> : <span className="text-muted-foreground" data-testid="run-estimate">not given: the plan carries no estimate</span>}
       </div>
       {/* 18.02's limits row: the budget, how many workers at once, and the mode they run in. */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-hairline px-3.5 py-2.5 text-[13px]" data-testid="plan-limits">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-hairline px-3.5 py-2.5 text-xs" data-testid="plan-limits">
         <span className="flex items-center gap-2">
           <span className="text-muted-foreground">Budget</span>
           <button
@@ -642,13 +642,13 @@ function RunSummary({ run, lead, spend, unpriced }: { run: Run; lead: SessionEnt
   return (
     <section aria-label="Run summary" className="mx-6 grid grid-cols-1 gap-3 @[600px]/board:grid-cols-[0.8fr_1fr_1.1fr]">
       <div className="rounded-lg bg-well px-3.5 py-3 hairline" data-testid="run-pieces">
-        <div className="text-[11px] text-faint">Pieces</div>
-        <div className="mt-1 text-[13px] text-muted-foreground"><span className="text-xl font-semibold text-foreground" data-testid="run-done">{done.size}</span> of {run.pieces.length} done</div>
+        <div className="text-2xs text-faint">Pieces</div>
+        <div className="mt-1 text-xs text-muted-foreground"><span className="text-xl font-semibold text-foreground" data-testid="run-done">{done.size}</span> of {run.pieces.length} done</div>
         {/* Only what is done is coloured: the bar reads as progress, not as each piece's state. */}
         <div className="mt-2 flex gap-1" aria-hidden>
           {run.pieces.map((piece) => <span key={piece.id} data-segment={done.has(piece.id) ? "done" : "open"} className={cn("h-1 flex-1 rounded-full", done.has(piece.id) ? "bg-add" : "bg-veil-strong")} />)}
         </div>
-        <div className="mt-2 text-[11px] text-faint">{left} left{skipped ? ` · ${skipped} skipped` : ""}</div>
+        <div className="mt-2 text-2xs text-faint">{left} left{skipped ? ` · ${skipped} skipped` : ""}</div>
       </div>
       <SpendCard run={run} spend={spend} unpriced={unpriced} />
       <LeadCard run={run} lead={lead} />
@@ -675,15 +675,15 @@ function SpendCard({ run, spend, unpriced }: { run: Run; spend: number | null; u
   const estimate = estimateText(run.estimate);
   // A subscription's dollars are what its tokens would cost on an API key: no dollar budget applies to them.
   const notBilled = !!run.usage?.subscription && !run.usage.apiKey;
-  const noLimitChip = <span className="ml-1 rounded bg-veil-strong px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground" data-testid="run-no-limit">No limit</span>;
+  const noLimitChip = <span className="ml-1 rounded bg-veil-strong px-1.5 py-0.5 text-2xs font-medium text-muted-foreground" data-testid="run-no-limit">No limit</span>;
   const amount = (big: boolean) => <span className={cn(big ? "text-xl font-semibold" : "font-medium", over ? "text-destructive" : "text-foreground")}>${dollars.toFixed(2)}{unpriced ? "+" : ""}</span>;
   const against = allowed !== null && !notBilled ? ` of ${dollarsText(allowed)}` : noLimit && !notBilled ? <> spent{noLimitChip}</> : planned ? ` · budget ${planned}` : notBilled ? " API-equivalent, not billed" : " spent";
   const pointsOver = window && points !== null && window.points >= points;
   return (
     <div className="rounded-lg bg-well px-3.5 py-3 hairline" data-testid="run-budget">
-      <div className="text-[11px] text-faint">{window ? "Budget" : "Spend"}</div>
+      <div className="text-2xs text-faint">{window ? "Budget" : "Spend"}</div>
       {window ? <>
-        <div className="mt-1 text-[13px] text-muted-foreground" data-testid="run-points">
+        <div className="mt-1 text-xs text-muted-foreground" data-testid="run-points">
           subscription <span className={cn("text-xl font-semibold", pointsOver ? "text-destructive" : "text-foreground")}>{Math.round(window.points)}</span>{points !== null ? ` of ${points} points` : <> points used{noLimitChip}</>}
         </div>
         {points !== null && points > 0 && (
@@ -692,16 +692,16 @@ function SpendCard({ run, spend, unpriced }: { run: Run; spend: number | null; u
           </div>
         )}
         {/* The window and its reset (18.01); where the run pauses is its title, and said here only when it is off. */}
-        <div className="mt-2 text-[11.5px] text-muted-foreground" data-testid="run-window" title={ceiling !== null ? `The run pauses past ${ceiling}% of the window` : undefined}>{windowLine(window)}{ceiling === null ? " · window level off" : ""}</div>
-        <div className="mt-1.5 text-[11px] text-faint" data-testid="run-spend">{amount(false)}{against}{over ? " · over budget" : ""}{unpriced ? " · a model's tokens have no price" : ""}</div>
+        <div className="mt-2 text-xs text-muted-foreground" data-testid="run-window" title={ceiling !== null ? `The run pauses past ${ceiling}% of the window` : undefined}>{windowLine(window)}{ceiling === null ? " · window level off" : ""}</div>
+        <div className="mt-1.5 text-2xs text-faint" data-testid="run-spend">{amount(false)}{against}{over ? " · over budget" : ""}{unpriced ? " · a model's tokens have no price" : ""}</div>
       </> : <>
-        <div className="mt-1 text-[13px] text-muted-foreground" data-testid="run-spend">{amount(true)}{against}</div>
+        <div className="mt-1 text-xs text-muted-foreground" data-testid="run-spend">{amount(true)}{against}</div>
         {allowed !== null && allowed > 0 && (
           <div className="mt-2 h-1 overflow-hidden rounded-full bg-veil-strong" aria-hidden>
             <div className={cn("h-full rounded-full", over ? "bg-destructive" : "bg-accent")} style={{ width: `${Math.min(100, (dollars / allowed) * 100)}%` }} />
           </div>
         )}
-        <div className="mt-1.5 text-[11px] text-faint">
+        <div className="mt-1.5 text-2xs text-faint">
           {over ? "Over budget" : notBilled ? "API-equivalent, not billed" : estimate ? `Estimated ${estimate} API-equivalent` : "The plan carries no estimate"}
           {unpriced ? " · a model's tokens have no price" : ""}
         </div>
@@ -717,12 +717,12 @@ function LeadCard({ run, lead }: { run: Run; lead: SessionEntry }) {
   const running = run.inTurn ?? run.pieces.filter((piece) => piece.state === "running").length;
   return (
     <div className="rounded-lg bg-well px-3.5 py-3 hairline" data-testid="run-lead">
-      <div className="text-[11px] text-faint">Lead</div>
-      <div className="mt-1.5 flex min-w-0 items-center text-[13px]">
+      <div className="text-2xs text-faint">Lead</div>
+      <div className="mt-1.5 flex min-w-0 items-center text-xs">
         <span aria-hidden className={cn("mr-1.5 inline-block size-1.5 shrink-0 rounded-full bg-current", modelTier(agent, tab?.model).className)} />
         <span className="min-w-0 truncate"><ModelName dot={false} piece={{ agent, model: tab?.model ?? "", effort: tab?.effort ?? undefined }} /></span>
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-faint" data-testid="run-workers">
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-faint" data-testid="run-workers">
         <span>{running} running</span>·<span>{limitsOf(run).workers} workers at a time</span>·
         <span className="flex items-center gap-1"><ShieldOff aria-hidden className="size-3" />{modeShort(run.workerMode).toLowerCase()}</span>
       </div>
@@ -795,19 +795,19 @@ function PieceTable({ run, numbers, selected, editable, busy, refused, costOf, o
             onClick={() => onSelect(piece.id)}
           >
             <div role="cell" className="flex min-w-0 items-center gap-3">
-              <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-[11px] text-muted-foreground">{numbers[piece.id]}</span>
+              <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-2xs text-muted-foreground">{numbers[piece.id]}</span>
               <span className="min-w-0">
-                <button type="button" data-testid="piece-title" className="block max-w-full break-words text-left text-[13px] leading-[18px] outline-none focus-visible:underline" onClick={() => onSelect(piece.id)}>{piece.title}</button>
+                <button type="button" data-testid="piece-title" className="block max-w-full break-words text-left text-xs leading-[18px] outline-none focus-visible:underline" onClick={() => onSelect(piece.id)}>{piece.title}</button>
                 {/* What it owns is in its brief; a row with something to warn of says that instead. */}
                 {warning
-                  ? <span role="note" aria-label={warning.full} title={warning.full} className="flex min-w-0 items-center gap-1 text-[11.5px] text-warning"><ShieldAlert aria-hidden className="size-3 shrink-0" /><span className="truncate">{warning.short}</span></span>
-                  : <span className="block truncate font-mono text-[11.5px] text-faint">{[piece.kind, piece.owns.length ? piece.owns.join(", ") : "changes no files"].filter(Boolean).join(" · ")}</span>}
+                  ? <span role="note" aria-label={warning.full} title={warning.full} className="flex min-w-0 items-center gap-1 text-xs text-warning"><ShieldAlert aria-hidden className="size-3 shrink-0" /><span className="truncate">{warning.short}</span></span>
+                  : <span className="block truncate font-mono text-xs text-faint">{[piece.kind, piece.owns.length ? piece.owns.join(", ") : "changes no files"].filter(Boolean).join(" · ")}</span>}
               </span>
             </div>
             {editable ? (
               <div role="cell" className="min-w-0"><ModelAndEffort piece={piece} disabled={busy} onChange={(patch) => onChange(piece.id, patch)} /></div>
             ) : (
-              <div role="cell" className={cn("min-w-0 truncate text-[13px]", mid)}><ModelName piece={piece} /></div>
+              <div role="cell" className={cn("min-w-0 truncate text-xs", mid)}><ModelName piece={piece} /></div>
             )}
             {editable ? <>
               <div role="cell" className={cn("flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground", wide, "@[720px]/board:flex")}><DoneWhenCell piece={piece} /></div>
@@ -897,7 +897,7 @@ function CommandCard({ command, label, passedOver = false }: { command: CommandR
       <div className="mt-1 break-words font-mono text-xs"><Unbroken text={command.run} /></div>
       {command.onBase && <OnBaseLine base={command.onBase} passedOver={passedOver} />}
       {lines.length > 0 && (
-        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[17px] text-muted-foreground scrollbar-thin">
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[17px] text-muted-foreground scrollbar-thin">
           {lines.map((line, index) => <div key={index}>{line.split(/(FAILED|panicked|error(?=[:\[]))/).map((part, at) => (at % 2 ? <span key={at} className="text-destructive">{part}</span> : part))}</div>)}
         </pre>
       )}
@@ -977,21 +977,21 @@ function ReviewCard({ agent, review, check }: { agent: string; review: RunReview
         <span className="text-muted-foreground">{review.voters === 1 ? "Verifier" : `Vote · ${review.threshold} of ${review.voters} must pass`}</span>
         <span className={cn("ml-auto shrink-0", status.tone)}>{status.text}{tokens ? <span className="text-faint" title="What the verifier sessions used, apart from the worker"> · {tokens}</span> : null}</span>
       </div>
-      <ul className="mt-1 text-[12px] leading-[18px] text-muted-foreground">{review.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+      <ul className="mt-1 text-xs leading-[18px] text-muted-foreground">{review.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
       <ul className="mt-2 flex flex-col gap-2">
         {review.verifiers.map((verifier, index) => (
           <li key={index} className="text-xs" data-verdict={verifier.verdict ?? (verifier.problem ? "none" : verifier.waiting ? "waiting" : "open")}>
             <div className="flex items-center gap-2">
               <span className="min-w-0 truncate"><ModelName piece={{ agent, model: verifier.model, effort: verifier.effort }} /></span>
               <span className={cn("shrink-0", verifier.verdict === "pass" ? "text-add" : verifier.verdict === "fail" ? "text-destructive" : verifier.problem || verifier.waiting ? "text-warning" : "text-info")}>{said(verifier)}</span>
-              {verifier.session && <button type="button" className="ml-auto shrink-0 text-[11.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={() => {
+              {verifier.session && <button type="button" className="ml-auto shrink-0 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={() => {
                 selectSession(verifier.session!.sessionId);
                 if (verifier.session!.tabId) void setActiveTab(verifier.session!.sessionId, verifier.session!.tabId).catch(console.error);
               }}>Open</button>}
             </div>
-            {(verifier.evidence?.length ?? 0) > 0 && <ul className="mt-1 list-disc break-words pl-4 font-mono text-[11.5px] leading-[17px] text-muted-foreground">{verifier.evidence!.map((line) => <li key={line}>{line}</li>)}</ul>}
-            {verifier.waiting && <p className="mt-1 text-[11.5px] leading-[17px] text-warning">{verifier.waiting}</p>}
-            {verifier.problem && <p className="mt-1 text-[11.5px] leading-[17px] text-faint">{verifier.problem}</p>}
+            {(verifier.evidence?.length ?? 0) > 0 && <ul className="mt-1 list-disc break-words pl-4 font-mono text-xs leading-[17px] text-muted-foreground">{verifier.evidence!.map((line) => <li key={line}>{line}</li>)}</ul>}
+            {verifier.waiting && <p className="mt-1 text-xs leading-[17px] text-warning">{verifier.waiting}</p>}
+            {verifier.problem && <p className="mt-1 text-xs leading-[17px] text-faint">{verifier.problem}</p>}
           </li>
         ))}
       </ul>
@@ -1016,7 +1016,7 @@ function Checks({ piece }: { piece: RunPiece }) {
   return (
     <Section title={at === tries.length - 1 ? "Checks" : `Checks of try ${at + 1}`}>
       <div data-testid="piece-checks" data-check-outcome={check.outcome ?? "open"}>
-        <ol aria-label="Gates" className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px]">
+        <ol aria-label="Gates" className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
           {GATE_ORDER.map((gate) => {
             const ran = check.gates.find((result) => result.gate === gate);
             const state = ran ? (ran.passed ? "passed" : "failed") : gate === next || (gate === "review" && check.review && !check.outcome) ? "running" : failed ? "skipped" : check.outcome ? "notNeeded" : "waiting";
@@ -1034,18 +1034,18 @@ function Checks({ piece }: { piece: RunPiece }) {
           })}
         </ol>
         {failed && !failed.commands?.length && failed.gate !== "review" && (
-          <p className="mt-2 whitespace-pre-wrap break-words text-[12.5px] leading-[18px] text-destructive" data-testid="gate-failure">{failed.detail}</p>
+          <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-[18px] text-destructive" data-testid="gate-failure">{failed.detail}</p>
         )}
         {outside.length > 0 && (
-          <p role="note" className="mt-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-[12.5px] leading-[18px]">
+          <p role="note" className="mt-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-xs leading-[18px]">
             <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
             <span>The change is outside this piece's files. A worker may not edit another piece's files.</span>
           </p>
         )}
         {commands.map(({ command, passedOver }, index) => <CommandCard key={index} command={command} passedOver={passedOver} />)}
         {check.review && <ReviewCard agent={piece.agent} review={check.review} check={check} />}
-        {check.outcome === "passed" && !check.review && <p className="mt-2 text-[11.5px] leading-[17px] text-faint">Accepted without a model: the checks above were enough.</p>}
-        {check.outcome === "inconclusive" && <p className="mt-2 text-[12.5px] leading-[18px] text-warning">{check.failure}</p>}
+        {check.outcome === "passed" && !check.review && <p className="mt-2 text-xs leading-[17px] text-faint">Accepted without a model: the checks above were enough.</p>}
+        {check.outcome === "inconclusive" && <p className="mt-2 text-xs leading-[18px] text-warning">{check.failure}</p>}
       </div>
     </Section>
   );
@@ -1062,20 +1062,20 @@ function Tries({ piece }: { piece: RunPiece }) {
         return (
           <li key={index} className="flex gap-3" data-try={index + 1} data-try-outcome={attempt.outcome ?? (attempt.worker ? "running" : "waiting")}>
             <div className="flex flex-col items-center">
-              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-veil-raised text-[11px] text-muted-foreground">{index + 1}</span>
+              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-veil-raised text-2xs text-muted-foreground">{index + 1}</span>
               {index < tries.length - 1 && <span aria-hidden className="mt-1 flex-1 border-l border-hairline" />}
             </div>
             <div className="min-w-0 flex-1 pb-3">
               <div className="flex items-center gap-2 text-xs">
                 <span className="min-w-0 truncate"><ModelName piece={{ agent: piece.agent, model: attempt.model, effort: attempt.effort, tier: attempt.tier }} /></span>
-                {attempt.worker && <button type="button" className="ml-auto shrink-0 text-[11.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={() => selectSession(attempt.worker!.sessionId)}>Open worker</button>}
-                <span className={cn("shrink-0 font-mono text-[11.5px] text-faint", !attempt.worker && "ml-auto")} title={attempt.costUnpricedModels?.length ? `Without ${attempt.costUnpricedModels.join(", ")}: no price is known for it` : "At API list prices"}>{cost ?? "–"}</span>
+                {attempt.worker && <button type="button" className="ml-auto shrink-0 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={() => selectSession(attempt.worker!.sessionId)}>Open worker</button>}
+                <span className={cn("shrink-0 font-mono text-xs text-faint", !attempt.worker && "ml-auto")} title={attempt.costUnpricedModels?.length ? `Without ${attempt.costUnpricedModels.join(", ")}: no price is known for it` : "At API list prices"}>{cost ?? "–"}</span>
               </div>
-              <div className="mt-0.5 text-[11.5px] leading-4 text-faint">{TRY_STEP_LABEL[attempt.step]}</div>
-              <div className={cn("mt-1 line-clamp-3 break-words text-[12.5px] leading-[18px]", result.tone)} title={result.text || undefined}>
+              <div className="mt-0.5 text-xs leading-4 text-faint">{TRY_STEP_LABEL[attempt.step]}</div>
+              <div className={cn("mt-1 line-clamp-3 break-words text-xs leading-[18px]", result.tone)} title={result.text || undefined}>
                 {result.label}{result.text ? `: ${result.text}` : ""}
               </div>
-              {result.output.length > 0 && <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-well px-2 py-1.5 font-mono text-[11.5px] leading-[17px] text-muted-foreground hairline scrollbar-thin">{result.output.join("\n")}</pre>}
+              {result.output.length > 0 && <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-well px-2 py-1.5 font-mono text-xs leading-[17px] text-muted-foreground hairline scrollbar-thin">{result.output.join("\n")}</pre>}
             </div>
           </li>
         );
@@ -1159,11 +1159,11 @@ function PlanForm({ run, busy, onCancel, onSave }: { run: Run; busy: boolean; on
   return (
     <form aria-label="Edit plan" className="mx-6 mb-3 flex flex-col gap-3 rounded-lg bg-well p-3.5 hairline" onSubmit={(event) => { event.preventDefault(); onSave({ ...planOf(run), goal, budget: { points: amount(points), dollars: amount(dollars) }, integrationCheck: integrationCheck.trim() || undefined }); }}>
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">Goal
-        <textarea className={cn(field, "min-h-[3.5rem] resize-y text-[13px] text-foreground")} value={goal} onChange={(event) => setGoal(event.target.value)} />
+        <textarea className={cn(field, "min-h-[3.5rem] resize-y text-xs text-foreground")} value={goal} onChange={(event) => setGoal(event.target.value)} />
       </label>
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">Integration check
         <input className={cn(field, "font-mono text-foreground")} value={integrationCheck} placeholder="The project's own check command" onChange={(event) => setIntegrationCheck(event.target.value)} />
-        <span className="text-[11px] text-faint">Run by TerminalX in the lead's checkout after each piece is merged; it must exit 0. A merge that fails it is undone.</span>
+        <span className="text-2xs text-faint">Run by TerminalX in the lead's checkout after each piece is merged; it must exit 0. A merge that fails it is undone.</span>
       </label>
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">Budget, points
@@ -1177,7 +1177,7 @@ function PlanForm({ run, busy, onCancel, onSave }: { run: Run; busy: boolean; on
           <Button type="submit" size="sm" disabled={busy || !goal.trim()}>Save plan</Button>
         </span>
       </div>
-      <p className="text-[11px] text-faint">The budget is recorded with the run and shown here. To change a piece, open it and edit its brief.</p>
+      <p className="text-2xs text-faint">The budget is recorded with the run and shown here. To change a piece, open it and edit its brief.</p>
     </form>
   );
 }
@@ -1186,7 +1186,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="mt-5 first:mt-0">
       <div className={kicker}>{title}</div>
-      <div className="mt-1 text-[12.5px] leading-[19px]">{children}</div>
+      <div className="mt-1 text-xs leading-[19px]">{children}</div>
     </section>
   );
 }
@@ -1239,7 +1239,7 @@ function ReportSections({ attempt }: { attempt: PieceTry }) {
       <Section title="Evidence"><ReportList lines={report?.evidence} empty="None given" render={(line) => <EvidenceLine line={line} />} /></Section>
       <Section title="Changed">
         {changes.length ? (
-          <ul className="flex flex-col gap-0.5 font-mono text-[12px]" data-testid="piece-changed">
+          <ul className="flex flex-col gap-0.5 font-mono text-xs" data-testid="piece-changed">
             {changes.map((change) => (
               <li key={change.path} className="flex min-w-0 items-baseline gap-2">
                 <span className="min-w-0 break-words"><Unbroken text={change.path} /></span>
@@ -1249,7 +1249,7 @@ function ReportSections({ attempt }: { attempt: PieceTry }) {
             ))}
           </ul>
         ) : <span className="text-muted-foreground" data-empty>No file</span>}
-        {where && <div className="mt-1.5 break-words font-mono text-[11.5px] text-faint"><Unbroken text={where} /></div>}
+        {where && <div className="mt-1.5 break-words font-mono text-xs text-faint"><Unbroken text={where} /></div>}
       </Section>
       <Section title="Not done"><ReportList lines={report?.notDone} empty="Nothing" /></Section>
       <Section title="Could not read"><ReportList lines={report?.couldNotRead} empty="Nothing" /></Section>
@@ -1272,7 +1272,7 @@ function OutsideWarning({ run, piece }: { run: Run; piece: RunPiece }) {
   if (!outside.length) return null;
   const numbers = pieceNumbers(run);
   return (
-    <div role="note" data-testid="piece-outside" className="mt-4 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-[12.5px] leading-[18px]">
+    <div role="note" data-testid="piece-outside" className="mt-4 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-xs leading-[18px]">
       <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
       <div className="min-w-0">
         <div>The fix is outside this piece's files. A worker may not edit another piece's files.</div>
@@ -1302,9 +1302,9 @@ function BlockedActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; 
     <div className="flex w-full flex-col gap-2.5" data-testid="blocked-actions">
       {open === "note" && (
         <form className="flex flex-col gap-2" aria-label="Note to the worker" onSubmit={(event) => { event.preventDefault(); void done("note", () => orchestration.note(run.id, piece.id, text)); }}>
-          <textarea autoFocus rows={3} aria-label="Note" placeholder="What should the worker know or do?" className={cn(field, "resize-y text-[13px]")} value={text} onChange={(event) => setText(event.target.value)} />
+          <textarea autoFocus rows={3} aria-label="Note" placeholder="What should the worker know or do?" className={cn(field, "resize-y text-xs")} value={text} onChange={(event) => setText(event.target.value)} />
           <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-[11px] text-faint">Sent to its last worker, in its own worktree. Its next report is checked again.</span>
+            <span className="min-w-0 flex-1 text-2xs text-faint">Sent to its last worker, in its own worktree. Its next report is checked again.</span>
             <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
             <Button type="submit" size="sm" variant="accent" disabled={busy || !text.trim()}>{busy ? <LoaderCircle className="animate-spin" /> : <Send />}Send note</Button>
           </span>
@@ -1316,7 +1316,7 @@ function BlockedActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; 
             <textarea autoFocus rows={3} className={cn(field, "resize-y font-mono text-foreground")} value={files} placeholder="src/store/projects.rs" onChange={(event) => setFiles(event.target.value)} />
           </label>
           <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-[11px] text-faint">A fresh worker tries again on {piece.model ? modelLabel(piece.agent, piece.model) : "the same model"}, told what went before.</span>
+            <span className="min-w-0 flex-1 text-2xs text-faint">A fresh worker tries again on {piece.model ? modelLabel(piece.agent, piece.model) : "the same model"}, told what went before.</span>
             <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
             <Button type="submit" size="sm" variant="accent" disabled={busy || !split(files).length}>{busy ? <LoaderCircle className="animate-spin" /> : <RotateCw />}Widen and retry</Button>
           </span>
@@ -1389,7 +1389,7 @@ function LeadActions({ run, piece, number, busy, act, onShowChat }: { run: Run; 
             {widens.map((path) => <li key={path} className="break-all"><code className={code}>{path}</code></li>)}
           </ul>
           <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-[11px] text-faint">The piece owns {widens.length === 1 ? "it" : "them"} from then on.</span>
+            <span className="min-w-0 flex-1 text-2xs text-faint">The piece owns {widens.length === 1 ? "it" : "them"} from then on.</span>
             <Button size="sm" variant="ghost" onClick={() => setWidens(null)}>Cancel</Button>
             <Button size="sm" variant="accent" disabled={busy} onClick={() => { const accept = widens; void finish(accept).then((ok) => { if (ok) setWidens((now) => (now === accept ? null : now)); }); }}>
               {busy ? <LoaderCircle className="animate-spin" /> : <CircleCheck />}Add and finish
@@ -1466,8 +1466,8 @@ function PieceDetail({ run, piece, number, editable, column, busy, cost, act, on
   const content = (
     <aside aria-label={`Piece ${number}: ${piece.title}`} data-testid="piece-detail" data-piece-state={piece.state} className={cn("flex shrink-0 flex-col bg-background", inColumn ? "h-full min-h-0 w-[420px] border-l border-hairline" : "w-full border-t border-hairline")}>
       <header data-tauri-drag-region className={cn("flex shrink-0 items-center gap-2 border-b border-hairline px-4", inColumn ? "h-(--titlebar-h)" : "h-10")}>
-        <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-[11px] text-muted-foreground">{number}</span>
-        <h2 className="min-w-0 truncate text-[13px] font-medium" title={piece.title}>{piece.title}</h2>
+        <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-2xs text-muted-foreground">{number}</span>
+        <h2 className="min-w-0 truncate text-xs font-medium" title={piece.title}>{piece.title}</h2>
         {/* A plan's piece is its brief (18.02); a started one's panel needs no word for what it is. */}
         {editable && <span className="shrink-0 text-xs text-faint">brief</span>}
         <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Close piece" onClick={onClose}><X /></Button>
@@ -1483,7 +1483,7 @@ function PieceDetail({ run, piece, number, editable, column, busy, cost, act, on
             {editable ? (piece.kind ? <span className={chip}>{piece.kind}</span> : null) : <PieceStateMark state={shownPieceState(run, piece)} />}
             {!editable && piece.state === "done" && pieceCheck(piece)?.outcome === "passed" && <span className="text-xs text-muted-foreground" data-testid="piece-check-passed">· {pieceCheck(piece)?.review ? "checked and read" : "check passed"}</span>}
             {!editable && (workerTries > 1 || gaveUp(piece) || stuck) && <span className="text-xs text-muted-foreground" data-testid="piece-tries-used">· {workerTries} of {maxTries} tries used</span>}
-            <span className="ml-auto text-[13px]"><ModelName piece={piece} /></span>
+            <span className="ml-auto text-xs"><ModelName piece={piece} /></span>
           </div>
           {piece.modelNote && (
             <p role="note" className="-mt-2 mb-4 flex items-start gap-1.5 text-xs text-warning"><CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />{piece.modelNote}</p>
@@ -1493,7 +1493,7 @@ function PieceDetail({ run, piece, number, editable, column, busy, cost, act, on
             <Section title="Result">
               <Prose text={last?.report?.result || piece.note || "No report."} />
               {/* A result reported before reports were kept (an older runtime) has its branch, and nothing more to show. */}
-              {!last && piece.branch && <div className="mt-1.5 break-words font-mono text-[11.5px] text-faint"><Unbroken text={piece.branch} /></div>}
+              {!last && piece.branch && <div className="mt-1.5 break-words font-mono text-xs text-faint"><Unbroken text={piece.branch} /></div>}
             </Section>
             {last && <ReportSections attempt={last} />}
             <Checks piece={piece} />
@@ -1515,7 +1515,7 @@ function PieceDetail({ run, piece, number, editable, column, busy, cost, act, on
             <Section title="Where it stands">
               {piece.note ?? (piece.state === "queued" ? (piece.queuedFor ? `${holdText({ limits: limitsOf(run) }, piece.queuedFor)}.` : openDependencies(run, piece).length ? `Waits for ${numberList(openDependencies(run, piece).map((dep) => pieceNumbers(run)[dep.id]).filter(Boolean))}.` : "Not started yet.") : piece.state === "running" ? "Its worker is working." : "No report.")}
               {piece.state === "verifying" && <div className="mt-1 text-info">{verifyingText(piece)}. Nothing that depends on it starts until it has passed.</div>}
-              {piece.branch && <div className="mt-1.5 break-words font-mono text-[11.5px] text-faint"><Unbroken text={piece.branch} /></div>}
+              {piece.branch && <div className="mt-1.5 break-words font-mono text-xs text-faint"><Unbroken text={piece.branch} /></div>}
             </Section>
             {last && piece.state !== "running" && piece.state !== "queued" && <>
               <Section title="Worker's last report"><Prose text={last.report!.result} /></Section>
@@ -1596,8 +1596,8 @@ function ConflictExcerpt({ path, line, excerpt }: { path: string; line?: number;
   let side: "ours" | "theirs" | null = null;
   return (
     <div className="mt-2 overflow-hidden rounded-lg bg-well hairline" data-testid="conflict-excerpt">
-      <div className="border-b border-hairline px-3 py-1.5 font-mono text-[11.5px] text-muted-foreground">{path.split("/").pop()}{line != null ? ` · ${line}` : ""}</div>
-      <pre className="max-h-64 overflow-auto px-3 py-2 font-mono text-[11.5px] leading-[19px] scrollbar-thin">
+      <div className="border-b border-hairline px-3 py-1.5 font-mono text-xs text-muted-foreground">{path.split("/").pop()}{line != null ? ` · ${line}` : ""}</div>
+      <pre className="max-h-64 overflow-auto px-3 py-2 font-mono text-xs leading-[19px] scrollbar-thin">
         {excerpt.split("\n").map((text, index) => {
           const mark = /^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/.exec(text)?.[1];
           if (mark === "<<<<<<<") side = "ours";
@@ -1630,9 +1630,9 @@ function MergePanel({ run, piece }: { run: Run; piece: RunPiece }) {
           <ul className="flex flex-col gap-1.5" aria-label="Conflicting files">
             {files.map((file) => (
               <li key={file.path} className="flex items-center gap-2 rounded-lg bg-well px-3 py-2 hairline">
-                <span aria-hidden className="font-mono text-[11px] text-warning">C</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={file.path}>{file.path}</span>
-                <span className="shrink-0 text-[11.5px] text-faint">{file.hunks ? `${file.hunks} ${file.hunks === 1 ? "hunk" : "hunks"}` : "whole file"}</span>
+                <span aria-hidden className="font-mono text-2xs text-warning">C</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>{file.path}</span>
+                <span className="shrink-0 text-xs text-faint">{file.hunks ? `${file.hunks} ${file.hunks === 1 ? "hunk" : "hunks"}` : "whole file"}</span>
               </li>
             ))}
           </ul>
@@ -1677,7 +1677,7 @@ function BriefForm({ run, piece, draft, onChange, busy, onCancel, onSave }: { ru
       {rows === 1
         ? <input className={cn(field, "text-foreground")} value={draft[key]} onChange={(event) => set(key, event.target.value)} />
         : <textarea rows={rows} className={cn(field, "resize-y text-foreground")} value={draft[key]} onChange={(event) => set(key, event.target.value)} />}
-      {hint && <span className="text-[11px] text-faint">{hint}</span>}
+      {hint && <span className="text-2xs text-faint">{hint}</span>}
     </label>
   );
   return (
@@ -1810,15 +1810,15 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
         <div className="flex items-start gap-4">
           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-veil-raised text-accent"><Network aria-hidden className="size-5" /></span>
           <div className="min-w-0">
-            <h1 className="text-[19px] font-semibold leading-7 tracking-tight">This session has no run</h1>
-            <p className="mt-1 text-[13px] text-muted-foreground">A run splits one goal into pieces and gives each piece to a worker session on its own branch. This session becomes the lead: it plans the pieces, starts the workers and reads what they report.</p>
+            <h1 className="text-lg font-semibold leading-7 tracking-tight">This session has no run</h1>
+            <p className="mt-1 text-xs text-muted-foreground">A run splits one goal into pieces and gives each piece to a worker session on its own branch. This session becomes the lead: it plans the pieces, starts the workers and reads what they report.</p>
           </div>
         </div>
         <div className="rounded-lg bg-well hairline">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3.5">
             <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-veil-raised text-muted-foreground"><Sparkles aria-hidden className="size-4" /></span>
             <div className="min-w-0 flex-1 basis-[14rem]">
-              <div className="text-[13px] font-medium">Ask the lead to plan a run</div>
+              <div className="text-xs font-medium">Ask the lead to plan a run</div>
               <div className="text-xs text-muted-foreground">It reads the task, decides whether splitting helps, and writes a plan for you to approve</div>
             </div>
             <Button variant="accent" disabled={!lead || !!busy} title={lead ? undefined : "This session has no agent to ask."} onClick={() => void ask()}>{busy === "ask" ? <LoaderCircle className="animate-spin" /> : <Play />}Plan a run</Button>
@@ -1826,7 +1826,7 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline px-4 py-3.5">
             <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-veil-raised text-muted-foreground"><FileJson aria-hidden className="size-4" /></span>
             <div className="min-w-0 flex-1 basis-[14rem]">
-              <div className="text-[13px] font-medium">Start from a plan file</div>
+              <div className="text-xs font-medium">Start from a plan file</div>
               <div className="mt-0.5"><code className={code}>terminalx runs create --from plan.json</code></div>
             </div>
             <Button variant="outline" disabled={!!busy} onClick={() => void choose()}>{busy === "file" ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}Choose file</Button>
@@ -1836,7 +1836,7 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
         <div className="grid grid-cols-1 gap-x-5 gap-y-6 @[640px]/run:grid-cols-2">
           <section aria-labelledby="run-split-when">
             <div id="run-split-when" className={cn(kicker, "flex h-6 items-center")}>Split when</div>
-            <ul className="mt-2 flex flex-col gap-2.5 rounded-lg bg-well px-4 py-3.5 text-[13px] hairline">
+            <ul className="mt-2 flex flex-col gap-2.5 rounded-lg bg-well px-4 py-3.5 text-xs hairline">
               {SPLIT_WHEN.map(([split, line]) => (
                 <li key={line} className="flex items-start gap-2.5">
                   {split ? <Check aria-label="Split" className="mt-0.5 size-3.5 shrink-0 text-add" /> : <X aria-label="Do not split" className="mt-0.5 size-3.5 shrink-0 text-destructive" />}
@@ -1850,7 +1850,7 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
               <div id="run-in-project" className={kicker}>A run in this project</div>
               <button type="button" className="flex items-center gap-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={requestOrchestratorSettings}><Settings aria-hidden className="size-3" />Settings</button>
             </div>
-            <dl className="mt-2 divide-y divide-hairline rounded-lg bg-well text-[13px] hairline" data-testid="run-limits">
+            <dl className="mt-2 divide-y divide-hairline rounded-lg bg-well text-xs hairline" data-testid="run-limits">
               {([
                 // A session started with Orchestrate always asks first (PRO-337).
                 [ShieldAlert, "Waits for your approval", limits ? (limits.requireApproval || session.orchestrateStart === true ? "On" : "Off") : ""],

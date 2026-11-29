@@ -37,7 +37,7 @@ export function PasteSignInLink({ autoFocus = false, hint = "Button didn't open 
           placeholder="terminalx-dev://auth/callback?…"
           spellCheck={false}
           autoComplete="off"
-          className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-2 font-mono text-[11px] outline-none focus:border-ring"
+          className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-2 font-mono text-2xs outline-none focus:border-ring"
         />
         <Button type="submit" size="sm" disabled={sending || !link.trim()}>
           {sending ? <Loader2 className="animate-spin" /> : null} Finish sign-in

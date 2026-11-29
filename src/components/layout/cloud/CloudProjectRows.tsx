@@ -1,4 +1,6 @@
+import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { PresenceFaces } from "@/components/dashboard/TeamOverview";
+import { useMentionMarked } from "@/lib/mentionMarks";
 import { MemberProfile, memberName } from "@/components/people/MemberProfile";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
@@ -9,7 +11,7 @@ import { ManualStatusMenu } from "@/components/session/ManualStatus";
 import { manualStatusLabel } from "@terminalx/portable/manualStatus";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -129,7 +131,7 @@ export function extraRepositories(item: CloudWorkspaceListItem): { label: string
 /** A small label at a row's end. */
 function Chip({ children, ...rest }: { children: ReactNode } & Record<`data-${string}`, string>) {
   return (
-    <span className={cn("shrink-0 rounded-sm bg-veil-raised px-1 text-[9px] text-faint", yieldsToRowActions)} {...rest}>
+    <span className={cn("shrink-0 rounded-sm bg-veil-raised px-1 text-3xs text-faint", yieldsToRowActions)} {...rest}>
       {children}
     </span>
   );
@@ -227,12 +229,18 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         >
           {/* The project's picture stays (PRO-373); its fold is the chevron at the row's end. A project with no repository says so in its tooltip. */}
           <span aria-hidden className="flex shrink-0">{project.blank ? <Folder className="size-3.5 text-muted-foreground" /> : <FolderGit2 className="size-3.5 text-muted-foreground" />}</span>
-          <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-muted-foreground">{project.fullName}</span>
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{project.fullName}</span>
+          {only?.item.workspace.number && (
+            <Chip data-testid="cloud-workspace-identity">
+              #{only.item.workspace.number}
+              {workspaceOwner(only.item.workspace) ? ` · ${workspaceOwner(only.item.workspace)}` : ""}
+            </Chip>
+          )}
           {project.pinned && <Pin className="size-3 shrink-0 text-faint" />}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
           {!project.selected && <Chip>not accessible</Chip>}
           {onlyState && NAMED_TONES.has(onlyState.tone) && (
-            <span className={cn("flex shrink-0 items-center gap-1 text-[11px] text-faint", onlyState.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
+            <span className={cn("flex shrink-0 items-center gap-1 text-2xs text-faint", onlyState.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
               <span aria-hidden className={cn("size-1.5 rounded-full", DOT[onlyState.tone])} />
               {onlyState.label}
             </span>
@@ -258,7 +266,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
             <DropdownMenuContent align="end" className="w-[17rem]" onCloseAutoFocus={keepFocusForNameField}>
               <DropdownMenuItem onSelect={() => startNewCloudSession(project.key)} disabled={startBlocked} title={mayStart === false ? NEW_SESSION_ADMIN_REASON : undefined}>
                 <Plus /> New session
-                {mayStart === false && <span className="ml-auto pl-3 text-[10px] text-faint">admins only</span>}
+                {mayStart === false && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => void setCloudProjectPinned(project.orgId, project.identity, !project.pinned).catch(reportError(`Couldn't ${project.pinned ? "unpin" : "pin"} “${project.fullName}”`))}
@@ -324,7 +332,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         </span>
       </div>
       {only && <CloudWorkspaceAttention item={only.item} input={{ agentRan: onlyAgentRan, connection: onlyConnection.state }} compact />}
-      {error && <p className="ml-8 text-[10px] text-destructive">{error}</p>}
+      {error && <p className="ml-8 text-2xs text-destructive">{error}</p>}
       {diagnostics && <CloudDiagnosticsDialog request={{ orgId: project.orgId, workspaceId: only?.item.workspace.id ?? null }} onClose={() => setDiagnostics(false)} />}
       {pipelineOpen && <CloudIssuePipelineSettingsDialog project={project} open onOpenChange={setPipelineOpen} />}
       <div
@@ -335,7 +343,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
       >
         <div className="min-h-0 overflow-hidden">
           <ul className="flex flex-col [--indent:10px]">
-            {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-[12px] text-faint">{project.blank ? "No sessions yet. + starts one." : "No workspace yet."}</li>}
+            {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-xs text-faint">{project.blank ? "No sessions yet. + starts one." : "No workspace yet."}</li>}
             {project.workspaces.map((node) => (
               <WorkspaceRows key={node.key} node={node} named={grouped} open={open} onLifecycle={onLifecycle} flat />
             ))}
@@ -452,7 +460,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
     <>
       {sidebarLayout === "status" ? <StatusGroups sessions={sessions} scope={node.key}>{sessionRow}</StatusGroups> : sessions.map(sessionRow)}
       {sessions.length === 0 && (
-        <li className="truncate py-1 pl-[calc(1rem+var(--indent,0px))] pr-2 text-[12px] text-faint" data-testid="cloud-workspace-empty" data-workspace={workspace.id} title={workspaceCard(node.item, activity)}>
+        <li className="truncate py-1 pl-[calc(1rem+var(--indent,0px))] pr-2 text-xs text-faint" data-testid="cloud-workspace-empty" data-workspace={workspace.id} title={workspaceCard(node.item, activity)}>
           {known ? (
             "No sessions yet."
           ) : !openable ? (
@@ -471,7 +479,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
     {rows}
     {named && (resolveCloudAttention(node.item, attentionInput) || deletionLine(node.item)) && <li data-testid="cloud-workspace-notice" data-workspace={workspace.id}>
       <CloudWorkspaceAttention item={node.item} input={attentionInput} compact />
-      {deletionLine(node.item) && <p className="ml-6 text-[10px] text-faint">{deletionLine(node.item)}</p>}
+      {deletionLine(node.item) && <p className="ml-6 text-2xs text-faint">{deletionLine(node.item)}</p>}
     </li>}
   </>;
   if (!named) return rows;
@@ -491,14 +499,15 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <GitBranch className="size-3.5 shrink-0 text-faint" />
-          <span className="min-w-0 flex-1 truncate text-[13px]">{workspace.name}</span>
-          <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact />
+          <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
+          {workspaceOwner(workspace) && <span className="max-w-28 truncate text-2xs text-faint">{workspaceOwner(workspace)}</span>}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
-          <span className={cn("flex shrink-0 items-center gap-1 text-[11px] text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
+          <span className={cn("flex shrink-0 items-center gap-1 text-2xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
             <span aria-hidden className={cn("size-1.5 rounded-full", DOT[activity.tone])} />
             {NAMED_TONES.has(activity.tone) ? activity.label : every.length > 0 && <span className="tabular-nums">{every.length}</span>}
           </span>
         </button>
+        <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact />
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
         <RowActions persistent className={menu.open ? "not-sr-only" : undefined}>
           <DropdownMenu {...menu.root}>
@@ -515,9 +524,9 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
         </RowActions>
       </div>
       <CloudWorkspaceAttention item={node.item} input={attentionInput} compact />
-      {error && <p className="ml-6 text-[10px] text-destructive">{error}</p>}
+      {error && <p className="ml-6 text-2xs text-destructive">{error}</p>}
       {deletionLine(node.item) && (
-        <p className={cn("ml-6 text-[10px]", deletion(node.item) === "failed" ? "whitespace-normal break-words text-destructive" : "text-faint")} data-testid="cloud-workspace-row-deletion">
+        <p className={cn("ml-6 text-2xs", deletion(node.item) === "failed" ? "whitespace-normal break-words text-destructive" : "text-faint")} data-testid="cloud-workspace-row-deletion">
           {deletionLine(node.item)}
         </p>
       )}
@@ -557,6 +566,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
   const asked = useTerminals().selected[row.key];
   const tabRows = useMemo(() => cloudTabRows(row, { projected: projectedTabs, shown, asked }), [row, projectedTabs, shown, asked]);
   const rowStatus = detailedStatus(row.rowStatus ?? { tabs: [{ status }] });
+  const mentioned = useMentionMarked(row.key);
   const menu = useRowMenu();
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(row.title);
@@ -627,7 +637,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
               }
               event.stopPropagation();
             }}
-            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-[13px] outline-none focus:ring-2 focus:ring-ring/40"
+            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-xs outline-none focus:ring-2 focus:ring-ring/40"
           />
         ) : (
           <button
@@ -640,14 +650,21 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
             {/* As local rows (02.04): the status mark leads; the PR number or the time follows the title. */}
             <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(row.manualStatus)}</span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
-            <span className={cn("min-w-0 flex-1 truncate text-[13px]", row.archived && "text-faint")}>{row.title}</span>
+            <span className={cn("min-w-0 flex-1 truncate text-xs", row.archived && "text-faint", mentioned && "font-semibold text-foreground")}>{row.title}</span>
+            {mentioned && (
+              // 13.16: a teammate mentioned you here and it is not read yet.
+              <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
+                <AtSign aria-hidden className="size-2.5" />
+              </span>
+            )}
             {rowStatus.pr ? (
-              <span data-row-meta="pr" className={cn("shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{rowStatus.pr}</span>
+              <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{rowStatus.pr}</span>
             ) : (
-              <span data-row-meta="time" className="font-mono text-[12px]"><RowTime at={row.modified} className="text-[12px]" /></span>
+              <span data-row-meta="time" className="font-mono text-xs"><RowTime at={row.modified} className="text-xs" /></span>
             )}
           </button>
         )}
+        <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet />
         <CloudSessionOwner node={node} />
         {manage && !renaming && (
           <RowActions persistent className={menu.open ? "not-sr-only" : undefined}>
@@ -683,7 +700,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
         )}
       </div>
       <CloudSessionTabRows sessionTitle={row.title} tabs={tabRows} sessionSelected={selected} onOpen={(tabId) => openCloudSession(row.key, tabId)} />
-      {error && <p className="ml-2 text-[10px] text-destructive">{error}</p>}
+      {error && <p className="ml-2 text-2xs text-destructive">{error}</p>}
     </li>
   );
 }
@@ -725,12 +742,12 @@ export function ArchivedWorkspaces({ orgId, nodes, onLifecycle }: { orgId: strin
         className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-muted-foreground outline-none hover:bg-selected/50 focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <Archive className="size-4 shrink-0 text-faint" />
-        <span className="min-w-0 flex-1 truncate text-[13px]">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
         <ChevronDown className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
       </button>
       {open && (
         <div className="ml-[15px] border-l border-hairline pl-1.5">
-          <p className="px-2 pb-1 pt-0.5 text-[10px] leading-snug text-faint" data-testid="cloud-archived-note">
+          <p className="px-2 pb-1 pt-0.5 text-2xs leading-snug text-faint" data-testid="cloud-archived-note">
             Stopped and kept until their deadline, then deleted automatically. Storage keeps billing at the provider until then.
           </p>
           <ul className="flex flex-col gap-px">
@@ -770,16 +787,17 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
         >
           <span className="flex min-w-0 items-center gap-2">
             <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[state.tone])} />
-            <span className="min-w-0 flex-1 truncate text-[13px]">{workspace.name}</span>
-            <span className={cn("shrink-0 text-[10px] text-faint", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
+            <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
+            {workspaceOwner(workspace) && <span className="max-w-28 truncate text-2xs text-faint">{workspaceOwner(workspace)}</span>}
+            <span className={cn("shrink-0 text-2xs text-faint", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
               {state.label}
             </span>
           </span>
-          <span className={cn("pl-3.5 text-[10px] text-faint", text.failed ? "whitespace-normal break-words text-destructive" : "truncate")} data-testid="cloud-archive-deadline">
+          <span className={cn("pl-3.5 text-2xs text-faint", text.failed ? "whitespace-normal break-words text-destructive" : "truncate")} data-testid="cloud-archive-deadline">
             {text.line}
           </span>
           {text.saved && (
-            <span className="truncate pl-3.5 text-[10px] text-faint" data-testid="cloud-archive-saved">
+            <span className="truncate pl-3.5 text-2xs text-faint" data-testid="cloud-archive-saved">
               {text.saved}
             </span>
           )}
@@ -802,7 +820,7 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
           </DropdownMenu>
         </RowActions>
       </div>
-      {error && <p className="ml-6 text-[10px] text-destructive">{error}</p>}
+      {error && <p className="ml-6 text-2xs text-destructive">{error}</p>}
     </li>
   );
 }

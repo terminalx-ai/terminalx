@@ -114,8 +114,8 @@ export function RuntimeStartFailedDialog({ failed }: { failed: LocalRuntimeStart
         <div className="flex gap-3.5">
           <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-destructive/15 text-destructive [&_svg]:size-[19px]" aria-hidden><Cpu /></span>
           <div className="min-w-0">
-            <DialogTitle className="text-[17px] font-semibold">TerminalX couldn't start its agent runtime</DialogTitle>
-            <DialogDescription className="mt-1 text-[13px] leading-5 text-muted-foreground">
+            <DialogTitle className="text-base font-semibold">TerminalX couldn't start its agent runtime</DialogTitle>
+            <DialogDescription className="mt-1 text-xs leading-5 text-muted-foreground">
               The process that runs Claude Code and Codex in their terminals stopped while starting, so no session can run. Your sessions, worktrees and drafts are safe on disk.
             </DialogDescription>
           </div>
@@ -125,18 +125,18 @@ export function RuntimeStartFailedDialog({ failed }: { failed: LocalRuntimeStart
           {failed.error && <div className="truncate text-foreground/80" title={failed.error}>{failed.error}</div>}
           <div className="text-faint">{contextLine(failed)}</div>
         </div>
-        <p className="mt-3 text-[12.5px] text-muted-foreground">Restarting fixes this most of the time. If it comes back, send a report with the logs so we can look.</p>
-        {problem && <p role="alert" className="mt-2 text-[12.5px] text-destructive">{problem}</p>}
+        <p className="mt-3 text-xs text-muted-foreground">Restarting fixes this most of the time. If it comes back, send a report with the logs so we can look.</p>
+        {problem && <p role="alert" className="mt-2 text-xs text-destructive">{problem}</p>}
         <div className="mt-5 flex items-center gap-2">
-          <Button variant="ghost" className="shrink-0 whitespace-nowrap text-[12.5px]" disabled={busy !== null} onClick={() => void leave("quit")}>Quit</Button>
+          <Button variant="ghost" className="shrink-0 whitespace-nowrap text-xs" disabled={busy !== null} onClick={() => void leave("quit")}>Quit</Button>
           <div className="ml-auto flex gap-2">
-            <Button variant="outline" className="shrink-0 whitespace-nowrap text-[12.5px] text-muted-foreground [&_svg]:size-3.5" onClick={() => void copyLogs()}>
+            <Button variant="outline" className="shrink-0 whitespace-nowrap text-xs text-muted-foreground [&_svg]:size-3.5" onClick={() => void copyLogs()}>
               <Copy />{copied ? "Copied" : "Copy logs"}
             </Button>
-            <Button variant="outline" className="shrink-0 whitespace-nowrap text-[12.5px] text-muted-foreground [&_svg]:size-3.5" onClick={() => void act(() => openExternalWebUrl(reportUrl(failed)))}>
+            <Button variant="outline" className="shrink-0 whitespace-nowrap text-xs text-muted-foreground [&_svg]:size-3.5" onClick={() => void act(() => openExternalWebUrl(reportUrl(failed)))}>
               <MessageSquareWarning />Report…
             </Button>
-            <Button ref={restart} className="shrink-0 whitespace-nowrap text-[12.5px] font-medium [&_svg]:size-3.5" disabled={busy !== null} onClick={() => void leave("restart")}>
+            <Button ref={restart} className="shrink-0 whitespace-nowrap text-xs font-medium [&_svg]:size-3.5" disabled={busy !== null} onClick={() => void leave("restart")}>
               <RotateCw />{busy === "restart" ? "Restarting…" : "Restart TerminalX"}
             </Button>
           </div>

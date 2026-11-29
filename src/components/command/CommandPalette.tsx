@@ -1,8 +1,35 @@
 import { MANUAL_STATUSES, manualStatusLabel, normalizeManualStatus, type ManualStatus } from "@terminalx/portable/manualStatus";
+import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { thisComputer } from "@/lib/platform";
 import { ManualStatusIcon } from "@/components/session/ManualStatus";
-import { conversationTitle } from "@/lib/sessions";
+import { StatusMarkIcon } from "@/components/ui/SessionStatus";
+import { archiveSession, conversationTitle, deleteSession, renameConversation, selectCloudWorkspace, setActiveTab, setShowArchived } from "@/lib/sessions";
+import { archiveWithUndo } from "@/lib/archiveNotices";
+import { branchStep, type BranchSnapshot } from "@/lib/branchStep";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
+import { openExternalWebUrl } from "@/lib/externalUrl";
+import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
+import { copyShareLink } from "@/lib/localSharing";
+import { showPanelTab } from "@/lib/panelTab";
+import { isUnread } from "@/lib/dashboard";
+import { useSessionRowFacts } from "@/lib/sessionRowStatus";
+import { setSelectedAgent } from "@/lib/terminal";
 import { editLocalSection, openSectionDialog, useLocalSections, type LocalSectionEdit } from "@/lib/localSections";
+import { deriveSessionActionState, SESSION_GATED_SHORTCUT_IDS } from "@/lib/commandPaletteSessionActions";
+import {
+  buildSessionFilterChips,
+  loadPaletteFilters,
+  paletteFilterOwner,
+  removePaletteFilter,
+  savePaletteFilter,
+  SESSION_STATUS_GROUPS,
+  sessionMatchesFilterChip,
+  sessionStatusBucket,
+  setActivePaletteFilter,
+  type AccountPaletteFilterState,
+} from "@/lib/commandPaletteFilters";
+import { currentSubview, popSubview, pushSubview, type PaletteSubview } from "@/lib/commandPaletteStack";
+import { SessionFilterChips } from "./SessionFilterChips";
 import {
   useCallback,
   useDeferredValue,
@@ -14,15 +41,25 @@ import {
 import {
   AppWindow,
   Archive,
+  ArchiveRestore,
   ArrowLeft,
+  ArrowRight,
   AtSign,
   BookOpen,
+  CornerDownRight,
+  ExternalLink,
+  EyeOff,
   FileDiff,
+  GitCommitHorizontal,
+  GitMerge,
+  Link2,
+  Pencil,
   RefreshCw,
   SquarePen,
   Wrench,
   BarChart3,
   Bot,
+  Building,
   FlaskConical,
   CalendarClock,
   Check,
@@ -68,6 +105,7 @@ import {
   Monitor,
   type LucideIcon,
   Trash2,
+  Server,
 } from "@/icons";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HighlightedText } from "@/components/ui/HighlightedText";
@@ -83,6 +121,8 @@ import {
   indexPaletteItem,
   movePaletteSelection,
   orderPaletteItems,
+  organizationSwitchQuery,
+  ORGANIZATIONS_TAB,
   PALETTE_TABS,
   paletteScopeShows,
   palettePlaceholder,
@@ -94,6 +134,7 @@ import {
   stepPaletteTab,
   buildCloudPaletteProjects,
   buildCloudPaletteSessions,
+  buildCloudPaletteSessionTabs,
   withCloudProjects,
   withCloudSessions,
   type MatchRange,
@@ -101,6 +142,7 @@ import {
   type PaletteMatch,
   type PaletteNavigationKey,
   type PaletteScope,
+  type PaletteSessionTabItem,
   type SmartInput,
 } from "@/lib/commandPalette";
 import { api, errorMessage, files, gh, issues, type FileHit, type Issue, type PullRequest } from "@/lib/api";
@@ -108,9 +150,13 @@ import { openFile } from "@/lib/editors";
 import { runShortcut, useHotkey } from "@/lib/hotkeys";
 import { issuePromptWithComments, issueWorktreeName, pullRequestPrompt } from "@/lib/issueSession";
 import { pipelineSettings, startPipeline } from "@/lib/issuePipeline";
-import { getPrefs } from "@/lib/prefs";
+import { getPrefs, usePrefs } from "@/lib/prefs";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
-import { useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { ONLY_THIS_MAC, organizationName, organizationSwitchTargets, switchOrganization, useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
+import { readOrganizationRoster } from "@/lib/organizationRoster";
+import { openOrganizationSettings } from "@/lib/settingsLinks";
+import { parseCloudWorkspaceKey } from "@/types/target";
 import { visiblePaletteSessions } from "@/lib/organizationSessions";
 import {
   getPaletteIndex,
@@ -124,7 +170,7 @@ import {
   upsertSession,
   useSessionStore,
 } from "@/lib/sessions";
-import { SHORTCUT_ACTIONS, joinKeycaps, keycaps, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
+import { ORGANIZATION_SHORTCUTS, SHORTCUT_ACTIONS, actionAvailable, defaultBindings, isMac, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
 import { openCloudSession, useCloudDashboard } from "@/lib/cloudDashboard";
 import { updateCloudSession, useCloudSessionForStatus } from "@/lib/cloudSessions";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
@@ -136,7 +182,7 @@ import { setStatusSettings, useStatusSelector } from "@/lib/status";
 import { THEMES, setMode, setTheme, useTheme } from "@/lib/theme";
 import { relativeTime } from "@/lib/time";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
-import { openWorktreeCleanup } from "@/lib/dialogs";
+import { openLinkIssue, openWorktreeCleanup } from "@/lib/dialogs";
 import { openPairPhone } from "@/lib/pairing";
 import type { Project, SessionEntry } from "@/types/session";
 import { offersRunMenu, openPreview, startAction } from "@/components/session/RunMenu";
@@ -165,11 +211,15 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
   general: Settings,
   appearance: Palette,
   agents: Bot,
+  defaultModels: Sparkles,
+  prompts: MessageSquare,
   orchestrator: Workflow,
   environment: KeyRound,
+  mcp: Server,
   localVms: Monitor,
   transcription: Mic,
   integrations: Plug,
+  git: GitBranch,
   projects: FolderPlus,
   repositories: FolderGit2,
   organizations: Users,
@@ -187,13 +237,18 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
  * registry lists them, and the app's housekeeping (updates, help, About) ends it.
  */
 const SESSION_ACTIONS_FIRST = [
+  "command:session:open-in-default",
   "command:shortcut:session.fixErrors",
+  "command:session:open-pr",
+  "command:session:mark-ready",
   "command:shortcut:git.createPr",
   "command:shortcut:git.merge",
   "command:shortcut:git.commitPush",
-  "command:shortcut:git.pull",
   "command:shortcut:panel.changes",
+  "command:shortcut:git.pull",
   "command:shortcut:panel.pullRequests",
+  "command:shortcut:session.linkIssue",
+  "command:shortcut:session.copyLink",
   "command:session-status",
   "command:local-section:move",
   "command:shortcut:session.archive",
@@ -215,11 +270,17 @@ const APP_ACTIONS_FIRST = [
   "command:shortcut:app.skills",
   "command:shortcut:app.settings",
   "command:settings:search",
+  "command:shortcut:app.shortcutCheatSheet",
   "command:shortcut:app.shortcuts",
   "command:shortcut:app.toggleSidebar",
   "command:shortcut:app.togglePanel",
+  "command:shortcut:app.zenMode",
+  "command:shortcut:app.nextAttention",
+  "command:view-archived",
+  "command:shortcut:nav.back",
+  "command:shortcut:nav.forward",
 ];
-const APP_ACTIONS_LAST = ["command:shortcut:app.checkUpdates", "command:shortcut:app.docs", "command:shortcut:app.reportIssue", "command:shortcut:app.about"];
+const APP_ACTIONS_LAST = ["command:shortcut:app.checkUpdates", "command:open-changelog", "command:shortcut:app.reportIssue", "command:shortcut:app.about"];
 
 /** A binding as one keycap (design 07.04): ⇧⌘X on the Mac, Ctrl+Shift+X elsewhere. */
 const chordCap = (binding: string) => joinKeycaps(keycaps(binding));
@@ -245,13 +306,27 @@ interface FileEntry extends PaletteEntityBase {
 
 interface PaletteRow {
   manualStatus?: ManualStatus;
+  /** Sidebar-equivalent live status for session rows (PRO-197). */
+  sessionStatus?: StatusDescription;
+  /** Unread dot matching sidebar (PRO-197). */
+  unread?: boolean;
+  /** Session identifier (e.g. linked issue ID like tx-24). */
+  issueId?: string;
+  /** Underlying session id for item actions (⌘E rename, ⌘⌫ archive/delete). */
+  sessionId?: string;
+  /** Cloud session key when this row belongs to a cloud session. */
+  cloudKey?: string;
+  /** Indented child row nested under a parent session on the Sessions tab. */
+  nested?: boolean;
   id: string;
-  kind: "session" | "workspace" | "project" | "file" | "command" | "smart-session" | "smart-start" | "smart-workspace";
+  kind: "session" | "session-tab" | "workspace" | "project" | "file" | "command" | "smart-session" | "smart-start" | "smart-workspace";
   primary: string;
   secondary: string;
   primaryRanges: MatchRange[];
   secondaryRanges: MatchRange[];
   chord?: string;
+  organizationInitial?: string;
+  current?: boolean;
   icon?: LucideIcon;
   agentId?: string;
   project?: Project;
@@ -271,6 +346,8 @@ interface PaletteRow {
   checked?: boolean;
   /** While selected, the row shows the Enter keycap. */
   enterHint?: boolean;
+  /** Destructive visual cue for confirmation rows. */
+  destructive?: boolean;
 }
 
 interface PaletteGroup {
@@ -283,6 +360,7 @@ interface PaletteGroup {
   divider?: boolean;
   /** Said above the group in place of rows that are not there: no section matches. */
   note?: { title: string; detail: string };
+  emptyText?: string;
   rows: PaletteRow[];
 }
 
@@ -300,6 +378,9 @@ const START_ACTION_ICONS: Record<StartAction["id"], LucideIcon> = { local: Folde
 function shortcutIcon(shortcut: ShortcutAction): LucideIcon {
   const label = shortcut.label.toLowerCase();
   if (shortcut.id === "app.home") return Home;
+  if (shortcut.id === "nav.back") return ArrowLeft;
+  if (shortcut.id === "nav.forward") return ArrowRight;
+  if (shortcut.id === "app.zenMode") return EyeOff;
   // Design 07.04 gives an action its own glyph where there is one; the keyboard is what is left.
   if (shortcut.id === "app.newSession" || shortcut.id === "app.startFrom") return SquarePen;
   if (shortcut.id === "app.about") return Info;
@@ -413,6 +494,7 @@ export function CommandPalette({
   onCreated: (sessionId: string, tabId: string, text: string) => void;
 }) {
   const store = useSessionStore();
+  const { defaultApp: defaultExternalApp } = useExternalApps(open);
   const statusSettings = useStatusSelector((s) => s.settings);
   const theme = useTheme();
   const [query, setQuery] = useState("");
@@ -420,16 +502,23 @@ export function CommandPalette({
   const deferredQuery = useDeferredValue(query);
   // Settings behind an Experimental switch are listed and found only while it is on; the list follows the switch.
   const switches = useExperimentalSettings();
+  // Help › Show intro is listed only while the intro's switch is on (PRO-241).
+  const introSlides = usePrefs().introSlides;
   const orchestratorRuns = switches?.orchestratorRuns === true;
   const localVmTasks = switches?.localVmTasks === true;
   const [fileHits, setFileHits] = useState<FileHit[]>([]);
   const [fileLoading, setFileLoading] = useState(false);
-  const [statusSessionId, setStatusSessionId] = useState<string | null>(null);
-  // Move to section is a view of the palette (design 07.13): these sessions are being given a section.
-  const [moveIds, setMoveIds] = useState<string[] | null>(null);
+  // Sub-view stack (PRO-197): Move to section, Set status, and archive/delete confirmation push/pop here.
+  const [subviewStack, setSubviewStack] = useState<PaletteSubview[]>([]);
+  const activeSubview = currentSubview(subviewStack);
+  const statusSessionId = activeSubview?.kind === "status" ? activeSubview.sessionId : null;
+  const moveIds = activeSubview?.kind === "move" ? activeSubview.sessionIds : null;
+  const confirmRemoveId = activeSubview?.kind === "confirm-remove" ? activeSubview.sessionId : null;
   const movePending = useRef(false);
+  const removePending = useRef(false);
   const { sections } = useLocalSections();
   const [settingStatus, setSettingStatus] = useState(false);
+  const [renaming, setRenaming] = useState<{ sessionId: string; value: string; saving: boolean } | null>(null);
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
@@ -451,6 +540,28 @@ export function CommandPalette({
     }
   }, [onOpenChange]);
 
+  const enterSubview = useCallback((view: PaletteSubview) => {
+    setSubviewStack((current) => pushSubview(current, view));
+    setQuery("");
+    setSelected(0);
+    setError(null);
+  }, []);
+
+  const leaveSubview = useCallback(() => {
+    setSubviewStack((current) => {
+      const { stack, popped } = popSubview(current);
+      if (popped && stack.length === 0) {
+        setScope(popped.returnScope);
+        setQuery(popped.returnQuery);
+      } else {
+        setQuery("");
+      }
+      return stack;
+    });
+    setError(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+
   const selectedSession = store.sessions.find((session) => session.id === store.selectedSessionId) ?? null;
   const statusLocalSession = store.sessions.find((session) => session.id === (statusSessionId ?? store.selectedSessionId));
   const statusCloudSession = useCloudSessionForStatus(statusSessionId ?? store.selectedSessionId);
@@ -471,10 +582,20 @@ export function CommandPalette({
   const presetRoot = preset?.projectPath === activeProject?.path ? (preset?.cwd ?? null) : null;
   const mainWorkspace = activeProject ? (store.workspaces[activeProject.path] ?? []).find((workspace) => workspace.isMain) : null;
   const fileRoot = selectedSession?.cwd ?? presetRoot ?? mainWorkspace?.path ?? activeProject?.path ?? null;
-  const smartInput = useMemo(() => scope === "all" ? parseSmartInput(query) : null, [query, scope]);
+  const smartInput = useMemo(() => scope === "all" && !activeSubview ? parseSmartInput(query) : null, [query, scope, activeSubview]);
 
   useHotkey("escape", () => {
     if (!open) return false;
+    if (renaming) {
+      setRenaming(null);
+      setError(null);
+      requestAnimationFrame(() => inputRef.current?.focus());
+      return true;
+    }
+    if (subviewStack.length > 0) {
+      leaveSubview();
+      return true;
+    }
     skipRestoreRef.current = false;
     setOpen(false);
     return true;
@@ -484,8 +605,8 @@ export function CommandPalette({
     if (!open) return;
     setQuery("");
     setScope("all");
-    setStatusSessionId(null);
-    setMoveIds(null);
+    setSubviewStack([]);
+    setRenaming(null);
     setFileHits([]);
     setSelected(0);
     setExpanded({});
@@ -593,8 +714,50 @@ export function CommandPalette({
     [],
   );
   const keymap = useKeymap();
+  const privacy = useDataPrivacy();
+  // Live row facts for local sessions so both session rows (PRO-197) and state-gated session actions (PRO-201) stay in sync with the sidebar.
+  const localRowFacts = useSessionRowFacts(open ? store.sessions : []);
+  // Lightweight local branch snapshot for the open session's PR URL, failing check count and branch actions (PRO-201).
+  const [branchSnapshot, setBranchSnapshot] = useState<BranchSnapshot | null>(null);
+  useEffect(() => {
+    if (!open || !selectedSession || store.selectedCloudWorkspace) {
+      setBranchSnapshot(null);
+      return;
+    }
+    let live = true;
+    setBranchSnapshot(null);
+    void branchStep
+      .refresh(selectedSession.id, "local")
+      .then((snap) => { if (live && snap?.sessionId === selectedSession.id) setBranchSnapshot(snap); })
+      .catch(() => { if (live) setBranchSnapshot(null); });
+    return () => { live = false; };
+  }, [open, selectedSession?.id, store.selectedCloudWorkspace]);
+
   // What of the cloud this account is offered from here: its live organizations' sessions, and a new workspace in the default one.
   const { status: account } = useAccount();
+  const switchingEnabled = useOrganizationSwitchingEnabled();
+  const switchTargets = useMemo(() => switchingEnabled ? organizationSwitchTargets(account) : [], [account, switchingEnabled, privacy.enabled]);
+  const tabs = switchTargets.length ? [...PALETTE_TABS, ORGANIZATIONS_TAB] : PALETTE_TABS;
+  useEffect(() => {
+    if (!switchTargets.length && scope === "organizations") setScope("all");
+  }, [scope, switchTargets.length]);
+  const switchQuery = organizationSwitchQuery(deferredQuery);
+  const organizationMode = switchTargets.length > 0 && (scope === "organizations" || (scope === "all" && switchQuery !== null));
+  const [rosterCounts, setRosterCounts] = useState<{ account: typeof account; counts: Record<string, number> } | null>(null);
+  useEffect(() => {
+    if (!open || !organizationMode) return;
+    let current = true;
+    for (const { org } of switchTargets) {
+      if (!org) continue;
+      void readOrganizationRoster(org.id).then((roster) => {
+        if (current) setRosterCounts((previous) => ({
+          account,
+          counts: { ...(previous?.account === account ? previous.counts : {}), [org.id]: roster.members.length },
+        }));
+      }).catch(() => {});
+    }
+    return () => { current = false; };
+  }, [account, open, organizationMode, switchTargets]);
   const cloud = useMemo(() => {
     const live = liveCloudOrgIds(account);
     const defaultOrg = defaultOrgId(account);
@@ -606,30 +769,260 @@ export function CommandPalette({
   }, [account]);
 
   const commandEntries = useMemo<CommandEntry[]>(() => {
+    const hasLocalSession = !!selectedSession && !store.selectedCloudWorkspace;
+    const selectedSessionProject = hasLocalSession
+      ? store.projects.find((project) => project.path === selectedSession.projectPath) ?? null
+      : null;
+    const sessionActionState = hasLocalSession
+      ? deriveSessionActionState({
+          session: selectedSession,
+          project: selectedSessionProject,
+          facts: localRowFacts[selectedSession.id] ?? selectedSession.rowStatus ?? null,
+          branchSnapshot: branchSnapshot?.sessionId === selectedSession.id ? branchSnapshot : null,
+          privacyEnabled: privacy.enabled,
+        })
+      : null;
+
+    // Display labels aligned with design 07.02 / 07.04 while keeping original shortcut names searchable as keywords.
+    const shortcutLabel = (shortcut: ShortcutAction): string => {
+      if (shortcut.id === "app.shortcutCheatSheet") return "Keyboard shortcuts";
+      if (shortcut.id === "app.shortcuts") return "Keyboard shortcuts settings";
+      if (shortcut.id === "app.reportIssue") return "Send feedback";
+      if (shortcut.id === "app.nextAttention") return "Go to next unread";
+      return shortcut.label;
+    };
+    const shortcutKeywords = (shortcut: ShortcutAction): string[] => {
+      const extra: string[] = [];
+      if (shortcut.id === "app.addProject") extra.push("add repository");
+      if (shortcut.id === "app.shortcutCheatSheet") extra.push("shortcut cheat sheet", "keybindings", "hotkeys");
+      if (shortcut.id === "app.shortcuts") extra.push("keyboard shortcuts", "customize shortcuts", "edit shortcuts");
+      if (shortcut.id === "app.reportIssue") extra.push("report an issue", "feedback", "bug", "github");
+      if (shortcut.id === "app.nextAttention") extra.push("go to next session needing attention", "next attention", "unread", "needs you");
+      return extra;
+    };
+
     // An action behind an Experimental switch that is off (Bots) is not offered.
-    const shortcutEntries = SHORTCUT_ACTIONS.filter((shortcut) => !shortcut.requires || switches?.[shortcut.requires] === true).map((shortcut, index) =>
-      indexPaletteItem({
-        id: `command:shortcut:${shortcut.id}`,
-        group: "commands" as const,
-        primary: shortcut.label,
-        // One line each: an action says more than its name only when it has something to say (design 07.04).
-        secondary: shortcut.id === "app.home" ? "Open the welcome screen" : "",
-        recentAt: SHORTCUT_ACTIONS.length - index,
-        icon: shortcutIcon(shortcut),
-        shortcut: true,
-        session: shortcut.group !== "App",
-        chord: keymap[shortcut.id][0],
-        run: () => runAction(shortcut),
-      }, [...keymap[shortcut.id], `${shortcut.group} shortcut`]),
-    );
+    // When a local session is open, state-gated session actions replace the raw shortcut rows so inapplicable actions stay hidden (PRO-201).
+    const shortcutEntries = SHORTCUT_ACTIONS
+      .filter((shortcut) => actionAvailable(shortcut, switches) && (!hasLocalSession || !SESSION_GATED_SHORTCUT_IDS.has(shortcut.id)))
+      .map((shortcut, index) =>
+        indexPaletteItem({
+          id: `command:shortcut:${shortcut.id}`,
+          group: "commands" as const,
+          primary: shortcutLabel(shortcut),
+          // One line each: an action says more than its name only when it has something to say (design 07.04).
+          secondary: shortcut.id === "app.home" ? "Open the welcome screen" : "",
+          recentAt: SHORTCUT_ACTIONS.length - index,
+          icon: shortcutIcon(shortcut),
+          shortcut: true,
+          session: shortcut.group !== "App" && shortcut.group !== "Navigation",
+          chord: keymap[shortcut.id][0],
+          run: () => runAction(shortcut),
+        }, [...keymap[shortcut.id], `${shortcut.group} shortcut`, ...shortcutKeywords(shortcut)]),
+      );
+
+    // Context-aware, state-gated "This session" entries (PRO-201).
+    const gatedSessionEntries: CommandEntry[] = [];
+    if (hasLocalSession && sessionActionState) {
+      const currentSession = selectedSession;
+      if (!currentSession.worktreeRemoved && defaultExternalApp) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:session:open-in-default",
+          group: "commands" as const,
+          primary: `Open in ${defaultExternalApp.name}`,
+          secondary: "",
+          recentAt: 42,
+          icon: ExternalLink,
+          session: true,
+          chord: "mod+o",
+          run: () => { void openInDefaultExternalApp({ path: currentSession.cwd }); },
+        }, ["open in", "editor", "ide", "terminal", defaultExternalApp.name, "external app"]));
+      }
+      if (sessionActionState.showChanges) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:panel.changes",
+          group: "commands" as const,
+          primary: "Show changes",
+          secondary: "",
+          recentAt: 40,
+          icon: FileDiff,
+          session: true,
+          chord: keymap["panel.changes"][0],
+          run: () => showPanelTab("changes"),
+        }, [...keymap["panel.changes"], "Panel shortcut", "view changes", "diff", "changes"]));
+      }
+      if (sessionActionState.commit) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:git.commitPush",
+          group: "commands" as const,
+          primary: "Commit",
+          secondary: "",
+          recentAt: 39,
+          icon: GitCommitHorizontal,
+          shortcut: true,
+          session: true,
+          chord: keymap["git.commitPush"][0],
+          run: () => runAction(shortcutAction("git.commitPush")),
+        }, [...keymap["git.commitPush"], "Session shortcut", "commit and push", "git commit", "push"]));
+      }
+      if (sessionActionState.createPr) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:git.createPr",
+          group: "commands" as const,
+          primary: "Create PR",
+          secondary: "",
+          recentAt: 38,
+          icon: GitPullRequest,
+          shortcut: true,
+          session: true,
+          chord: keymap["git.createPr"][0],
+          run: () => runAction(shortcutAction("git.createPr")),
+        }, [...keymap["git.createPr"], "Session shortcut", "create pull request", "new pr"]));
+      }
+      if (sessionActionState.openPr) {
+        const { number, url } = sessionActionState.openPr;
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:session:open-pr",
+          group: "commands" as const,
+          primary: `Open pull request #${number}`,
+          secondary: "",
+          recentAt: 38,
+          icon: ExternalLink,
+          session: true,
+          run: () => {
+            if (url) void openExternalWebUrl(url).catch(console.error);
+            else showPanelTab("branch");
+          },
+        }, ["open pr", "view pull request", `pr #${number}`, "github"]));
+      }
+      if (sessionActionState.markReady) {
+        const { number, url } = sessionActionState.markReady;
+        const snap = branchSnapshot?.sessionId === currentSession.id ? branchSnapshot : null;
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:session:mark-ready",
+          group: "commands" as const,
+          primary: "Mark ready for review",
+          secondary: `PR #${number}`,
+          recentAt: 37,
+          icon: GitPullRequest,
+          session: true,
+          run: async () => {
+            try {
+              if (snap && snap.actions.includes("markReady")) {
+                const authority = await gh.checkAuthority();
+                await branchStep.run(currentSession.id, { action: "markReady", expected: snap, authority });
+              } else {
+                await gh.ready(currentSession.cwd, number, url ?? undefined);
+              }
+            } catch (cause) {
+              console.error("mark ready failed", cause);
+            }
+          },
+        }, ["ready for review", "undraft", "draft pull request", `pr #${number}`]));
+      }
+      if (sessionActionState.fixFailingChecks) {
+        const { number, failingCount } = sessionActionState.fixFailingChecks;
+        const detail = failingCount && number
+          ? `${failingCount} failing on #${number}`
+          : failingCount
+            ? `${failingCount} failing`
+            : number
+              ? `PR #${number}`
+              : "";
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.fixErrors",
+          group: "commands" as const,
+          primary: "Fix failing checks",
+          secondary: detail,
+          recentAt: 41,
+          icon: Wrench,
+          shortcut: true,
+          session: true,
+          chord: keymap["session.fixErrors"][0],
+          run: () => runAction(shortcutAction("session.fixErrors")),
+        }, [...keymap["session.fixErrors"], "Session shortcut", "fix failing ci checks", "fix errors", "ci"]));
+      }
+      if (sessionActionState.mergePr) {
+        const { number } = sessionActionState.mergePr;
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:git.merge",
+          group: "commands" as const,
+          primary: "Merge PR",
+          secondary: `PR #${number}`,
+          recentAt: 38,
+          icon: GitMerge,
+          shortcut: true,
+          session: true,
+          chord: keymap["git.merge"][0],
+          run: () => runAction(shortcutAction("git.merge")),
+        }, [...keymap["git.merge"], "Session shortcut", "merge pull request", "ship", `pr #${number}`]));
+      }
+      if (sessionActionState.linkIssue) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.linkIssue",
+          group: "commands" as const,
+          primary: "Link issue",
+          secondary: "",
+          recentAt: 27,
+          icon: CircleDot,
+          session: true,
+          chord: keymap["session.linkIssue"][0],
+          run: () => openLinkIssue(currentSession.id),
+        }, [...keymap["session.linkIssue"], "Session shortcut", "link an issue to the session", "github issue", "linear"]));
+      }
+      if (sessionActionState.copyLink) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.copyLink",
+          group: "commands" as const,
+          primary: "Copy link",
+          secondary: "",
+          recentAt: 26,
+          icon: Link2,
+          session: true,
+          chord: keymap["session.copyLink"][0],
+          run: () => { void copyShareLink(currentSession.id).catch(console.error); },
+        }, [...keymap["session.copyLink"], "Session shortcut", "copy a link to the session", "share link", "url"]));
+      }
+      if (sessionActionState.archiveSession) {
+        gatedSessionEntries.push(indexPaletteItem({
+          id: "command:shortcut:session.archive",
+          group: "commands" as const,
+          primary: "Archive session",
+          secondary: "",
+          recentAt: 24,
+          icon: Archive,
+          session: true,
+          chord: keymap["session.archive"][0],
+          run: () => { void archiveWithUndo(currentSession.id).catch(console.error); },
+        }, [...keymap["session.archive"], "Session shortcut", "archive"]));
+      }
+    }
     const inSection = selectedSession ? sections.find((section) => section.sessions.includes(selectedSession.id)) : undefined;
     const extras: CommandEntry[] = [
       ...(statusTarget ? [indexPaletteItem({
         id: "command:session-status", group: "commands" as const, primary: "Set status…",
         secondary: manualStatusLabel(statusTarget.manualStatus),
         recentAt: 25, icon: CircleDot, keepOpen: true, session: true,
-        run: () => { setStatusSessionId(statusTarget.key); setQuery(""); setSelected(0); setError(null); },
+        run: () => enterSubview({ kind: "status", sessionId: statusTarget.key, returnScope: "actions", returnQuery: "" }),
       }, [statusTarget.title, "session backlog progress review done canceled workflow"])] : []),
+      indexPaletteItem({
+        id: "command:open-changelog",
+        group: "commands" as const,
+        primary: "Open changelog",
+        secondary: "",
+        recentAt: 1,
+        icon: BookOpen,
+        run: () => onOpenSettings("about.changelog"),
+      }, ["changelog", "what's new", "release notes", "releases"]),
+      indexPaletteItem({
+        id: "command:view-archived",
+        group: "commands" as const,
+        primary: "View archived sessions",
+        secondary: store.showArchived ? "Currently shown in sidebar" : "Show archived sessions in the sidebar",
+        recentAt: 12,
+        icon: Archive,
+        run: () => setShowArchived(!store.showArchived),
+      }, ["archived", "show archived", "archive"]),
       indexPaletteItem({
         id: "command:status-toggle",
         group: "commands" as const,
@@ -676,7 +1069,7 @@ export function CommandPalette({
       indexPaletteItem({ id: "command:pair-phone", group: "commands" as const, primary: "Pair a phone…", secondary: `Drive ${thisComputer}'s sessions from the TerminalX phone app`, recentAt: 2, icon: Smartphone, run: () => openPairPhone() }, ["phone iphone android mobile pair pairing device qr remote"]),
       indexPaletteItem({ id: "command:worktree-cleanup", group: "commands" as const, primary: "Clean up worktrees…", secondary: "Review and remove safe worktrees across open projects, here and on cloud workspaces", recentAt: 2, icon: Trash2, run: () => openWorktreeCleanup() }, ["worktree workspace cleanup disk space remove delete prune"]),
       indexPaletteItem({ id: "command:local-section:create", group: "commands" as const, primary: "New section…", secondary: "Group sessions across local projects", recentAt: 2, icon: FolderPlus, run: () => openSectionDialog({ kind: "create" }) }, ["create sidebar local section"]),
-      ...(selectedSession && !store.selectedCloudWorkspace ? [indexPaletteItem({ id: "command:local-section:move", group: "commands" as const, primary: "Move to section…", secondary: inSection ? `In ${inSection.name}` : "", recentAt: 3, icon: FolderInput, keepOpen: true, session: true, run: () => { setMoveIds([selectedSession.id]); setQuery(""); setError(null); } }, [conversationTitle(selectedSession), "move session sidebar section"])] : []),
+      ...(selectedSession && !store.selectedCloudWorkspace ? [indexPaletteItem({ id: "command:local-section:move", group: "commands" as const, primary: "Move to section…", secondary: inSection ? `In ${inSection.name}` : "", recentAt: 3, icon: FolderInput, keepOpen: true, session: true, run: () => enterSubview({ kind: "move", sessionIds: [selectedSession.id], returnScope: "actions", returnQuery: "" }) }, [conversationTitle(selectedSession), "move session sidebar section"])] : []),
       // The start screen's three ways to a project, for after the first one exists.
       ...START_ACTIONS.map((action, index) =>
         indexPaletteItem({
@@ -717,8 +1110,8 @@ export function CommandPalette({
           }, ["open preview url browser"])),
         ]
       : [];
-    return [...runEntries, ...shortcutEntries, ...extras];
-  }, [sections, store.projects, selectedSession, statusTarget, store.selectedCloudWorkspace, cloud.live, cloud.mayCreate, cloud.orgName, runAction, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches]);
+    return [...runEntries, ...gatedSessionEntries, ...shortcutEntries, ...extras];
+  }, [sections, store.projects, store.showArchived, selectedSession, statusTarget, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
 
   const fileEntries = useMemo<FileEntry[]>(
     () => fileHits.map((hit, index) => indexPaletteItem({
@@ -802,36 +1195,107 @@ export function CommandPalette({
 
   // Cloud sessions of every live organization sit among the sessions (PRO-23 CS-19).
   const cloudSessions = useCloudDashboard();
-  const { visibleIds } = useOrganizationVisibility();
+  const { visibleIds, selectedOrganization } = useOrganizationVisibility();
+  const { organizationDisplay } = usePrefs();
+  const currentOrganization = (organizationDisplay === "one" ? selectedOrganization : null) ?? switchTargets[0]?.id;
+  // Saved filter chips on the Sessions tab, remembered per account (PRO-197).
+  const filterOwner = paletteFilterOwner(account);
+  const [filterState, setFilterState] = useState<AccountPaletteFilterState>(() => loadPaletteFilters(filterOwner));
+  useEffect(() => {
+    if (open) setFilterState(loadPaletteFilters(filterOwner));
+  }, [filterOwner, open]);
   // And their projects among the projects, each named with its organization (a hidden organization's only when searched for, like its sessions).
   const cloudProjects = useCloudProjectChoices();
   const basePaletteIndex = useMemo(
-    () => (open ? getPaletteIndex(store) : { sessions: [], workspaces: [], projects: [] }),
+    () => (open ? getPaletteIndex(store) : { sessions: [], tabs: [], workspaces: [], projects: [] }),
     [open, store.sessions, store.projects, store.workspaces, store.harnesses],
   );
   const paletteIndex = useMemo(() => {
     if (!open) return basePaletteIndex;
     const projects = cloudProjects
       .filter((org) => deferredQuery.trim() || visibleIds.has(org.orgId))
-      .flatMap((org) => org.projects.map((project) => ({ ...project, orgName: org.orgName, workspaces: project.workspaces.map((node) => ({ name: node.item.workspace.name, lastActivity: lastActivity(node.item.workspace) })) })));
+      .flatMap((org) => org.projects.map((project) => ({
+        ...project,
+        orgName: org.orgName,
+        workspaces: project.workspaces.map((node) => ({
+          key: node.key,
+          name: node.item.workspace.name,
+          number: node.item.workspace.number,
+          ownerName: node.item.workspace.ownerName ?? node.item.workspace.creator?.displayName ?? node.item.workspace.createdBy,
+          lastActivity: lastActivity(node.item.workspace),
+        })),
+      })));
+    const visibleCloud = visiblePaletteSessions(cloudSessions, visibleIds, deferredQuery);
     return withCloudProjects(
-      withCloudSessions(basePaletteIndex, buildCloudPaletteSessions(visiblePaletteSessions(cloudSessions, visibleIds, deferredQuery), store.harnesses)),
+      withCloudSessions(
+        basePaletteIndex,
+        buildCloudPaletteSessions(visibleCloud, store.harnesses),
+        buildCloudPaletteSessionTabs(visibleCloud, store.harnesses),
+      ),
       buildCloudPaletteProjects(projects),
     );
   }, [open, basePaletteIndex, cloudSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
+
+  const localSessionById = useMemo(() => new Map(store.sessions.map((session) => [session.id, session])), [store.sessions]);
+  const cloudSessionByKey = useMemo(() => new Map(cloudSessions.map((session) => [session.key, session])), [cloudSessions]);
+  const projectByPath = useMemo(() => new Map(store.projects.map((project) => [project.path, project])), [store.projects]);
+
+  const statusForSession = useCallback((sessionId: string, cloudKey?: string): StatusDescription => {
+    if (cloudKey) {
+      const cloudEntry = cloudSessionByKey.get(cloudKey);
+      if (cloudEntry) {
+        return sessionStatus(cloudEntry.rowStatus ?? { tabs: cloudEntry.tabs.map((tab) => ({ status: tab.status })) });
+      }
+      return sessionStatus({ tabs: [] });
+    }
+    const localEntry = localSessionById.get(sessionId);
+    if (!localEntry) return sessionStatus({ tabs: [] });
+    return sessionStatus(localRowFacts[localEntry.id] ?? localEntry.rowStatus ?? localEntry);
+  }, [cloudSessionByKey, localRowFacts, localSessionById]);
+
+  const unreadForSession = useCallback((sessionId: string, cloudKey?: string): boolean => {
+    if (cloudKey) {
+      const cloudEntry = cloudSessionByKey.get(cloudKey);
+      return cloudEntry ? isUnread(cloudEntry) : false;
+    }
+    const localEntry = localSessionById.get(sessionId);
+    return localEntry ? isUnread(localEntry) : false;
+  }, [cloudSessionByKey, localSessionById]);
+
+  const openSessionTab = useCallback((tab: Pick<PaletteSessionTabItem, "sessionId" | "tabId" | "cloudKey">) => {
+    if (tab.cloudKey) {
+      openCloudSession(tab.cloudKey, tab.tabId);
+      return;
+    }
+    selectSession(tab.sessionId);
+    setSelectedAgent(tab.sessionId, tab.tabId);
+    void setActiveTab(tab.sessionId, tab.tabId);
+  }, []);
+
+  const needsYouCount = useMemo(() => {
+    if (!open) return 0;
+    let count = 0;
+    for (const item of paletteIndex.sessions) {
+      if (item.archived) continue;
+      if (sessionStatusBucket(statusForSession(item.sessionId, item.cloudKey), false) === "needs") count++;
+    }
+    return count;
+  }, [open, paletteIndex.sessions, statusForSession]);
+
+  const sessionFilterChips = useMemo(
+    () => buildSessionFilterChips(store.projects, filterState.saved, needsYouCount),
+    [store.projects, filterState.saved, needsYouCount],
+  );
+  const activeSessionChipId = useMemo(
+    () => (sessionFilterChips.some((chip) => chip.id === filterState.activeChipId) ? filterState.activeChipId : "all"),
+    [filterState.activeChipId, sessionFilterChips],
+  );
 
   // The open session's title: what "This session" is, and what Move to section moves.
   const sessionTitle = selectedSession ? conversationTitle(selectedSession) : (statusTarget?.title ?? null);
   const movedSession = moveIds?.length === 1 ? store.sessions.find((session) => session.id === moveIds[0]) : undefined;
   const moveTitle = !moveIds ? "" : moveIds.length > 1 ? `${moveIds.length} sessions` : movedSession ? conversationTitle(movedSession) : "this session";
-  const leaveSubview = useCallback(() => {
-    setMoveIds(null);
-    setStatusSessionId(null);
-    setScope("actions");
-    setQuery("");
-    setError(null);
-    inputRef.current?.focus();
-  }, []);
+  const confirmRemoveSession = confirmRemoveId ? store.sessions.find((session) => session.id === confirmRemoveId) ?? null : null;
   /** Save a section edit from the Move to section view: the palette closes when it is saved and says why when it is not. */
   const moveTo = useCallback(async (edit: LocalSectionEdit) => {
     if (movePending.current) return;
@@ -847,7 +1311,89 @@ export function CommandPalette({
     }
   }, [setOpen]);
 
+  const runConfirmedRemoval = useCallback(async (action: () => Promise<void>) => {
+    if (removePending.current) return;
+    removePending.current = true;
+    setError(null);
+    try {
+      await action();
+      leaveSubview();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      removePending.current = false;
+    }
+  }, [leaveSubview]);
+
+  const tabStatusSummary = (tab: PaletteSessionTabItem): string => {
+    if (tab.status === "waiting") return "waiting on approval";
+    if (tab.status === "in_progress") return "working";
+    if (tab.status === "completed") return "unread reply";
+    return tab.modified ? `idle · ${relativeTime(tab.modified)}` : "idle";
+  };
+
   const groups = useMemo<PaletteGroup[]>(() => {
+    if (confirmRemoveId) {
+      const target = confirmRemoveSession;
+      if (!target) return [{ id: "confirm-remove", label: "Session is no longer available", rows: [] }];
+      const line = { kind: "command" as const, layout: "line" as const, primaryRanges: [], secondaryRanges: [], closeBefore: false };
+      const rows: PaletteRow[] = target.archived
+        ? [
+            {
+              ...line,
+              id: "palette:confirm-restore",
+              primary: "Restore session",
+              secondary: "Bring back to active sessions",
+              icon: ArchiveRestore,
+              run: () => runConfirmedRemoval(() => archiveSession(target.id, false)),
+            },
+            {
+              ...line,
+              id: "palette:confirm-delete",
+              primary: "Delete session permanently",
+              secondary: "Remove transcript and attachments",
+              icon: Trash2,
+              destructive: true,
+              run: () => runConfirmedRemoval(() => deleteSession(target.id)),
+            },
+            {
+              ...line,
+              id: "palette:confirm-cancel",
+              primary: "Cancel",
+              secondary: "Keep session as it is",
+              icon: ArrowLeft,
+              run: () => leaveSubview(),
+            },
+          ]
+        : [
+            {
+              ...line,
+              id: "palette:confirm-archive",
+              primary: "Archive session",
+              secondary: "Hide from active lists; transcript and workspace stay",
+              icon: Archive,
+              run: () => runConfirmedRemoval(() => archiveWithUndo(target.id)),
+            },
+            {
+              ...line,
+              id: "palette:confirm-delete",
+              primary: "Delete session permanently",
+              secondary: "Remove transcript and attachments",
+              icon: Trash2,
+              destructive: true,
+              run: () => runConfirmedRemoval(() => deleteSession(target.id)),
+            },
+            {
+              ...line,
+              id: "palette:confirm-cancel",
+              primary: "Cancel",
+              secondary: "Keep session as it is",
+              icon: ArrowLeft,
+              run: () => leaveSubview(),
+            },
+          ];
+      return [{ id: "confirm-remove", label: `Confirm action · ${conversationTitle(target)}`, rows }];
+    }
     if (moveIds) {
       // Its own small list, filtered as typed: not deferred, so the row under the cursor is never a stale one.
       const listed = new Set(store.sessions.filter((session) => !session.archived).map((session) => session.id));
@@ -1040,16 +1586,58 @@ export function CommandPalette({
       }
     }
 
-    const sessionRows = entityMatches.sessions.map((match) => entityRow(
-      { ...match, item: { ...match.item, secondary: `${match.item.secondary} · ${relativeTime(match.item.modified)}` } },
-      "session",
-      // A cloud session is selected, never woken (PRO-23 CS-19).
-      () => (match.item.cloudKey ? openCloudSession(match.item.cloudKey) : selectSession(match.item.sessionId)),
-      { agentId: match.item.agentIds[0] },
-    ));
+    const makeSessionRow = (match: PaletteMatch<typeof paletteIndex.sessions[number]>): PaletteRow => {
+      const local = match.item.cloudKey ? undefined : localSessionById.get(match.item.sessionId);
+      const project = match.item.cloudKey ? undefined : projectByPath.get(match.item.projectPath);
+      const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey);
+      const unread = unreadForSession(match.item.sessionId, match.item.cloudKey);
+      return entityRow(
+        { ...match, item: { ...match.item, secondary: `${match.item.secondary} · ${relativeTime(match.item.modified)}` } },
+        "session",
+        // A cloud session is selected, never woken (PRO-23 CS-19).
+        () => (match.item.cloudKey ? openCloudSession(match.item.cloudKey) : selectSession(match.item.sessionId)),
+        {
+          agentId: match.item.agentIds[0],
+          sessionId: match.item.sessionId,
+          cloudKey: match.item.cloudKey,
+          sessionStatus: rowStatus,
+          unread,
+          project,
+          issueId: local?.issue?.identifier,
+          ...(match.item.cloudKey ? { icon: Cloud } : {}),
+        },
+      );
+    };
+    const makeTabRow = (match: PaletteMatch<PaletteSessionTabItem>, nested = false): PaletteRow => ({
+      id: match.item.id,
+      kind: "session-tab",
+      sessionId: match.item.sessionId,
+      cloudKey: match.item.cloudKey,
+      nested,
+      primary: nested ? `${match.item.harnessName}${match.item.model ? ` · ${match.item.model}` : match.item.tabTitle !== match.item.harnessName ? ` · ${match.item.tabTitle}` : ""}` : match.item.primary,
+      secondary: nested ? (match.item.tabTitle !== match.item.harnessName && match.item.model ? `${match.item.tabTitle} · ${tabStatusSummary(match.item)}` : tabStatusSummary(match.item)) : `${match.item.secondary} · ${tabStatusSummary(match.item)}`,
+      primaryRanges: nested ? [] : match.primaryRanges,
+      secondaryRanges: nested ? [] : match.secondaryRanges,
+      agentId: match.item.harness,
+      run: () => openSessionTab(match.item),
+    });
+
+    const searched = !!deferredQuery.trim();
+    const sessionRows = entityMatches.sessions.map(makeSessionRow);
+    // On All tab, combine matching sessions and tab-level matches (ranking strong tab title matches ahead so Enter opens the tab directly).
+    const allSessionRows: PaletteRow[] = searched
+      ? [
+          ...entityMatches.sessions.map((match) => ({ score: match.score, recentAt: match.item.recentAt, row: makeSessionRow(match) })),
+          ...entityMatches.tabs.map((match) => ({ score: match.score, recentAt: match.item.recentAt, row: makeTabRow(match, false) })),
+        ]
+          .sort((a, b) => a.score - b.score || b.recentAt - a.recentAt)
+          .map((entry) => entry.row)
+      : sessionRows;
+
     const workspaceRows = entityMatches.workspaces.map((match) => entityRow(match, "workspace", () => void openWorkspace(match.item.projectPath, match.item.workspace.path)));
     const projectRows = entityMatches.projects.map((match) => {
-      const { project, cloudKey } = match.item;
+      const { project, cloudKey, cloudWorkspaceKey } = match.item;
+      if (cloudWorkspaceKey) return entityRow(match, "workspace", () => selectCloudWorkspace(cloudWorkspaceKey), { icon: Cloud });
       // A cloud project opens its new-session form like a local one (a member's only focuses it); nothing is woken.
       if (cloudKey) return entityRow(match, "project", () => startCloudSessionIn(cloudKey), { icon: Cloud });
       return entityRow(match, "project", () => {
@@ -1066,11 +1654,127 @@ export function CommandPalette({
       restoreFocus: !!match.item.shortcut,
     });
 
+    if (organizationMode) {
+      const organizationRows = switchTargets.flatMap(({ id, org }, position) => {
+        const members = org && rosterCounts?.account === account ? rosterCounts.counts[id] : undefined;
+        const entry = indexPaletteItem({
+          id: `palette:organization:${id}`, group: "organizations",
+          primary: org ? `Switch to ${organizationName(org)}` : "Only this Mac",
+          secondary: org ? (members === undefined ? "" : `${members} member${members === 1 ? "" : "s"}`) : "Local sessions, nothing shared",
+          recentAt: 0,
+        });
+        const [match] = rankPaletteItems([entry], switchQuery ?? deferredQuery);
+        if (!match) return [];
+        const shortcut = ORGANIZATION_SHORTCUTS[position];
+        return [entityRow(match, "command", () => { switchOrganization(id); }, {
+          layout: "line",
+          icon: Laptop,
+          organizationInitial: org ? Array.from(organizationName(org).trim())[0]?.toLocaleUpperCase() : undefined,
+          chord: shortcut && keymap[shortcut.id][0],
+          current: id === currentOrganization,
+          closeBefore: false,
+        })];
+      });
+      const local = currentOrganization === ONLY_THIS_MAC;
+      const scopedSessions = entityMatches.sessions.flatMap(({ item }, index) => {
+        const workspace = item.cloudKey && parseCloudWorkspaceKey(item.cloudKey);
+        return (local ? !item.cloudKey : workspace && workspace.orgId === currentOrganization) ? [sessionRows[index]] : [];
+      });
+      const currentOrg = switchTargets.find((target) => target.id === currentOrganization)?.org;
+      const sessionLocation = currentOrg ? organizationName(currentOrg) : "this Mac";
+      return [
+        { id: "organizations", label: "Organizations", rows: organizationRows, emptyText: "No organizations match" },
+        { id: "organization-actions", label: "Actions", rows: [
+          {
+            id: "palette:organizations:create", kind: "command", layout: "line", icon: Building,
+            primary: "Create organization…", secondary: "", primaryRanges: [], secondaryRanges: [],
+            run: () => onOpenSettings("organizations.create"),
+          },
+          {
+            id: "palette:organizations:settings", kind: "command", layout: "line", icon: Settings,
+            primary: "Organization settings", secondary: "", primaryRanges: [], secondaryRanges: [],
+            run: () => { if (currentOrg) openOrganizationSettings(currentOrg.id); else onOpenSettings("organizations"); },
+          },
+        ] },
+        {
+          id: "sessions",
+          label: deferredQuery.trim() ? `Results for “${deferredQuery.trim()}” in ${sessionLocation}` : `Sessions in ${sessionLocation}`,
+          rows: scopedSessions,
+          emptyText: local ? "No sessions on this Mac match" : "No sessions on the server match",
+        },
+      ];
+    }
     if (scope === "cloud") {
       const cloudRows = entityMatches.sessions.flatMap((match, index) => (match.item.cloudKey ? [sessionRows[index]] : []));
       return [{ id: "sessions", label: "Cloud sessions", rows: cloudRows }];
     }
-    const searched = !!deferredQuery.trim();
+    if (scope === "sessions") {
+      // Sessions tab (PRO-197, screen 07.03): filtered by saved chip, grouped by status, with nested tab rows under each session.
+      const sessionPool = searched
+        ? entityMatches.sessions
+        : rankPaletteItems(paletteIndex.sessions, "");
+      const matchedSessionIds = new Set(sessionPool.map((match) => match.item.sessionId));
+      const matchedTabsBySession = new Map<string, PaletteMatch<PaletteSessionTabItem>[]>();
+      for (const tabMatch of entityMatches.tabs) {
+        const list = matchedTabsBySession.get(tabMatch.item.sessionId) ?? [];
+        list.push(tabMatch);
+        matchedTabsBySession.set(tabMatch.item.sessionId, list);
+      }
+      // Include parent sessions whose tab matched the query even if the session title itself didn't.
+      const extraFromTabs: PaletteMatch<typeof paletteIndex.sessions[number]>[] = [];
+      if (searched) {
+        for (const [sessionId] of matchedTabsBySession) {
+          if (matchedSessionIds.has(sessionId)) continue;
+          const item = paletteIndex.sessions.find((candidate) => candidate.sessionId === sessionId);
+          if (item) {
+            extraFromTabs.push({ item, score: 100, primaryRanges: [], secondaryRanges: [] });
+            matchedSessionIds.add(sessionId);
+          }
+        }
+      }
+      const combined = [...sessionPool, ...extraFromTabs];
+      const byBucket = new Map<string, PaletteRow[]>();
+      for (const match of combined) {
+        const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey);
+        const local = match.item.cloudKey ? undefined : localSessionById.get(match.item.sessionId);
+        const isMine = !match.item.cloudKey ? !local?.bot && !local?.botStarted : true;
+        const passes = sessionMatchesFilterChip(
+          {
+            projectPath: match.item.projectPath,
+            archived: match.item.archived,
+            isLocal: !match.item.cloudKey,
+            isMine,
+            status: rowStatus,
+            searchText: `${match.item.primary} ${match.item.secondary}`,
+          },
+          activeSessionChipId,
+          filterState.saved,
+        );
+        if (!passes) continue;
+        const bucket = sessionStatusBucket(rowStatus, match.item.archived);
+        const bucketRows = byBucket.get(bucket) ?? [];
+        const childTabs = matchedTabsBySession.get(match.item.sessionId) ?? [];
+        if (searched && !sessionPool.some((entry) => entry.item.sessionId === match.item.sessionId) && childTabs.length > 0) {
+          // Tab matched directly while session title did not: put the tab rows first so Enter opens the tab.
+          for (const tabMatch of childTabs) bucketRows.push(makeTabRow(tabMatch, false));
+        } else {
+          bucketRows.push(makeSessionRow(match));
+          // Show nested tab rows under sessions (screen 07.03).
+          const tabsToNest = searched
+            ? childTabs
+            : (paletteIndex.tabs ?? [])
+                .filter((tab) => tab.sessionId === match.item.sessionId)
+                .map((tab): PaletteMatch<PaletteSessionTabItem> => ({ item: tab, score: 0, primaryRanges: [], secondaryRanges: [] }));
+          if (tabsToNest.length > 0 && !match.item.archived) {
+            for (const tabMatch of tabsToNest) bucketRows.push(makeTabRow(tabMatch, true));
+          }
+        }
+        byBucket.set(bucket, bucketRows);
+      }
+      return SESSION_STATUS_GROUPS
+        .map((group) => ({ id: `sessions-${group.id}`, label: group.label, rows: byBucket.get(group.id) ?? [] }))
+        .filter((group) => group.rows.length > 0);
+    }
     // A strong settings match ("font") should beat a fuzzy command; an exact
     // command ("Home") should still win over incidental settings keywords.
     const commandGroups: PaletteGroup[] = [
@@ -1080,20 +1784,20 @@ export function CommandPalette({
     const settingsFirst = searched && (settingsMatches[0]?.score ?? Infinity) < Math.min(sessionMatches[0]?.score ?? Infinity, appMatches[0]?.score ?? Infinity);
     return [
       { id: "smart", label: "Smart input", rows: smartRows },
-      { id: "sessions", label: searched ? "Sessions" : "Recent sessions", rows: sessionRows },
+      { id: "sessions", label: searched ? "Sessions" : "Recent sessions", rows: allSessionRows },
       { id: "workspaces", label: searched ? "Workspaces" : "Recent workspaces", rows: workspaceRows },
       { id: "projects", label: searched ? "Projects" : "Recent projects", rows: projectRows },
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
       ...(settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup]),
     ].filter((group) => paletteScopeShows(scope, group.id));
-  }, [moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, statusSessionId, statusTarget, settingStatus, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks]);
+  }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, statusSessionId, statusTarget, settingStatus, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
 
   const renderedGroups = useMemo(() => {
     let offset = 0;
     return groups.flatMap((group) => {
-      if (!group.rows.length && !group.note) return [];
-      // The Actions tab is the whole list, scrolled (design 07.04); elsewhere a group shows its first few.
-      const cap = expanded[group.id] || scope === "actions" ? group.rows.length : (GROUP_CAPS[group.id] ?? 8);
+      if (!group.rows.length && !group.note && !group.emptyText) return [];
+      // The Actions, Sessions, and Organizations tabs show the full scrolled list; elsewhere a group shows its first few.
+      const cap = expanded[group.id] || scope === "actions" || scope === "sessions" || group.id === "organizations" ? group.rows.length : (GROUP_CAPS[group.id] ?? 8);
       const sliced = group.rows.slice(0, cap);
       const more = group.rows.length - sliced.length;
       const rows: PaletteRow[] = more > 0
@@ -1153,9 +1857,80 @@ export function CommandPalette({
     [setOpen],
   );
 
-  const subview = moveIds ? "move" : statusSessionId ? "status" : null;
+  const subview = activeSubview?.kind ?? null;
+  const activeRow = selectableRows[selected];
+  const actionableSessionId = activeRow && (activeRow.kind === "session" || activeRow.kind === "session-tab") && activeRow.sessionId && !activeRow.cloudKey
+    ? activeRow.sessionId
+    : null;
+
+  const startInlineRename = useCallback((sessionId: string) => {
+    const session = localSessionById.get(sessionId);
+    if (!session) return;
+    setError(null);
+    setRenaming({ sessionId, value: conversationTitle(session), saving: false });
+  }, [localSessionById]);
+
+  const commitInlineRename = useCallback(async () => {
+    if (!renaming || renaming.saving) return;
+    const session = localSessionById.get(renaming.sessionId);
+    const trimmed = renaming.value.trim();
+    if (!session || !trimmed || trimmed === conversationTitle(session)) {
+      setRenaming(null);
+      requestAnimationFrame(() => inputRef.current?.focus());
+      return;
+    }
+    setRenaming((current) => (current ? { ...current, saving: true } : null));
+    setError(null);
+    try {
+      await renameConversation(session, trimmed);
+      setRenaming(null);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    } catch (cause) {
+      setError(errorMessage(cause));
+      setRenaming((current) => (current ? { ...current, saving: false } : null));
+    }
+  }, [localSessionById, renaming]);
+
+  const cancelInlineRename = useCallback(() => {
+    setRenaming(null);
+    setError(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+
+  const startConfirmRemove = useCallback((sessionId: string) => {
+    if (!localSessionById.has(sessionId)) return;
+    enterSubview({ kind: "confirm-remove", sessionId, returnScope: scope, returnQuery: query });
+  }, [enterSubview, localSessionById, query, scope]);
+
+  // Intercept ⌘E and ⌘⌫ at higher priority while palette is open so AppShell shortcuts (e.g. Toggle panel) never hijack them.
+  useHotkey("mod+e", () => {
+    if (!open || subview || renaming || !actionableSessionId) return false;
+    startInlineRename(actionableSessionId);
+    return true;
+  }, { enabled: open && !subview && !renaming, global: true, priority: 10 });
+
+  useHotkey("mod+backspace", () => {
+    if (!open || subview || renaming || !actionableSessionId) return false;
+    startConfirmRemove(actionableSessionId);
+    return true;
+  }, { enabled: open && !subview && !renaming, global: true, priority: 10 });
+
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !subview && !renaming && actionableSessionId) {
+      if (event.key.toLowerCase() === "e") {
+        event.preventDefault();
+        event.stopPropagation();
+        startInlineRename(actionableSessionId);
+        return;
+      }
+      if (event.key === "Backspace") {
+        event.preventDefault();
+        event.stopPropagation();
+        startConfirmRemove(actionableSessionId);
+        return;
+      }
+    }
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       event.preventDefault();
       setSelected((current) => movePaletteSelection(current, selectableRows.length, event.key as PaletteNavigationKey));
@@ -1168,14 +1943,17 @@ export function CommandPalette({
     } else if (event.key === "Tab" && !subview && !event.altKey && !event.ctrlKey && !event.metaKey) {
       // Tab switches tabs (design 07.04); the query is kept.
       event.preventDefault();
-      setScope(stepPaletteTab(paletteTabOf(scope), event.shiftKey ? -1 : 1));
+      setScope(stepPaletteTab(paletteTabOf(scope), event.shiftKey ? -1 : 1, tabs));
     } else if (event.key === "Backspace" && scope !== "all" && !query) {
       // Backspace on an empty search returns to every group.
       setScope("all");
     }
   };
 
-  const searching = (scope === "all" || scope === "cloud") && (fileLoading || workItemLoading || reposLoading);
+  const orgFooter = organizationMode && !subview;
+  const defaultOrgChords = ORGANIZATION_SHORTCUTS.every(({ id }) => keymap[id][0] === defaultBindings(id)[0]);
+  const orgChordHint = isMac ? "⌃1–⌃9" : "Ctrl+Alt+Shift+1–9";
+  const searching = !organizationMode && (scope === "all" || scope === "cloud") && (fileLoading || workItemLoading || reposLoading);
   const tab = paletteTabOf(scope);
   const empty = !selectableRows.length && !searching;
 
@@ -1186,7 +1964,7 @@ export function CommandPalette({
         layout="pinned"
         width="max-w-[42.5rem]"
         // Near the top of the window (design 07.04), clamped on short windows so the footer never clips.
-        className="bottom-auto top-24 max-h-[min(42rem,calc(100dvh-7rem))] gap-0 overflow-hidden p-0"
+        className={cn("bottom-auto top-24 max-h-[min(42rem,calc(100dvh-7rem))] gap-0 overflow-hidden p-0", orgFooter && "flex flex-col")}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1210,7 +1988,7 @@ export function CommandPalette({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onInputKeyDown}
-            placeholder={subview === "move" ? "Search sections…" : subview === "status" ? "Search statuses…" : palettePlaceholder(scope)}
+            placeholder={subview === "move" ? "Search sections…" : subview === "status" ? "Search statuses…" : subview === "confirm-remove" ? "Choose archive, delete or cancel…" : palettePlaceholder(scope)}
             aria-label="Command palette search"
             aria-controls="command-palette-results"
             aria-activedescendant={selectableRows[selected]?.id}
@@ -1224,52 +2002,84 @@ export function CommandPalette({
 
         {subview ? (
           // A view of one action (design 07.13): the way back, and what it acts on.
-          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-[12.5px]">
+          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs">
             <button
               type="button"
               className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-veil-strong px-2 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               onClick={leaveSubview}
             >
               <ArrowLeft className="size-3" aria-hidden />
-              Back to actions
+              {subview === "confirm-remove" ? "Back" : "Back to actions"}
             </button>
-            <span className="shrink-0 text-faint">{subview === "move" ? "Move" : "Set status of"}</span>
-            <span className="min-w-0 truncate text-foreground">{subview === "move" ? moveTitle : (statusTarget?.title ?? "this session")}</span>
+            <span className="shrink-0 text-faint">
+              {subview === "move" ? "Move" : subview === "status" ? "Set status of" : "Remove"}
+            </span>
+            <span className="min-w-0 truncate text-foreground">
+              {subview === "move"
+                ? moveTitle
+                : subview === "status"
+                  ? (statusTarget?.title ?? "this session")
+                  : (confirmRemoveSession ? conversationTitle(confirmRemoveSession) : "this session")}
+            </span>
             {subview === "move" && <span className="shrink-0 text-faint">to a section</span>}
           </div>
         ) : (
-          <div role="tablist" aria-label="Search in" className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline px-2.5">
-            {PALETTE_TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === item.id}
-                tabIndex={-1}
-                className={cn(
-                  "flex h-7 items-center rounded-md px-2.5 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                  tab === item.id ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                )}
-                onClick={() => {
-                  // Under Sessions, the cloud-only list widens to every session.
-                  setScope(item.id);
-                  inputRef.current?.focus();
+          <>
+            <div role="tablist" aria-label="Search in" className={cn("flex h-10 shrink-0 items-center gap-1 border-b border-hairline px-2.5", switchTargets.length > 0 && "overflow-x-auto")}>
+              {tabs.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  tabIndex={-1}
+                  className={cn(
+                    "flex h-7 items-center rounded-md px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    tab === item.id ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                  )}
+                  onClick={() => {
+                    // Under Sessions, the cloud-only list widens to every session.
+                    setScope(item.id);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {scope === "sessions" && (
+              <SessionFilterChips
+                chips={sessionFilterChips}
+                activeChipId={activeSessionChipId}
+                query={query}
+                onSelect={(chipId) => setFilterState(setActivePaletteFilter(filterOwner, chipId))}
+                onSave={(label) => {
+                  const { state } = savePaletteFilter(filterOwner, {
+                    label,
+                    query,
+                    baseChipId: activeSessionChipId,
+                  });
+                  setFilterState(state);
                 }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+                onRemove={(chipId) => setFilterState(removePaletteFilter(filterOwner, chipId))}
+                onReturnFocus={() => inputRef.current?.focus()}
+              />
+            )}
+          </>
         )}
 
         {error && <div role="alert" className="mx-3 mt-2 max-h-24 shrink-0 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
 
-        <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn("min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5 scrollbar-thin", subview && "pt-1.5")}>
+        <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn(
+          "min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5 scrollbar-thin",
+          orgFooter && "h-[23.75rem]",
+          subview && "pt-1.5",
+        )}>
           {renderedGroups.map((group, at) => (
             <section key={group.id} role="group" {...(group.label ? { "aria-labelledby": `palette-group-${group.id}` } : { "aria-label": group.id === "sections" ? "Sections" : "More" })}>
               {group.note && (
                 <div role="status" className="py-5 text-center">
-                  <p className="text-[13px] text-muted-foreground">{group.note.title}</p>
+                  <p className="text-xs text-muted-foreground">{group.note.title}</p>
                   <p className="mt-0.5 text-xs text-faint">{group.note.detail}</p>
                 </div>
               )}
@@ -1280,8 +2090,15 @@ export function CommandPalette({
                   {group.labelDetail && <> · <span className="normal-case tracking-normal">{group.labelDetail}</span></>}
                 </h2>
               )}
+              {group.emptyText && !group.rows.length && (
+                <p role="status" className="flex h-9 items-center gap-2 px-2.5 text-xs text-faint">
+                  <Search className="size-3.5 shrink-0" aria-hidden />
+                  {group.emptyText}
+                </p>
+              )}
               {group.rows.map((row, index) => {
                 const paletteIndex = group.offset + index;
+                const isRenamingRow = !!renaming && row.kind === "session" && row.sessionId === renaming.sessionId;
                 return (
                   <PaletteResultRow
                     key={row.id}
@@ -1289,6 +2106,10 @@ export function CommandPalette({
                     index={paletteIndex}
                     selected={selected === paletteIndex}
                     busy={startingWorkItem && row.kind === "smart-start"}
+                    renaming={isRenamingRow ? renaming : null}
+                    onRenameChange={(value) => setRenaming((current) => (current ? { ...current, value } : null))}
+                    onRenameCommit={() => void commitInlineRename()}
+                    onRenameCancel={cancelInlineRename}
                     onHover={setSelected}
                     onSelect={choose}
                   />
@@ -1298,30 +2119,85 @@ export function CommandPalette({
           ))}
           {empty && (
             <div className="px-5 py-10 text-center">
-              <p role="status" className="text-sm text-muted-foreground">{scope === "settings" ? `No settings match ${query.trim()}` : "No results match this search."}</p>
-              {scope === "all" && !subview && <p className="mt-1 text-xs text-faint">Try a session, branch, project, file path, setting, issue, pull request or command.</p>}
+              <p role="status" className="text-sm text-muted-foreground">
+                {scope === "settings"
+                  ? `No settings match ${query.trim()}`
+                  : scope === "sessions"
+                    ? (query.trim() ? `No sessions match “${query.trim()}”` : "No sessions match this filter.")
+                    : scope === "projects"
+                      ? (query.trim() ? `No projects match “${query.trim()}”` : "No projects yet.")
+                      : scope === "actions"
+                        ? (query.trim() ? `No actions match “${query.trim()}”` : "No actions available.")
+                        : query.trim()
+                          ? `No results for “${query.trim()}”`
+                          : "No results match this search."}
+              </p>
+              {scope === "all" && !subview && query.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScope("settings");
+                    inputRef.current?.focus();
+                  }}
+                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                >
+                  Search settings instead
+                </button>
+              ) : scope === "all" && !subview ? (
+                <p className="mt-1 text-xs text-faint">Try a session, branch, project, file path, setting, issue, pull request or command.</p>
+              ) : scope === "sessions" && !subview && activeSessionChipId !== "all" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterState(setActivePaletteFilter(filterOwner, "all"));
+                    inputRef.current?.focus();
+                  }}
+                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                >
+                  Show all sessions
+                </button>
+              ) : null}
             </div>
           )}
         </div>
 
-        <div className="flex h-9 shrink-0 items-center gap-4 whitespace-nowrap border-t border-hairline px-4 text-xs text-faint">
+        <div className={cn("flex shrink-0 items-center border-t border-hairline px-4 text-xs text-faint",
+          orgFooter ? "min-h-9 flex-wrap gap-x-4 gap-y-1 py-1.5" : "h-9 gap-4 whitespace-nowrap")}>
           {subview === "move" ? (
             // Design 07.13 and 07.14: what Enter does to the row under the cursor, and the way back.
             <>
               <span>{selectableRows[selected]?.id === "palette:section-create-named" ? "↵ create and move" : "↵ move"}</span>
               <span>{query ? "⌫ edits the query" : "⌫ on an empty query goes back"}</span>
-              <span className="ml-auto">esc closes</span>
+              <span className="ml-auto">esc goes back</span>
+            </>
+          ) : orgFooter ? (
+            <>
+              <span>↵ {selectableRows[selected]?.current !== undefined ? "switch" : "open"}</span>
+              <span>{defaultOrgChords ? `${orgChordHint} switch from anywhere` : "Organization shortcuts switch from anywhere"}</span>
+              <span className="sm:ml-auto">Your open sessions keep running</span>
             </>
           ) : subview === "status" ? (
             <>
               <span>↵ set status</span>
               <span>{query ? "⌫ edits the query" : "⌫ on an empty query goes back"}</span>
-              <span className="ml-auto">esc closes</span>
+              <span className="ml-auto">esc goes back</span>
+            </>
+          ) : subview === "confirm-remove" ? (
+            <>
+              <span>↵ confirm</span>
+              <span>⌫ on an empty query goes back</span>
+              <span className="ml-auto">esc cancels</span>
             </>
           ) : (
             <>
               <span>↑↓ to move</span>
               <span>↵ to open</span>
+              {(scope === "sessions" || actionableSessionId) && (
+                <>
+                  <span>{joinKeycaps(keycaps("mod+e"))} rename</span>
+                  <span>{joinKeycaps(keycaps("mod+backspace"))} archive</span>
+                </>
+              )}
               {/* Design 07.05: with nothing typed, Settings lists only its pages. Elsewhere, what Tab does (design 07.04). */}
               <span className="ml-auto truncate">{scope === "settings" && !query.trim() ? "Type to search every setting, not only pages" : "Tab switches tabs"}</span>
             </>
@@ -1342,6 +2218,10 @@ function PaletteResultRow({
   index,
   selected,
   busy,
+  renaming,
+  onRenameChange,
+  onRenameCommit,
+  onRenameCancel,
   onHover,
   onSelect,
 }: {
@@ -1349,9 +2229,58 @@ function PaletteResultRow({
   index: number;
   selected: boolean;
   busy: boolean;
+  renaming: { sessionId: string; value: string; saving: boolean } | null;
+  onRenameChange: (value: string) => void;
+  onRenameCommit: () => void;
+  onRenameCancel: () => void;
   onHover: (index: number) => void;
   onSelect: (row: PaletteRow) => void;
 }) {
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!renaming) return;
+    renameInputRef.current?.focus();
+    renameInputRef.current?.select();
+  }, [renaming?.sessionId]);
+
+  if (renaming) {
+    return (
+      <div
+        id={row.id}
+        role="option"
+        aria-selected={selected}
+        data-palette-index={index}
+        className="flex w-full items-center gap-2.5 rounded-md bg-selected px-2.5 py-2 text-foreground shadow-button"
+      >
+        <Pencil className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <form
+          className="flex min-w-0 flex-1 items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onRenameCommit();
+          }}
+        >
+          <input
+            ref={renameInputRef}
+            type="text"
+            aria-label="Rename session"
+            value={renaming.value}
+            disabled={renaming.saving}
+            onChange={(event) => onRenameChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                onRenameCancel();
+              }
+            }}
+            className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          />
+          <span className="shrink-0 text-2xs text-faint">↵ save · esc cancel</span>
+        </form>
+      </div>
+    );
+  }
   if (row.id.startsWith("palette:more:")) {
     return (
       <button
@@ -1372,6 +2301,36 @@ function PaletteResultRow({
       </button>
     );
   }
+  if (row.kind === "session-tab" && row.nested) {
+    return (
+      <button
+        id={row.id}
+        type="button"
+        role="option"
+        aria-selected={selected}
+        data-palette-index={index}
+        data-nested-tab="true"
+        onMouseMove={() => onHover(index)}
+        onFocus={() => onHover(index)}
+        onClick={() => onSelect(row)}
+        className={cn(
+          "flex h-8 w-full items-center gap-2 rounded-md pl-9 pr-2.5 text-left outline-none",
+          selected ? "bg-selected text-foreground shadow-button" : "text-muted-foreground hover:bg-veil-raised",
+        )}
+      >
+        <CornerDownRight className="size-3 shrink-0 text-faint" aria-hidden />
+        {row.agentId && <AgentMark id={row.agentId} className="size-3.5 shrink-0" decorative />}
+        <span className="min-w-0 truncate text-xs text-foreground">
+          <HighlightedText text={row.primary} ranges={row.primaryRanges} />
+        </span>
+        {row.secondary && (
+          <span className="ml-auto shrink-0 truncate pl-2 text-xs text-faint">
+            <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
+          </span>
+        )}
+      </button>
+    );
+  }
   const Icon = row.icon ?? (
     row.kind === "workspace" || row.kind === "smart-workspace" ? GitBranch
       : row.kind === "file" ? FileText
@@ -1386,6 +2345,7 @@ function PaletteResultRow({
       type="button"
       role="option"
       aria-selected={selected}
+      aria-current={row.current ? "true" : undefined}
       data-palette-index={index}
       onMouseMove={() => onHover(index)}
       onFocus={() => onHover(index)}
@@ -1397,12 +2357,19 @@ function PaletteResultRow({
       )}
     >
       {row.layout ? <>
-        {busy ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
-          : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-[13px] leading-none">{row.emoji}</span>
+        {row.current !== undefined ? (
+          <span aria-hidden className={cn(
+            "grid size-6 shrink-0 place-items-center rounded-md text-2xs font-bold",
+            row.current && row.organizationInitial ? "bg-accent text-accent-foreground" : "bg-veil-raised text-muted-foreground",
+          )}>
+            {row.organizationInitial ?? <Icon className="size-3.5" />}
+          </span>
+        ) : busy ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
+          : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-xs leading-none">{row.emoji}</span>
             : row.manualStatus ? <ManualStatusIcon status={row.manualStatus} />
               : row.project ? <ProjectGlyph project={row.project} size={14} />
-                : <Icon className="size-3.5 shrink-0 text-muted-foreground" />}
-        <span className={cn("min-w-0 truncate text-[13px] text-foreground", row.layout === "line" && "max-w-[70%] shrink-0")}>
+                : <Icon className={cn("size-3.5 shrink-0", row.destructive ? "text-destructive" : "text-muted-foreground")} />}
+        <span className={cn("min-w-0 truncate text-xs", row.destructive ? "text-destructive" : "text-foreground", row.layout === "line" && "max-w-[70%] shrink-0")}>
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
         {row.layout === "page" ? (
@@ -1415,8 +2382,10 @@ function PaletteResultRow({
               <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
             </span>
           )}
+          {row.current && <span className="shrink-0 text-xs text-faint">{row.secondary && "· "}current</span>}
           <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-faint">
             {row.trailing && <span className="font-mono">{row.trailing}</span>}
+            {row.current && <Check aria-hidden className="size-3.5 text-foreground" />}
             {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
             {row.enterHint && selected && <Keycap>↵</Keycap>}
             {row.checked !== undefined && (
@@ -1424,12 +2393,30 @@ function PaletteResultRow({
             )}
           </span>
         </>}
+      </> : row.kind === "session" ? <>
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-veil-raised text-muted-foreground">
+          {row.sessionStatus ? <StatusMarkIcon status={row.sessionStatus} /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : <Icon className="size-4" />}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {row.project ? <ProjectGlyph project={row.project} size={13} /> : row.cloudKey ? <Cloud className="size-3 shrink-0 text-faint" aria-hidden /> : null}
+            <span className="min-w-0 truncate text-xs font-medium text-foreground">
+              <HighlightedText text={row.primary} ranges={row.primaryRanges} />
+            </span>
+            {row.issueId && <span className="shrink-0 font-mono text-2xs text-faint">{row.issueId}</span>}
+            {row.unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
+          </span>
+          <span className="block truncate text-xs text-faint">
+            <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
+          </span>
+        </span>
+        {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
       </> : <>
       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-veil-raised text-muted-foreground">
         {busy ? <Loader2 className="size-3.5 animate-spin" /> : row.manualStatus ? <ManualStatusIcon status={row.manualStatus} /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-foreground">
+        <span className="block truncate text-xs font-medium text-foreground">
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
         <span className="block truncate text-xs text-faint">

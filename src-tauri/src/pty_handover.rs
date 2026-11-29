@@ -436,8 +436,9 @@ impl Terminals {
         let writer = master.take_writer()?;
         let mut parser = vt100::Parser::new(screen_size(rows), screen_size(cols), 0);
         parser.process(&screen);
-        let mut back = VecDeque::with_capacity(SCROLLBACK_BYTES);
-        push_scrollback(&mut back, &scrollback);
+        let limit = self.scrollback_limit_bytes();
+        let mut back = VecDeque::with_capacity(scrollback.len().min(limit).min(64 * 1024));
+        push_scrollback_limited(&mut back, &scrollback, limit);
         // Its supervisor's observer resumes where the last runtime held it.
         #[cfg(target_os = "linux")]
         let (waiter, owned) = match supervised {

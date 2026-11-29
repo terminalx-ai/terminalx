@@ -13,8 +13,8 @@ export function useAgentTab(sessionId: string | undefined): {
   unavailable: string | null;
   send: (prompt: string) => Promise<{ queued: boolean }>;
 } {
-  const session = useSessionStore().sessions.find((s) => s.id === sessionId);
-  const tab = session?.tabs.find((candidate) => candidate.id === session.activeTab);
+  const session = useSessionStore()?.sessions?.find((s) => s.id === sessionId);
+  const tab = session?.tabs?.find((candidate) => candidate.id === session.activeTab);
   const unavailable = !session || !tab ? "Open an agent tab in this workspace to ask the agent."
     : tab.front === "terminal" ? "The agent tab is in terminal view. Switch it to chat to ask the agent." : null;
   const sessionKey = session?.id;

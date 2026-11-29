@@ -572,24 +572,26 @@ pub fn start(project: &Path, source: &Path, confirmed: bool) -> Result<Status> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(root.clone(), Arc::new(Mutex::new(mirror)));
+    // Arm the filesystem watcher before `start()` returns so writes immediately
+    // following `start()` are never missed while the background thread boots.
+    let watcher_common = common.clone();
+    let watcher_tx = wake_tx.clone();
+    let watcher: Option<RecommendedWatcher> = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        if let Ok(event) = res {
+            if !is_mirror_internal_event(&event, &watcher_common) {
+                let _ = watcher_tx.send(true);
+            }
+        }
+    })
+    .ok()
+    .and_then(|mut w| {
+        let watched_source = w.watch(&source, RecursiveMode::Recursive).is_ok();
+        let _ = w.watch(&root, RecursiveMode::Recursive);
+        watched_source.then_some(w)
+    });
     std::thread::spawn(move || {
         // Watch both source and root checkouts so syncs are event-driven and idle
         // repositories spawn zero Git processes between safety-net fallbacks.
-        let watcher_common = common.clone();
-        let watcher_tx = wake_tx.clone();
-        let watcher: Option<RecommendedWatcher> = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            if let Ok(event) = res {
-                if !is_mirror_internal_event(&event, &watcher_common) {
-                    let _ = watcher_tx.send(true);
-                }
-            }
-        })
-        .ok()
-        .and_then(|mut w| {
-            let watched_source = w.watch(&source, RecursiveMode::Recursive).is_ok();
-            let _ = w.watch(&root, RecursiveMode::Recursive);
-            watched_source.then_some(w)
-        });
         let wait_timeout = if watcher.is_some() { IDLE_FALLBACK } else { INTERVAL };
         loop {
             match wake_rx.recv_timeout(wait_timeout) {

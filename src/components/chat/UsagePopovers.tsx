@@ -252,7 +252,7 @@ export interface TurnFallback {
 
 function Tile({ value, label }: { value: string; label: string }) {
   return <div className="flex min-w-0 flex-col items-center rounded-lg bg-veil-raised px-1 py-2 text-center">
-    <span className="font-mono text-[13px] tabular-nums">{value}</span>
+    <span className="font-mono text-xs tabular-nums">{value}</span>
     <span className="whitespace-nowrap text-xs text-muted-foreground">{label}</span>
   </div>;
 }
@@ -276,7 +276,7 @@ export function TurnDetailsPopover({ turn, fallback, label, children }: { turn: 
   return <Popover.Root>
     <Popover.Trigger asChild><button type="button" aria-label={label ? `Turn details: ${label}` : "Turn details"} className="-ml-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-veil-raised hover:text-muted-foreground focus-visible:outline focus-visible:outline-ring data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">{children}</button></Popover.Trigger>
     <Popover.Portal><Popover.Content side="top" align="start" sideOffset={6} className={cn(panelBase, "w-[320px] p-4")} aria-label="Turn details">
-      <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium">
+      <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
         {harness && <AgentMark id={harness} decorative className="size-4" />}
         <span className="truncate">{[harness ? cloudAgentLabel(harness) : "Agent", model ? modelLabel(harness, model) : null].filter(Boolean).join(" · ")}</span>
       </div>

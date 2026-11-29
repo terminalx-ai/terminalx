@@ -134,6 +134,38 @@ describe("command palette index", () => {
     const both = searchPaletteIndex(index, "fix login").sessions.map((match) => match.item.sessionId);
     expect(both).toEqual(["older", "archived"]);
   });
+
+  it("indexes tabs inside sessions so searching a tab title finds that tab directly (PRO-197)", () => {
+    const withTabs: SessionEntry = {
+      ...sessions[0],
+      id: "api-fix",
+      title: "api-fix",
+      tabs: [
+        { id: "tab-codex", harness: "codex", title: "Review the card layout", model: "gpt-5", permissionMode: "auto", status: "waiting", created: "", modified: "2026-09-02T00:00:00Z" },
+        { id: "tab-claude", harness: "claude", title: "Audit permissions", model: "sonnet", permissionMode: "auto", status: "idle", created: "", modified: "2026-09-01T00:00:00Z" },
+      ],
+    };
+    const index = buildPaletteIndex([withTabs], projects, { "/code/raccoon": [workspace] }, harnesses);
+    expect(index.tabs).toHaveLength(2);
+    expect(index.tabs?.map((tab) => tab.primary)).toEqual([
+      "api-fix › Review the card layout",
+      "api-fix › Audit permissions",
+    ]);
+
+    const hits = searchPaletteIndex(index, "card layout");
+    expect(hits.sessions).toHaveLength(0);
+    expect(hits.tabs).toHaveLength(1);
+    expect(hits.tabs[0].item).toMatchObject({ sessionId: "api-fix", tabId: "tab-codex", tabTitle: "Review the card layout" });
+
+    // Searching only the parent session's title returns the session row without duplicating its child tabs.
+    const bySession = searchPaletteIndex(index, "api-fix");
+    expect(bySession.sessions.map((match) => match.item.sessionId)).toEqual(["api-fix"]);
+    expect(bySession.tabs).toHaveLength(0);
+
+    // Combining session title + agent finds that specific tab ("api-fix › Codex").
+    const bySessionAndAgent = searchPaletteIndex(index, "api-fix codex");
+    expect(bySessionAndAgent.tabs.map((match) => match.item.tabId)).toEqual(["tab-codex"]);
+  });
 });
 
 describe("smart palette input", () => {

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type HTMLAttributes, type ReactNode, type Ref } from "react";
-import { Archive, ArrowUp, ChevronDown, FileDiff, GitPullRequest, Globe, Lock, Pin, ScrollText, Terminal, TriangleAlert, X } from "@/icons";
+import { Archive, ArrowUp, ChevronDown, FileCode2, FileDiff, GitPullRequest, Globe, Lock, Pin, ScrollText, Terminal, TriangleAlert, X } from "@/icons";
 import { fileChipIcon } from "@/components/chat/FileChip";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
@@ -49,7 +49,7 @@ export function TreeNode({ label, expanded, children }: { label: string; expande
 
 const TREE_ROW = {
   group: {
-    base: "relative flex min-h-7 items-center gap-1 rounded-md pr-1 text-[11px] text-muted-foreground",
+    base: "relative flex min-h-7 items-center gap-1 rounded-md pr-1 text-2xs text-muted-foreground",
     selected: "bg-selected/60",
     idle: "hover:bg-selected/40",
   },
@@ -88,6 +88,7 @@ export function StatusStripe({ status, size }: { status: TabStatus; size: "row" 
   return (
     <span
       aria-hidden
+      data-working-stripe={status === "in_progress" ? "" : undefined}
       className={cn(
         size === "row" ? "absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full" : "absolute left-0 top-1/2 h-3 w-0.5 -translate-y-1/2 rounded-full",
         status === "waiting" && "bg-warning",
@@ -101,7 +102,7 @@ export function StatusStripe({ status, size }: { status: TabStatus; size: "row" 
 /** Small tag after a row's label, such as a workspace kind; `mono` draws a truncated branch name. */
 export function RowChip({ mono, title, children }: { mono?: boolean; title?: string; children: ReactNode }) {
   return (
-    <span title={title} className={mono ? "max-w-20 shrink-0 truncate rounded-sm bg-veil-raised px-1 font-mono text-[9px] text-faint" : "shrink-0 rounded-sm bg-veil-raised px-1 text-[9px] text-faint"}>
+    <span title={title} className={mono ? "max-w-20 shrink-0 truncate rounded-sm bg-veil-raised px-1 font-mono text-3xs text-faint" : "shrink-0 rounded-sm bg-veil-raised px-1 text-3xs text-faint"}>
       {children}
     </span>
   );
@@ -127,7 +128,7 @@ const STATE_MEANING: Record<WorkspaceState, string> = {
 export function WorkspaceFacts({ state, bytes }: { state?: WorkspaceState; bytes?: number }) {
   if (!state && typeof bytes !== "number") return null;
   return (
-    <span className={cn("flex shrink-0 items-center gap-1 text-[10px]", yieldsToRowActions)}>
+    <span className={cn("flex shrink-0 items-center gap-1 text-2xs", yieldsToRowActions)}>
       {state ? (
         <span className={STATE_TONE[state]} title={STATE_MEANING[state]}>
           {state}
@@ -160,7 +161,7 @@ export function DiffStats({ additions, deletions, unpushed, coloured = true }: {
 }
 
 /** Relative age of a row's last activity, up to six days, which gives way to the row's toolbar. Older rows show none. */
-export function RowTime({ at, className = "text-[10px]" }: { at: string; className?: string }) {
+export function RowTime({ at, className = "text-2xs" }: { at: string; className?: string }) {
   const age = recentTime(at);
   if (!age) return null;
   return (
@@ -236,7 +237,7 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
     >
       {pinned ? <Pin className="size-3 shrink-0 text-faint" /> : null}
       {archived ? <Archive className="size-3 shrink-0 text-faint" aria-label="Archived session" /> : null}
-      <span ref={floor.label} className="min-w-0 flex-1 truncate text-[12px]">{title}</span>
+      <span ref={floor.label} className="min-w-0 flex-1 truncate text-xs">{title}</span>
       {badge ? <RowChip mono>{badge}</RowChip> : null}
     </button>
   );
@@ -249,7 +250,7 @@ const TAB_ROW = {
     close: "rounded-sm p-0.5 text-faint opacity-0 hover:bg-veil-strong hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100",
   },
   peer: {
-    row: "group/tab relative flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+    row: "group/tab relative flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
     idle: "text-muted-foreground hover:bg-selected/40",
     close: "rounded-sm p-0.5 text-faint opacity-0 hover:bg-veil-strong group-hover/tab:opacity-100 focus-visible:opacity-100",
   },
@@ -350,7 +351,7 @@ export function AgentTabRow({ harness, label, status, mobileDriven, terminalView
       <StatusStripe status={status} size="tab" />
       <span role="img" aria-label={TAB_STATUS_LABEL[status]} className="sr-only" />
       <AgentMark id={harness} className="size-3.5 shrink-0" decorative />
-      <span className="min-w-0 flex-1 truncate text-[11px]">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-2xs">{label}</span>
       {mobileDriven ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
       {terminalView ? <Terminal className="size-3 shrink-0 text-faint" aria-label="In terminal view" /> : null}
     </TabRow>
@@ -392,8 +393,8 @@ export function BrowserTabRow({ label, url, agentTarget, ...row }: TabRowBase & 
 }
 
 /** A full-width diff, pull request or merge conflict, sharing selection with the workspace strip. */
-export function ReviewTabRow({ label, kind, dirty, ...row }: TabRowBase & { label: string; kind: "diff" | "pr" | "conflict" | "attachment" | "checkLog"; dirty: boolean }) {
-  const Icon = kind === "diff" ? FileDiff : kind === "conflict" ? TriangleAlert : kind === "attachment" ? fileChipIcon(label) : kind === "checkLog" ? ScrollText : GitPullRequest;
+export function ReviewTabRow({ label, kind, dirty, ...row }: TabRowBase & { label: string; kind: "diff" | "pr" | "conflict" | "attachment" | "checkLog" | "artifact"; dirty: boolean }) {
+  const Icon = kind === "diff" ? FileDiff : kind === "conflict" ? TriangleAlert : kind === "attachment" ? fileChipIcon(label) : kind === "checkLog" ? ScrollText : kind === "artifact" ? FileCode2 : GitPullRequest;
   return <TabRow {...row} tone="peer" label={label} title={label} closeLabel={`Close ${label}`}>
     <Icon className={kind === "conflict" ? "size-3.5 shrink-0 text-warning" : "size-3.5 shrink-0"} />
     <span className="min-w-0 flex-1 truncate">{label}</span>

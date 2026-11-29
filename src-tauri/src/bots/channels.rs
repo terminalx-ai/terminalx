@@ -708,7 +708,7 @@ fn me(cwd: &Path) -> Me {
 }
 
 fn linear_key() -> Option<String> {
-    crate::store::settings::load().linear_api_key.filter(|key| !key.trim().is_empty())
+    crate::linear_oauth::active_auth_header().ok().flatten()
 }
 
 /// The GitHub repositories of the owner's projects, each once, with a folder to run `gh` in.

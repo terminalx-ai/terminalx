@@ -203,7 +203,7 @@ export async function openCloudSession(page, title) {
   const palette = page.getByRole("dialog");
   await palette.locator("input").fill("Go to cloud session");
   await palette.getByRole("option", { name: /^Go to cloud session/ }).click();
-  await palette.getByRole("option", { name: new RegExp(`^${escapeRegExp(title)}`) }).first().click();
+  await palette.getByRole("option", { name: new RegExp(escapeRegExp(title)) }).first().click();
   await page.locator('main header [data-testid="session-title"]').filter({ hasText: title }).waitFor();
 }
 

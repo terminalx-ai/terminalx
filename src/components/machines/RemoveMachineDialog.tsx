@@ -42,7 +42,7 @@ export function RemoveMachineDialog({ machine, onClose, onRemoved }: { machine: 
           <span>{machine.name} leaves the sidebar, and {thisComputer} forgets its credential. To operate it again, pair it again.</span>
           <span>Sessions on {machine.name} stay there and keep running. Nothing on {machine.name} is changed or deleted.</span>
         </DialogDescription>
-        {error && <p role="alert" className="text-[12.5px] text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>

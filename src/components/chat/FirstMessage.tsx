@@ -12,7 +12,7 @@ function Elapsed({ since }: { since: number }) {
     const timer = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(timer);
   }, []);
-  return <span className="shrink-0 text-[11px] tabular-nums text-faint">{formatSetupDuration(Math.max(0, now - since))}</span>;
+  return <span className="shrink-0 text-2xs tabular-nums text-faint">{formatSetupDuration(Math.max(0, now - since))}</span>;
 }
 
 function Step({ label, state }: { label: string; state: "done" | "running" | "failed" }) {
@@ -45,7 +45,7 @@ export function FirstMessage({ message, session, agent, setup }: {
     <div data-testid="first-message">
       <SendingMessage message={message} cwd={session.cwd} failed={failed} />
       <div className="mb-3 rounded-lg px-3 py-2.5 hairline">
-        <div className="flex items-center gap-2 text-[13px] text-foreground">
+        <div className="flex items-center gap-2 text-xs text-foreground">
           <span className="min-w-0 flex-1" role="status">{failed ? "The session started, but the first message was not sent" : "Starting the session"}</span>
           {!failed && <Elapsed since={message.startedAt} />}
           {setup?.hasPane && (

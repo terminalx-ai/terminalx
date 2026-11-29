@@ -177,7 +177,7 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
   if (directory?.signedIn === false) {
     body = (
       <div className="mt-3 grid justify-items-start gap-2 rounded-lg border border-hairline px-4 py-4" data-testid="account-sign-in">
-        <div className="text-[13px] font-medium">Sign in to see the computers on your account</div>
+        <div className="text-xs font-medium">Sign in to see the computers on your account</div>
         <p className={soft}>Computers signed in to the same TerminalX account are listed here. Without an account, pair with a code or set up a headless server.</p>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => void signIn().catch(() => undefined)}>
@@ -189,14 +189,14 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
     );
   } else if (error) {
     body = (
-      <div role="alert" className="mt-3 grid justify-items-start gap-2 text-[12.5px]">
+      <div role="alert" className="mt-3 grid justify-items-start gap-2 text-xs">
         <span className="font-medium text-destructive">Could not read your account’s computers</span>
         <span className="text-muted-foreground">{error}</span>
         <Button size="sm" variant="outline" onClick={() => void load()}><RotateCw /> Try again</Button>
       </div>
     );
   } else if (!directory) {
-    body = <div className="mt-3 flex items-center gap-2 text-[12.5px] text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden /> Reading your account…</div>;
+    body = <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden /> Reading your account…</div>;
   } else if (directory.installation !== "ready") {
     body = (
       <p role="status" className={cn(soft, "mt-3")}>
@@ -222,17 +222,17 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
               <li key={machine.hostId} className="flex h-[58px] items-center gap-3 border-b border-hairline px-3.5 last:border-b-0" data-testid="account-machine" data-availability={machine.availability}>
                 <MachineGlyph machine={machine} />
                 <div className="min-w-0 flex-1 leading-[18px]">
-                  <div className={cn("truncate text-[13px] font-medium", dim && "text-muted-foreground")}>{machine.name}</div>
-                  <div className={cn("truncate text-[12px]", mine && asking?.error ? "text-destructive" : "text-faint")} title={mine && asking?.error ? asking.error : undefined}>
+                  <div className={cn("truncate text-xs font-medium", dim && "text-muted-foreground")}>{machine.name}</div>
+                  <div className={cn("truncate text-xs", mine && asking?.error ? "text-destructive" : "text-faint")} title={mine && asking?.error ? asking.error : undefined}>
                     {mine && asking?.error ? asking.error : mine ? `Asking ${machine.name} for a one-time grant…` : rowLine(machine)}
                   </div>
                 </div>
                 {machine.paired ? (
-                  <span className="shrink-0 text-[12.5px] whitespace-nowrap text-faint">In your machines</span>
+                  <span className="shrink-0 text-xs whitespace-nowrap text-faint">In your machines</span>
                 ) : machine.availability === "notAvailable" ? (
-                  <span className="shrink-0 text-[12.5px] whitespace-nowrap text-faint">Not available</span>
+                  <span className="shrink-0 text-xs whitespace-nowrap text-faint">Not available</span>
                 ) : machine.availability === "offline" ? (
-                  <span className="shrink-0 text-[12.5px] whitespace-nowrap text-faint">Offline</span>
+                  <span className="shrink-0 text-xs whitespace-nowrap text-faint">Offline</span>
                 ) : mine && !asking?.error ? (
                   <Button size="sm" variant="outline" onClick={cancelAsking}>
                     <LoaderCircle className="animate-spin" /> Cancel
@@ -254,7 +254,7 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
       <div className="px-5 pb-5 pt-4">
         <p className={soft}>Computers signed in to your TerminalX account. Connecting asks that computer for a one-time grant, then pairs the two directly.</p>
         {body}
-        <div className="mt-3 flex items-start gap-2 text-[12px] leading-[18px] text-faint">
+        <div className="mt-3 flex items-start gap-2 text-xs leading-[18px] text-faint">
           <Lock className="mt-[2px] size-[13px] shrink-0" aria-hidden />
           <span>The account lists only each computer’s name and public key. Projects, sessions and terminal output never go through it.</span>
         </div>
@@ -272,33 +272,33 @@ function AccountPairing({ pairing, name, onBack, onClose, onDone }: { pairing: M
       <div className="grid grid-cols-[minmax(0,1fr)_260px] max-[699px]:grid-cols-1" data-testid="account-pairing">
         <div className="grid min-w-0 content-start gap-3 p-5">
           {step.kind === "inspecting" || !inspected ? (
-            <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden /> Reading {name}’s answer…</div>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden /> Reading {name}’s answer…</div>
           ) : (
             <div className="flex items-center gap-3 rounded-lg border border-hairline px-3 py-2.5" data-testid="machine-card">
               <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-well">
                 <PlatformIcon platform={inspected.machine.os.family} className="size-4 text-muted-foreground" />
               </span>
               <div className="min-w-0 flex-1 leading-5">
-                <div className="truncate text-[13px] font-medium">{inspected.machine.name}</div>
-                <div className="truncate text-[12px] text-muted-foreground">{machineSummary(inspected.machine.os, inspected.machine.version)}</div>
+                <div className="truncate text-xs font-medium">{inspected.machine.name}</div>
+                <div className="truncate text-xs text-muted-foreground">{machineSummary(inspected.machine.os, inspected.machine.version)}</div>
               </div>
             </div>
           )}
           {step.kind === "invalid" && (
-            <div role="alert" className="grid gap-0.5 text-[12.5px]">
+            <div role="alert" className="grid gap-0.5 text-xs">
               <span className="font-medium text-destructive">{name}’s answer could not be read</span>
               <span className="text-muted-foreground">{step.detail ?? "Pair with a code from that computer instead."}</span>
             </div>
           )}
-          <div className="mt-1 text-[12px] font-medium uppercase tracking-[.08em] text-faint">How {thisComputer} reaches it</div>
+          <div className="mt-1 text-xs font-medium uppercase tracking-[.08em] text-faint">How {thisComputer} reaches it</div>
           <Segmented aria-label={`How ${thisComputer} reaches it`} value={route} onChange={setRoute} options={ROUTE_OPTIONS} className="justify-self-start" disabled={step.kind === "paired"} />
-          {routeError && <p role="alert" className="text-[12.5px] text-destructive">Paired, but the route was not saved: {routeError}</p>}
+          {routeError && <p role="alert" className="text-xs text-destructive">Paired, but the route was not saved: {routeError}</p>}
         </div>
         <div className="grid min-w-0 content-start gap-3 border-l border-hairline p-5 max-[699px]:border-l-0 max-[699px]:border-t">
           {inspected && <FingerprintBox fingerprint={inspected.fingerprint} caption={`${name} shows the same one`} />}
           {step.kind === "paired" ? (
             <div className="grid gap-1" role="status">
-              <div className="flex items-center gap-2 text-[13px] font-medium text-add"><CheckCircle2 className="size-4 shrink-0" aria-hidden /> Paired with {name}</div>
+              <div className="flex items-center gap-2 text-xs font-medium text-add"><CheckCircle2 className="size-4 shrink-0" aria-hidden /> Paired with {name}</div>
               <p className={soft}>It is in Your machines and in the sidebar.</p>
             </div>
           ) : (
@@ -308,18 +308,18 @@ function AccountPairing({ pairing, name, onBack, onClose, onDone }: { pairing: M
             </ol>
           )}
           {step.kind === "waiting" && (
-            <div className="flex items-center gap-2 text-[12.5px] text-info" role="status">
+            <div className="flex items-center gap-2 text-xs text-info" role="status">
               <LoaderCircle className="size-4 shrink-0 animate-spin" aria-hidden /> Waiting for approval on {name}…
             </div>
           )}
           {failure && (
-            <div role="alert" className="grid gap-0.5 text-[12.5px]">
+            <div role="alert" className="grid gap-0.5 text-xs">
               <span className="font-medium text-destructive">{failure.title}</span>
               <span className="text-muted-foreground">{step.kind === "failed" && (step.reason === "not-approved" || step.reason === "code-inactive") ? `Go back and choose Connect to ask ${name} once more.` : failure.detail}</span>
             </div>
           )}
           {step.kind === "fault" && (
-            <div role="alert" className="grid gap-0.5 text-[12.5px]">
+            <div role="alert" className="grid gap-0.5 text-xs">
               <span className="font-medium text-destructive">Pairing stopped</span>
               <span className="break-words text-muted-foreground">{step.message}</span>
             </div>
@@ -327,7 +327,7 @@ function AccountPairing({ pairing, name, onBack, onClose, onDone }: { pairing: M
         </div>
       </div>
       <footer className="flex min-h-14 flex-wrap items-center gap-2 border-t border-hairline px-5 py-2.5">
-        <span className="mr-auto text-[12.5px] text-muted-foreground">The grant works once and lasts five minutes.</span>
+        <span className="mr-auto text-xs text-muted-foreground">The grant works once and lasts five minutes.</span>
         {step.kind === "paired" ? (
           <Button size="sm" onClick={onDone}>Done</Button>
         ) : (

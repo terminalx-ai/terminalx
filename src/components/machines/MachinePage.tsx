@@ -89,7 +89,7 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
     return (
       <div className="grid gap-3" data-testid="machine-page">
         <Breadcrumb name="Machine" onBack={onBack} />
-        <p className="text-[13px] text-muted-foreground">This machine is no longer paired with {thisComputer}.</p>
+        <p className="text-xs text-muted-foreground">This machine is no longer paired with {thisComputer}.</p>
       </div>
     );
   }
@@ -116,21 +116,21 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
               <RenameForm machine={machine} onDone={() => setRenaming(false)} />
             ) : (
               <div className="flex min-w-0 items-center gap-2.5">
-                <h2 className="truncate text-[20px] font-semibold leading-7">{machine.name}</h2>
-                <span className={cn("flex shrink-0 items-center gap-1.5 text-[12px]", toneText(tone))} data-testid="machine-page-state" data-state={view.state.state}>
+                <h2 className="truncate text-xl font-semibold leading-7">{machine.name}</h2>
+                <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", toneText(tone))} data-testid="machine-page-state" data-state={view.state.state}>
                   <MachineStateMark state={view.state} />
                   {pageStateLabel(view, view.state)}
                 </span>
               </div>
             )}
             {meta && (
-              <div className="truncate text-[12.5px] text-muted-foreground" data-testid="machine-page-meta">
+              <div className="truncate text-xs text-muted-foreground" data-testid="machine-page-meta">
                 {meta.lead}
                 {meta.lead && " · "}
                 {meta.fingerprint && (
                   <>
                     fingerprint{" "}
-                    <span className="font-mono text-[12px]" title="A label for the machine’s key. Pairing compares a separate four-group fingerprint.">
+                    <span className="font-mono text-xs" title="A label for the machine’s key. Pairing compares a separate four-group fingerprint.">
                       {meta.fingerprint}
                     </span>
                     {" · "}
@@ -154,8 +154,8 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
       <MachinePageHosting name={machine.name} client={view.client} connected={connected} manage={listenGranted} />
       <section className="flex items-center gap-6 border-t border-hairline pt-4" data-testid="machine-remove" aria-label="Remove this machine">
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium">Remove this machine</div>
-          <p className="mt-0.5 text-[12.5px] text-muted-foreground">{ThisComputer} stops operating {machine.name} and forgets its credential. Sessions on {machine.hasWindow === false ? "the server" : machine.name} stay there.</p>
+          <div className="text-xs font-medium">Remove this machine</div>
+          <p className="mt-0.5 text-xs text-muted-foreground">{ThisComputer} stops operating {machine.name} and forgets its credential. Sessions on {machine.hasWindow === false ? "the server" : machine.name} stay there.</p>
         </div>
         <Button size="sm" variant="outline" className="shrink-0 border-destructive/60 text-destructive hover:bg-destructive/10" onClick={() => setRemoving(true)}>
           Remove
@@ -204,7 +204,7 @@ function RenameForm({ machine, onDone }: { machine: PairedMachine; onDone: () =>
           onKeyDown={(event) => {
             if (event.key === "Escape") onDone();
           }}
-          className="h-8 w-64 min-w-0 rounded-md border border-hairline bg-background px-2 text-[14px] outline-none focus:border-border"
+          className="h-8 w-64 min-w-0 rounded-md border border-hairline bg-background px-2 text-sm outline-none focus:border-border"
         />
         <Button type="submit" size="sm" variant="secondary" disabled={saving || !typed || typed === machine.name}>
           {saving ? <Loader2 className="animate-spin" /> : null} Save
@@ -214,7 +214,7 @@ function RenameForm({ machine, onDone }: { machine: PairedMachine; onDone: () =>
         </Button>
       </div>
       {error && (
-        <p role="alert" className="text-[12.5px] text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           {error}
         </p>
       )}
@@ -224,7 +224,7 @@ function RenameForm({ machine, onDone }: { machine: PairedMachine; onDone: () =>
 
 function Breadcrumb({ name, onBack }: { name: string; onBack: () => void }) {
   return (
-    <nav className="flex items-center gap-1.5 text-[12.5px]" aria-label="Breadcrumb">
+    <nav className="flex items-center gap-1.5 text-xs" aria-label="Breadcrumb">
       <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onBack}>
         Machines
       </button>

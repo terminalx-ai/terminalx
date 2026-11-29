@@ -61,7 +61,7 @@ export type WorkItem =
   | { kind: "compaction"; preTokens?: number; postTokens?: number; summary?: string; lifecycle?: CompactionOperation; uncertain?: boolean; key: string; seq: number }
   | { kind: "retry"; attempt: number; maxRetries: number; reason?: string; key: string; seq: number }
   | { kind: "subagent"; agentId: string; label?: string; done: boolean; key: string; seq: number }
-  | { kind: "decision"; label: string; allowed: boolean; automatic: boolean; key: string; seq: number }
+  | { kind: "decision"; label: string; allowed: boolean; automatic: boolean; toolName?: string; detail?: string; ts?: string; lapsed?: boolean; key: string; seq: number }
   /** Pictures a tool made (an image generator's output), shown even when the tool calls fold. */
   | { kind: "media"; paths: string[]; key: string; seq: number }
   /**
@@ -109,6 +109,10 @@ export interface PendingAsk {
   description?: string;
   /** Why the card is up, in TerminalX's words (#775). */
   reason?: string;
+  /** Sub-agent id from the hook payload (`agent_id`). */
+  agentId?: string;
+  /** Sub-agent type/name from the hook payload (`agent_type`). */
+  agentType?: string;
   cwd?: string;
   input?: unknown;
   options?: PermissionOption[];
@@ -470,7 +474,10 @@ export class TranscriptReducer {
         if (!event.subagent && event.harness === "codex") this.goal = undefined;
         break;
       case "user_message": {
-        if (followsCompaction && !payload.queued && !payload.author && payload.text.startsWith(COMPACTION_SUMMARY_OPENING)) {
+        // A cloud member's message names them by id alone (PRO-141): what the
+        // transcript draws, copies and parses goes by a named author, as before.
+        const author = payload.author?.displayName ? payload.author : undefined;
+        if (followsCompaction && !payload.queued && !author && payload.text.startsWith(COMPACTION_SUMMARY_OPENING)) {
           this.attachSummary(event, payload.text);
           break;
         }
@@ -481,7 +488,7 @@ export class TranscriptReducer {
         this.messageSeqs.add(event.seq);
         // Only Claude Code's own record of a `!` command, which names nobody:
         // a message someone sent is drawn as theirs, whatever it holds.
-        const shell = event.harness === "claude" && !payload.author ? shellRecord(visibleUserText(payload.text)) : null;
+        const shell = event.harness === "claude" && !author ? shellRecord(visibleUserText(payload.text)) : null;
         if (shell) {
           this.addShell(event, shell);
           break;
@@ -495,11 +502,11 @@ export class TranscriptReducer {
         // nothing yet: a turn the agent started itself is heard of before its
         // first record (#540), and the message is not that turn's prompt.
         if (payload.queued) {
-          this.ensureTurn(event).work.push({ kind: "queued", baseline: payload.baseline, author: payload.author, ...bot, text, key: `q${event.seq}`, seq: event.seq, ts: event.ts, messageTs: event.messageTs, images: payload.images, ...(payload.files?.length ? { files: payload.files } : {}) });
+          this.ensureTurn(event).work.push({ kind: "queued", baseline: payload.baseline, author, ...bot, text, key: `q${event.seq}`, seq: event.seq, ts: event.ts, messageTs: event.messageTs, images: payload.images, ...(payload.files?.length ? { files: payload.files } : {}) });
           break;
         }
         this.abandonUnresolved();
-        this.newTurn(event, { baseline: payload.baseline, author: payload.author, ...bot, text, images: payload.images, ...(payload.files?.length ? { files: payload.files } : {}), ts: event.ts, messageTs: event.messageTs, seq: event.seq });
+        this.newTurn(event, { baseline: payload.baseline, author, ...bot, text, images: payload.images, ...(payload.files?.length ? { files: payload.files } : {}), ts: event.ts, messageTs: event.messageTs, seq: event.seq });
         this.modelRequestOpen = false;
         this.workingSince = Date.parse(event.ts);
         break;
@@ -597,7 +604,8 @@ export class TranscriptReducer {
         if (!taken) break;
         const { prompt, from } = taken;
         this.touch(from);
-        this.changeMessage(payload.intoSeq, (into) => ({ sent: [into.sent ?? into.text, prompt.text].join("\n\n") }));
+        // A message held and delivered again as itself (PRO-310) adds nothing to what was sent.
+        this.changeMessage(payload.intoSeq, (into) => (prompt.text === (into.sent ?? into.text) ? {} : { sent: [into.sent ?? into.text, prompt.text].join("\n\n") }));
         if (!from.prompt && !from.work.length && !from.completed) {
           this.turns.splice(this.turns.indexOf(from), 1);
           this.versions.delete(from);
@@ -715,6 +723,8 @@ export class TranscriptReducer {
           title: payload.title,
           description: payload.description,
           reason: payload.reason,
+          agentId: payload.agentId,
+          agentType: payload.agentType,
           cwd: payload.cwd,
           input: payload.input,
           options: payload.options,
@@ -726,15 +736,38 @@ export class TranscriptReducer {
         this.asks.set(payload.requestId, { requestId: payload.requestId, toolUseId: payload.toolUseId, seq: event.seq, kind: "questions", questions: payload.questions });
         this.asksVersion++;
         break;
-      case "permission_decided":
+      case "permission_decided": {
         if (this.decidedAsks.has(payload.requestId)) break;
         this.decidedAsks.add(payload.requestId);
+        const prev = this.asks.get(payload.requestId);
         if (this.asks.delete(payload.requestId)) this.asksVersion++;
-        if (this.current && !payload.automatic) {
-          this.current.work.push({ kind: "decision", label: payload.label, allowed: payload.allowed, automatic: payload.automatic, key: `d${event.seq}`, seq: event.seq });
+        const lapsed = /^lapsed$/i.test(payload.label.trim()) || /^expired\b/i.test(payload.label.trim());
+        if (this.current && (!payload.automatic || lapsed)) {
+          const prevInput = prev?.input && typeof prev.input === "object" ? (prev.input as Record<string, unknown>) : null;
+          const detail = prev?.kind === "permission"
+            ? (typeof prevInput?.command === "string" ? prevInput.command.split("\n")[0]
+              : typeof prevInput?.file_path === "string" ? prevInput.file_path
+              : typeof prevInput?.path === "string" ? prevInput.path
+              : typeof prevInput?.url === "string" ? prevInput.url
+              : typeof prevInput?.query === "string" ? prevInput.query
+              : prev.title)
+            : undefined;
+          this.current.work.push({
+            kind: "decision",
+            label: payload.label,
+            allowed: payload.allowed,
+            automatic: payload.automatic,
+            ...(prev?.toolName ? { toolName: prev.toolName } : {}),
+            ...(detail ? { detail } : {}),
+            ts: event.ts,
+            ...(lapsed ? { lapsed: true } : {}),
+            key: `d${event.seq}`,
+            seq: event.seq,
+          });
           this.touch(this.current);
         }
         break;
+      }
       case "permission_denied":
         break;
       case "subagent_started": {
@@ -1181,4 +1214,147 @@ export function messageTime(ts?: string, locales?: string, timeZone?: string): {
     full: formatters.full.format(date),
     iso: date.toISOString(),
   };
+}
+
+export type TranscriptMarkdownMode = "concise" | "full";
+
+export interface SerializedTranscript {
+  markdown: string;
+  turnCount: number;
+  messageCount: number;
+}
+
+function serializeToolCallMarkdown(call: ToolCall): string {
+  const target = callTarget(call);
+  const heading = target ? `### Tool: ${call.name} (\`${target.split("\n")[0]}\`)` : `### Tool: ${call.name}`;
+  const parts = [heading];
+  if (call.input != null && typeof call.input === "object" && Object.keys(call.input as Record<string, unknown>).length > 0) {
+    parts.push(`\`\`\`json\n${JSON.stringify(call.input, null, 2)}\n\`\`\``);
+  } else if (typeof call.input === "string" && call.input.trim()) {
+    parts.push(`\`\`\`\n${call.input.trim()}\n\`\`\``);
+  }
+  if (call.edits?.length) {
+    const files = [...new Set(call.edits.map((edit) => edit.path).filter(Boolean))];
+    if (files.length) parts.push(`Edited: ${files.map((file) => `\`${file}\``).join(", ")}`);
+  }
+  if (call.result) {
+    const output = call.result.text.trim();
+    if (output) {
+      parts.push(call.result.isError ? `Error output:\n\`\`\`\n${output}\n\`\`\`` : `\`\`\`\n${output}\n\`\`\``);
+    } else if (call.result.isError) {
+      parts.push("Tool returned an error.");
+    }
+  }
+  return parts.join("\n\n");
+}
+
+function conciseReplyOf(turn: Turn): string {
+  const parts = turn.work.flatMap((item) =>
+    item.kind === "text" || item.kind === "message"
+      ? [item.kind === "message" ? `> ${item.text.trim().replace(/\n/g, "\n> ")}` : item.text.trim()]
+      : [],
+  );
+  if (turn.finalText?.trim() && parts.at(-1) !== turn.finalText.trim()) parts.push(turn.finalText.trim());
+  if (turn.detail?.trim()) parts.push(turn.detail.trim());
+  return parts.filter(Boolean).join("\n\n");
+}
+
+function fullTurnBlocks(turn: Turn, agent: string): { blocks: string[]; hasAgentOutput: boolean } {
+  const sections: string[] = [];
+  for (const item of turn.work) {
+    switch (item.kind) {
+      case "text":
+        if (item.text.trim()) sections.push(item.text.trim());
+        break;
+      case "reasoning":
+        if (item.text.trim()) {
+          sections.push(`> **Reasoning**\n> ${item.text.trim().replace(/\n/g, "\n> ")}`);
+        }
+        break;
+      case "tool":
+        sections.push(serializeToolCallMarkdown(item.call));
+        break;
+      case "tool_group":
+        for (const call of item.calls) sections.push(serializeToolCallMarkdown(call));
+        break;
+      case "message":
+        if (item.text.trim()) {
+          sections.push(`> **${item.author?.displayName ?? "You"} (mid-turn):** ${item.text.trim().replace(/\n/g, "\n> ")}`);
+        }
+        break;
+      case "shell": {
+        const lines: string[] = [];
+        if (item.command?.trim()) lines.push(`$ ${item.command.trim()}`);
+        if (item.stdout.trim()) lines.push(item.stdout.trim());
+        if (item.stderr.trim()) lines.push(item.stderr.trim());
+        if (lines.length) sections.push(`### Shell${item.exitCode != null ? ` (exit ${item.exitCode})` : ""}\n\n\`\`\`\n${lines.join("\n")}\n\`\`\``);
+        break;
+      }
+      case "compaction": {
+        const tokens = item.preTokens != null && item.postTokens != null ? ` (${item.preTokens} → ${item.postTokens} tokens)` : "";
+        sections.push(`*Context compacted${tokens}*`);
+        break;
+      }
+      case "subagent":
+        sections.push(`*Subagent: ${item.label ?? item.agentId}*`);
+        break;
+      case "error":
+        if (item.text.trim()) {
+          const detail = item.detail?.trim() ? `\n\n\`\`\`\n${item.detail.trim()}\n\`\`\`` : "";
+          sections.push(`> **Error:** ${item.text.trim()}${detail}`);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  if (turn.finalText?.trim() && sections.at(-1) !== turn.finalText.trim()) sections.push(turn.finalText.trim());
+  if (turn.detail?.trim() && !sections.some((section) => section.includes(turn.detail!.trim()))) {
+    sections.push(`\`\`\`\n${turn.detail.trim()}\n\`\`\``);
+  }
+  if (!sections.length) return { blocks: [], hasAgentOutput: false };
+  return { blocks: [`## ${agent}\n\n${sections.join("\n\n")}`], hasAgentOutput: true };
+}
+
+/**
+ * Serialise a conversation event log to Markdown for clipboard export (PRO-232).
+ * `concise` keeps prompts and assistant replies; `full` also includes reasoning,
+ * tool calls with inputs/outputs, shell runs, compactions, and errors.
+ */
+export function serializeTranscriptMarkdown(
+  events: AgentEvent[],
+  options: { mode: TranscriptMarkdownMode; agent: string; conversationId?: string | null },
+): SerializedTranscript {
+  const { turns } = buildTranscript(events, false, { conversationId: options.conversationId ?? null });
+  const blocks: string[] = [];
+  let turnCount = 0;
+  let messageCount = 0;
+
+  for (const turn of turns) {
+    const turnBlocks: string[] = [];
+    const prompt = turn.prompt?.text.trim();
+    if (prompt) {
+      turnBlocks.push(`## ${turn.prompt?.author?.displayName ?? "You"}\n\n${prompt}`);
+      messageCount++;
+    }
+    if (options.mode === "concise") {
+      const reply = conciseReplyOf(turn);
+      if (reply) {
+        turnBlocks.push(`## ${options.agent}\n\n${reply}`);
+        messageCount++;
+      }
+    } else {
+      const full = fullTurnBlocks(turn, options.agent);
+      if (full.hasAgentOutput) {
+        turnBlocks.push(...full.blocks);
+        messageCount++;
+      }
+    }
+    if (turnBlocks.length) {
+      blocks.push(...turnBlocks);
+      turnCount++;
+    }
+  }
+
+  return { markdown: blocks.join("\n\n"), turnCount, messageCount };
 }

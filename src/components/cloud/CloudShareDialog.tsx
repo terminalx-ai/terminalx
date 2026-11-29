@@ -1,114 +1,117 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Loader2, Lock, UserPlus, X } from "@/icons";
+import { Check, Link, Loader2, Lock, UserPlus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useAccount } from "@/lib/account";
-import { api, type CloudShareRole, type CloudWorkspaceShare, type CloudWorkspaceShares } from "@/lib/api";
+import { getAccount, useAccount } from "@/lib/account";
+import { api, type AccountStatus, type CloudShareRole, type CloudWorkspaceGeneralAccess, type CloudWorkspaceShare, type CloudWorkspaceShares } from "@/lib/api";
+import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { copyText } from "@/lib/clipboard";
+import { workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { VISIBILITY_ADMIN_REASON, notifyAccessChanged } from "@/lib/cloudCollab";
 import { loadRoster, loadRosterIn, rememberPeople } from "@/lib/cloudPeople";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
+import { privacyEnabled, useDataPrivacy } from "@/lib/dataPrivacy";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
+import { phase2Ready } from "@/lib/phase2Readiness";
 import type { OrganizationMember } from "@/lib/organizationMembers";
 import { MemberProfile } from "@/components/people/MemberProfile";
+import { ADMIN_SHARE_LABEL, alwaysHasAccess, codeOf, MANAGER_APPROVAL_REASON, OUTCOME_UNKNOWN, shareErrorMessage, shareRoleLabel, yourAccessShort, yourAccessText } from "@/lib/cloudShareLabels";
+import { CloudGeneralAccessControls } from "./CloudGeneralAccessControls";
+import { CloudShareEditor } from "./CloudShareEditor";
 
-/**
- * This person's access in words: Owner, Admin, Creator, Driver or Viewer.
- * Organization and creator provenance must come from their own evidence.
- */
-export function yourAccessText(
-  you: CloudWorkspaceShares["you"],
-  /** This person's role in the workspace's organization (`owner`, `admin`, `member`); null when not known. */
-  orgRole: string | null,
-  /** Whether they created the workspace; null when not known. */
-  creator: boolean | null = null,
-): string {
-  const approves = you.canApprove ? ", can approve permissions" : "";
-  switch (you.role) {
-    case "manager":
-      if (creator) return `Creator (you created this workspace: manages this workspace and who it is shared with)${approves}`;
-      if (orgRole === "owner") return "Owner (the organization's owner: manages this workspace and who it is shared with)";
-      if (orgRole === "admin") return "Admin (an organization admin: manages this workspace and who it is shared with)";
-      return `${orgRole === "member" ? "Workspace Admin" : "Admin"} (manages this workspace and who it is shared with)${approves}`;
-    case "driver":
-      if (creator) return you.canApprove
-        ? "Creator (you created this workspace: can send to agents, type in terminals, approve permissions and manage who it is shared with)"
-        : "Creator (you created this workspace: can send to agents and manage who it is shared with; typing in terminals also needs the right to approve permissions)";
-      // Typing in a terminal (a shell, or an agent's own) needs the approval right too (PRO-88).
-      return you.canApprove ? `Driver (can send to agents and type in terminals)${approves}` : "Driver (can send to agents; typing in terminals also needs the right to approve permissions)";
-    case "viewer":
-      return `Viewer (can read everything, not send)${approves}`;
-    case "none":
-      return "No access to this workspace's content";
-    default:
-      return String(you.role);
-  }
-}
+export { alwaysHasAccess, shareErrorMessage, yourAccessText } from "@/lib/cloudShareLabels";
 
-/** Owners, admins and the workspace's creator see it without a share; the server refuses one for them. */
-export function alwaysHasAccess(member: { userId: string; role: string }, createdBy: string | null): boolean {
-  return member.role === "owner" || member.role === "admin" || (!!createdBy && member.userId === createdBy);
-}
-
-function codeOf(error: unknown): string {
-  if (error && typeof error === "object" && "code" in error) return String((error as { code: unknown }).code);
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** What a refused share change means, in words. */
-export function shareErrorMessage(error: unknown, who?: string): string {
-  const code = codeOf(error);
-  switch (code) {
-    case "cloud_workspace_share_redundant":
-      return `${who ?? "This person"} already has access as owner/admin/creator.`;
-    case "cloud_workspace_share_credential_restricted":
-      return "Can send is not available here while the organization has an agent login that only owners and admins may use. Share as view only, or share that login with the whole organization first (Settings → Organizations → Agent logins).";
-    case "cloud_workspace_share_personal_route":
-      return "This workspace was handed its creator's own model credential (Settings → Organizations → Your model access) since it last started, and its sessions may still hold it, so it can't be opened to the organization or shared with Can send yet. Share as view only, or the creator switches that agent to the organization login or a credential helper and then stops and resumes the workspace.";
-    case "cloud_workspace_share_requires_organization_access":
-      return "Make the workspace visible to the organization first.";
-    case "cloud_workspace_share_limit":
-      return "This workspace is already shared with the maximum number of people (64). Revoke someone first.";
-    case "cloud_workspace_share_forbidden":
-      return "Only organization admins and the workspace's creator can change who it is shared with.";
-    case "organization_member_not_found":
-      return `${who ?? "This person"} is no longer a member of this organization.`;
-    case "cloud_workspace_share_not_found":
-      return "That share was already revoked.";
-    case "cloud_workspace_last_admin":
-      return "A workspace must have at least one admin.";
-    case "cloud_workspace_runtime_unsupported":
-      return MANAGER_APPROVAL_REASON;
-    case "cloud_workspace_not_found":
-      return "This workspace no longer exists.";
-    case "cloud_workspace_manager_required":
-      return "Only this workspace's creator or an organization owner or admin can change whether it is private or visible to the organization. Ask one of them to change it.";
-    case "organization_admin_required":
-      return "Only an organization owner or admin can change whether a workspace is private or visible to the organization. Ask one to change it.";
-    case "cloud_workspace_request_outcome_unknown":
-      return "The server did not answer, so it is unknown whether this changed. Check the list and try again.";
-    default:
-      return `Could not change the share (${code}).`;
-  }
-}
-
-type AccessMode = "private" | "organization";
+export type AccessMode = "private" | "organization";
 /** `unknown`: a visibility change got no answer and the workspace could not be read back. */
-type Access = AccessMode | "unknown";
+export type Access = AccessMode | "unknown";
 type Confirming = { kind: "share" } | { kind: "private" } | null;
 type Person = { userId: string; role: CloudShareRole; canApprove: boolean };
+const REVISION_CONFLICT = "cloud_workspace_access_revision_conflict";
+const GENERAL_ACCESS_UNAVAILABLE = "cloud_workspace_general_access_unavailable";
 
-function shareRoleLabel(role: CloudShareRole): string {
-  switch (role) {
-    case "viewer": return "Viewer";
-    case "driver": return "Driver";
-    case "manager": return "Admin";
-  }
+export type ShareDialogProps = {
+  orgId?: string | null;
+  workspaceId: string;
+  name: string;
+  webUrl?: string | null;
+  accessMode?: AccessMode;
+  createdBy?: string | null;
+  canManage?: boolean;
+  onClose: () => void;
+};
+
+export function CopyShareLinkButton({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const copy = () => {
+    void copyText(url).then(() => {
+      setCopied(true);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1800);
+    }).catch(() => undefined);
+  };
+  return (
+    <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={copy} data-testid="cloud-share-copy-link">
+      {copied ? <Check className="size-3.5" /> : <Link className="size-3.5" />}
+      {copied ? "Copied" : "Copy link"}
+    </Button>
+  );
 }
 
-const MANAGER_APPROVAL_REASON = "Admin without permission approval is not supported by this workspace runtime.";
+function editorScope(status: AccountStatus, orgId: string | undefined | null): string | null {
+  if (status.state !== "signed-in" || !status.context?.revision || !orgId) return null;
+  if (status.organizations && !status.organizations.some((org) => org.id === orgId)) return null;
+  const { account, scope, revision } = status.context;
+  return JSON.stringify([account, scope, revision, status.identity?.organizationId, orgId]);
+}
 
-const OUTCOME_UNKNOWN = "cloud_workspace_request_outcome_unknown";
+function shareAccountScope(status: AccountStatus): string {
+  return JSON.stringify([status.state, status.identity?.email, status.identity?.organizationId,
+    status.context?.account, status.context?.scope, status.context?.revision]);
+}
+
+export function CloudShareDialog(props: ShareDialogProps) {
+  const { status } = useAccount();
+  const privacy = useDataPrivacy();
+  const orgId = props.orgId ?? status.identity?.organizationId;
+  const contextRevision = status.context?.revision;
+  const generalReady = !!orgId && !!contextRevision && !privacy.enabled && phase2Ready(status, orgId, "generalAccess");
+  const adminReady = !!orgId && !!contextRevision && !privacy.enabled && phase2Ready(status, orgId, "adminShare");
+  const accountScope = shareAccountScope(status);
+  const [openedIn] = useState(accountScope);
+  const [gatedUsed, setGatedUsed] = useState(generalReady || adminReady);
+  const currentAccount = accountScope === openedIn;
+  const closed = (generalReady || adminReady || gatedUsed) && !currentAccount;
+  const { onClose } = props;
+  useEffect(() => {
+    if ((generalReady || adminReady) && currentAccount) setGatedUsed(true);
+    if (closed) onClose();
+  }, [generalReady, adminReady, currentAccount, closed, onClose]);
+  const scope = editorScope(status, orgId);
+  const isCurrentScope = useCallback(() => {
+    const now = getAccount().status;
+    return scope !== null && scope === editorScope(now, props.orgId ?? now.identity?.organizationId);
+  }, [scope, props.orgId]);
+  const canRequest = useCallback(() =>
+    !privacyEnabled() && !!orgId && isCurrentScope() && phase2Ready(getAccount().status, orgId, "workspaceGroups"),
+  [orgId, isCurrentScope]);
+  if (closed) return null;
+  const catalogItem = orgId ? findCloudWorkspace(getCloudCatalog(), orgId, props.workspaceId) : null;
+  const orgSlug = status.organizations?.find((item) => item.id === orgId)?.slug;
+  const resolvedWebUrl = props.webUrl ?? (catalogItem ? workspaceWebUrl(catalogItem.workspace, orgSlug) : null);
+  const fallback = <LegacyCloudShareDialog {...props} webUrl={resolvedWebUrl} status={status} generalReady={generalReady} adminReady={adminReady} />;
+  if (scope && orgId && contextRevision) {
+    const organization = status.organizations?.find((item) => item.id === orgId);
+    const organizationName = organization?.name ?? (orgId === status.identity?.organizationId ? status.identity?.organization : undefined);
+    return <CloudShareEditor key={JSON.stringify([scope, props.workspaceId])} {...props} webUrl={resolvedWebUrl}
+      orgId={orgId} organization={organizationName || "this organization"} orgRole={organization?.role ?? null} contextRevision={contextRevision}
+      ready={phase2Ready(status, orgId, "workspaceGroups")} privacy={privacy.enabled}
+      isCurrentScope={isCurrentScope} canRequest={canRequest} generalReady={generalReady} fallback={fallback} />;
+  }
+  return fallback;
+}
 
 /**
  * Who a cloud workspace is shared with; managers and the creator can change it
@@ -124,27 +127,19 @@ const OUTCOME_UNKNOWN = "cloud_workspace_request_outcome_unknown";
  * member only manages the shares of a workspace that is already
  * organization-visible, and is told who can change its visibility.
  */
-export function CloudShareDialog({
+function LegacyCloudShareDialog({
   orgId = null,
   workspaceId,
   name,
+  webUrl = null,
   accessMode: initialAccess = "organization",
   createdBy = null,
   canManage: manageHint,
   onClose,
-}: {
-  orgId?: string | null;
-  workspaceId: string;
-  name: string;
-  /** What the workspace list says; the dialog follows its own changes after that. */
-  accessMode?: AccessMode;
-  /** The workspace's creator, to say who still sees it once private. */
-  createdBy?: string | null;
-  /** What the list says about managing shares, for the title before the share list has loaded. */
-  canManage?: boolean;
-  onClose: () => void;
-}) {
-  const { status } = useAccount();
+  status,
+  generalReady,
+  adminReady,
+}: ShareDialogProps & { status: AccountStatus; generalReady: boolean; adminReady: boolean }) {
   // The default organization's roster comes with the account; another
   // organization's (every one is live, PRO-71) is read by its own id.
   const defaultOrg = !orgId || !status.identity?.organizationId || status.identity.organizationId === orgId;
@@ -162,23 +157,31 @@ export function CloudShareDialog({
   const [adding, setAdding] = useState<Person>({ userId: "", role: "viewer", canApprove: false });
   const [access, setAccess] = useState<Access>(initialAccess);
   const [confirming, setConfirming] = useState<Confirming>(null);
+  const [generalDraft, setGeneralDraft] = useState<{ mode: CloudWorkspaceGeneralAccess["mode"]; revision: string } | null>(null);
   /** The workspace was made organization-visible, but the share that was the reason for it did not go through. */
   const [unshared, setUnshared] = useState<{ person: Person; why: string } | null>(null);
 
+  const contextRevision = status.context?.revision ?? "";
+  const scope = shareAccountScope(status);
+  const isCurrentAccount = useCallback(() => shareAccountScope(getAccount().status) === scope, [scope]);
+
+  const listRead = useRef(0);
   const reload = useCallback(async () => {
+    if (!isCurrentAccount()) return false;
+    const read = ++listRead.current;
     try {
       const next = await api.cloudWorkspaceShares(workspaceId, orgId);
+      if (!isCurrentAccount() || read !== listRead.current) return false;
       rememberPeople(next.shares);
       setListed(next);
       setLoadError(null);
       return true;
     } catch (e) {
-      setLoadError(codeOf(e));
+      if (isCurrentAccount() && read === listRead.current) setLoadError(codeOf(e));
       return false;
     }
-  }, [workspaceId, orgId]);
+  }, [workspaceId, orgId, isCurrentAccount]);
 
-  const contextRevision = status.context?.revision ?? "";
   const membersRead = useRef(0);
   const loadMembers = useCallback((fresh = true) => {
     if (profiles) {
@@ -205,10 +208,26 @@ export function CloudShareDialog({
   useEffect(() => {
     void reload();
     loadMembers(false);
-    return () => { membersRead.current++; };
+    return () => { listRead.current++; membersRead.current++; };
   }, [reload, loadMembers]);
 
   const manage = listed?.you.canManageShares ?? false;
+  const offerAdmin = adminReady && manage && listed?.you.role === "manager";
+  const canGrantAdmin = () => offerAdmin && !!org && isCurrentAccount() && !privacyEnabled()
+    && phase2Ready(getAccount().status, org, "adminShare");
+  const writeShare = (person: Pick<Person, "userId" | "role" | "canApprove">) => person.role === "manager"
+    ? canGrantAdmin()
+      ? api.cloudWorkspaceSharePut(workspaceId, person.userId, person.role, person.canApprove, orgId, contextRevision)
+      : Promise.reject({ code: "cloud_workspace_runtime_not_ready" })
+    : api.cloudWorkspaceSharePut(workspaceId, person.userId, person.role, person.canApprove, orgId);
+  const generalAccess = generalReady && org && access === "organization"
+    ? listed?.generalAccess : undefined;
+  const everyoneLabel = `Everyone at ${status.organizations?.find((candidate) => candidate.id === org)?.name
+    || (status.identity?.organizationId === org ? status.identity?.organization : null)
+    || "this organization"}`;
+  const generalRevision = contextRevision && manage && listed?.capabilities?.canChangeGeneralAccess && !loadError
+    ? listed.accessRevision : undefined;
+  const pendingGeneralMode = generalRevision && generalDraft?.revision === generalRevision ? generalDraft.mode : null;
   // Private or organization-visible is the API's owner-or-admin switch; the list says who this is up front.
   const mayChangeVisibility = listed?.you.role === "manager";
   const isPrivate = access === "private";
@@ -289,13 +308,50 @@ export function CloudShareDialog({
       setError(MANAGER_APPROVAL_REASON);
       return Promise.resolve(false);
     }
-    return change(`put:${share.userId}`, nameOf(share.userId), () => api.cloudWorkspaceSharePut(workspaceId, share.userId, share.role, share.canApprove, orgId), share.userId);
+    return change(`put:${share.userId}`, nameOf(share.userId), () => writeShare(share), share.userId);
+  };
+
+  const saveGeneralAccess = async () => {
+    if (!org || !generalAccess || !pendingGeneralMode || generalAccess.mode === pendingGeneralMode
+      || !generalRevision || busy || confirming || !isCurrentAccount()
+      || privacyEnabled() || !phase2Ready(getAccount().status, org, "generalAccess")) return;
+    const policy: CloudWorkspaceGeneralAccess = pendingGeneralMode === "organisation"
+      ? { mode: "organisation", role: "read" }
+      : { mode: "invited_only" };
+    setBusy("general-access");
+    setError(null);
+    try {
+      const receipt = await api.cloudWorkspaceGeneralAccessPut(
+        workspaceId, org, { accessRevision: generalRevision, generalAccess: policy }, contextRevision,
+      );
+      if (!isCurrentAccount()) return;
+      setListed((before) => before && { ...before, ...receipt });
+      notifyAccessChanged(org);
+      await reload();
+    } catch (e) {
+      if (!isCurrentAccount()) return;
+      const code = codeOf(e);
+      setError(code === REVISION_CONFLICT
+        ? "Workspace access changed. Review the current General access before saving again."
+        : code === GENERAL_ACCESS_UNAVAILABLE
+          ? "General access is unavailable for this organization."
+          : code === "account_context_changed"
+            ? "The account session changed during the request. Review the current General access before saving again."
+            : shareErrorMessage(e, name));
+      if (code === REVISION_CONFLICT || code === OUTCOME_UNKNOWN || code === "account_context_changed") notifyAccessChanged(org);
+      await reload();
+    } finally {
+      if (isCurrentAccount()) {
+        setGeneralDraft(null);
+        setBusy(null);
+      }
+    }
   };
 
   /** Grant the share that a visibility change was made for; a refusal leaves the workspace visible but unshared, and says so. */
   const shareAfterVisible = async (person: Person) => {
     try {
-      await api.cloudWorkspaceSharePut(workspaceId, person.userId, person.role, person.canApprove, orgId);
+      await writeShare(person);
       setUnshared(null);
       setAdding({ userId: "", role: "viewer", canApprove: false });
     } catch (e) {
@@ -307,7 +363,7 @@ export function CloudShareDialog({
   };
 
   const add = async () => {
-    if (!adding.userId) return;
+    if (!adding.userId || (adding.role === "manager" && !canGrantAdmin())) return;
     if (!isPrivate) {
       if (await put(adding)) setAdding({ userId: "", role: "viewer", canApprove: false });
       return;
@@ -379,19 +435,28 @@ export function CloudShareDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent width="max-w-[36rem]" data-testid="cloud-share-dialog">
         <DialogHeader>
-          <DialogTitle>{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
+          <div className="flex items-start justify-between gap-2 pr-6">
+            <DialogTitle className="min-w-0 break-words">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
+            {webUrl && <CopyShareLinkButton url={webUrl} />}
+          </div>
           <DialogDescription>
             {manages
-              ? "People you share with see this workspace's agent tabs, terminals, files and Git. Drivers can also send to agents, and type in terminals if they can approve permissions."
-              : `People with access to ${name} see its agent tabs, terminals, files and Git. Drivers can also send to agents, and type in terminals if they can approve permissions.`}
+              ? "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."
+              : `People with access to ${name} see its agent tabs, terminals, files and Git. Drivers can also send to agents.`}
+            {offerAdmin && " Admins also manage who has access."}
           </DialogDescription>
         </DialogHeader>
         {!listed && !loadError && <Loader2 className="size-4 animate-spin" />}
-        {loadError && <p role="alert" className="text-xs text-destructive">Could not load who this workspace is shared with ({loadError}). <Button size="xs" variant="outline" onClick={() => void reload()}>Try again</Button></p>}
+        {loadError && (
+          <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+            <p className="flex-1">Could not load who this workspace is shared with ({loadError}).</p>
+            <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void reload()}>Try again</Button>
+          </div>
+        )}
         {listed && (
           <div className="flex flex-col gap-3 text-xs">
-            <p className="text-muted-foreground" data-testid="cloud-share-you">
-              Your access: {yourAccessText(listed.you, orgRole, creator)}.
+            <p className="text-muted-foreground" data-testid="cloud-share-you" title={yourAccessText(listed.you, orgRole, creator)}>
+              {yourAccessShort(listed.you, orgRole, creator)}
             </p>
             {manage && isPrivate && (
               <p className="flex items-start gap-2 rounded-md border border-hairline bg-well/40 px-3 py-2 text-muted-foreground" data-testid="cloud-share-private">
@@ -428,7 +493,9 @@ export function CloudShareDialog({
             )}
             {listed.shares.length === 0 ? (
               <p className="text-muted-foreground">
-                {isPrivate ? "Not shared with anyone." : "Not shared with anyone yet. Organization admins and the creator always have access."}
+                {isPrivate ? "Not shared with anyone." : generalAccess?.mode === "organisation"
+                  ? "No individual shares."
+                  : "Not shared with anyone yet. Organization admins and the creator always have access."}
               </p>
             ) : (
               <ul className="flex flex-col divide-y divide-hairline rounded-md border border-hairline" aria-label="People with access">
@@ -446,13 +513,17 @@ export function CloudShareDialog({
                           className={select}
                           value={share.role}
                           disabled={busy !== null}
-                          onChange={(e) => void put({ ...share, role: e.target.value as CloudShareRole })}
+                          onChange={(e) => {
+                            const role = e.target.value as CloudShareRole;
+                            void put({ ...share, role, canApprove: role === "manager" || share.canApprove });
+                          }}
                         >
                           <option value="viewer">Viewer</option>
                           <option value="driver">Driver</option>
-                          {share.role === "manager" && <option value="manager" disabled>Admin</option>}
+                          {offerAdmin ? <option value="manager">{ADMIN_SHARE_LABEL}</option>
+                            : share.role === "manager" && <option value="manager" disabled>Admin</option>}
                         </select>
-                        <label className="flex items-center gap-1.5 text-muted-foreground">
+                        <label className="flex items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
                           <Switch
                             size="sm"
                             aria-label={`Can approve permissions: ${share.name || share.email}`}
@@ -462,7 +533,7 @@ export function CloudShareDialog({
                             aria-description={share.role === "manager" && share.canApprove ? MANAGER_APPROVAL_REASON : undefined}
                             onCheckedChange={(checked) => void put({ ...share, canApprove: checked })}
                           />
-                          Can approve permissions
+                          Can approve
                         </label>
                         <Button
                           size="icon-xs"
@@ -515,23 +586,29 @@ export function CloudShareDialog({
                   aria-label="New person's role"
                   className={select}
                   value={adding.role}
-                  onChange={(e) => setAdding((current) => ({ ...current, role: e.target.value as CloudShareRole }))}
+                  onChange={(e) => {
+                    const role = e.target.value as CloudShareRole;
+                    setAdding((current) => ({ ...current, role, canApprove: role === "manager" || current.canApprove }));
+                  }}
                 >
                   <option value="viewer">Viewer</option>
                   <option value="driver">Driver</option>
+                  {offerAdmin && <option value="manager">{ADMIN_SHARE_LABEL}</option>}
                 </select>
-                <label className="flex items-center gap-1.5 text-muted-foreground">
+                <label className="flex items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
                   <Switch
                     size="sm"
                     aria-label="New person can approve permissions"
                     checked={adding.canApprove}
+                    disabled={adding.role === "manager"}
+                    title={adding.role === "manager" ? MANAGER_APPROVAL_REASON : undefined}
                     onCheckedChange={(checked) => setAdding((current) => ({ ...current, canApprove: checked }))}
                   />
-                  Can approve permissions
+                  Can approve
                 </label>
                 <Button
                   size="sm"
-                  disabled={!adding.userId || busy !== null || confirming !== null || addBlocked}
+                  disabled={!adding.userId || busy !== null || confirming !== null || addBlocked || (adding.role === "manager" && !offerAdmin)}
                   title={addBlocked ? VISIBILITY_ADMIN_REASON : undefined}
                   aria-description={addBlocked ? VISIBILITY_ADMIN_REASON : undefined}
                   onClick={() => void add()}
@@ -555,6 +632,12 @@ export function CloudShareDialog({
                   </Button>
                 </div>
               </div>
+            )}
+            {generalAccess && (
+              <CloudGeneralAccessControls mode={generalAccess.mode} pending={pendingGeneralMode}
+                everyone={everyoneLabel} editable={!!generalRevision} disabled={busy !== null || confirming !== null}
+                onChoose={(mode) => setGeneralDraft(generalRevision ? { mode, revision: generalRevision } : null)}
+                onSave={() => void saveGeneralAccess()} />
             )}
             {manage && access === "organization" && confirming?.kind !== "private" && !unshared && (
               <div className="flex items-center gap-2 border-t border-hairline pt-3 text-muted-foreground">
@@ -580,6 +663,7 @@ export function CloudShareDialog({
                   {sharedCount > 0
                     ? `${sharedCount === 1 ? "The 1 person" : `All ${sharedCount} people`} it is shared with ${sharedCount === 1 ? "loses" : "lose"} access now and their open sessions close. `
                     : ""}
+                  {generalAccess?.mode === "organisation" && "Organization members will lose General access. "}
                   It disappears from everyone else's sidebar, organization admins included.{" "}
                   {creator === false
                     ? "You did not create it, so you will stop seeing it too: only its creator will."
@@ -615,6 +699,7 @@ export interface ShareTarget {
   orgId: string;
   workspaceId: string;
   name: string;
+  webUrl?: string | null;
   /** From the workspace list: whether it is still private, who created it, and whether this person manages its shares. */
   accessMode?: "private" | "organization";
   createdBy?: string | null;
@@ -644,6 +729,7 @@ export function CloudShareDialogHost() {
       orgId={target.orgId}
       workspaceId={target.workspaceId}
       name={target.name}
+      webUrl={target.webUrl}
       accessMode={target.accessMode}
       createdBy={target.createdBy}
       canManage={target.canManage}

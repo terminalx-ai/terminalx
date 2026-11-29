@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_ROWS } from "@/components/settings/settingsRegistry";
+import { applyDesktopNotifications, desktopNotificationsEnabled } from "@/lib/desktopNotifications";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { forgetSettingToasts } from "@/lib/settingsToasts";
 import { buildSettingLink, enableSetting, forgetAgentLoginsRequest, onOpenOrganizationSettings, openAgentLogins, openOrganizationSettings, takeAgentLoginsRequest, takeAgentLoginsSignIn, takeOrganizationRequest } from "./settingsLinks";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, args?: { enabled?: boolean }) => args?.enabled ?? true) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 afterEach(() => { takeOrganizationRequest(); forgetAgentLoginsRequest(); });
 
@@ -51,6 +55,13 @@ describe("enableSetting allowlist", () => {
     const before = getPrefs();
     try {
       for (const row of linkable) {
+        if (row.storage.location.endsWith("#notifications")) {
+          applyDesktopNotifications(false);
+          expect(await enableSetting(row.id)).toBe("enabled");
+          expect(desktopNotificationsEnabled(), row.id).toBe(true);
+          expect(mocks.invoke).toHaveBeenCalledWith("set_notifications_enabled", { enabled: true });
+          continue;
+        }
         const key = row.storage.location.split("#preferences.")[1] as keyof ReturnType<typeof getPrefs>;
         setPrefs({ [key]: false });
         expect(await enableSetting(row.id)).toBe("enabled");

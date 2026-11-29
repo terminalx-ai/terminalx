@@ -48,7 +48,7 @@ export function PersonFace({ name, size = 22, active = false, className }: { nam
   );
 }
 
-const chip = "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline px-2 text-[12.5px] text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-selected data-[state=open]:text-foreground [&_svg]:size-[13px] [&_svg]:shrink-0";
+const chip = "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline px-2 text-xs text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-selected data-[state=open]:text-foreground [&_svg]:size-[13px] [&_svg]:shrink-0";
 
 function Chip({ icon, children, active, ...props }: { icon: ReactNode; children?: ReactNode; active?: boolean } & React.ComponentProps<"button">) {
   return (
@@ -74,13 +74,13 @@ export function SearchField({ inputRef, query, onQuery }: { inputRef: RefObject<
         }}
         placeholder="Search sessions, branches, PRs"
         aria-label="Search sessions"
-        className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint"
+        className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
       />
       {query ? (
         <button type="button" aria-label="Clear search" className="text-faint hover:text-foreground" onClick={() => onQuery("")}>
           <X className="size-3.5" />
         </button>
-      ) : <kbd aria-hidden className="shrink-0 rounded border border-hairline px-1.5 font-sans text-[11px] leading-4 text-faint">/</kbd>}
+      ) : <kbd aria-hidden className="shrink-0 rounded border border-hairline px-1.5 font-sans text-2xs leading-4 text-faint">/</kbd>}
     </div>
   );
 }
@@ -109,7 +109,7 @@ export function PeopleChip({ people, selected, onChange }: { people: OverviewPer
             <Search aria-hidden className="size-[13px] shrink-0 text-faint" />
             <input autoFocus value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter people" aria-label="Filter people"
               onKeyDown={(e) => { if (e.key !== "Escape") e.stopPropagation(); }}
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-faint" />
+              className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint" />
           </div>
           <div role="group" aria-label="People" className="max-h-72 overflow-y-auto scrollbar-thin">
             <PersonRow checked={!chosen.length} onToggle={() => onChange([])} label="Anyone" />
@@ -117,9 +117,9 @@ export function PeopleChip({ people, selected, onChange }: { people: OverviewPer
               <PersonRow key={person.id} checked={chosen.includes(person.id)} onToggle={() => toggle(person.id)} label={person.name}
                 face={<PersonFace name={person.name} size={20} active={isActive(person)} />} note={presence(person)} />
             ))}
-            {!shown.length && <div className="px-2.5 py-2 text-[12px] text-faint">No one matches.</div>}
+            {!shown.length && <div className="px-2.5 py-2 text-xs text-faint">No one matches.</div>}
           </div>
-          <p className="mx-2.5 mb-1 mt-1.5 border-t border-hairline pt-2 text-[11.5px] leading-4 text-faint">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>
+          <p className="mx-2.5 mb-1 mt-1.5 border-t border-hairline pt-2 text-xs leading-4 text-faint">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -129,7 +129,7 @@ export function PeopleChip({ people, selected, onChange }: { people: OverviewPer
 function PersonRow({ checked, onToggle, label, face, note }: { checked: boolean; onToggle: () => void; label: string; face?: ReactNode; note?: string }) {
   return (
     <button type="button" role="checkbox" aria-checked={checked} onClick={onToggle}
-      className={cn("flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[12.5px] outline-none hover:bg-veil-strong focus-visible:bg-veil-strong", checked && face && "bg-selected")}>
+      className={cn("flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-xs outline-none hover:bg-veil-strong focus-visible:bg-veil-strong", checked && face && "bg-selected")}>
       <span aria-hidden className={cn("grid size-4 shrink-0 place-items-center rounded-[4px]", checked ? "bg-accent" : "border border-muted-foreground/60")}>
         {checked && <Check className="size-[11px] text-accent-foreground" />}
       </span>
@@ -198,7 +198,7 @@ export function DisplayMenu({ preferences, onChange, columns = TABLE_COLUMNS }: 
             {(["table", "board"] as const).map((view) => (
               <button key={view} type="button" aria-pressed={preferences.view === view}
                 onClick={() => onChange({ ...preferences, view })}
-                className={cn("flex h-6 flex-1 items-center justify-center rounded-[5px] text-[11.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                className={cn("flex h-6 flex-1 items-center justify-center rounded-[5px] text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   preferences.view === view ? "bg-selected text-foreground" : "text-muted-foreground hover:text-foreground")}>
                 {view === "table" ? "Table" : "Board"}
               </button>
@@ -208,7 +208,7 @@ export function DisplayMenu({ preferences, onChange, columns = TABLE_COLUMNS }: 
         {table && <>
           <DropdownMenuLabel className="pt-2">Columns</DropdownMenuLabel>
           {columns.filter(({ id }) => id !== REQUIRED_COLUMN).map(({ id, menu }) => (
-            <DropdownMenuCheckboxItem key={id} indicator="box" className="h-8 text-[12.5px]"
+            <DropdownMenuCheckboxItem key={id} indicator="box" className="h-8 text-xs"
               checked={!preferences.hiddenColumns.includes(id)}
               onSelect={(e) => e.preventDefault()}
               onCheckedChange={() => onChange({ ...preferences, hiddenColumns: preferences.hiddenColumns.includes(id) ? preferences.hiddenColumns.filter((hidden) => hidden !== id) : [...preferences.hiddenColumns, id] })}>
@@ -216,7 +216,7 @@ export function DisplayMenu({ preferences, onChange, columns = TABLE_COLUMNS }: 
             </DropdownMenuCheckboxItem>
           ))}
           <DropdownMenuSeparator />
-          <DropdownMenuCheckboxItem indicator="box" className="h-8 text-[12.5px]" checked={preferences.compact}
+          <DropdownMenuCheckboxItem indicator="box" className="h-8 text-xs" checked={preferences.compact}
             onSelect={(e) => e.preventDefault()} onCheckedChange={(compact) => onChange({ ...preferences, compact: compact === true })}>
             Compact rows
           </DropdownMenuCheckboxItem>
@@ -232,7 +232,7 @@ export function FilterChip({ count, children }: { count: number; children: React
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Chip icon={<ListFilter aria-hidden />} active={count > 0} aria-label={count ? `Filter, ${count} on` : "Filter"} title="Filter by project, agent or status">
-          {count > 0 ? <span className="rounded-full bg-accent/20 px-1.5 text-[10px] text-foreground tabular-nums">{count}</span> : undefined}
+          {count > 0 ? <span className="rounded-full bg-accent/20 px-1.5 text-2xs text-foreground tabular-nums">{count}</span> : undefined}
         </Chip>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-(--radix-dropdown-menu-content-available-height) w-56 overflow-y-auto scrollbar-thin">
@@ -247,7 +247,7 @@ export function ActiveNow({ people }: { people: OverviewPerson[] }) {
   const active = people.filter((person) => !person.you && isActive(person));
   if (!active.length) return null;
   return (
-    <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[12px]" aria-label={`Active now: ${active.map((person) => person.name).join(", ")}`} role="group">
+    <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-xs" aria-label={`Active now: ${active.map((person) => person.name).join(", ")}`} role="group">
       <span className="text-faint">Active now</span>
       <span className="flex items-center -space-x-1">
         {active.slice(0, 4).map((person) => <span key={person.id} title={person.name}><PersonFace name={person.name} size={24} active className="ring-2 ring-background" /></span>)}
@@ -260,10 +260,10 @@ export function NewSessionButton({ onClick }: { onClick: () => void }) {
   const binding = useKeymap()["app.newSession"]?.[0];
   return (
     <button type="button" onClick={onClick}
-      className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground px-3 text-[12.5px] font-medium text-background outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/50">
+      className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground px-3 text-xs font-medium text-background outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/50">
       <Plus aria-hidden className="size-3.5" />
       New session
-      {binding && <kbd aria-hidden className="ml-1 rounded border border-background/20 px-1 font-sans text-[11px] leading-4 text-background/70">{joinKeycaps(keycaps(binding))}</kbd>}
+      {binding && <kbd aria-hidden className="ml-1 rounded border border-background/20 px-1 font-sans text-2xs leading-4 text-background/70">{joinKeycaps(keycaps(binding))}</kbd>}
     </button>
   );
 }

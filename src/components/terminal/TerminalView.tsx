@@ -22,6 +22,9 @@ import { confirmInApp } from "@/lib/confirm";
 import { formatTerminalPastePreview, sanitizeTerminalPaste } from "@/lib/terminalDrop";
 import { hideWebgl, recoverWebgl, showWebgl } from "@/lib/terminalWebgl";
 import { onAppResume } from "@/lib/appResume";
+import { subscribeAppZoom } from "@/lib/appZoom";
+import { clampTerminalFontSize, resolveTerminalFont } from "@/lib/fonts";
+import { scrollbackLinesForMb } from "@/lib/newTabPresets";
 import { useTheme } from "@/lib/theme";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { REMOTE_DROP_REFUSAL, TerminalDropHint, useTerminalDrop, type TerminalDropRefusal } from "./TerminalDrop";
@@ -117,6 +120,57 @@ export function followOptionKey(term: OptionKeyed) {
   });
 }
 
+type TypographyTerminal = Terminal & { clearTextureAtlas?: () => void };
+const liveTypographyTerminals = new Set<{ term: TypographyTerminal; fit: FitAddon }>();
+let followingTypography = false;
+
+function refreshTerminalTypography(entry: { term: TypographyTerminal; fit: FitAddon }, forceAtlas = false) {
+  const prefs = getPrefs();
+  const fontFamily = resolveTerminalFont(prefs.terminalFont).fontFamily;
+  const fontSize = clampTerminalFontSize(prefs.terminalFontSize);
+  let changed = forceAtlas;
+  if (entry.term.options.fontFamily !== fontFamily) {
+    entry.term.options.fontFamily = fontFamily;
+    changed = true;
+  }
+  if (entry.term.options.fontSize !== fontSize) {
+    entry.term.options.fontSize = fontSize;
+    changed = true;
+  }
+  if (!changed) return;
+  try {
+    entry.term.clearTextureAtlas?.();
+  } catch {
+    /* headless or DOM renderer */
+  }
+  recoverWebgl(entry.term);
+  try {
+    const parent = entry.term.element?.parentElement;
+    if (parent && parent.isConnected) fitTerminal(entry.term, parent);
+    else entry.fit.fit();
+  } catch {
+    /* hidden terminal will fit when next shown */
+  }
+}
+
+function followTerminalTypography(term: TypographyTerminal, fit: FitAddon) {
+  const entry = { term, fit };
+  liveTypographyTerminals.add(entry);
+  const dispose = term.dispose.bind(term);
+  term.dispose = () => {
+    liveTypographyTerminals.delete(entry);
+    dispose();
+  };
+  if (followingTypography) return;
+  followingTypography = true;
+  subscribePrefs(() => {
+    for (const open of liveTypographyTerminals) refreshTerminalTypography(open, false);
+  });
+  subscribeAppZoom(() => {
+    for (const open of liveTypographyTerminals) refreshTerminalTypography(open, true);
+  });
+}
+
 /**
  * An xterm in its own element, styled like every TerminalX terminal, not yet
  * wired to a process. It draws with WebGL once a view shows it (`terminalWebgl.ts`).
@@ -124,21 +178,23 @@ export function followOptionKey(term: OptionKeyed) {
 export function createTerminal(mode: "dark" | "light"): TerminalInstance {
   const el = document.createElement("div");
   el.className = "h-full w-full";
+  const prefs = getPrefs();
   const term = new Terminal({
     allowProposedApi: true,
     cursorBlink: true,
-    fontFamily: cssVar("--font-mono") || "ui-monospace, monospace",
-    fontSize: 12.5,
+    fontFamily: resolveTerminalFont(prefs.terminalFont).fontFamily,
+    fontSize: clampTerminalFontSize(prefs.terminalFontSize),
     lineHeight: 1.25,
-    scrollback: 10_000,
+    scrollback: scrollbackLinesForMb(prefs.terminalScrollbackMb),
     theme: themeFor(mode),
-    macOptionIsMeta: getPrefs().optionAsMeta,
+    macOptionIsMeta: prefs.optionAsMeta,
     linkHandler: createTerminalLinkHandler(),
   });
   followOptionKey(term);
   const fit = new FitAddon();
   term.loadAddon(new TerminalBufferCleanup());
   term.loadAddon(fit);
+  followTerminalTypography(term, fit);
   term.open(el);
   let disposed = false;
   const onPaste = (event: ClipboardEvent) => {
@@ -461,7 +517,7 @@ export function TerminalView({
               title="Clear the terminal's output and scrollback"
               tabIndex={visible ? 0 : -1}
             >
-              <Eraser className="size-3.5" aria-hidden />Clear <kbd aria-hidden className="rounded-sm bg-veil-strong px-1 font-sans text-[10.5px] font-medium text-foreground/80">{TERMINAL_KEYS.clear.label}</kbd>
+              <Eraser className="size-3.5" aria-hidden />Clear <kbd aria-hidden className="rounded-sm bg-veil-strong px-1 font-sans text-2xs font-medium text-foreground/80">{TERMINAL_KEYS.clear.label}</kbd>
             </button>}
           </div>
         </div>
@@ -484,7 +540,7 @@ function TerminalTitle({ id }: { id: string }) {
     <div className="flex min-w-0 items-center gap-2" data-testid="terminal-title">
       <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="shrink-0 font-medium text-foreground">{pane?.title ?? "Terminal"}</span>
-      {cwd && <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={cwd}>{shortPath(cwd)}</span>}
+      {cwd && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={cwd}>{shortPath(cwd)}</span>}
     </div>
   );
 }

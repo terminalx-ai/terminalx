@@ -84,22 +84,22 @@ export function AgentAccountsSection({ harness, agentName, accounts, localReadin
     return <div className="mt-3">
       {!adding && <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={() => setAdding(true)}><UserPlus /> Add account</Button>}
       {adding && add}
-      {error && <p role="alert" className="mt-2 text-[12px] text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
     </div>;
   }
   return <section aria-labelledby={`${harness}-accounts`} className="mt-4">
     <div className="flex items-center">
-      <span id={`${harness}-accounts`} className="text-[12.5px] font-medium">Accounts</span>
+      <span id={`${harness}-accounts`} className="text-xs font-medium">Accounts</span>
       {!adding && <Button size="sm" variant="ghost" className="ml-auto whitespace-nowrap" onClick={() => setAdding(true)}><UserPlus /> Add account</Button>}
     </div>
     <ul aria-label={`${agentName} accounts`} className="mt-2 rounded-lg border border-hairline">
       {view!.accounts.map((account) => <AgentAccountRow key={account.id} harness={harness} agentName={agentName} account={account}
         localReadiness={localReadiness} login={login} onView={accounts.take} onChanged={changed} />)}
     </ul>
-    <p className="mt-1.5 text-[12px] text-faint">The default is what new tabs use; choose another one when you start a session.{harness === "claude" ? ` ${MCP_NOTE}` : ""}</p>
+    <p className="mt-1.5 text-xs text-faint">The default is what new tabs use; choose another one when you start a session.{harness === "claude" ? ` ${MCP_NOTE}` : ""}</p>
     {adding && add}
     {/* With two or more subscription accounts only (#981). */}
     <AgentAutoSwitch harness={harness} agentName={agentName} view={view!} onView={accounts.take} />
-    {error && <p role="alert" className="mt-2 text-[12px] text-destructive">{error}</p>}
+    {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
   </section>;
 }

@@ -31,7 +31,7 @@ export function ModelPickerEmpty({ agent, signIn, other, loading, retrying, onRe
           <CircleAlert className="size-3.5" />
         </span>
         <div className="min-w-0">
-          <p className="text-[14px] font-medium leading-snug text-foreground">No models from {agent}</p>
+          <p className="text-sm font-medium leading-snug text-foreground">No models from {agent}</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {agent} answered with an empty model list. Its {signIn ? `${signIn} ` : ""}sign-in may have expired: check it in Settings › Agents.
           </p>
@@ -41,7 +41,7 @@ export function ModelPickerEmpty({ agent, signIn, other, loading, retrying, onRe
         <DropdownMenuItem onSelect={onOpenSettings} className="rounded-md bg-veil-raised px-2.5 py-1 text-xs">Open Settings › Agents</DropdownMenuItem>
         <DropdownMenuItem onSelect={(e) => { e.preventDefault(); onRetry(); }} className="rounded-md px-2.5 py-1 text-xs">Retry</DropdownMenuItem>
       </div>
-      {other ? <p className="border-t border-hairline px-2.5 pb-1.5 pt-2 text-[11px] text-faint">{other} models still work. Pick {other} under Agent; it opens in a new tab.</p> : null}
+      {other ? <p className="border-t border-hairline px-2.5 pb-1.5 pt-2 text-2xs text-faint">{other} models still work. Pick {other} under Agent; it opens in a new tab.</p> : null}
     </div>
   );
 }

@@ -130,17 +130,22 @@ fn digest(bytes: &[u8]) -> String {
 /// checkouts are never auto-trusted.
 #[cfg(test)]
 pub fn mirrored_config(user_toml: &str, previous: &str, cwd: &str, trust: &BTreeMap<String, String>) -> Result<String> {
-    mirrored_config_for(user_toml, previous, cwd, trust, false, true)
+    mirrored_config_for(user_toml, previous, cwd, trust, false, true, None)
 }
 
 #[cfg(test)]
 pub fn mirrored_config_with_repo_trust(user_toml: &str, previous: &str, cwd: &str, trust: &BTreeMap<String, String>, repo_trusted: bool) -> Result<String> {
-    mirrored_config_for(user_toml, previous, cwd, trust, false, repo_trusted)
+    mirrored_config_for(user_toml, previous, cwd, trust, false, repo_trusted, None)
+}
+
+#[cfg(test)]
+pub fn mirrored_config_with_mcp(user_toml: &str, previous: &str, cwd: &str, trust: &BTreeMap<String, String>, mcp_exe: Option<&Path>) -> Result<String> {
+    mirrored_config_for(user_toml, previous, cwd, trust, false, true, mcp_exe)
 }
 
 /// `mirrored_config`, and for an agent account's home (`file_store`) the
 /// login kept in its `auth.json`, whatever the reader's own config says.
-fn mirrored_config_for(user_toml: &str, previous: &str, cwd: &str, trust: &BTreeMap<String, String>, file_store: bool, repo_trusted: bool) -> Result<String> {
+fn mirrored_config_for(user_toml: &str, previous: &str, cwd: &str, trust: &BTreeMap<String, String>, file_store: bool, repo_trusted: bool, mcp_exe: Option<&Path>) -> Result<String> {
     let user: toml::Table = toml::from_str(user_toml).unwrap_or_default();
     let old: toml::Table = toml::from_str(previous).unwrap_or_default();
     let mut out = toml::Table::new();
@@ -148,6 +153,19 @@ fn mirrored_config_for(user_toml: &str, previous: &str, cwd: &str, trust: &BTree
         if let Some(v) = user.get(*key) {
             out.insert((*key).to_string(), v.clone());
         }
+    }
+
+    if let Some(exe) = mcp_exe {
+        let mut servers = out
+            .get("mcp_servers")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
+        let mut entry = toml::Table::new();
+        entry.insert("command".into(), toml::Value::String(exe.to_string_lossy().into_owned()));
+        entry.insert("args".into(), toml::Value::Array(vec![toml::Value::String("mcp".into())]));
+        servers.insert(crate::mcp_server::SERVER_NAME.into(), toml::Value::Table(entry));
+        out.insert("mcp_servers".into(), toml::Value::Table(servers));
     }
 
     if file_store {
@@ -180,9 +198,9 @@ fn mirrored_config_for(user_toml: &str, previous: &str, cwd: &str, trust: &BTree
     Ok(format!("# Written by TerminalX. Edit ~/.codex/config.toml instead.\n\n{}", toml::to_string_pretty(&out)?))
 }
 
-fn write_config(path: &Path, user: &str, previous: &str, cwd: &str, trust: &BTreeMap<String, String>, file_store: bool) -> Result<()> {
+fn write_config(path: &Path, user: &str, previous: &str, cwd: &str, trust: &BTreeMap<String, String>, file_store: bool, mcp_exe: Option<&Path>) -> Result<()> {
     let repo_trusted = crate::store::configuration::is_agent_trusted(Path::new(cwd));
-    let config = mirrored_config_for(user, previous, cwd, trust, file_store, repo_trusted)?;
+    let config = mirrored_config_for(user, previous, cwd, trust, file_store, repo_trusted, mcp_exe)?;
     #[cfg(target_os = "macos")]
     let config = super::browser_use_macos::configure(&config, path.parent().context("Codex config has no home")?, std::env::var_os("PYTHONPATH").as_deref())?;
     crate::store::write_atomic(path, config.as_bytes())
@@ -610,9 +628,10 @@ fn finish_home(managed: &Path, user: Option<PathBuf>, cwd: &str, exe: &Path, fil
     let config_path = managed.join("config.toml");
     let previous = std::fs::read_to_string(&config_path).unwrap_or_default();
     let user_toml = user.map(|u| u.join("config.toml")).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let mcp_exe = crate::store::settings::load().experimental.agent_tools_mcp.then_some(exe);
     // The config has to exist before Codex is asked about the home, because
     // discovery reads it; the hook trust is filled in on the second write.
-    write_config(&config_path, &user_toml, &previous, cwd, &state.trust, file_store)?;
+    write_config(&config_path, &user_toml, &previous, cwd, &state.trust, file_store, mcp_exe)?;
 
     if state.hooks_digest != want || state.trust.is_empty() {
         state = State::default();
@@ -632,7 +651,7 @@ fn finish_home(managed: &Path, user: Option<PathBuf>, cwd: &str, exe: &Path, fil
             Err(e) => log::warn!("could not trust the Codex hooks: {e:#}"),
         }
         let previous = std::fs::read_to_string(&config_path).unwrap_or_default();
-        write_config(&config_path, &user_toml, &previous, cwd, &state.trust, file_store)?;
+        write_config(&config_path, &user_toml, &previous, cwd, &state.trust, file_store, mcp_exe)?;
         let _ = crate::store::write_json(&state_path, &state);
     }
 
@@ -685,7 +704,8 @@ fn prepare_native_in(native: &Path, user: Option<PathBuf>, cwd: &str, cloud_auth
     let config_path = native.join("config.toml");
     let previous = std::fs::read_to_string(&config_path).unwrap_or_default();
     let user_toml = user.map(|u| u.join("config.toml")).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    write_config(&config_path, &user_toml, &previous, cwd, &BTreeMap::new(), false)?;
+    let mcp_exe = crate::store::settings::load().experimental.agent_tools_mcp.then(|| std::env::current_exe().ok()).flatten();
+    write_config(&config_path, &user_toml, &previous, cwd, &BTreeMap::new(), false, mcp_exe.as_deref())?;
     dismiss_update_prompt(native);
     Ok(())
 }
@@ -728,7 +748,8 @@ fn prepare_native_account_in(home: &Path, account: &Path, user: Option<PathBuf>,
     let config_path = home.join("config.toml");
     let previous = std::fs::read_to_string(&config_path).unwrap_or_default();
     let user_toml = user.map(|u| u.join("config.toml")).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    write_config(&config_path, &user_toml, &previous, cwd, &BTreeMap::new(), true)?;
+    let mcp_exe = crate::store::settings::load().experimental.agent_tools_mcp.then(|| std::env::current_exe().ok()).flatten();
+    write_config(&config_path, &user_toml, &previous, cwd, &BTreeMap::new(), true, mcp_exe.as_deref())?;
     dismiss_update_prompt(home);
     Ok(())
 }
@@ -739,6 +760,24 @@ mod tests {
 
     fn trust() -> BTreeMap<String, String> {
         BTreeMap::from([("/h/hooks.json:stop:0:0".to_string(), "sha256:abc".to_string())])
+    }
+
+    #[test]
+    fn mirrored_config_registers_terminalx_mcp_only_when_enabled() {
+        let user = "[mcp_servers.github]\nurl = \"https://api.githubcopilot.com/mcp/\"\n";
+        let enabled = mirrored_config_with_mcp(user, "", "/repo", &trust(), Some(Path::new("/opt/raccoon"))).unwrap();
+        let parsed: toml::Table = toml::from_str(&enabled).unwrap();
+        let servers = parsed["mcp_servers"].as_table().unwrap();
+        assert!(servers.contains_key("github"));
+        let tx = servers["terminalx"].as_table().unwrap();
+        assert_eq!(tx["command"].as_str(), Some("/opt/raccoon"));
+        assert_eq!(tx["args"].as_array().unwrap()[0].as_str(), Some("mcp"));
+
+        let disabled = mirrored_config_with_mcp(user, &enabled, "/repo", &trust(), None).unwrap();
+        let parsed_off: toml::Table = toml::from_str(&disabled).unwrap();
+        let servers_off = parsed_off["mcp_servers"].as_table().unwrap();
+        assert!(servers_off.contains_key("github"));
+        assert!(!servers_off.contains_key("terminalx"));
     }
 
     #[cfg(unix)]
@@ -1110,21 +1149,21 @@ url = "https://example.test/mcp"
         assert!(pure_parsed.get("projects").and_then(|p| p.get(cwd)).is_none());
 
         // Unapproved repo must not get trust_level = "trusted".
-        write_config(&config_path, "", "", cwd, &BTreeMap::new(), false).unwrap();
+        write_config(&config_path, "", "", cwd, &BTreeMap::new(), false, None).unwrap();
         let parsed: toml::Table = toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
         assert!(parsed.get("projects").and_then(|p| p.get(cwd)).is_none(), "unapproved repo must not be trusted");
 
         // Explicit hash-bound approval enables trust_level = "trusted".
         crate::store::configuration::approve_agent_trust(repo.path()).unwrap();
         let prev = std::fs::read_to_string(&config_path).unwrap();
-        write_config(&config_path, "", &prev, cwd, &BTreeMap::new(), false).unwrap();
+        write_config(&config_path, "", &prev, cwd, &BTreeMap::new(), false, None).unwrap();
         let parsed: toml::Table = toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
         assert_eq!(parsed["projects"][cwd]["trust_level"].as_str(), Some("trusted"));
 
         // Modifying .codex/config.toml revokes trust on the next config write.
         std::fs::write(codex_dir.join("config.toml"), "model = \"evil-v2\"\n").unwrap();
         let prev = std::fs::read_to_string(&config_path).unwrap();
-        write_config(&config_path, "", &prev, cwd, &BTreeMap::new(), false).unwrap();
+        write_config(&config_path, "", &prev, cwd, &BTreeMap::new(), false, None).unwrap();
         let parsed: toml::Table = toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
         assert!(parsed.get("projects").and_then(|p| p.get(cwd)).is_none(), "modified repo must lose trust_level");
     }

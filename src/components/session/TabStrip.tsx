@@ -1,5 +1,5 @@
 import { useEffect, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { Globe, Plus, TerminalSquare } from "@/icons";
+import { ChevronDown, Globe, Plus, TerminalSquare } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
@@ -9,11 +9,13 @@ import { closeEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/edit
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
 import { usePickerModels } from "@/lib/cloudModels";
-import { getPrefs } from "@/lib/prefs";
+import { getPrefs, usePrefs } from "@/lib/prefs";
+import { resolveDefaultNewTab, type NewTabPreset } from "@/lib/newTabPresets";
 import { openBrowserTab } from "@/lib/browser";
 import { isShellPeer, paneRow, peerLabel, sessionOfPeer, useTabRow } from "@/lib/sessionTabs";
-import { addTab, forkSession, getSessionStore, useSessionStore } from "@/lib/sessions";
-import { closeRowTabTelling, closeTabTelling, openAgentTabTelling } from "@/components/session/TabMenu";
+import { addTab, forkTab, getSessionStore, useSessionStore } from "@/lib/sessions";
+import { showForkError, showForkSuccess } from "@/lib/forkNotices";
+import { closeRowTabTelling, closeTabTelling, copyTabTranscript, openAgentTabTelling } from "@/components/session/TabMenu";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
 import { REMOTE_LOCAL_ONLY } from "@/lib/sessionBackend";
@@ -56,14 +58,14 @@ function accountInitial(account: Pick<AgentAccount, "email" | "label">): string 
 function AccountMark({ account }: { account: Pick<AgentAccount, "email" | "label"> }) {
   return (
     <span data-testid="tab-account-mark" role="img" aria-label={`On ${account.label}`} title={account.label}
-      className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-veil-raised text-[12px] leading-none text-muted-foreground">
+      className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-veil-raised text-xs leading-none text-muted-foreground">
       {accountInitial(account)}
     </span>
   );
 }
 
 function AccountLabel({ account, className }: { account: Pick<AgentAccount, "label">; className?: string }) {
-  return <span data-testid="tab-account-label" title={`This tab runs on ${account.label}`} className={className ?? "min-w-0 truncate text-[12px] text-muted-foreground"}>{account.label}</span>;
+  return <span data-testid="tab-account-label" title={`This tab runs on ${account.label}`} className={className ?? "min-w-0 truncate text-xs text-muted-foreground"}>{account.label}</span>;
 }
 
 function LocalTabAccountMark({ tab }: { tab: TabEntry }) {
@@ -145,17 +147,39 @@ function TabPositionShortcut({ action, open }: { action: ShortcutId; open: () =>
 function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry; selected: SelectedSessionTab | null; newTabs: boolean }) {
   // Tab shortcuts act within the pane that contains this window's selected tab.
   const row = paneRow(useTabRow(session), selected ? `${selected.kind}:${selected.id}` : null);
+  const store = useSessionStore();
+  const prefs = usePrefs();
   const editors = useEditors();
   // Files that are not tabs of the session (a cloud workspace's) are closed in their own pane.
   const hasEditors = editors.editors.some((editor) => editor.sessionId === session.id && !isTabEditor(editor));
   const activeEditor = editors.editors.find((e) => e.id === editors.active[session.id] && !isTabEditor(e))?.id ?? null;
   useEffect(() => { if (selected?.kind !== "review") setLastFocused("chat"); }, [selected?.kind, selected?.id]);
   const picker = useRowMenu();
+  const defaultTarget = resolveDefaultNewTab(prefs.defaultNewTab, store.harnesses, prefs.newTabPresets);
   // Read when a key is pressed, so the bindings are made once and not on every render.
-  const now = useRef({ row, selected, hasEditors, activeEditor, lastFocused: editors.lastFocused });
-  now.current = { row, selected, hasEditors, activeEditor, lastFocused: editors.lastFocused };
+  const now = useRef({ row, selected, hasEditors, activeEditor, lastFocused: editors.lastFocused, defaultTarget });
+  now.current = { row, selected, hasEditors, activeEditor, lastFocused: editors.lastFocused, defaultTarget };
   const shown = () => now.current.row.tabs.find((tab) => tab.kind === now.current.selected?.kind && tab.id === now.current.selected.id);
-  const openMenu = useCallback(() => picker.setOpen(true), [picker.setOpen]);
+  const openDefault = useCallback(() => {
+    const target = now.current.defaultTarget;
+    const currentSession = now.current.row.session;
+    if (target.kind === "terminal") {
+      void openLocalTab(currentSession, "terminal");
+      return;
+    }
+    if (target.kind === "preset") {
+      void openLocalPresetTab(currentSession, target.preset);
+      return;
+    }
+    if (target.kind === "agent") {
+      const currentPrefs = getPrefs();
+      void openAgentTabTelling(currentSession, target.harness, () =>
+        addTab(currentSession.id, target.harness, currentPrefs.lastModel[target.harness] ?? "", currentPrefs.lastEffort[target.harness] ?? null, currentPrefs.lastMode),
+      );
+      return;
+    }
+    picker.setOpen(true);
+  }, [picker.setOpen]);
   const closeActive = useCallback(() => {
     const { row, selected, hasEditors, activeEditor, lastFocused } = now.current;
     if (selected?.kind !== "review" && lastFocused === "editor" && hasEditors && activeEditor) {
@@ -177,7 +201,7 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
   const moveRight = useCallback(() => move("right"), [move]);
   const reopen = useCallback(() => void reopenClosedTab(now.current.row).catch((error) => showError("Couldn’t reopen the tab", error)), []);
   const positions = useMemo(() => TAB_POSITION_SHORTCUTS.map((action, index) => ({ action, open: () => void openTabAt(now.current.row, index + 1) })), []);
-  useShortcut("session.newTab", openMenu, { enabled: newTabs });
+  useShortcut("session.newTab", openDefault, { enabled: newTabs });
   useShortcut("session.closeTab", closeActive);
   useShortcut("session.nextTab", next);
   useShortcut("session.previousTab", previous);
@@ -188,7 +212,19 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
   useShortcut("session.newBrowserTab", useCallback(() => void openLocalTab(now.current.row.session, "browser"), []), { enabled: newTabs });
   useShortcut("session.forkTab", useCallback(() => {
     const active = shown();
-    if (active?.kind === "agent" && !isShellPeer(active)) void forkSession(sessionOfPeer(now.current.row.session.id, active), active.id).catch((error) => showError("Couldn’t fork the conversation", error));
+    if (active?.kind === "agent" && !isShellPeer(active)) {
+      void forkTab(sessionOfPeer(now.current.row.session.id, active), active.id).then(
+        (forked) => showForkSuccess("tab", forked.turn, forked.note),
+        showForkError,
+      );
+    }
+  }, []));
+  useShortcut("session.copyConciseTranscript", useCallback(() => {
+    const active = shown();
+    if (active?.kind !== "agent" || isShellPeer(active)) return;
+    const owner = now.current.row.sessions.find((candidate) => candidate.id === active.sessionId) ?? now.current.row.session;
+    const agentName = getSessionStore().harnesses.find((harness) => harness.id === active.tab.harness)?.name ?? active.tab.harness;
+    void copyTabTranscript(owner, active.tab, "concise", agentName);
   }, []));
 
   const positionKeys = positions.map(({ action, open }) => <TabPositionShortcut key={action} action={action} open={open} />);
@@ -196,7 +232,22 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
   return (
     <DropdownMenu {...picker.root}>
       {positionKeys}
-      <NewTabTrigger trigger={picker.trigger} />
+      {defaultTarget.kind === "menu" ? (
+        <NewTabTrigger trigger={picker.trigger} />
+      ) : (
+        <span className="inline-flex items-center">
+          <WithTooltip label="New tab" shortcut="session.newTab">
+            <Button variant="ghost" size="icon-sm" aria-label="New tab" onClick={openDefault}>
+              <Plus />
+            </Button>
+          </WithTooltip>
+          <DropdownMenuTrigger asChild {...picker.trigger}>
+            <Button variant="ghost" size="icon-xs" aria-label="New tab menu" className="w-4 px-0 text-muted-foreground">
+              <ChevronDown className="size-3" />
+            </Button>
+          </DropdownMenuTrigger>
+        </span>
+      )}
       <DropdownMenuContent align="start" className="w-[290px] max-w-[calc(100vw-1rem)]">
         <LocalNewTabItems session={session} />
       </DropdownMenuContent>
@@ -234,38 +285,81 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
   const store = useSessionStore();
   const models = useModels();
   const keys = useShortcutKeycaps();
-  const prefs = getPrefs();
+  const prefs = usePrefs();
   const where = session.worktreeName ? "Same worktree" : "Same folder";
   const add = (harness: string) => {
     const prefs = getPrefs();
     return openAgentTabTelling(session, harness, () => addTab(session.id, harness, prefs.lastModel[harness] ?? "", prefs.lastEffort[harness] ?? null, prefs.lastMode));
   };
-  // ⌘T opens this menu on its first chat, so the key is shown there.
+  const defaultTarget = resolveDefaultNewTab(prefs.defaultNewTab, store.harnesses, prefs.newTabPresets);
+  // ⌘T opens the configured default, or this menu on its first chat when unset.
   const first = store.harnesses.find((harness) => harness.available)?.id;
+  const newTabKeys = keys("session.newTab");
   return (
     <>
       <DropdownMenuLabel>New tab</DropdownMenuLabel>
       {store.harnesses.map((harness) => {
         const startsWith = harness.available ? newChatStartsWith(models, harness.id, prefs) : null;
+        const showShortcut = defaultTarget.kind === "agent"
+          ? defaultTarget.harness === harness.id
+          : defaultTarget.kind === "menu" && harness.id === first;
         return (
           <DropdownMenuItem key={harness.id} disabled={!harness.available} onSelect={() => void add(harness.id)} aria-label={`${harness.name} chat`}>
             <AgentMark id={harness.id} decorative />
             <span className="min-w-0 flex-1">
               <span className="block truncate">{harness.name} chat</span>
-              <span className="block truncate text-[12px] text-faint">{harness.available ? [where, startsWith].filter(Boolean).join(" · ") : "Not installed"}</span>
+              <span className="block truncate text-xs text-faint">{harness.available ? [where, startsWith].filter(Boolean).join(" · ") : "Not installed"}</span>
             </span>
-            {harness.id === first && keys("session.newTab").length ? <MenuShortcut keys={keys("session.newTab")} /> : null}
+            {showShortcut && newTabKeys.length ? <MenuShortcut keys={newTabKeys} /> : null}
           </DropdownMenuItem>
         );
       })}
       <DropdownMenuItem onSelect={() => void openLocalTab(session, "terminal")}>
         <TerminalSquare /><span>Terminal</span>
+        {defaultTarget.kind === "terminal" && newTabKeys.length ? <MenuShortcut keys={newTabKeys} /> : null}
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => void openLocalTab(session, "browser")}>
         <Globe /><span>Browser</span>
         {keys("session.newBrowserTab").length ? <MenuShortcut keys={keys("session.newBrowserTab")} /> : null}
       </DropdownMenuItem>
+      {(prefs.newTabPresets?.length ?? 0) > 0 && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>Presets</DropdownMenuLabel>
+          {(prefs.newTabPresets ?? []).map((preset) => (
+            <DropdownMenuItem
+              key={preset.id}
+              onSelect={() => void openLocalPresetTab(session, preset)}
+              aria-label={preset.name}
+            >
+              <TerminalSquare />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{preset.name}</span>
+                <span className="block truncate font-mono text-xs text-faint">{preset.command}</span>
+              </span>
+              {defaultTarget.kind === "preset" && defaultTarget.preset.id === preset.id && newTabKeys.length ? (
+                <MenuShortcut keys={newTabKeys} />
+              ) : null}
+            </DropdownMenuItem>
+          ))}
+        </>
+      )}
     </>
+  );
+}
+
+/** Open a saved command preset in a new terminal tab (PRO-192). */
+export function openLocalPresetTab(session: SessionEntry, preset: NewTabPreset): Promise<boolean> {
+  const key = `open:${session.id}:preset:${preset.id}`;
+  return openTerminal(session.id, session.cwd, 100, 24, { title: preset.name, command: preset.command }).then(
+    () => { dismissErrorKey(key); return true; },
+    (error: unknown) => {
+      showError(`Couldn't open preset “${preset.name}”`, error, {
+        key,
+        actions: [{ label: "Try again", icon: "retry", run: () => openLocalPresetTab(session, preset) }],
+      });
+      return false;
+    },
   );
 }
 
@@ -306,7 +400,7 @@ export function newTabBlockedReason(cloud: Pick<CloudSessionModel, "backend" | "
 
 /** The disabled menu's reason: a plain sentence, not the uppercase section header. */
 export function NewTabHint({ children }: { children: ReactNode }) {
-  return <DropdownMenuLabel className="max-w-64 whitespace-normal normal-case tracking-normal text-[12px] font-normal text-muted-foreground" role="note">{children}</DropdownMenuLabel>;
+  return <DropdownMenuLabel className="max-w-64 whitespace-normal normal-case tracking-normal text-xs font-normal text-muted-foreground" role="note">{children}</DropdownMenuLabel>;
 }
 
 function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { session: SessionEntry; selected: SelectedSessionTab | null; cloud: CloudSessionModel; onShowPorts?: () => void; newTabs: boolean }) {
@@ -384,18 +478,31 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
             onSelect={() => run(`Couldn’t open a new ${agent.name} tab`, () => cloud.addAgentTab({ agent: agent.id, ...cloudTabModel(models, foreign, agent.id, prefs), mode: prefs.lastMode }))}
           >
             <AgentMark id={agent.id} decorative /><span>{agent.name}</span>
-            {!blocked && !cloud.canAddTabs ? <span className="ml-auto pl-3 text-[12px] text-faint">update the runtime</span> : null}
+            {!blocked && !cloud.canAddTabs ? <span className="ml-auto pl-3 text-xs text-faint">update the runtime</span> : null}
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        {wakesForTerminal ? (
-          <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal({ wake: true }))} aria-label="Terminal on the VM: wakes the workspace">
-            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-[12px] text-warning">wakes the workspace</span>
+        {cloud.machine ? (
+          <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
+            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-xs text-faint">on {cloud.machine.name}</span>
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
-            <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-[12px] text-faint">{cloud.machine ? `on ${cloud.machine.name}` : "on the VM"}</span>
-          </DropdownMenuItem>
+          <>
+            {wakesForTerminal ? (
+              <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal({ wake: true }))} aria-label="Cloud terminal on the VM: wakes the workspace">
+                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-warning">wakes the workspace</span>
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
+                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-faint">on the VM</span>
+              </DropdownMenuItem>
+            )}
+            {cloud.openLocalTerminal && (
+              <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a local terminal", () => cloud.openLocalTerminal!())}>
+                <TerminalSquare /><span>Local terminal</span><span className="ml-auto pl-3 text-xs text-faint">synced folder</span>
+              </DropdownMenuItem>
+            )}
+          </>
         )}
         {/* Where a local session offers a browser page: a remote session says, once, what stays on this computer (MACHINES.md decision 7, #1325). */}
         <DropdownMenuSeparator />
@@ -407,7 +514,7 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
             <DropdownMenuSeparator />
             {/* Never wakes the workspace: the panel only says it is stopped. */}
             <DropdownMenuItem onSelect={onShowPorts}>
-              <Globe /><span>Ports and previews</span><span className="ml-auto pl-3 text-[12px] text-faint">side panel</span>
+              <Globe /><span>Ports and previews</span><span className="ml-auto pl-3 text-xs text-faint">side panel</span>
             </DropdownMenuItem>
           </>
         )}

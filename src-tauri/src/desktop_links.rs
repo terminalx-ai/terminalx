@@ -1,8 +1,54 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
+
+/// Organization ID (slug) bounds from PRO-163: 3 to 40 lowercase letters,
+/// numbers and dashes, starting and ending with a letter or number.
+const MIN_ORG_SLUG_LEN: usize = 3;
+const MAX_ORG_SLUG_LEN: usize = 40;
+
+/// A validated cloud workspace deep link (`<scheme>://o/<org-id>/w/<number>`, PRO-163).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct WorkspaceLink {
+    pub org: String,
+    pub number: u32,
+}
+
+impl WorkspaceLink {
+    pub fn valid(&self) -> bool {
+        let bytes = self.org.as_bytes();
+        (MIN_ORG_SLUG_LEN..=MAX_ORG_SLUG_LEN).contains(&bytes.len())
+            && bytes.first().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && bytes.last().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            && self.number > 0
+            && self.number <= i32::MAX as u32
+    }
+}
+
+/// Retains a pending cloud workspace link across cold start and sign-in until
+/// the webview explicitly clears that exact link after opening or dismissing it.
+#[derive(Default)]
+pub struct PendingWorkspaceLink(Mutex<Option<WorkspaceLink>>);
+
+impl PendingWorkspaceLink {
+    pub fn set(&self, link: WorkspaceLink) {
+        *self.0.lock().unwrap() = Some(link);
+    }
+
+    pub fn peek(&self) -> Option<WorkspaceLink> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub fn clear_if(&self, link: &WorkspaceLink) {
+        let mut pending = self.0.lock().unwrap();
+        if pending.as_ref() == Some(link) {
+            *pending = None;
+        }
+    }
+}
 
 /// The longest row id a setting link may name; registry ids are far shorter.
 const MAX_SETTING_ID_LEN: usize = 64;
@@ -66,6 +112,13 @@ impl DesktopLinks {
         }
     }
 
+    pub fn linear_redirect_uri(self) -> &'static str {
+        match self {
+            Self::Release => "terminalx://linear/callback",
+            Self::Dev => "terminalx-dev://linear/callback",
+        }
+    }
+
     pub fn accepts_scheme(self, scheme: &str) -> bool {
         match self {
             Self::Release => matches!(scheme, "terminalx" | "terminalx-next"),
@@ -85,9 +138,48 @@ impl DesktopLinks {
             && url.path() == "/callback"
     }
 
+    pub fn is_linear_callback(self, url: &Url) -> bool {
+        self.accepts_scheme(url.scheme())
+            && url.host_str() == Some("linear")
+            && url.path() == "/callback"
+    }
+
     pub fn is_join_link(self, url: &Url) -> bool {
         self.accepts_scheme(url.scheme()) && url.host_str() == Some("join")
             && matches!(url.path(), "" | "/") && url.query().is_none() && url.fragment().is_some()
+    }
+
+    /// A strictly shaped cloud workspace link (`<scheme>://o/<org-id>/w/<number>`):
+    /// this build's scheme, host `o`, valid 3..=40 char org ID, positive i32 number
+    /// without leading zeros, and no credentials, port, trailing slash, query, or fragment.
+    pub fn workspace_link(self, url: &Url) -> Option<WorkspaceLink> {
+        if !self.accepts_scheme(url.scheme())
+            || url.host_str() != Some("o")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        let parts: Vec<_> = url.path().split('/').collect();
+        if parts.len() != 4
+            || !parts[0].is_empty()
+            || parts[2] != "w"
+            || parts[3].is_empty()
+            || parts[3].starts_with('0')
+            || !parts[3].bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let number: u32 = parts[3].parse().ok()?;
+        let link = WorkspaceLink { org: parts[1].to_owned(), number };
+        if !link.valid() {
+            return None;
+        }
+        let canonical = format!("{}://o/{}/w/{}", url.scheme(), link.org, link.number);
+        (url.as_str() == canonical).then_some(link)
     }
 
     /// A strictly shaped setting link: this build's scheme, host `settings`,
@@ -210,14 +302,23 @@ pub enum DesktopLink {
     },
     /// `browser?url=<http(s) url>`: the page in a Browser tab.
     Browser { url: String },
+    /// `slots?d=<base64url>`: a teammate's favourite model slots (PRO-154),
+    /// equipped only after the person says yes. The webview decodes `data`;
+    /// an empty one is a link that lost its slots on the way.
+    Slots { data: String },
+    /// `o/<org-id>/w/<number>`: a numbered cloud workspace link (PRO-163).
+    Workspace(WorkspaceLink),
     /// A link of this build's scheme that cannot be followed. `link` is the
     /// link as it came, cut short, for the toast to show and copy.
     Invalid { link: String, problem: LinkProblem },
 }
 
+/// Five slots, base64url-encoded, fit well within this.
+const MAX_LINK_SLOTS_LEN: usize = 4096;
+
 /// Routes handled natively, outside the router: never `Invalid`, whatever their shape,
 /// so an auth callback's code is never handed on.
-const NATIVE_ROUTES: [&str; 3] = ["auth", "launch", "join"];
+const NATIVE_ROUTES: [&str; 4] = ["auth", "linear", "launch", "join"];
 
 /// A plausible Git branch name, as `git check-ref-format --branch` would take it.
 fn is_branch_name(name: &str) -> bool {
@@ -445,6 +546,19 @@ impl DesktopLinks {
                 }
                 Some(DesktopLink::Browser { url: page.into() })
             }
+            "slots" => {
+                if !plain || !matches!(url.path(), "" | "/") {
+                    return malformed();
+                }
+                let data = match single_pairs(url).as_deref() {
+                    Some([]) => String::new(),
+                    Some([(name, data)]) if name == "d" && data.len() <= MAX_LINK_SLOTS_LEN
+                        && data.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'=')) => data.to_owned(),
+                    _ => return malformed(),
+                };
+                Some(DesktopLink::Slots { data })
+            }
+            "o" => self.workspace_link(url).map(DesktopLink::Workspace).or_else(malformed),
             _ => invalid(LinkProblem::UnknownRoute { route: cut(host, MAX_SHOWN_ROUTE_LEN) }),
         }
     }
@@ -495,6 +609,9 @@ mod tests {
             );
             assert_eq!(links.redirect_uri(), format!("{scheme}://auth/callback"));
             assert!(links.is_auth_callback(&Url::parse(links.redirect_uri()).unwrap()));
+            assert_eq!(links.linear_redirect_uri(), format!("{scheme}://linear/callback"));
+            assert!(links.is_linear_callback(&Url::parse(links.linear_redirect_uri()).unwrap()));
+            assert_eq!(links.route(&Url::parse(&format!("{scheme}://linear/callback?code=secret&state=st")).unwrap()), None);
             assert!(links.is_launch_link(&Url::parse(&format!("{scheme}://launch")).unwrap()));
             assert_eq!(
                 links.settings_link(&Url::parse(&format!("{scheme}://settings/general.sounds")).unwrap()),
@@ -665,6 +782,11 @@ mod tests {
     #[test]
     fn settings_and_tab_links_go_through_the_one_router() {
         assert_eq!(route("terminalx://settings/general.sounds?enable=1"), Some(DesktopLink::Settings(SettingsLink { id: "general.sounds".into(), enable: true })));
+        assert_eq!(route("terminalx://slots?d=eyJ2IjoxfQ"), Some(DesktopLink::Slots { data: "eyJ2IjoxfQ".into() }));
+        assert_eq!(route("terminalx://slots"), Some(DesktopLink::Slots { data: String::new() }));
+        for bad in ["terminalx://slots?d=a%20b", "terminalx://slots?d=a&d=b", "terminalx://slots?x=1", "terminalx://slots/path?d=a"] {
+            assert!(matches!(route(bad), Some(DesktopLink::Invalid { problem: LinkProblem::Malformed { .. }, .. })), "{bad}");
+        }
         assert_eq!(route("terminalx://tab/s1/t1"), Some(DesktopLink::Tab(TabLink { session_id: "s1".into(), tab_id: "t1".into() })));
         // A known route in the wrong shape is refused as such, not dropped.
         assert_eq!(problem("terminalx://settings/general.sounds?enable=0"), LinkProblem::Malformed { route: "settings".into() });
@@ -875,5 +997,95 @@ mod tests {
             pending.push(session(n));
         }
         assert_eq!(pending.take(), (3..MAX_PENDING_LINKS + 3).map(session).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn workspace_links_are_strict_and_build_scoped() {
+        let release = DesktopLinks::Release;
+        assert_eq!(
+            release.workspace_link(&Url::parse("terminalx://o/acme-team/w/19").unwrap()),
+            Some(WorkspaceLink { org: "acme-team".into(), number: 19 })
+        );
+        assert_eq!(
+            release.workspace_link(&Url::parse("terminalx-next://o/abc/w/1").unwrap()),
+            Some(WorkspaceLink { org: "abc".into(), number: 1 })
+        );
+        let max_slug = "a".repeat(MAX_ORG_SLUG_LEN);
+        assert_eq!(
+            release.workspace_link(&Url::parse(&format!("terminalx://o/{max_slug}/w/2147483647")).unwrap()),
+            Some(WorkspaceLink { org: max_slug.clone(), number: i32::MAX as u32 })
+        );
+        assert_eq!(
+            DesktopLinks::Dev.workspace_link(&Url::parse("terminalx-dev://o/acme/w/1").unwrap()),
+            Some(WorkspaceLink { org: "acme".into(), number: 1 })
+        );
+        assert_eq!(
+            release.route(&Url::parse("terminalx://o/acme-team/w/19").unwrap()),
+            Some(DesktopLink::Workspace(WorkspaceLink { org: "acme-team".into(), number: 19 }))
+        );
+
+        let too_long_slug = "a".repeat(MAX_ORG_SLUG_LEN + 1);
+        let cases = vec![
+            "terminalx-dev://o/acme/w/1".to_owned(),
+            "https://o/acme/w/1".to_owned(),
+            "terminalx://o/acme/w/0".to_owned(),
+            "terminalx://o/acme/w/01".to_owned(),
+            "terminalx://o/acme/w/-1".to_owned(),
+            "terminalx://o/acme/w/+1".to_owned(),
+            "terminalx://o/acme/w/abc".to_owned(),
+            "terminalx://o/acme/w/2147483648".to_owned(),
+            "terminalx://o/acme/w/1/".to_owned(),
+            "terminalx://o/acme/w/1/extra".to_owned(),
+            "terminalx://o/acme/w/1?token=x".to_owned(),
+            "terminalx://o/acme/w/1?".to_owned(),
+            "terminalx://o/acme/w/1#x".to_owned(),
+            "terminalx://user@o/acme/w/1".to_owned(),
+            "terminalx://o:123/acme/w/1".to_owned(),
+            "terminalx://o/ab/w/1".to_owned(),
+            format!("terminalx://o/{too_long_slug}/w/1"),
+            "terminalx://o/Acme/w/1".to_owned(),
+            "terminalx://o/ac%2Fme/w/1".to_owned(),
+            "terminalx://o/acme_team/w/1".to_owned(),
+            "terminalx://o/-acme/w/1".to_owned(),
+            "terminalx://o/acme-/w/1".to_owned(),
+        ];
+        for raw in &cases {
+            assert_eq!(release.workspace_link(&Url::parse(raw).unwrap()), None, "{raw}");
+        }
+        // Malformed terminalx://o/... links produce a Malformed problem on the router.
+        assert_eq!(
+            problem("terminalx://o/acme/w/0"),
+            LinkProblem::Malformed { route: "o".into() }
+        );
+        assert_eq!(
+            problem("terminalx://o/acme/w/1?token=x"),
+            LinkProblem::Malformed { route: "o".into() }
+        );
+        assert_eq!(
+            problem("terminalx://o/acme/w/1/"),
+            LinkProblem::Malformed { route: "o".into() }
+        );
+    }
+
+    #[test]
+    fn pending_workspace_link_is_retained_until_matching_clear() {
+        let pending = PendingWorkspaceLink::default();
+        assert_eq!(pending.peek(), None);
+        let first = WorkspaceLink { org: "acme-team".into(), number: 12 };
+        let second = WorkspaceLink { org: "acme-team".into(), number: 19 };
+        pending.set(first.clone());
+        // Peeking while signed out does not consume the link; it remains across sign-in.
+        assert_eq!(pending.peek(), Some(first.clone()));
+        assert_eq!(pending.peek(), Some(first.clone()));
+        // Clearing with a different link does not lose the pending link.
+        pending.clear_if(&second);
+        assert_eq!(pending.peek(), Some(first.clone()));
+        // Replacing with a newer link, then clearing the stale one keeps the newer link.
+        pending.set(second.clone());
+        pending.clear_if(&first);
+        assert_eq!(pending.peek(), Some(second.clone()));
+        // Clearing with the matching link empties the slot.
+        pending.clear_if(&second);
+        assert_eq!(pending.peek(), None);
     }
 }

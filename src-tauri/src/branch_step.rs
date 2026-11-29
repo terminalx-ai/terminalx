@@ -80,6 +80,12 @@ pub struct Snapshot {
     pub pr: Option<PrSnapshot>,
     pub behind_upstream: bool,
     pub pull_needs_agent: bool,
+    #[serde(default)]
+    pub behind_base: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    #[serde(default)]
+    pub pull_rebase: bool,
 }
 
 fn actions(step: Step, pr: Option<&PrSnapshot>) -> Vec<Action> {
@@ -184,7 +190,7 @@ fn supported(work: &WorkStatus, remote: Option<&str>) -> bool {
 fn hidden(session: &SessionEntry, revision: u64) -> Snapshot {
     Snapshot { revision, session_id: session.id.clone(), cwd: session.cwd.clone(),
         branch: String::new(), head: String::new(), base: String::new(), merge_method: "merge".into(), state: Step::Hidden,
-        actions: vec![], pr: None, behind_upstream: false, pull_needs_agent: false }
+        actions: vec![], pr: None, behind_upstream: false, pull_needs_agent: false, behind_base: 0, remote_url: None, pull_rebase: false }
 }
 
 /// Frequent reads only inspect local Git and cached hosted status. An automatic
@@ -254,10 +260,17 @@ fn compose(session: &SessionEntry, work: WorkStatus, pr: Option<PrSnapshot>, wor
                 || git::run(cwd, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{base}")]).is_ok()))
         .or(work.default_branch.clone()).context("The base branch is unknown.")?;
     let mut work = work;
+    let mut behind_base = work.behind_base.unwrap_or(0);
     if work.default_branch.as_deref() != Some(&base) {
         let remote_base = format!("refs/remotes/origin/{base}");
         let base_ref = if git::run(cwd, &["show-ref", "--verify", "--quiet", &remote_base]).is_ok() { remote_base } else { format!("refs/heads/{base}") };
-        work.ahead_of_base = git::run(cwd, &["rev-list", "--count", &format!("{base_ref}..HEAD")]).ok().and_then(|n| n.trim().parse().ok());
+        if let Some((behind_b, ahead_b)) = git::run(cwd, &["rev-list", "--left-right", "--count", &format!("{base_ref}...HEAD")])
+            .ok()
+            .and_then(|s| git::parse_upstream_counts(&s))
+        {
+            work.ahead_of_base = Some(ahead_b);
+            behind_base = behind_b;
+        }
     }
     let mut state = resolve(&work, pr.as_ref().filter(|_| known), working);
     // Failed/unfinished hosted reads do not pretend there is no PR or claim
@@ -269,9 +282,15 @@ fn compose(session: &SessionEntry, work: WorkStatus, pr: Option<PrSnapshot>, wor
     let merge_method = crate::store::projects::issue_pipeline_settings(&session.project_path)?.merge_method;
     let mut available = actions(state, pr.as_ref());
     if !known { available.retain(|action| *action != Action::CreatePr); }
+    if behind_base > 0 && !available.contains(&Action::Pull) && !matches!(state, Step::Hidden | Step::AgentWorking | Step::Merged) {
+        available.push(Action::Pull);
+    }
+    let remote_url = git::remote_url(cwd);
+    let pull_rebase = git::pull_rebase_configured(cwd);
     Ok(Snapshot { revision, session_id: session.id.clone(), cwd: session.cwd.clone(),
         branch: work.branch.context("Check out a branch first.")?, head: work.head.context("This branch has no commits yet.")?, base,
-        merge_method, state, actions: available, pr, behind_upstream: work.behind > 0, pull_needs_agent: state == Step::Behind && work.dirty })
+        merge_method, state, actions: available, pr, behind_upstream: work.behind > 0, pull_needs_agent: state == Step::Behind && work.dirty,
+        behind_base, remote_url, pull_rebase })
 }
 
 /// Authorization is held only in this app process, per session, destination,
@@ -337,10 +356,11 @@ pub fn account(session: &SessionEntry, action: Action) -> Result<Account> {
         let pr = github::prs_for_branch(cwd, &branch)?.into_iter().find(|pr| pr.state == "OPEN").context("There is no open pull request.")?;
         (github::authenticated_login(cwd, &pr.url)?, format!("GitHub API: {}", pr.url))
     } else {
-        let remote = git::run(cwd, &["remote", "get-url", "--push", "--all", "origin"])?;
+        let remote_name = git::preferred_remote(cwd);
+        let remote = git::run(cwd, &["remote", "get-url", "--push", "--all", "--", &remote_name])?;
         let urls: Vec<_> = remote.lines().collect();
         if urls.len() != 1 || git::remote_url(cwd).as_deref() != Some(urls[0]) {
-            bail!("The origin fetch and push destinations differ. Use the Repo tab to inspect them before pushing.");
+            bail!("The {remote_name} fetch and push destinations differ. Use the Repo tab to inspect them before pushing.");
         }
         let login = if urls[0].starts_with("https://") {
             let helper = git::run(cwd, &["config", "--get-urlmatch", "credential.helper", urls[0]]).unwrap_or_default();
@@ -400,6 +420,12 @@ pub struct Request {
     pub message: Option<String>,
     pub body: Option<String>,
     pub tab_id: Option<String>,
+    #[serde(default)]
+    pub draft: Option<bool>,
+    #[serde(default)]
+    pub agent_prompt: Option<bool>,
+    #[serde(default)]
+    pub extra_instructions: Option<String>,
 }
 
 pub enum Outcome { Done(String), Prompt(String) }
@@ -434,12 +460,87 @@ fn transfer(cwd: &Path, args: &[&str]) -> Result<()> {
 }
 
 fn check_publish_target(cwd: &Path, branch: &str) -> Result<()> {
+    let preferred = git::preferred_remote(cwd);
     let remote = git::run(cwd, &["config", "--get", &format!("branch.{branch}.remote")]).ok();
     let merge = git::run(cwd, &["config", "--get", &format!("branch.{branch}.merge")]).ok();
-    anyhow::ensure!(remote.as_ref().is_none_or(|r| r.trim() == "origin")
+    anyhow::ensure!(remote.as_ref().is_none_or(|r| r.trim() == preferred)
         && merge.as_ref().is_none_or(|r| r.trim() == format!("refs/heads/{branch}")),
         "This branch tracks a different remote branch. Use the Branch tab to inspect it before publishing.");
     Ok(())
+}
+
+fn pr_template_path(cwd: &Path) -> Option<&'static str> {
+    [
+        ".github/pull_request_template.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "docs/pull_request_template.md",
+        "pull_request_template.md",
+    ]
+    .into_iter()
+    .find(|candidate| cwd.join(candidate).is_file())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_pr_agent_prompt(
+    cwd: &Path,
+    branch: &str,
+    base: &str,
+    remote: &str,
+    draft: bool,
+    title: Option<&str>,
+    body: Option<&str>,
+    extra_instructions: Option<&str>,
+    repo_instructions: Option<&str>,
+) -> String {
+    let draft_flag = if draft { " --draft" } else { "" };
+    let mut lines = vec![
+        format!("Create a{} pull request from branch `{branch}` into `{base}`.", if draft { " draft" } else { "" }),
+        "1. Check `git status`. If there are uncommitted changes, stage and commit them with a clear, concise message.".to_string(),
+        format!("2. Push the branch with `git push -u {remote} {branch}`."),
+        format!("3. Review the full diff against `{remote}/{base}` (`git diff {remote}/{base}...HEAD`) and the branch's commits."),
+    ];
+    let title_spec = match title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("Use this exact PR title: {t:?}."),
+        None => "Write a concise PR title under 80 characters.".to_string(),
+    };
+    let body_spec = match body.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) => format!("Use this exact PR description:\n{b}"),
+        None => match pr_template_path(cwd) {
+            Some(path) => format!("Read `{path}` and follow its structure, keeping the body concise (at most five sentences of prose)."),
+            None => "Write a concise PR body of at most five sentences summarizing why and what changed (if `.github/pull_request_template.md` exists, follow it).".to_string(),
+        },
+    };
+    lines.push(format!("4. Run `gh pr create --base {base}{draft_flag}` with the title and body. {title_spec} {body_spec}"));
+    lines.push("5. Report the pull request URL when finished. Do not merge the pull request.".to_string());
+    if let Some(extra) = extra_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("\nAdditional PR instructions:\n{extra}"));
+    }
+    if let Some(repo) = repo_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("\nRepository instructions:\n{repo}"));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn commit_and_push_agent_prompt(branch: &str, remote: &str) -> String {
+    format!(
+        "Review the uncommitted changes in this workspace (`git status` and `git diff`), stage and commit them with a clear commit message, then push branch `{branch}` with `git push -u {remote} {branch}`.\nDo not force push, open a pull request, or merge anything. Report the commit hash and push result."
+    )
+}
+
+pub(crate) fn pull_latest_agent_prompt(branch: &str, target: &str, rebase: bool, dirty: bool) -> String {
+    let strategy = if rebase {
+        format!("Rebase `{branch}` onto `{target}` (following `pull.rebase`).")
+    } else {
+        format!("Merge `{target}` into `{branch}` (following `pull.rebase` being off).")
+    };
+    let dirty_note = if dirty {
+        " Preserve all uncommitted, staged and untracked work (stash and pop cleanly if needed)."
+    } else {
+        ""
+    };
+    format!(
+        "Update branch `{branch}` with the latest commits from `{target}`. {strategy}{dirty_note} Resolve any conflicts while preserving both sides' work. Do not discard changes, force push, push, merge a pull request or open a new pull request. Report the result."
+    )
 }
 
 pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idle: impl FnOnce() -> Result<()>) -> Result<Outcome> {
@@ -457,7 +558,11 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
     if work.branch.as_deref() != Some(&now.branch) || work.head.as_deref() != Some(&now.head) {
         bail!("The checkout moved while preparing the action. Refresh and try again.");
     }
-    if !actions(resolve(&work, now.pr.as_ref(), false), now.pr.as_ref()).contains(&request.action) {
+    let mut current_actions = actions(resolve(&work, now.pr.as_ref(), false), now.pr.as_ref());
+    if now.behind_base > 0 && !current_actions.contains(&Action::Pull) {
+        current_actions.push(Action::Pull);
+    }
+    if !current_actions.contains(&request.action) {
         bail!("The working tree changed while preparing the action. Refresh and try again.");
     }
     if request.action == Action::Pull && work.dirty != now.pull_needs_agent {
@@ -466,43 +571,78 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
     if matches!(request.action, Action::CommitPush | Action::Push | Action::CreatePr) {
         check_publish_target(cwd, &now.branch)?;
     }
+    let remote_name = git::preferred_remote(cwd);
     let publish = || -> Result<()> {
         let source = format!("refs/heads/{}:refs/heads/{}", now.branch, now.branch);
-        transfer(cwd, &["-c", "credential.interactive=false", "push", "--set-upstream", "origin", &source])
+        transfer(cwd, &["-c", "credential.interactive=false", "push", "--set-upstream", "--", &remote_name, &source])
     };
     let message = || request.message.as_deref().map(str::trim).filter(|s| !s.is_empty()).context("Enter a message first.");
     let pr = || now.pr.as_ref().filter(|p| p.state == "OPEN").context("There is no open pull request.");
     use Action::*;
     match request.action {
         CommitPush => {
+            if request.agent_prompt == Some(true) {
+                return Ok(Outcome::Prompt(commit_and_push_agent_prompt(&now.branch, &remote_name)));
+            }
             git::commit_all(cwd, message()?, None)?;
             publish().context("Committed locally, but the push failed. Your commit is safe; refresh to see the next step.")?;
         }
         Push => { publish()?; }
         CreatePr => {
+            let draft = request.draft.unwrap_or(false);
+            if request.agent_prompt == Some(true) {
+                let repo_prompts = crate::store::projects::repository_prompts(Path::new(&session.project_path));
+                return Ok(Outcome::Prompt(create_pr_agent_prompt(
+                    cwd,
+                    &now.branch,
+                    &now.base,
+                    &remote_name,
+                    draft,
+                    request.message.as_deref(),
+                    request.body.as_deref(),
+                    request.extra_instructions.as_deref(),
+                    repo_prompts.create_pr.as_deref(),
+                )));
+            }
             let title = message()?;
             publish()?;
-            let url = github::create_pr(cwd, title, request.body.as_deref().unwrap_or_default(), Some(&now.base), false)?;
+            let url = github::create_pr(cwd, title, request.body.as_deref().unwrap_or_default(), Some(&now.base), draft)?;
             crate::pr_associations::record_local(&session.id, cwd, &url, &now.branch)
                 .with_context(|| format!("Created {url}, but could not save its session association"))?;
             return Ok(Outcome::Done(format!("Created {url}")));
         }
         Pull => {
+            let use_rebase = git::pull_rebase_configured(cwd);
             if work.dirty {
-                return Ok(Outcome::Prompt(format!("Pull the latest commits into branch {:?} (base {:?}). Preserve all uncommitted, staged and untracked work; reconcile both sides and resolve conflicts. Do not discard changes, force push, push, merge a pull request or open a new pull request. Report the result.", now.branch, now.base)));
+                let target = if now.behind_upstream {
+                    work.upstream.as_deref().unwrap_or(&now.base)
+                } else {
+                    &now.base
+                };
+                return Ok(Outcome::Prompt(pull_latest_agent_prompt(&now.branch, target, use_rebase, true)));
             }
             if now.behind_upstream {
                 let target = git::comparison_ref(cwd).context("The remote branch is no longer available. Refresh and try again.")?;
                 // read() already fetched. An explicit ref also works for --no-track worktrees.
-                git::run(cwd, &["merge", "--ff-only", "--", &target])?;
+                if git::run(cwd, &["merge", "--ff-only", "--", &target]).is_err() {
+                    if request.tab_id.is_some() {
+                        return Ok(Outcome::Prompt(pull_latest_agent_prompt(&now.branch, &target, use_rebase, false)));
+                    }
+                    bail!("Fast-forward pull from {target} is not possible.");
+                }
             } else {
                 // GitHub's BEHIND refers to the PR base, not the tracking branch.
                 // Background refreshes also fetch. FETCH_HEAD is shared and
                 // could name an unrelated branch by the time this read runs.
-                let target = format!("refs/remotes/origin/{}", now.base);
-                transfer(cwd, &["-c", "credential.interactive=false", "fetch", "--no-tags", "origin", &format!("refs/heads/{}:{target}", now.base)])?;
+                let target = format!("refs/remotes/{remote_name}/{}", now.base);
+                transfer(cwd, &["-c", "credential.interactive=false", "fetch", "--no-tags", &remote_name, &format!("refs/heads/{}:{target}", now.base)])?;
                 let base = git::run(cwd, &["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
-                git::run(cwd, &["merge", "--no-edit", "--", base.trim()])?;
+                if git::run(cwd, &["merge", "--ff-only", "--", base.trim()]).is_err() {
+                    if request.tab_id.is_some() || use_rebase {
+                        return Ok(Outcome::Prompt(pull_latest_agent_prompt(&now.branch, &format!("{remote_name}/{}", now.base), use_rebase, false)));
+                    }
+                    git::run(cwd, &["merge", "--no-edit", "--", base.trim()])?;
+                }
             }
         }
         MarkReady => { github::mark_ready(cwd, pr()?.number)?; }
@@ -516,12 +656,27 @@ pub fn act(session: &SessionEntry, now: &Snapshot, request: &Request, ensure_idl
             }
         },
         ResolveConflicts | FixChecks | AddressReview => {
-            let task = match request.action {
-                ResolveConflicts => "Reconcile this branch with its upstream and base, and resolve any conflicts while preserving both sides' work. Do not force push.",
-                FixChecks => "Inspect the pull request's failing checks, fix their causes and run the relevant checks locally.",
-                _ => "Read the pull request's requested changes, address them and run the relevant checks locally.",
+            let repo_prompts = crate::store::projects::repository_prompts(Path::new(&session.project_path));
+            let (task, extra) = match request.action {
+                ResolveConflicts => (
+                    "Reconcile this branch with its upstream and base, and resolve any conflicts while preserving both sides' work. Do not force push.",
+                    repo_prompts.resolve_conflicts.as_deref(),
+                ),
+                FixChecks => (
+                    "Inspect the pull request's failing checks, fix their causes and run the relevant checks locally.",
+                    repo_prompts.fix_checks.as_deref(),
+                ),
+                _ => (
+                    "Read the pull request's requested changes, address them and run the relevant checks locally.",
+                    repo_prompts.review.as_deref(),
+                ),
             };
-            return Ok(Outcome::Prompt(format!("{task}\nBranch: {:?}. Base: {:?}. Pull request: {:?}.\nDo not push, merge a pull request or open a new pull request. Report the changes and any remaining failures.", now.branch, now.base, now.pr.as_ref().map(|p| &p.url))));
+            let suffix = extra
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| format!("\n\nRepository instructions:\n{text}"))
+                .unwrap_or_default();
+            return Ok(Outcome::Prompt(format!("{task}\nBranch: {:?}. Base: {:?}. Pull request: {:?}.\nDo not push, merge a pull request or open a new pull request. Report the changes and any remaining failures.{suffix}", now.branch, now.base, now.pr.as_ref().map(|p| &p.url))));
         }
     }
     Ok(Outcome::Done("Git action completed.".into()))
@@ -695,7 +850,8 @@ mod tests {
 
     fn snapshot() -> Snapshot {
         Snapshot { revision: 1, session_id: "branch-step-test".into(), cwd: "/repo".into(), branch: "feature".into(), head: "1".repeat(40), base: "main".into(), merge_method: "merge".into(),
-            state: Step::Ready, actions: vec![Action::Merge], pr: Some(ready()), behind_upstream: false, pull_needs_agent: false }
+            state: Step::Ready, actions: vec![Action::Merge], pr: Some(ready()), behind_upstream: false, pull_needs_agent: false,
+            behind_base: 0, remote_url: Some("git@github.com:example/repo.git".into()), pull_rebase: false }
     }
 
     #[test]
@@ -809,7 +965,7 @@ mod tests {
         pr.merge_state = "BEHIND".into();
         let session = SessionEntry { cwd: cwd.to_string_lossy().into_owned(), ..session() };
         let now = Snapshot { cwd: session.cwd.clone(), head: pr.head_sha.clone(), state: Step::Behind, actions: vec![Action::Pull], pr: Some(pr.clone()), ..snapshot() };
-        let request = Request { action: Action::Pull, expected: serde_json::from_value(serde_json::to_value(&now).unwrap()).unwrap(), confirmed_account: None, message: None, body: None, tab_id: None };
+        let request = Request { action: Action::Pull, expected: serde_json::from_value(serde_json::to_value(&now).unwrap()).unwrap(), confirmed_account: None, message: None, body: None, tab_id: None, draft: None, agent_prompt: None, extra_instructions: None };
         assert!(matches!(act(&session, &now, &request, || Ok(())).unwrap(), Outcome::Done(_)));
         assert_eq!(std::fs::read_to_string(cwd.join("base-file")).unwrap(), "new base content\n");
         assert_eq!(resolve(&git::work_status(&cwd), None, false), Step::Ahead);
@@ -825,7 +981,7 @@ mod tests {
         assert_eq!(resolve(&read_work(&cwd).unwrap(), Some(&pr), false), Step::Behind);
         let before_pull = git::head_commit(&cwd).unwrap();
         let incoming = Snapshot { head: before_pull.clone(), state: Step::Behind, actions: vec![Action::Pull], pr: Some(pr.clone()), behind_upstream: true, ..now.clone() };
-        let pull = Request { expected: serde_json::from_value(serde_json::to_value(&incoming).unwrap()).unwrap(), action: Action::Pull, confirmed_account: None, message: None, body: None, tab_id: None };
+        let pull = Request { expected: serde_json::from_value(serde_json::to_value(&incoming).unwrap()).unwrap(), action: Action::Pull, confirmed_account: None, message: None, body: None, tab_id: None, draft: None, agent_prompt: None, extra_instructions: None };
         assert!(matches!(act(&session, &incoming, &pull, || Ok(())).unwrap(), Outcome::Done(_)));
         assert_eq!(git::head_commit(&cwd), git::head_commit(&other), "a no-track checkout pulls the published branch");
         assert!(git::work_status(&cwd).upstream.is_none(), "pull does not rewrite tracking configuration");
@@ -840,7 +996,7 @@ mod tests {
         assert_eq!(resolve(&dirty, Some(&pr), false), Step::Behind);
         assert!(act(&session, &incoming, &pull, || Ok(())).err().unwrap().to_string().contains("working tree changed"));
         let dirty_snapshot = Snapshot { head: dirty.head.clone().unwrap(), state: Step::Behind, actions: vec![Action::Pull], pr: Some(pr.clone()), behind_upstream: true, pull_needs_agent: true, ..now.clone() };
-        let dirty_request = Request { expected: serde_json::from_value(serde_json::to_value(&dirty_snapshot).unwrap()).unwrap(), action: Action::Pull, confirmed_account: None, message: None, body: None, tab_id: None };
+        let dirty_request = Request { expected: serde_json::from_value(serde_json::to_value(&dirty_snapshot).unwrap()).unwrap(), action: Action::Pull, confirmed_account: None, message: None, body: None, tab_id: None, draft: None, agent_prompt: None, extra_instructions: None };
         assert!(matches!(act(&session, &dirty_snapshot, &dirty_request, || Ok(())).unwrap(), Outcome::Prompt(_)));
         assert_eq!(std::fs::read_to_string(cwd.join("file")).unwrap(), "ours\n");
         assert_eq!(git::head_commit(&cwd), dirty.head, "asking to reconcile must not commit or push");
@@ -858,6 +1014,80 @@ mod tests {
         let request = Request { action: Action::ResolveConflicts, expected: serde_json::from_value(serde_json::to_value(&now).unwrap()).unwrap(), ..request };
         assert!(matches!(act(&session, &now, &request, || Ok(())).unwrap(), Outcome::Prompt(_)));
         git::run(&cwd, &["rebase", "--abort"]).unwrap();
+    }
+
+    #[test]
+    fn agent_pr_commit_and_pull_prompts_follow_template_and_pull_rebase() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        std::fs::create_dir_all(cwd.join(".github")).unwrap();
+        std::fs::write(cwd.join(".github/pull_request_template.md"), "## Summary\n\n## Test plan\n").unwrap();
+
+        let prompt = create_pr_agent_prompt(
+            cwd,
+            "raccoon/add-stack",
+            "main",
+            "origin",
+            true,
+            None,
+            None,
+            Some("Mention migration steps."),
+            Some("Keep titles concise."),
+        );
+        assert!(prompt.contains("draft pull request"));
+        assert!(prompt.contains("git push -u origin raccoon/add-stack"));
+        assert!(prompt.contains("--draft"));
+        assert!(prompt.contains(".github/pull_request_template.md"));
+        assert!(prompt.contains("under 80 characters"));
+        assert!(prompt.contains("five sentences"));
+        assert!(prompt.contains("Mention migration steps."));
+        assert!(prompt.contains("Keep titles concise."));
+
+        let cp = commit_and_push_agent_prompt("raccoon/add-stack", "upstream");
+        assert!(cp.contains("git push -u upstream raccoon/add-stack"));
+
+        let pull_rebase = pull_latest_agent_prompt("feat", "origin/main", true, false);
+        assert!(pull_rebase.contains("Rebase `feat` onto `origin/main`"));
+        let pull_merge = pull_latest_agent_prompt("feat", "origin/main", false, true);
+        assert!(pull_merge.contains("Merge `origin/main` into `feat`"));
+        assert!(pull_merge.contains("Preserve all uncommitted"));
+    }
+
+    #[test]
+    fn behind_base_and_pull_rebase_are_detected_on_real_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("work");
+        let remote = root.path().join("remote.git");
+        let other = root.path().join("other");
+        std::fs::create_dir(&cwd).unwrap();
+        git::run(&cwd, &["init", "--initial-branch=main"]).unwrap();
+        let configure = |path: &Path| {
+            git::run(path, &["config", "user.name", "Test"]).unwrap();
+            git::run(path, &["config", "user.email", "test@example.com"]).unwrap();
+            git::run(path, &["config", "commit.gpgsign", "false"]).unwrap();
+            git::run(path, &["config", "core.autocrlf", "false"]).unwrap();
+        };
+        configure(&cwd);
+        std::fs::write(cwd.join("a.txt"), "1\n").unwrap();
+        git::commit_all(&cwd, "Initial", None).unwrap();
+        git::run(root.path(), &["init", "--bare", "--initial-branch=main", remote.to_str().unwrap()]).unwrap();
+        git::run(&cwd, &["remote", "add", "origin", remote.to_str().unwrap()]).unwrap();
+        git::run(&cwd, &["push", "-u", "origin", "main"]).unwrap();
+        git::run(&cwd, &["checkout", "-b", "feature"]).unwrap();
+        git::run(root.path(), &["clone", "-c", "core.autocrlf=false", "--branch", "main", remote.to_str().unwrap(), other.to_str().unwrap()]).unwrap();
+        configure(&other);
+        std::fs::write(other.join("b.txt"), "2\n").unwrap();
+        git::commit_all(&other, "Main 1", None).unwrap();
+        std::fs::write(other.join("c.txt"), "3\n").unwrap();
+        git::commit_all(&other, "Main 2", None).unwrap();
+        git::run(&other, &["push", "origin", "main"]).unwrap();
+        git::run(&cwd, &["fetch", "origin"]).unwrap();
+
+        let status = git::work_status(&cwd);
+        assert_eq!(status.behind_base, Some(2));
+        assert!(!git::pull_rebase_configured(&cwd));
+        git::run(&cwd, &["config", "pull.rebase", "true"]).unwrap();
+        assert!(git::pull_rebase_configured(&cwd));
     }
 
 }

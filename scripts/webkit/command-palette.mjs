@@ -245,11 +245,11 @@ try {
         "every action is one 36px line inside the palette": rowShapes.length > 20 && rowShapes.every((row) => row.height === 36 && row.inside && row.oneLine),
         "a chord is one keycap, at 12px": rowShapes.every((row) => row.caps <= 1) && newSession.text.length >= 2 && newSession.size >= 12 && newSession.radius === "5px",
         "nothing in the palette is drawn under 12px": [actionsSmallest, settingsSmallest, moveSmallest].every((size) => size >= 12),
-        "Settings lists its pages General first, in the design's order": pages.slice(0, 10).join("|") === "General|Account|Appearance|Shortcuts|Integrations|Devices|Machines|Stats & usage|Agents|Environment" && settingsFooter.includes("Type to search every setting, not only pages"),
+        "Settings lists its pages General first, in the design's order": pages.slice(0, 11).join("|") === "General|Account|Appearance|Shortcuts|Connections|Devices|Machines|Stats & usage|Agents|Default models|Environment" && settingsFooter.includes("Type to search every setting, not only pages"),
         "Move to section is a view of the palette, not a dialog with a select": noSelect && back === "Back to actionsMoveFix duplicate permission cardsto a section",
         "sections carry their emoji and session count": sectionRows.join("|") === "🚀Release 0.91 session|🐛Bugs1 session|Later0 sessions|📖Docs refresh2 sessions",
         "the session's own section is checked and is the row it opens on": checked.join("|") === "🐛Bugs1 session" && current === "🐛Bugs1 session",
-        "then New section… and Remove from section": more.join("|") === "New section…|Remove from sectionBack under terminalx" && moveFooter.includes("↵ move") && moveFooter.includes("⌫ on an empty query goes back") && moveFooter.includes("esc closes"),
+        "then New section… and Remove from section": more.join("|") === "New section…|Remove from sectionBack under terminalx" && moveFooter.includes("↵ move") && moveFooter.includes("⌫ on an empty query goes back") && moveFooter.includes("esc goes back"),
         "Enter on opening moves nothing": afterEnter === 0,
         "a query no section has offers to create it and move": noneText === "No matching sections4 local sections" && createRow.startsWith("New section “docs site”and move Fix duplicate permission cards into it") && createFooter.includes("↵ create and move") && createFooter.includes("⌫ edits the query"),
         "and Enter creates the section with the session in it": JSON.stringify(edits) === JSON.stringify([{ kind: "create", name: "docs site", emoji: null, sessionIds: ["fix"] }]),
@@ -263,6 +263,91 @@ try {
       },
       { all, header, actions, settings, move, create, tabbedTo, placeholder, headings, headingCase, appRows: appRows.slice(0, 6), badRows: rowShapes.filter((row) => row.height !== 36 || !row.inside || !row.oneLine || row.caps > 1).slice(0, 5), newSession, sizes: [actionsSmallest, settingsSmallest, moveSmallest, searchSmallest], pages, back, sectionRows, checked, current, more, moveFooter, afterEnter, noneText, createRow, createFooter, edits, quickOpen, quickOpenEmpty, searchEmpty, searchNone, searchHits, firstInHeader, replaceToggle, hintText, offers, icons: Object.fromEntries(Object.entries(icons).map(([name, glyph]) => [name, glyph?.slice(0, 60)])), errors },
     );
+    await page.close();
+  }
+
+  // The minimum desktop width is 760px. The narrower viewport also exercises the footer's wrapping.
+  for (const width of [760, 360]) {
+    const extra = `(() => {
+      const { answers } = window.__PW_STUB__;
+      const cloud = { enabled: true, flags: {} };
+      answers.account_status.phase2Readiness = { "org-a": ["team.events.v1"] };
+      answers.account_status.organizations = [
+        { id: "org-a", name: "Demo", role: "owner", cloud },
+        { id: "o0", name: "Acme", role: "member", cloud },
+        { id: "community", name: "Community", role: "member" },
+      ];
+      answers.account_status.multiOrg = true;
+      answers.organization_members = { members: [{}, {}] };
+      answers.organization_members_in = { members: [{}] };
+      window.__PRO300_RUNTIME_CALLS__ = [];
+      const { invoke } = window.__TAURI_INTERNALS__;
+      window.__TAURI_INTERNALS__.invoke = (command, args) => {
+        if (/cloud_workspace_resume|stop_tab|cloud_remote_attach|organization_select/.test(command)) window.__PRO300_RUNTIME_CALLS__.push(command);
+        return invoke(command, args);
+      };
+    })()`;
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width, height: 700 }, { extra });
+    await sidebar(page);
+    await page.keyboard.press("Meta+K");
+    const dialog = page.getByRole("dialog", { name: "Command palette" });
+    const input = dialog.getByLabel("Command palette search");
+    await input.fill("switch");
+    const local = dialog.getByRole("option", { name: /Only this Mac/ });
+    await local.waitFor();
+    await settled(page);
+
+    const footer = await dialog.getByText("Your open sessions keep running").locator("..").evaluate((element) => {
+      const dialog = element.closest('[role="dialog"]').getBoundingClientRect();
+      const lines = [...element.children].map((child) => {
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        return [...range.getClientRects()].map((rect) => ({ left: rect.left, right: rect.right, bottom: rect.bottom, top: rect.top }));
+      }).flat();
+      const inside = lines.every((rect) => rect.left >= dialog.left && rect.right <= dialog.right && rect.top >= dialog.top && rect.bottom <= dialog.bottom);
+      const overlap = lines.some((a, index) => lines.slice(index + 1).some((b) =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+      return { inside, overlap, hints: [...element.children].map((child) => child.textContent) };
+    });
+    const choices = dialog.getByRole("group", { name: "Organizations" }).getByRole("option");
+    const keys = await choices.locator("kbd").allTextContents();
+    const activeTab = await dialog.getByRole("tab", { selected: true }).textContent();
+    const organizationRowHeights = await choices.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+    await dialog.getByRole("group", { name: "Results for “switch” in Demo" }).getByText("No sessions on the server match").waitFor();
+    await dialog.getByRole("option", { name: /Switch to Demo/ }).getByText("2 members").waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    const keyboardSelection = await dialog.getByRole("option", { name: /Switch to Acme/ }).getAttribute("aria-current");
+    await dialog.getByRole("tab", { name: "Organizations" }).click();
+    await input.fill("Session 0");
+    const emptyForAcme = dialog.getByText("No sessions on the server match", { exact: true });
+    await emptyForAcme.waitFor();
+    await page.keyboard.press("Control+1");
+    const demoResults = dialog.getByRole("group", { name: "Results for “Session 0” in Demo" });
+    const demoMatch = demoResults.getByRole("option", { name: /Session 0/ });
+    await demoMatch.waitFor();
+    const scopedMatch = await demoMatch.isVisible();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+
+    // The hotkeys also work with the palette closed, including a membership with no cloud workspaces.
+    await page.keyboard.press("Control+4");
+    const community = page.locator('[data-testid="cloud-org-list"][data-org="community"]');
+    await community.getByText("Cloud workspaces unavailable").waitFor();
+    await page.keyboard.press("Control+2");
+    await page.waitForFunction(() => window.__PW_STUB__.settingsFile.preferences.selectedOrganization === "@only-this-mac");
+    const sidebarOrganizations = await page.getByTestId("cloud-org-list").count();
+    const runtimeCalls = await page.evaluate(() => window.__PRO300_RUNTIME_CALLS__);
+
+    failed += report(`organization palette at ${width}px`, {
+      "footer hints fit without overlap": footer.inside && !footer.overlap && footer.hints.join("|") === "↵ switch|⌃1–⌃9 switch from anywhere|Your open sessions keep running",
+      "the switch search stays in All with 36px rows": activeTab === "All" && organizationRowHeights.every((height) => height === 36),
+      "rows show the effective positional shortcuts": keys.join("|") === "⌃1|⌃2|⌃3|⌃4",
+      "Enter marks the chosen organization current": keyboardSelection === "true",
+      "the session group is scoped to the chosen organization": scopedMatch,
+      "Ctrl+2 hides every organization without stopping a session or waking a workspace": sidebarOrganizations === 0 && runtimeCalls.length === 0,
+    }, { footer, keys, activeTab, organizationRowHeights, keyboardSelection, sidebarOrganizations, runtimeCalls });
     await page.close();
   }
 } finally {

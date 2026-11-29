@@ -34,6 +34,7 @@ import {
 import { lastKnownWorkspace, refreshCloudCatalog, repositoryOf, useCloudCatalog } from "@/lib/cloudCatalog";
 import { phaseOf, settled } from "@/lib/cloudCreate";
 import { deletion, isOpen, machineReachable, machineRunning, machineStarting, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
+import { ensureCloudSyncReady } from "@/lib/cloudMirror";
 import {
   accessLoss,
   accessLostReason,
@@ -57,7 +58,7 @@ import { cloudGitSource, desktopGitIdentity, type GitSource } from "@/lib/gitSou
 import { cloudWorkspaceHost } from "@/lib/cloudWorkspaceHost";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import { agentPtyServed, clearCloudWake, cloudAsleep, cloudSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
-import { selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
+import { closeTerminal, getTerminalState, openTerminal as openLocalPty, selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
 import { cloudProviderLabel, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { useTheme } from "@/lib/theme";
 import { cloudFileSource, registerFileSource, type CloudFileSource } from "@/lib/workspaceFiles";
@@ -287,6 +288,11 @@ export interface CloudSessionModel {
    * once the runtime is back. Without it a stopped workspace stays stopped.
    */
   openTerminal(options?: { wake?: boolean }): Promise<void>;
+  /**
+   * A local PTY opened in this workspace's synced folder once its initial copy
+   * has landed on this computer (PRO-143).
+   */
+  openLocalTerminal?: () => Promise<void>;
   /** Adds an agent tab and selects it; resolves to its id where the runtime names it. */
   addAgentTab(params: { agent: string; model?: string; effort?: string | null; mode?: string }): Promise<string | void>;
   /**
@@ -324,6 +330,8 @@ export interface CloudSessionModel {
    * for a session in the repository's main directory.
    */
   removableWorkspace: RemovableWorkspace | undefined;
+  /** The folder this session works in on the runtime (its worktree or checkout), as the runtime reports it; null until it has. */
+  checkoutPath?: string | null;
   /**
    * A session on a paired machine (PRO-347) rather than in a cloud workspace:
    * where it runs and how that machine is reached. Everything that belongs to
@@ -759,6 +767,8 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   const agentProcess = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.process ?? null, [agents.tabs]);
   // PRO-110: what the runtime says of the tab's agent's sign-in, for the notice over the tab.
   const signIn = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, [agents.tabs]);
+  // PRO-200: which login the tab's agent started with, for the usage-limit card.
+  const agentLogin = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.login ?? null, [agents.tabs]);
   const backend = useMemo(
     () =>
       cloudSessionBackend({
@@ -783,8 +793,9 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         terminalBase,
         agentProcess,
         signIn,
+        agentLogin,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, agents.outbox, followUps, mailboxKinds, workspaceStatus, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, agents.outbox, followUps, mailboxKinds, workspaceStatus, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin],
   );
 
   const ownTabs = useMemo(() => {
@@ -909,6 +920,13 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     [backend.readOnlyReason, client, connected, asleep, canWakeForTerminal, orgId, workspaceId, workspaceKey, terminalBase, runtimeSessionId, key],
   );
 
+  const openLocalTerminal = useCallback(async () => {
+    const rootDir = await ensureCloudSyncReady({ orgId, workspaceId });
+    const existingLocal = getTerminalState().panes.filter((pane) => pane.sessionId === key && !pane.hidden);
+    const title = existingLocal.length === 0 ? "Local terminal" : `Local terminal ${existingLocal.length + 1}`;
+    await openLocalPty(key, rootDir, 100, 30, { title });
+  }, [orgId, workspaceId, key]);
+
   const addAgentTab = useCallback(
     async (params: { agent: string; model?: string; effort?: string | null; mode?: string }) => {
       if (backend.readOnlyReason) throw new Error(backend.readOnlyReason);
@@ -925,6 +943,9 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   const closeBlockedReason = backend.readOnlyReason ?? (manage ? null : CLOSE_NEEDS_MANAGER);
   const closeTab = useCallback(
     async (tab: SelectedSessionTab) => {
+      if (tab.kind === "terminal" && getTerminalState().panes.some((pane) => pane.id === tab.id)) {
+        return closeTerminal(tab.id);
+      }
       if (closeBlockedReason) throw new Error(closeBlockedReason);
       if (tab.kind === "terminal") return closeCloudTerminal(workspaceKey, connected ? client : null, tab.id);
       if (tab.kind !== "agent") return;
@@ -971,6 +992,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     asleep,
     terminals: locked ? NO_TERMINALS : terminals,
     openTerminal,
+    openLocalTerminal,
     addAgentTab,
     closeTab,
     closeBlockedReason,
@@ -986,6 +1008,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     gitSource: locked ? undefined : gitSource,
     fileSource: locked ? undefined : fileSource,
     removableWorkspace: locked ? undefined : removableWorkspace,
+    checkoutPath: locked || !worktreePath ? null : worktreePath,
     // While connected the runtime's word; while not, whoever would manage it once it runs, or an approving driver.
     ports: { offered: !locked && mayUsePreviews(connected ? manage : wouldManage, you), state, connectionId: connection?.connectionId?.() ?? null },
     error,

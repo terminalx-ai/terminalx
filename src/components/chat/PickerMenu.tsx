@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { cn } from "@/lib/cn";
 
 export interface PickerItem {
@@ -6,11 +6,20 @@ export interface PickerItem {
   label: string;
   detail?: string;
   hint?: string;
+  ariaLabel?: string;
+  /** Optional short pill badge on the right (e.g. "opens terminal view"). */
+  badge?: string;
+  /** Optional group header label; items sharing consecutive groups appear under one heading. */
+  group?: string;
   icon?: React.ReactNode;
+  /** A heading of its own above the first row of each section (People, then Files). */
+  section?: string;
+  /** Detail on its own line under the label (a person: email, role, where they are). */
+  stacked?: boolean;
 }
 
 /**
- * The composer's inline list for `/` commands and `@` files. It never takes
+ * The composer's inline list for `/` commands and `@` mentions. It never takes
  * focus: the textarea keeps it so typing keeps filtering, and every key the
  * list answers to is handled by the composer's own onKeyDown.
  */
@@ -22,6 +31,9 @@ export function PickerMenu({
   title,
   empty,
   note = null,
+  embedded = false,
+  emptyContent = null,
+  footer = null,
 }: {
   items: PickerItem[];
   highlighted: number;
@@ -31,43 +43,101 @@ export function PickerMenu({
   empty: string;
   /** Why the list is shorter than the reader may expect; said under it. */
   note?: string | null;
+  /** Render inside an external popover container (e.g. CaretPopover) instead of absolute-positioning above a composer. */
+  embedded?: boolean;
+  /** Optional custom empty state content (e.g. Terminal output empty state actions). */
+  emptyContent?: React.ReactNode;
+  /** A quiet line pinned under the list (the @ menu's hint, design 13.02). */
+  footer?: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: "nearest" });
+    ref.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
+
+  const hasGroups = items.some((it) => !!(it.group || it.section));
+
   return (
     <div
       ref={ref}
       role="listbox"
-      className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-72 overflow-y-auto scrollbar-thin rounded-lg bg-popover p-1 shadow-surface hairline animate-fade-in"
+      aria-label={title}
+      className={cn(
+        "max-h-72 overflow-y-auto scrollbar-thin p-1",
+        !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-lg bg-popover shadow-surface hairline animate-fade-in",
+      )}
     >
-      <div className="px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-faint">{title}</div>
-      {items.length === 0 && <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>}
-      {items.map((it, i) => (
-        <div
-          key={it.id}
-          role="option"
-          aria-selected={i === highlighted}
-          data-index={i}
-          onMouseEnter={() => onHover(i)}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onPick(it);
-          }}
-          className={cn(
-            "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px]",
-            i === highlighted ? "bg-veil-strong text-foreground" : "text-foreground/90",
-          )}
-        >
-          {it.icon && <span className="shrink-0 text-muted-foreground">{it.icon}</span>}
-          <span className="min-w-0 truncate">{it.label}</span>
-          {it.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{it.detail}</span>}
-          {it.hint && <span className="ml-auto max-w-[35%] shrink-0 truncate pl-3 font-mono text-[11px] text-faint">{it.hint}</span>}
+      {!hasGroups && <div className="px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint">{title}</div>}
+      {items.length === 0 && (
+        emptyContent ?? <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>
+      )}
+      {items.map((it, i) => {
+        const groupLabel = it.group ?? it.section;
+        const prevGroupLabel = i > 0 ? (items[i - 1].group ?? items[i - 1].section) : undefined;
+        const showGroup = !!groupLabel && (i === 0 || prevGroupLabel !== groupLabel);
+        return (
+          <Fragment key={it.id}>
+            {showGroup && (
+              <div
+                role="presentation"
+                data-picker-group={it.group}
+                data-testid={it.section ? "picker-section" : undefined}
+                className={cn(
+                  "px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint",
+                  i > 0 && "mt-1 border-t border-hairline pt-2",
+                )}
+              >
+                {groupLabel}
+              </div>
+            )}
+            <div
+              role="option"
+              aria-label={it.ariaLabel}
+              aria-selected={i === highlighted}
+              data-index={i}
+              onMouseEnter={() => onHover(i)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onPick(it);
+              }}
+              className={cn(
+                "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs",
+                i === highlighted ? "bg-veil-strong text-foreground" : "text-foreground/90",
+              )}
+            >
+              {it.icon && <span className="shrink-0 text-muted-foreground">{it.icon}</span>}
+              {it.stacked ? (
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-medium">{it.label}</span>
+                  {it.detail && <span className="truncate text-2xs text-muted-foreground">{it.detail}</span>}
+                </span>
+              ) : (
+                <>
+                  <span className="min-w-0 shrink-0 truncate font-medium">{it.label}</span>
+                  {it.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{it.detail}</span>}
+                </>
+              )}
+              {it.badge && (
+                <span className="ml-auto shrink-0 rounded bg-veil px-1.5 py-0.5 text-2xs text-muted-foreground">
+                  {it.badge}
+                </span>
+              )}
+              {it.hint && (
+                <span className={cn("max-w-[35%] shrink-0 truncate font-mono text-2xs text-faint", !it.badge && "ml-auto pl-3")}>
+                  {it.hint}
+                </span>
+              )}
+            </div>
+          </Fragment>
+        );
+      })}
+      {footer && (
+        <div className="mt-1 flex flex-wrap gap-x-4 border-t border-hairline px-2 pt-1.5 pb-0.5 text-2xs text-faint" data-testid="picker-footer">
+          {footer}
         </div>
-      ))}
+      )}
       {note && (
-        <div className="px-2 py-1.5 text-[11px] text-muted-foreground" data-testid="picker-note">
+        <div className="px-2 py-1.5 text-2xs text-muted-foreground" data-testid="picker-note">
           {note}
         </div>
       )}

@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { Check, Copy, Loader2, Square, SquareArrowOutUpRight } from "@/icons";
+import { Check, Copy, Globe, Loader2, Square, SquareArrowOutUpRight } from "@/icons";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { forwardAddress } from "@/lib/portForwards";
-import type { CloudPortForward } from "@/lib/api";
+import type { CloudPortForward, CloudWorkspacePreviewLink } from "@/lib/api";
 
 /**
  * One port, as 14.10 and 14.11 draw it: a dot for where it stands, the port,
@@ -52,7 +52,7 @@ function TextAction({ children, onClick, disabled, busy }: { children: string; o
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline-strong px-3 text-[12.5px] text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
+      className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline-strong px-3 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
     >
       {busy && <Loader2 className="size-3 animate-spin" aria-hidden />}
       {children}
@@ -62,6 +62,7 @@ function TextAction({ children, onClick, disabled, busy }: { children: string; o
 
 export function PortRow({
   row,
+  failure,
   where,
   busy,
   locked,
@@ -70,8 +71,15 @@ export function PortRow({
   onCopy,
   onStop,
   onForward,
+  previewLink,
+  canManagePreviews,
+  previewBusy,
+  onCreatePreviewLink,
+  onCopyPreviewLink,
+  onTurnOffPreviewLink,
 }: {
   row: PortRowModel;
+  failure?: string;
   /** "on Mac mini", "in the workspace": where the port listens. */
   where: string;
   /** A change to this port is under way. */
@@ -83,18 +91,24 @@ export function PortRow({
   onCopy: (localPort: number) => void;
   onStop: (port: number) => void;
   onForward: (port: number) => void;
+  previewLink?: CloudWorkspacePreviewLink;
+  canManagePreviews?: boolean;
+  previewBusy?: boolean;
+  onCreatePreviewLink?: (port: number) => void;
+  onCopyPreviewLink?: (url: string) => void;
+  onTurnOffPreviewLink?: (port: number) => void;
 }) {
   const { port, label, state } = row;
-  const dot = state.kind === "open" ? "bg-add" : state.kind === "listening" ? "bg-faint" : "bg-warning";
+  const dot = failure ? "bg-destructive" : state.kind === "open" ? "bg-add" : state.kind === "listening" ? "bg-faint" : "bg-warning";
   return (
     <div className="px-3 py-1.5" data-testid="cloud-port" data-port={port} data-state={state.kind}>
-      <div className="flex h-8 items-center gap-2.5 text-[12.5px]">
+      <div className="flex h-8 items-center gap-2.5 text-xs">
         <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-hidden />
         <span className="w-11 shrink-0 font-mono text-foreground">{port}</span>
         <span className="w-[118px] shrink-0 truncate text-muted-foreground" title={label ?? undefined} data-testid="cloud-port-process">
           {label ?? ""}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[12px]">
+        <span className="min-w-0 flex-1 truncate text-xs">
           {state.kind === "open" && (
             <>
               <span className="font-mono text-add" data-testid="cloud-port-address">
@@ -113,7 +127,8 @@ export function PortRow({
               <span className="font-mono text-faint line-through">{forwardAddress(state.localPort)}</span> <span className="text-warning">closed when the connection dropped</span>
             </span>
           )}
-          {state.kind === "listening" && <span className="text-faint">not forwarded</span>}
+          {failure && <span className="text-destructive">couldn’t forward</span>}
+          {state.kind === "listening" && !failure && <span className="text-faint">not forwarded</span>}
         </span>
         {state.kind === "open" && (
           <span className="flex shrink-0 items-center gap-1">
@@ -135,17 +150,52 @@ export function PortRow({
             </IconAction>
           </span>
         )}
-        {state.kind === "expired" && (
+        {failure ? (
+          <TextAction busy={busy} disabled={locked} onClick={() => onForward(port)}>
+            Retry
+          </TextAction>
+        ) : state.kind === "expired" ? (
           <TextAction busy={busy} disabled={locked} onClick={() => onForward(port)}>
             Start again
           </TextAction>
-        )}
-        {state.kind === "listening" && (
+        ) : state.kind === "listening" && (
           <TextAction busy={busy} disabled={locked} onClick={() => onForward(port)}>
             Forward
           </TextAction>
         )}
       </div>
+      {(previewLink || (canManagePreviews && onCreatePreviewLink)) && (
+        <div
+          className="ml-4 mt-1 flex flex-wrap items-center gap-2 border-l border-hairline pl-2 text-xs"
+          data-testid="cloud-port-preview-link"
+        >
+          <Globe className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+          {previewLink ? (
+            <>
+              <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={previewLink.url} data-testid="cloud-port-preview-url">
+                {previewLink.url}
+              </span>
+              {onCopyPreviewLink && (
+                <TextAction busy={false} disabled={false} onClick={() => onCopyPreviewLink(previewLink.url)}>
+                  Copy link
+                </TextAction>
+              )}
+              {canManagePreviews && onTurnOffPreviewLink && (
+                <TextAction busy={previewBusy} disabled={previewBusy} onClick={() => onTurnOffPreviewLink(port)}>
+                  Turn off
+                </TextAction>
+              )}
+            </>
+          ) : (
+            onCreatePreviewLink && (
+              <TextAction busy={previewBusy} disabled={previewBusy} onClick={() => onCreatePreviewLink(port)}>
+                Create preview link
+              </TextAction>
+            )
+          )}
+        </div>
+      )}
+      {failure && <p className="ml-4 border-l border-destructive/30 pl-2 text-xs text-destructive" role="alert">{failure}</p>}
     </div>
   );
 }

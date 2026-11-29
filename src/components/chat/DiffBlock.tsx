@@ -36,11 +36,11 @@ export function DiffBlock({
   const hidden = lines.length - shown.length;
   return (
     <div className="overflow-hidden rounded-md border border-hairline bg-well" data-testid="diff-block">
-      <div className="overflow-x-auto scrollbar-thin font-mono text-[12px] leading-[1.45]">
+      <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => (
           <DiffRow key={i} line={start == null ? l : { ...l, oldNo: l.oldNo == null ? undefined : l.oldNo + start - 1, newNo: l.newNo == null ? undefined : l.newNo + start - 1 }} numbered={start != null} />
         ))}
-        {hidden > 0 && <div className="px-2.5 py-1 text-[12px] text-faint">… {hidden} more lines</div>}
+        {hidden > 0 && <div className="px-2.5 py-1 text-xs text-faint">… {hidden} more lines</div>}
       </div>
     </div>
   );
@@ -142,9 +142,9 @@ export function UnifiedBlock({ unified, maxLines = 60 }: { path: string; unified
   const shown = lines.slice(0, maxLines);
   return (
     <div className="overflow-hidden rounded-md border border-hairline bg-well" data-testid="diff-block">
-      <div className="overflow-x-auto scrollbar-thin font-mono text-[12px] leading-[1.45]">
+      <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => <DiffRow key={i} line={l} numbered={numbered} />)}
-        {lines.length > shown.length && <div className="px-2.5 py-1 text-[12px] text-faint">… {lines.length - shown.length} more lines</div>}
+        {lines.length > shown.length && <div className="px-2.5 py-1 text-xs text-faint">… {lines.length - shown.length} more lines</div>}
       </div>
     </div>
   );

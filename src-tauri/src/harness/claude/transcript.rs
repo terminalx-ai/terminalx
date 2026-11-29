@@ -334,11 +334,32 @@ fn command_result(command: Option<(&str, &str)>, stdout: &str, out: &mut Vec<Pay
         } else {
             say(Signal::Current { model: None, effort: Some(level) });
         }
+    } else if stdout.to_ascii_lowercase().contains("fast mode") {
+        let lower = stdout.to_ascii_lowercase();
+        let warning = lower.contains("out of credit")
+            || lower.contains("credit")
+            || lower.contains("not available")
+            || lower.contains("unavailable")
+            || lower.contains("limit")
+            || lower.contains("requires extra usage")
+            || lower.contains("enable extra usage")
+            || lower.contains("overage");
+        if warning {
+            say(Signal::FastMode { enabled: false });
+            say(Signal::Refused { setting: Setting::FastMode, value: None, message: stdout.trim().to_string() });
+        } else if lower.contains("enabled") || lower.contains(" on") || lower.ends_with("on.") {
+            say(Signal::FastMode { enabled: true });
+        } else if lower.contains("disabled") || lower.contains(" off") || lower.ends_with("off.") {
+            say(Signal::FastMode { enabled: false });
+        } else if command.is_some_and(|(name, _)| name == "fast") {
+            say(Signal::Refused { setting: Setting::FastMode, value: None, message: stdout.trim().to_string() });
+        }
     } else {
         let Some((name, args)) = command else { return };
         let setting = match name {
             "model" => Setting::Model,
             "effort" => Setting::Effort,
+            "fast" => Setting::FastMode,
             _ => return,
         };
         let value = Some(args.trim()).filter(|args| !args.is_empty()).map(String::from);
@@ -663,6 +684,11 @@ pub fn prompt_source(frame: &Value) -> PromptSource {
 /// reports nothing.
 pub fn status_settings(frame: &Value) -> Option<Signal> {
     Signal::current(frame["model"]["id"].as_str(), frame["effort"]["level"].as_str())
+}
+
+/// Effective Fast mode state from a Claude Code status line frame (`fast_mode`, PRO-216).
+pub fn status_fast_mode(frame: &Value) -> Option<Signal> {
+    frame["fast_mode"].as_bool().map(|enabled| Signal::FastMode { enabled })
 }
 
 pub fn status_context_max(frame: &Value) -> Option<u64> {
@@ -1277,6 +1303,39 @@ mod tests {
         let old = serde_json::json!({"model": {"id": "claude-opus-5", "display_name": "Opus 5"}, "rate_limits": {}});
         assert_eq!(status_settings(&old), Some(Signal::Current { model: Some("claude-opus-5".into()), effort: None }));
         assert_eq!(status_settings(&serde_json::json!({"rate_limits": {}})), None);
+
+        // Recorded status_line.jsonl frames also report effective fast_mode (PRO-216).
+        let fast_states: Vec<Signal> = FRAMES.lines().filter_map(|line| status_fast_mode(&serde_json::from_str(line).unwrap())).collect();
+        assert_eq!(fast_states, vec![Signal::FastMode { enabled: false }; 5]);
+        assert_eq!(status_fast_mode(&serde_json::json!({"fast_mode": true})), Some(Signal::FastMode { enabled: true }));
+        assert_eq!(status_fast_mode(&old), None);
+    }
+
+    #[test]
+    fn fast_mode_command_output_and_credit_warning_are_decoded_from_transcript() {
+        let decode = |cmd: Option<(&str, &str)>, stdout: &str| {
+            let mut out = Vec::new();
+            command_result(cmd, stdout, &mut out);
+            out.into_iter()
+                .filter_map(|p| match p {
+                    Payload::ProviderSettings { signal } => Some(signal),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(decode(Some(("fast", "on")), "Fast mode ON — responses will use extra usage."), [Signal::FastMode { enabled: true }]);
+        assert_eq!(decode(Some(("fast", "off")), "Fast mode disabled."), [Signal::FastMode { enabled: false }]);
+        assert_eq!(
+            decode(Some(("fast", "on")), "Fast mode is off: your extra usage is out of credits."),
+            [
+                Signal::FastMode { enabled: false },
+                Signal::Refused {
+                    setting: Setting::FastMode,
+                    value: None,
+                    message: "Fast mode is off: your extra usage is out of credits.".into(),
+                },
+            ]
+        );
     }
 
     /// Claude Code 2.1.295, started with `--permission-mode manual` and taken

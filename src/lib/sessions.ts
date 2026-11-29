@@ -1,6 +1,7 @@
 import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { keepMessageTime } from "@/lib/messageActivity";
+import { syncSessionActivity } from "@/lib/idleUpdate";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -38,7 +39,7 @@ export interface SessionStoreState {
   /** Explicit navigation also reveals a destination that was collapsed. */
   navigationVersion: number;
   /** What the workspace shows when no session is selected. */
-  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "skills" | "project" | "bots" | "bot";
+  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "plans" | "skills" | "project" | "bots" | "bot";
   /** The issues browser opens its new-issue form when it next shows; it sets this back. */
   newIssueRequested: boolean;
   /** A cross-workspace navigation request can open one automation directly. */
@@ -195,7 +196,10 @@ function set(patch: Partial<State>) {
   state = next;
   if (shownChanged) reportShownSession(next.selectedSessionId);
   if (removedTabs.length) forgetClosedTabViews(removedTabs);
-  if (patch.sessions) setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+  if (patch.sessions) {
+    setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+    syncSessionActivity(next.sessions);
+  }
   for (const l of listeners) l();
 }
 
@@ -453,6 +457,11 @@ export function openBots() {
 /** Saved agent runs share the full workspace with issues and the dashboard. */
 export function openAutomations() {
   set({ selectedSessionId: null, view: "automations", selectedAutomationId: null });
+}
+
+/** Open the account's in-app plan comparison. */
+export function openPlans() {
+  set({ selectedSessionId: null, selectedCloudWorkspace: null, view: "plans", selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
 }
 
 /** A bot's view (PRO-468): its header, tabs and chats. */
@@ -931,7 +940,16 @@ export async function forkSession(id: string, tabId: string) {
   return s;
 }
 
-/** Fork at a turn (PRO-379) and open the fork; the result's `note` says what went differently, such as files left as they were. */
+/** Fork a tab into a new tab in the same workspace from its latest state, even mid-turn (PRO-236). */
+export async function forkTab(id: string, tabId: string) {
+  const forked = await api.forkTab(id, tabId);
+  upsertSession(forked.session);
+  selectSession(forked.session.id);
+  setSelectedAgent(forked.session.id, forked.tabId);
+  return forked;
+}
+
+/** Fork at a turn (PRO-236, PRO-379) and open the fork; the result's `note` says what went differently, such as files left as they were. */
 export async function forkTurn(id: string, tabId: string, endSeq: number, into: "tab" | "session") {
   const forked = await api.forkTurn(id, tabId, endSeq, into);
   upsertSession(forked.session);

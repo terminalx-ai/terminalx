@@ -51,6 +51,22 @@ pub async fn account_status(
     tauri::async_runtime::spawn_blocking(move || account.status(&app)).await.map_err(err)
 }
 
+#[tauri::command]
+pub async fn account_update_display_name(
+    app: AppHandle,
+    name: String,
+    context_revision: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::account::AccountStatus> {
+    let account = state.account.clone();
+    // PRO-305 follows the shared Phase 2 rollout.
+    let enabled = state.cloud_workspaces.phase2_contracts_available();
+    tauri::async_runtime::spawn_blocking(move || account.update_display_name(&app, enabled, &name, &context_revision))
+        .await
+        .map_err(err)?
+        .map_err(str::to_owned)
+}
+
 /// Read the organizations and the role in each again from the account service.
 #[tauri::command]
 pub async fn account_refresh_roles(
@@ -72,6 +88,37 @@ pub async fn account_sign_in(
     require_main_window(&window)?;
     let account = state.account.clone();
     tauri::async_runtime::spawn_blocking(move || account.begin_sign_in(&app)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+pub async fn account_sign_in_sso(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
+    organization_id: String,
+    connection_id: Option<String>,
+) -> CmdResult<crate::account::AccountStatus> {
+    require_main_window(&window)?;
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        account.begin_sso_sign_in(&app, &organization_id, connection_id.as_deref())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn account_cancel_sign_in(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::account::AccountStatus> {
+    require_main_window(&window)?;
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || account.cancel_sign_in(&app))
+        .await
+        .map_err(err)
 }
 
 /// A sign-in link pasted in place of the browser's button opening the app
@@ -118,11 +165,25 @@ pub async fn organization_create(
     window: tauri::WebviewWindow,
     name: String,
     idempotency_key: String,
+    slug: Option<String>,
     state: tauri::State<'_, crate::AppState>,
 ) -> CmdResult<crate::account::OrganizationCreated> {
     require_main_window(&window)?;
     let account = state.account.clone();
-    tauri::async_runtime::spawn_blocking(move || account.create_organization(&name, &idempotency_key))
+    tauri::async_runtime::spawn_blocking(move || account.create_organization(&name, &idempotency_key, slug.as_deref()))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn organization_slug_availability(
+    slug: String,
+    organization_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::account::OrganizationSlugAvailability> {
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || account.check_organization_slug_availability(&slug, organization_id.as_deref()))
         .await
         .map_err(err)?
         .map_err(err)
@@ -238,6 +299,42 @@ pub async fn organization_member_remove(
     state: tauri::State<'_, crate::AppState>,
 ) -> MembersResult {
     members_call(state, move |service| service.remove(&user_id, &context_revision)).await
+}
+
+// ------------------------------------------------- invitations to the viewer
+
+type InvitesResult = Result<serde_json::Value, crate::organization_invites::OrganizationInvitesError>;
+
+async fn invites_call(
+    state: tauri::State<'_, crate::AppState>,
+    operation: impl FnOnce(&crate::organization_invites::OrganizationInvitesService) -> InvitesResult + Send + 'static,
+) -> InvitesResult {
+    let service = state.organization_invites.clone();
+    tauri::async_runtime::spawn_blocking(move || operation(&service))
+        .await
+        .map_err(|_| crate::organization_invites::OrganizationInvitesError::local("organization_invites_unavailable"))?
+}
+
+/// Invitations addressed to the signed-in person (PRO-175).
+#[tauri::command]
+pub async fn my_invites(state: tauri::State<'_, crate::AppState>) -> InvitesResult {
+    invites_call(state, |service| service.run(crate::organization_invites::InviteRequest::List)).await
+}
+
+/// What the inviting organization has ready, before joining (PRO-175).
+#[tauri::command]
+pub async fn my_invite_welcome(invite_id: String, state: tauri::State<'_, crate::AppState>) -> InvitesResult {
+    invites_call(state, move |service| service.run(crate::organization_invites::InviteRequest::Welcome(&invite_id))).await
+}
+
+#[tauri::command]
+pub async fn my_invite_accept(invite_id: String, state: tauri::State<'_, crate::AppState>) -> InvitesResult {
+    invites_call(state, move |service| service.run(crate::organization_invites::InviteRequest::Accept(&invite_id))).await
+}
+
+#[tauri::command]
+pub async fn my_invite_decline(invite_id: String, state: tauri::State<'_, crate::AppState>) -> InvitesResult {
+    invites_call(state, move |service| service.run(crate::organization_invites::InviteRequest::Decline(&invite_id))).await
 }
 
 // ------------------------------------------------------ organization compute
@@ -787,6 +884,18 @@ pub async fn cloud_agent_logins(
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.agent_logins(org_id.as_deref()))
 }
 
+#[tauri::command]
+pub async fn cloud_agent_login_affected_workspaces(
+    provider: crate::cloud_workspaces::AgentLoginProvider,
+    context_revision: String,
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::AgentLoginAffectedWorkspaces, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| {
+        service.agent_login_affected_workspaces(provider, &context_revision, org_id.as_deref())
+    })
+}
+
 /// Store an agent's login for the organization's cloud workspaces. The
 /// order matters: consent and the owner-or-admin check first, and only then
 /// is a key asked for or this computer's login read.
@@ -871,6 +980,58 @@ pub async fn cloud_agent_login_connect(
         .map_err(|_| CloudWorkspaceClientError::task_failed(RequestRisk::Mutation))?
 }
 
+/// Store Amazon Bedrock as Claude Code's login for the organization's cloud
+/// workspaces (PRO-200). The page sends the region, test model, sign-in
+/// way and the access key ID; the secret access key or Bedrock API key is
+/// asked for here, in a native secure dialog, after consent and the
+/// owner-or-admin check. The account service tests it with Bedrock before
+/// storing it, and a refusal comes back with Bedrock's own error.
+#[tauri::command]
+pub async fn cloud_agent_bedrock_connect(
+    app: AppHandle,
+    settings: crate::cloud_workspaces::BedrockSettings,
+    consent: crate::cloud_workspaces::AgentLoginConsent,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::AgentLogin, crate::cloud_workspaces::BedrockConnectError> {
+    use crate::cloud_workspaces::{AgentLoginKind, AgentLoginProvider, BedrockAuth, CloudWorkspaceClientError, RequestRisk};
+    if !settings.valid() {
+        return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false).into());
+    }
+    static GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = GUARD.try_lock().map_err(|_| CloudWorkspaceClientError::local("cloud_provider_operation_in_progress", true))?;
+    let service = state.cloud_workspaces.clone();
+    let authorization = tauri::async_runtime::spawn_blocking(move || service.authorize_agent_login(AgentLoginProvider::Claude, &consent))
+        .await
+        .map_err(|_| CloudWorkspaceClientError::task_failed(RequestRisk::Read))??;
+    // Off until the account service says this organization takes Bedrock logins.
+    if !state.account.phase2_ready(crate::account::PHASE2_AGENT_LOGIN_BEDROCK, Some(authorization.organization_id()), None) {
+        return Err(CloudWorkspaceClientError::local("cloud_agent_bedrock_unavailable", false).into());
+    }
+    let organization = dialog_name(state.account.organization_name(authorization.organization_id()), authorization.organization_id());
+    let unavailable = || CloudWorkspaceClientError::local("cloud_provider_secure_input_unavailable", false);
+    let (title, field, what) = match settings.auth {
+        BedrockAuth::AwsKeys => ("AWS secret access key", "Secret access key", format!("the secret access key for {}", settings.access_key_id.as_deref().unwrap_or_default())),
+        BedrockAuth::ApiKey => ("Bedrock API key", "Bedrock API key", "the Amazon Bedrock API key".to_owned()),
+    };
+    let text = format!(
+        "{}Enter {what} that Claude Code in organization {organization} uses for Amazon Bedrock in {}. The account service sends Bedrock one short test message with it, then stores it encrypted; it is not shown again. {}",
+        replacement_notice("Claude Code", &organization, authorization.replaces()),
+        settings.region,
+        authorization.reach(AgentLoginKind::Bedrock).sentence()
+    );
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let _ = sender.send(secure_prompt(title, &text, field));
+    })
+    .map_err(|_| unavailable())?;
+    let entered = tauri::async_runtime::spawn_blocking(move || receiver.recv()).await.map_err(|_| unavailable())?.map_err(|_| unavailable())?;
+    let secret = entered.map_err(ProviderPromptError::client_error)?;
+    let service = state.cloud_workspaces.clone();
+    tauri::async_runtime::spawn_blocking(move || service.save_bedrock_login(authorization, &settings, secret))
+        .await
+        .map_err(|_| CloudWorkspaceClientError::task_failed(RequestRisk::Mutation))?
+}
+
 /// What the native dialog for the sign-in's code says: what it finishes,
 /// what is replaced, and who the login reaches (a default for a new login,
 /// the stored scope for one that is replaced).
@@ -890,6 +1051,7 @@ fn replacement_notice(agent: &str, organization: &str, replaces: Option<crate::c
     match replaces {
         Some(AgentLoginKind::ApiKey) => format!("THIS REPLACES the API key now stored for {agent} in {organization}.\n\n"),
         Some(AgentLoginKind::LoginDocument) => format!("THIS REPLACES the login now stored for {agent} in {organization}.\n\n"),
+        Some(AgentLoginKind::Bedrock) => format!("THIS REPLACES the Amazon Bedrock login now stored for {agent} in {organization}.\n\n"),
         None => String::new(),
     }
 }
@@ -958,6 +1120,9 @@ fn local_login_confirmation(
         ),
         Some(AgentLoginKind::LoginDocument) => format!(
             "THIS REPLACES the login now stored for {agent} in {organization}. When the lent sign-in expires, {agent} agents in every workspace of the organization stop until a login is connected again.\n\n"
+        ),
+        Some(AgentLoginKind::Bedrock) => format!(
+            "THIS REPLACES the Amazon Bedrock login now stored for {agent} in {organization}. When the lent sign-in expires, {agent} agents in every workspace of the organization stop until a login is connected again.\n\n"
         ),
         None => String::new(),
     };
@@ -1418,6 +1583,84 @@ pub async fn cloud_agent_route_remove(
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.remove_agent_route(org_id.as_deref(), &context_revision, agent))
 }
 
+// ------------------------------------------- organization routes (PRO-310)
+
+/// The organization's routes, set by owners and admins for everyone.
+#[tauri::command]
+pub async fn cloud_organization_routes(
+    state: tauri::State<'_, crate::AppState>,
+    org_id: Option<String>,
+) -> Result<serde_json::Value, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.organization_routes(org_id.as_deref()))
+}
+
+/// Add an organization route. In order: the request is checked (the key
+/// is on, the caller manages the organization, the repository and the
+/// template); only then is the credential asked for in a native secure
+/// dialog and tested from this Mac; it is saved when the test passed,
+/// could not read the endpoint's model list, or the owner chose to save
+/// anyway. A failed test saves nothing.
+#[tauri::command]
+pub async fn cloud_organization_route_add(
+    app: AppHandle,
+    add: crate::cloud_workspaces::OrganizationRouteAdd,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::AgentRouteSaved, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    use crate::cloud_workspaces::{AgentRouteSaved, CloudWorkspaceClientError, RequestRisk};
+    static GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = GUARD.try_lock().map_err(|_| CloudWorkspaceClientError::local("cloud_provider_operation_in_progress", true))?;
+    let add = std::sync::Arc::new(add);
+    let service = state.cloud_workspaces.clone();
+    let prepared = add.clone();
+    let change = tauri::async_runtime::spawn_blocking(move || service.prepare_organization_route(&prepared))
+        .await
+        .map_err(|_| CloudWorkspaceClientError::task_failed(RequestRisk::Read))??;
+    let change = std::sync::Arc::new(change);
+    let organization = dialog_name(state.account.organization_name(&change.organization_id), &change.organization_id);
+    let agent = add.agent.label();
+    let host = change.host().map(|host| dialog_text(&host)).unwrap_or_else(|| "the endpoint".into());
+    let title = format!("{agent} custom provider credential");
+    let text = crate::platform_profile::localize(&format!(
+        "Enter the credential for {host} ({}). It is tested from this Mac, then sent to the account service, which encrypts it and hands it to {agent} in every cloud workspace on {} in organization {organization}. It is not shown again.",
+        dialog_text(&change.template.label),
+        dialog_text(add.repository.trim())
+    ));
+    let unavailable = || CloudWorkspaceClientError::local("cloud_provider_secure_input_unavailable", false);
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let _ = sender.send(secure_prompt(&title, &text, "Credential"));
+    })
+    .map_err(|_| unavailable())?;
+    let entered = tauri::async_runtime::spawn_blocking(move || receiver.recv()).await.map_err(|_| unavailable())?.map_err(|_| unavailable())?;
+    let credential = entered.map_err(ProviderPromptError::client_error)?;
+    let checking = change.clone();
+    let (credential, checked) = tauri::async_runtime::spawn_blocking(move || {
+        let checked = checking.check(&credential);
+        (credential, checked)
+    })
+    .await
+    .map_err(|_| CloudWorkspaceClientError::task_failed(RequestRisk::Read))?;
+    if checked.outcome == "failed" && !add.save_unchecked {
+        return Ok(AgentRouteSaved { saved: false, check: Some(checked), routes: None });
+    }
+    let service = state.cloud_workspaces.clone();
+    let routes = tauri::async_runtime::spawn_blocking(move || service.add_organization_route(&change, &add, credential))
+        .await
+        .map_err(|_| CloudWorkspaceClientError::task_failed(RequestRisk::Mutation))??;
+    Ok(AgentRouteSaved { saved: true, check: Some(checked), routes: Some(routes) })
+}
+
+/// Remove an organization route: new sessions use each member's own login.
+#[tauri::command]
+pub async fn cloud_organization_route_remove(
+    route_id: String,
+    context_revision: String,
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<serde_json::Value, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.remove_organization_route(org_id.as_deref(), &context_revision, &route_id))
+}
+
 #[tauri::command]
 pub async fn cloud_provider_disconnect(
     provider: crate::cloud_workspaces::CloudWorkspaceProviderId,
@@ -1528,6 +1771,24 @@ pub async fn cloud_workspace_repositories(
 }
 
 #[tauri::command]
+pub fn cloud_workspace_link_pending(state: tauri::State<'_, crate::AppState>) -> Option<crate::desktop_links::WorkspaceLink> {
+    state.cloud_workspaces.pending_link()
+}
+
+#[tauri::command]
+pub fn cloud_workspace_link_clear(link: crate::desktop_links::WorkspaceLink, state: tauri::State<'_, crate::AppState>) {
+    state.cloud_workspaces.clear_pending_link(&link);
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_link_resolve(
+    link: crate::desktop_links::WorkspaceLink,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::ResolvedWorkspaceLink, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.resolve_link(&link))
+}
+
+#[tauri::command]
 pub async fn cloud_workspaces(
     state: tauri::State<'_, crate::AppState>,
     org_id: Option<String>,
@@ -1562,6 +1823,110 @@ pub async fn cloud_workspace_follow_delete(org_id: String, workspace_id: String,
 #[tauri::command]
 pub async fn cloud_workspace_reassign(org_id: String, workspace_id: String, input: serde_json::Value, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::WorkspaceReassignResponse, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.workspace_reassign(&org_id, &workspace_id, input))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_mentions(org_id: String, workspace_id: String, input: serde_json::Value, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::WorkspaceMentionsResponse, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.workspace_mentions(&org_id, &workspace_id, input))
+}
+
+// Team artifacts (PRO-158).
+#[tauri::command]
+pub async fn team_artifacts_list(org_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::TeamArtifactList, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.team_artifacts(&org_id))
+}
+
+#[tauri::command]
+pub async fn team_artifact_get(org_id: String, artifact_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::TeamArtifactDetail, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.team_artifact(&org_id, &artifact_id))
+}
+
+#[tauri::command]
+pub async fn team_artifact_content(org_id: String, artifact_id: String, version: u32, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::TeamArtifactContent, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.team_artifact_content(&org_id, &artifact_id, version))
+}
+
+#[tauri::command]
+pub async fn team_artifact_publish(org_id: String, input: crate::cloud_workspaces::TeamArtifactPublishInput, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::TeamArtifactPublished, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.publish_team_artifact(&org_id, input))
+}
+
+#[tauri::command]
+pub async fn team_artifact_delete(org_id: String, artifact_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::TeamArtifactDeleted, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.delete_team_artifact(&org_id, &artifact_id))
+}
+
+#[tauri::command]
+pub async fn team_artifact_version_delete(org_id: String, artifact_id: String, version: u32, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::TeamArtifactVersionDeleted, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.delete_team_artifact_version(&org_id, &artifact_id, version))
+}
+
+/// The file the person picks for Publish… (PRO-158). The picker is opened
+/// here, so the window learns only the file chosen: its name and its text,
+/// refused past the team artifact cap. `None` when nothing was picked.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamArtifactPickedFile {
+    name: String,
+    content: Option<String>,
+    refused: Option<&'static str>,
+}
+
+#[tauri::command]
+pub async fn team_artifact_pick_file(app: tauri::AppHandle, org_id: String, state: tauri::State<'_, crate::AppState>) -> Result<Option<TeamArtifactPickedFile>, String> {
+    use std::io::Read;
+    use tauri_plugin_dialog::DialogExt;
+    // Nothing is picked or read for an organization without team artifacts.
+    let service = state.cloud_workspaces.clone();
+    let ready = tauri::async_runtime::spawn_blocking(move || service.team_artifacts_ready(&org_id)).await;
+    if !matches!(ready, Ok(Ok(()))) { return Err("team_artifacts_unavailable".to_string()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(picked) = app.dialog().file().add_filter("Pages and notes", &["md", "markdown", "html", "htm", "txt"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|_| "unreadable".to_string())?;
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let limit = crate::cloud_workspaces::TEAM_ARTIFACT_CONTENT_BYTES;
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&path).and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes));
+        let (content, refused) = match read {
+            Err(_) => (None, Some("unreadable")),
+            Ok(_) if bytes.len() > limit => (None, Some("too_large")),
+            Ok(_) => match String::from_utf8(bytes) {
+                Ok(text) => (Some(text), None),
+                Err(_) => (None, Some("not_text")),
+            },
+        };
+        Ok(Some(TeamArtifactPickedFile { name, content, refused }))
+    }).await.map_err(|_| "unreadable".to_string())?
+}
+
+/// PRO-154: shared model slots, organization snippets and action prompts.
+#[tauri::command]
+pub async fn shared_setups(org_id: String, op: crate::cloud_workspaces::SharedSetupsOp, state: tauri::State<'_, crate::AppState>) -> Result<serde_json::Value, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    let risk = op.risk();
+    cloud_command!(state, risk, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.shared_setups(&org_id, op))
+}
+
+/// PRO-241: the organization's current announcement for this build.
+#[tauri::command]
+pub async fn announcements_current(org_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::CurrentAnnouncement, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.current_announcement(&org_id))
+}
+
+#[tauri::command]
+pub async fn nudge_preference(org_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::NudgePreference, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.nudge_preference(&org_id))
+}
+
+#[tauri::command]
+pub async fn nudge_preference_set(org_id: String, enabled: bool, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::NudgePreference, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.set_nudge_preference(&org_id, enabled))
+}
+
+#[tauri::command]
+pub async fn nudge_send(org_id: String, input: crate::cloud_workspaces::WorkspaceNudgeInput, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::NudgeReceipt, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.send_nudge(&org_id, input))
 }
 
 // Internal transport surface only; the service holds production activation.
@@ -1603,6 +1968,32 @@ pub async fn cloud_workspace_restart(workspace_id: String, org_id: Option<String
 #[tauri::command]
 pub async fn cloud_workspace_details(workspace_id: String, org_id: Option<String>, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::CloudWorkspaceDetailsResponse, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.details(org_id.as_deref(), &workspace_id))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_agent_browser(workspace_id: String, org_id: Option<String>, enabled: Option<bool>, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::AgentBrowserState, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    let risk = if enabled.is_some() { crate::cloud_workspaces::RequestRisk::Mutation } else { crate::cloud_workspaces::RequestRisk::Read };
+    cloud_command!(state, risk, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.agent_browser(org_id.as_deref(), &workspace_id, enabled))
+}
+
+#[tauri::command]
+pub async fn organization_billing(org_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::OrganizationBilling, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.organization_billing(&org_id))
+}
+
+#[tauri::command]
+pub async fn organization_billing_portal(org_id: String, view: crate::cloud_workspaces::BillingView, state: tauri::State<'_, crate::AppState>) -> Result<String, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.organization_billing_portal(&org_id, view))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_precreate_usage(org_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::CloudPrecreateUsage, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.precreate_usage(&org_id))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_start_progress(workspace_id: String, operation_id: String, org_id: String, state: tauri::State<'_, crate::AppState>) -> Result<crate::cloud_workspaces::CloudStartProgress, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.start_progress(&org_id, &workspace_id, &operation_id))
 }
 
 async fn cloud_workspace_lifecycle(
@@ -1690,8 +2081,44 @@ pub async fn cloud_workspace_shares(
     workspace_id: String,
     state: tauri::State<'_, crate::AppState>,
     org_id: Option<String>,
+    context_revision: Option<String>,
 ) -> Result<crate::cloud_workspaces::CloudWorkspaceShares, crate::cloud_workspaces::CloudWorkspaceClientError> {
-    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.shares(org_id.as_deref(), &workspace_id))
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.shares(org_id.as_deref(), &workspace_id, context_revision.as_deref()))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_groups(
+    org_id: String,
+    query: String,
+    cursor: Option<String>,
+    context_revision: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudGroupPage, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.workspace_groups(&org_id, &query, cursor.as_deref(), &context_revision))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_shares_apply(
+    workspace_id: String,
+    org_id: String,
+    request: crate::cloud_workspaces::CloudAccessApply,
+    context_revision: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudAccessApplied, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.apply_shares(&org_id, &workspace_id, request, &context_revision))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_general_access_put(
+    workspace_id: String,
+    org_id: Option<String>,
+    access_revision: String,
+    general_access: crate::cloud_workspaces::GeneralAccess,
+    context_revision: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::GeneralAccessChange, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>|
+        service.general_access_put(org_id.as_deref(), &workspace_id, &access_revision, general_access, &context_revision))
 }
 
 #[tauri::command]
@@ -1702,9 +2129,10 @@ pub async fn cloud_workspace_share_put(
     can_approve: bool,
     state: tauri::State<'_, crate::AppState>,
     org_id: Option<String>,
+    context_revision: Option<String>,
 ) -> Result<crate::cloud_workspaces::CloudWorkspaceShareChange, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service
-        .share_put(org_id.as_deref(), &workspace_id, &user_id, role, can_approve))
+        .share_put_in_context(org_id.as_deref(), &workspace_id, &user_id, role, can_approve, context_revision.as_deref()))
 }
 
 #[tauri::command]
@@ -1716,6 +2144,35 @@ pub async fn cloud_workspace_share_revoke(
 ) -> Result<crate::cloud_workspaces::CloudWorkspaceShareChange, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service
         .share_revoke(org_id.as_deref(), &workspace_id, &user_id))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_preview_links(
+    workspace_id: String,
+    state: tauri::State<'_, crate::AppState>,
+    org_id: Option<String>,
+) -> Result<crate::cloud_workspaces::CloudWorkspacePreviewLinks, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.preview_links(org_id.as_deref(), &workspace_id))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_preview_link_create(
+    workspace_id: String,
+    port: u16,
+    state: tauri::State<'_, crate::AppState>,
+    org_id: Option<String>,
+) -> Result<crate::cloud_workspaces::CloudWorkspacePreviewLink, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.create_preview_link(org_id.as_deref(), &workspace_id, port))
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_preview_link_revoke(
+    workspace_id: String,
+    port: u16,
+    state: tauri::State<'_, crate::AppState>,
+    org_id: Option<String>,
+) -> Result<crate::cloud_workspaces::CloudWorkspacePreviewLinkRevoked, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.revoke_preview_link(org_id.as_deref(), &workspace_id, port))
 }
 
 /// The organization's scheduled cloud tasks, or one workspace's (PRO-37).
@@ -1752,8 +2209,17 @@ pub async fn cloud_schedule_create(
     input: crate::cloud_workspaces::CloudScheduleCreateInput,
     state: tauri::State<'_, crate::AppState>,
     org_id: Option<String>,
-) -> Result<crate::cloud_workspaces::CloudSchedule, crate::cloud_workspaces::CloudWorkspaceClientError> {
+) -> Result<crate::cloud_workspaces::CloudScheduleWriteResult, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_create(org_id.as_deref(), &input))
+}
+
+#[tauri::command]
+pub async fn cloud_schedule_webhook_rotate(
+    schedule_id: String,
+    org_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleWriteResult, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_webhook_rotate(Some(&org_id), &schedule_id))
 }
 
 /// Pause a scheduled task (`active: false`) or resume a paused one.
@@ -1765,6 +2231,38 @@ pub async fn cloud_schedule_set_active(
     org_id: Option<String>,
 ) -> Result<crate::cloud_workspaces::CloudSchedule, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_set_active(org_id.as_deref(), &schedule_id, active))
+}
+
+#[tauri::command]
+pub async fn cloud_schedule_edit(
+    org_id: String,
+    schedule_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleEdit, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_edit(&org_id, &schedule_id))
+}
+
+#[tauri::command]
+pub async fn cloud_schedule_patch(
+    org_id: String,
+    schedule_id: String,
+    expected_updated_at: u64,
+    confirm_provider_spend: bool,
+    input: crate::cloud_workspaces::CloudScheduleCreateInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudSchedule, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_patch(&org_id, &schedule_id, expected_updated_at, confirm_provider_spend, &input))
+}
+
+#[tauri::command]
+pub async fn cloud_schedule_run_now(
+    org_id: String,
+    schedule_id: String,
+    confirm_provider_spend: bool,
+    idempotency_key: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleRunNow, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_run_now(&org_id, &schedule_id, confirm_provider_spend, &idempotency_key))
 }
 
 #[tauri::command]
@@ -1793,9 +2291,10 @@ pub async fn cloud_workspace_set_access(
     access_mode: crate::cloud_workspaces::WorkspaceAccessMode,
     state: tauri::State<'_, crate::AppState>,
     org_id: Option<String>,
+    context_revision: Option<String>,
 ) -> Result<crate::cloud_workspaces::CloudWorkspace, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service
-        .set_access(org_id.as_deref(), &workspace_id, access_mode))
+        .set_access(org_id.as_deref(), &workspace_id, access_mode, context_revision.as_deref()))
 }
 
 #[tauri::command]
@@ -1921,6 +2420,32 @@ pub async fn pairing_set_keep_awake(
     require_main_window(&window)?;
     let pairing = state.pairing.clone();
     tauri::async_runtime::spawn_blocking(move || pairing.set_keep_awake(enabled)).await.map_err(err)?.map_err(err)
+}
+
+/// Allow or disallow paired phones controlling this Mac (PRO-303).
+#[tauri::command]
+pub async fn pairing_set_remote_control(
+    window: tauri::WebviewWindow,
+    enabled: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::pairing::PairingStatus> {
+    require_main_window(&window)?;
+    state.pairing.set_remote_control(enabled).await.map_err(err)
+}
+
+/// Default for "Guests may approve permissions" when sharing a session (PRO-303).
+#[tauri::command]
+pub async fn pairing_set_guests_may_approve(
+    window: tauri::WebviewWindow,
+    enabled: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::pairing::PairingStatus> {
+    require_main_window(&window)?;
+    let pairing = state.pairing.clone();
+    tauri::async_runtime::spawn_blocking(move || pairing.set_guests_may_approve_permissions(enabled))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 /// This Mac's name as the user's other devices show it (#686).
@@ -2251,6 +2776,147 @@ pub async fn stats_usage_refresh(state: State<'_, AppState>, scope: String, gene
         .map_err(err)?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudTransferImport {
+    org_id: String,
+    account_revision: String,
+    project_path: String,
+    title: String,
+    harness: String,
+    branch: String,
+    commit: String,
+    bundle: Option<String>,
+    transcript: String,
+}
+
+#[derive(Serialize)]
+pub struct CloudTransferImportError {
+    code: &'static str,
+    message: String,
+}
+
+impl From<String> for CloudTransferImportError {
+    fn from(message: String) -> Self {
+        Self { code: "transfer_import_failed", message }
+    }
+}
+
+impl From<anyhow::Error> for CloudTransferImportError {
+    fn from(error: anyhow::Error) -> Self {
+        if let Some(missing) = error.downcast_ref::<crate::workspace_transfer_bundle::MissingPrerequisite>() {
+            return Self { code: "transfer_fetch_first", message: missing.to_string() };
+        }
+        if error.is::<crate::workspace_transfer_bundle::TooManyPrerequisites>() {
+            return Self { code: "transfer_too_many_prerequisites", message: error.to_string() };
+        }
+        if error.is::<crate::workspace_transfer_bundle::TransferSubmodules>() {
+            return Self { code: "transfer_submodules", message: error.to_string() };
+        }
+        err(error).into()
+    }
+}
+
+#[tauri::command]
+pub async fn cloud_transfer_import(app: AppHandle, state: State<'_, AppState>, input: CloudTransferImport) -> Result<SessionEntry, CloudTransferImportError> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use crate::workspace_transfer_bundle as transfer;
+    let account = state.account.clone();
+    let authorized = |account: &crate::account::AccountManager, input: &CloudTransferImport| {
+        account.current_revision().is_some_and(|(_, revision)| revision == input.account_revision)
+            && account.phase2_ready("cloud.workspaces.transfer-to-local.v1", Some(&input.org_id), None)
+    };
+    if !authorized(&account, &input) { return Err("The cloud account changed.".to_owned().into()); }
+    // A repository without a remote can also land in a new, empty folder:
+    // it becomes a fresh repository that receives the whole history.
+    let initialized = !git::is_repo(Path::new(&input.project_path));
+    if initialized {
+        let project = Path::new(&input.project_path);
+        if !crate::workspace_transfer_bundle::is_empty_folder(project) {
+            return Err("This folder is not a Git project. Choose a local Git project, or an empty folder.".to_owned().into());
+        }
+        if input.bundle.is_none() {
+            return Err("This branch builds on commits from its remote. Choose a local clone of that repository.".to_owned().into());
+        }
+    }
+    // An empty folder has no repository configuration to review.
+    if !initialized && !crate::configuration_commands::review(&app, &input.project_path).await? {
+        return Err("Repository configuration was not trusted.".to_owned().into());
+    }
+    let sessions = state.sessions().map_err(err)?;
+    let ticket = crate::github_process::ticket();
+    let input_path = input.project_path.clone();
+    github_work(move || crate::github_process::with_ticket(ticket, || -> anyhow::Result<SessionEntry> {
+        anyhow::ensure!(authorized(&account, &input), "The cloud account changed.");
+        anyhow::ensure!(input.transcript.len() <= 6 * 1024 * 1024, "Conversation is too large.");
+        let transcript = serde_json::from_slice::<Vec<transfer::TranscriptMessage>>(&STANDARD.decode(&input.transcript)?)?;
+        let pin = transfer::BranchCommit::new(&input.branch, &input.commit)?;
+        let project = Path::new(&input.project_path);
+        if initialized {
+            transfer::init_empty_destination(project, &pin)?;
+        }
+        transfer::check_branch_namespace(project, &pin)?;
+        if let Some(encoded) = &input.bundle {
+            anyhow::ensure!(encoded.len() as u64 <= transfer::MAX_BUNDLE_BYTES.div_ceil(3) * 4, "Git bundle is too large.");
+            let bundle_directory = tempfile::tempdir()?;
+            let bundle_path = bundle_directory.path().join("workspace.bundle");
+            std::fs::write(&bundle_path, STANDARD.decode(encoded)?)?;
+            let validated = transfer::validate_bundle(project, &bundle_path, &pin)?;
+            anyhow::ensure!(authorized(&account, &input), "The cloud account changed.");
+            validated.promote(project)?;
+        } else {
+            transfer::require_commit(project, &pin, pin.commit())?;
+            transfer::validate_checkout(project, &pin)?;
+        }
+        anyhow::ensure!(authorized(&account, &input), "The cloud account changed.");
+        let name = format!("transfer-{}", uuid::Uuid::now_v7().simple());
+        let local_pin = transfer::choose_local_branch(project, &pin, &name)?;
+        let created_branch = transfer::ensure_local_branch(project, &local_pin)?;
+        let path = git::worktree_path(project, &name);
+        let mut checkout_created = false;
+        let mut session_created = None;
+        let imported = (|| -> anyhow::Result<SessionEntry> {
+            transfer::checkout(project, &path, &local_pin)?;
+            checkout_created = true;
+            anyhow::ensure!(authorized(&account, &input), "The cloud account changed.");
+            let mut request: NewSession = serde_json::from_value(serde_json::json!({
+                "projectPath": input.project_path, "title": input.title, "useWorktree": false,
+                "cwd": path, "tab": { "harness": input.harness },
+            }))?;
+            crate::session_ops::prefer_native_codex_session(&mut request);
+            let local = sessions.create_on(&request, None)?;
+            session_created = Some(local.clone());
+            transfer::save_transcript(&local, transcript)?;
+            Ok(local)
+        })();
+        match imported {
+            Ok(local) => Ok(local),
+            Err(error) => {
+                let cleanup = (|| -> anyhow::Result<()> {
+                    if let Some(local) = session_created {
+                        let tab = local.tabs.first().ok_or_else(|| anyhow::anyhow!("No transfer conversation"))?;
+                        let log = crate::store::log_path(&local.id, &tab.id)?;
+                        anyhow::ensure!(!log.exists(), "The local conversation acquired a transcript and was kept.");
+                        sessions.delete_session(&local.id)?;
+                    }
+                    transfer::rollback_import_checkout(project, &path, &local_pin, checkout_created, created_branch)
+                })();
+                match cleanup {
+                    Ok(()) => Err(error),
+                    Err(cleanup) => Err(error.context(format!("Transfer rollback was incomplete: {cleanup}"))),
+                }
+            }
+        }
+    })).await.map_err(err)?.map_err(|error| {
+        // A failed first move into an empty folder leaves it empty again.
+        let error = match initialized.then(|| crate::workspace_transfer_bundle::discard_empty_destination(Path::new(&input_path))) {
+            Some(Err(cleanup)) => error.context(format!("The new repository was kept: {cleanup}")),
+            _ => error,
+        };
+        CloudTransferImportError::from(error)
+    })
+}
+
 /// Create a session: an index entry around an existing checkout, or a new
 /// worktree and its first tab. The index entry lands before anything else can
 /// fail after it, so a session whose agent never starts is still visible and
@@ -2485,6 +3151,112 @@ pub fn copy_text(text: String) -> CmdResult<()> {
         return Err("The clipboard could not be written.".into());
     }
     Ok(())
+}
+
+/// Read local file paths currently copied to the system clipboard (e.g. Finder ⌘C)
+/// so ⌘⇧V can paste them as `@path` mentions (PRO-238).
+#[tauri::command(async)]
+pub fn read_clipboard_file_paths() -> CmdResult<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"ObjC.import('AppKit');
+var pb = $.NSPasteboard.generalPasteboard;
+var items = pb.pasteboardItems;
+var out = [];
+if (items) {
+  var count = items.count;
+  for (var i = 0; i < count; i++) {
+    var raw = items.objectAtIndex(i).stringForType($.NSPasteboardTypeFileURL);
+    if (raw) {
+      var u = $.NSURL.URLWithString(raw);
+      if (u && u.path) out.push(ObjC.unwrap(u.path));
+    }
+  }
+}
+out.join('\n');"#;
+        let output = std::process::Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", script])
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let paths: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                return Ok(paths);
+            }
+        }
+        Ok(Vec::new())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let output = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            std::process::Command::new("wl-paste")
+                .args(["-t", "text/uri-list"])
+                .output()
+        } else {
+            std::process::Command::new("xclip")
+                .args(["-o", "-selection", "clipboard", "-t", "text/uri-list"])
+                .output()
+        };
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let paths = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .filter_map(|line| url::Url::parse(line).ok())
+                    .filter_map(|u| u.to_file_path().ok())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                return Ok(paths);
+            }
+        }
+        Ok(Vec::new())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }"])
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let paths: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                return Ok(paths);
+            }
+        }
+        Ok(Vec::new())
+    }
+}
+
+/// List local prompt snippets stored under `$TERMINALX_HOME/snippets` (PRO-238).
+#[tauri::command(async)]
+pub fn list_snippets() -> CmdResult<Vec<crate::store::snippets::PromptSnippetRecord>> {
+    crate::store::snippets::list().map_err(err)
+}
+
+/// Create or update a local prompt snippet under `$TERMINALX_HOME/snippets` (PRO-238).
+#[tauri::command(async)]
+pub fn save_snippet(
+    snippet: crate::store::snippets::PromptSnippetInput,
+) -> CmdResult<crate::store::snippets::PromptSnippetRecord> {
+    crate::store::snippets::save(snippet).map_err(err)
+}
+
+/// Delete a local prompt snippet by id (PRO-238).
+#[tauri::command(async)]
+pub fn delete_snippet(id: String) -> CmdResult<()> {
+    crate::store::snippets::delete(&id).map_err(err)
 }
 
 /// A project at a glance: branches, contributors, the newest commits and pull requests.
@@ -2844,6 +3616,11 @@ pub async fn list_branches(cwd: String) -> CmdResult<Vec<git::BranchInfo>> {
 }
 
 #[tauri::command]
+pub async fn list_remotes(cwd: String) -> CmdResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || git::list_remotes(Path::new(&cwd)).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn worktree_disposition(session_id: String) -> CmdResult<git::WorktreeDisposition> {
     tauri::async_runtime::spawn_blocking(move || {
         let s = index::get(&session_id).map_err(err)?;
@@ -2896,15 +3673,36 @@ pub struct ForkedTurn {
     pub tab_id: String,
     /// Said beside the fork when it went differently from what was asked: files left as they were.
     pub note: Option<String>,
+    /// The 1-based turn number forked from, when forking from a specific turn (PRO-236).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<usize>,
+}
+
+/// Fork a tab into a new tab in the same workspace from its latest state, even
+/// mid-turn (PRO-236, Cmd+Opt+Enter).
+#[tauri::command]
+pub async fn fork_tab(app: AppHandle, session_id: String, tab_id: String) -> CmdResult<ForkedTurn> {
+    github_work(move || {
+        let (session, new_tab_id) = crate::session_fork::fork_into_tab_latest_contents(&session_id, &tab_id)?;
+        announce_session(&app, &session_id);
+        announce_tabs(&app);
+        Ok(ForkedTurn { session, tab_id: new_tab_id, note: None, turn: None })
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Fork a tab's conversation as it stood at the end of the turn `end_seq`
-/// (PRO-379): later turns stay with the source only.
+/// (PRO-236, PRO-379): later turns stay with the source only.
 #[tauri::command]
 pub async fn fork_turn(app: AppHandle, session_id: String, tab_id: String, end_seq: u64, into: ForkInto) -> CmdResult<ForkedTurn> {
     github_work(move || match into {
         ForkInto::Session => fork_into_session(&app, &session_id, &tab_id, Some(end_seq))
-            .map(|(session, note)| ForkedTurn { tab_id: session.active_tab.clone().unwrap_or_default(), session, note }),
+            .map(|(session, note)| {
+                let new_tab_id = session.active_tab.clone().unwrap_or_default();
+                let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
+                ForkedTurn { tab_id: new_tab_id, session, note, turn }
+            }),
         ForkInto::Tab => fork_into_tab(&app, &session_id, &tab_id, end_seq),
     })
     .await
@@ -2912,10 +3710,11 @@ pub async fn fork_turn(app: AppHandle, session_id: String, tab_id: String, end_s
 }
 
 fn fork_into_tab(app: &AppHandle, session_id: &str, tab_id: &str, end_seq: u64) -> Result<ForkedTurn, String> {
-    let (session, tab_id) = crate::session_fork::fork_into_tab_contents(session_id, tab_id, end_seq)?;
+    let (session, new_tab_id) = crate::session_fork::fork_into_tab_contents(session_id, tab_id, end_seq)?;
+    let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
     announce_session(app, session_id);
     announce_tabs(app);
-    Ok(ForkedTurn { session, tab_id, note: None })
+    Ok(ForkedTurn { session, tab_id: new_tab_id, note: None, turn })
 }
 
 /// Fork a tab into a new session; `at` cuts its conversation at a turn and
@@ -3265,9 +4064,21 @@ pub async fn list_queued(state: State<'_, AppState>, session_id: String, tab_id:
 }
 
 #[tauri::command]
-pub async fn respond_permission(state: State<'_, AppState>, session_id: String, tab_id: String, request_id: String, option_id: String) -> CmdResult<()> {
+pub async fn respond_permission(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    request_id: String,
+    option_id: String,
+    message: Option<String>,
+) -> CmdResult<()> {
     let m = state.sessions().map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || m.respond_permission(&session_id, &tab_id, &request_id, &option_id).map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        m.respond_permission_with_message(&session_id, &tab_id, &request_id, &option_id, message.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -3490,10 +4301,53 @@ pub fn invalidate_file_index(cwd: String) {
 
 #[tauri::command]
 pub async fn list_slash_commands(cwd: String, harness: String) -> CmdResult<Vec<harness::claude::commands::SlashCommand>> {
-    if harness != "claude" {
-        return Ok(Vec::new());
+    match harness.as_str() {
+        "claude" => tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err))
+            .await
+            .map_err(err)?,
+        "codex" => tauri::async_runtime::spawn_blocking(move || harness::codex::commands::list(Path::new(&cwd)).map_err(err))
+            .await
+            .map_err(err)?,
+        _ => Ok(Vec::new()),
     }
-    tauri::async_runtime::spawn_blocking(move || harness::claude::commands::list(Path::new(&cwd)).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn mcp_status(cwd: String, harness: String, refresh: Option<bool>) -> CmdResult<crate::mcp::McpStatusSnapshot> {
+    let force = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || crate::mcp::status(Path::new(&cwd), &harness, force))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn read_subagent_transcript(
+    session_id: String,
+    tab_id: String,
+    call_id: String,
+    prompt_hint: Option<String>,
+) -> CmdResult<harness::claude::sidechain::SidechainTranscript> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(session) = store::index::get(&session_id).ok() else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        let Some(tab) = session.tabs.iter().find(|t| t.id == tab_id) else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        if tab.harness != "claude" {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        }
+        let Some(provider_id) = tab.provider_session_id.as_deref().filter(|s| !s.is_empty()) else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        let Some(projects) = harness::claude::transcript::projects_root() else {
+            return harness::claude::sidechain::SidechainTranscript::unavailable(&call_id);
+        };
+        let main = harness::claude::transcript::locate_in(&projects, &session.cwd, provider_id);
+        harness::claude::sidechain::read_sidechain_for_call(&main, &call_id, prompt_hint.as_deref())
+    })
+    .await
+    .map_err(err)
 }
 
 #[derive(Serialize)]
@@ -3664,6 +4518,16 @@ pub async fn gh_create_repository(window: tauri::WebviewWindow, cwd: String, nam
 #[tauri::command]
 pub async fn git_pull(cwd: String) -> CmdResult<String> {
     github_work(move || git::pull(Path::new(&cwd)).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn git_remote_url(cwd: String) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || git::remote_url(Path::new(&cwd))).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn git_pull_rebase(cwd: String) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || git::pull_rebase_configured(Path::new(&cwd))).await.map_err(err)
 }
 
 #[tauri::command]
@@ -4018,8 +4882,42 @@ pub async fn pr_create(cwd: String, title: String, body: String, base: Option<St
 }
 
 #[tauri::command]
-pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::merge_associated_pr(Path::new(&cwd), number, &method, url.as_deref()).map_err(err)).await.map_err(err)?
+pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>, head_sha: Option<String>) -> CmdResult<()> {
+    github_work(move || crate::github::merge_associated_pr_at(Path::new(&cwd), number, &method, url.as_deref(), head_sha.as_deref()).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_set_auto_merge(cwd: String, number: u64, enable: bool, method: Option<String>, url: Option<String>) -> CmdResult<()> {
+    github_work(move || crate::github::set_auto_merge(Path::new(&cwd), number, enable, method.as_deref(), url.as_deref()).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_stack(cwd: String, number: u64) -> CmdResult<Option<crate::github::stack::PrStack>> {
+    github_work(move || crate::github::stack::read_stack(Path::new(&cwd), number).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_merge_stack(
+    cwd: String,
+    entries: Vec<crate::github::stack::StackMergeEntry>,
+    root_base: String,
+    method: String,
+) -> CmdResult<crate::github::stack::MergeStackResult> {
+    github_work(move || crate::github::stack::merge_stack(Path::new(&cwd), &entries, &root_base, &method).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn graphite_state(cwd: String) -> CmdResult<crate::graphite::GraphiteState> {
+    tauri::async_runtime::spawn_blocking(move || crate::graphite::state(Path::new(&cwd)).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn graphite_sync(cwd: String) -> CmdResult<crate::graphite::GraphiteSyncResult> {
+    tauri::async_runtime::spawn_blocking(move || crate::graphite::sync(Path::new(&cwd)).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
@@ -4130,6 +5028,81 @@ pub async fn pty_set_docked(state: State<'_, AppState>, id: String, docked: bool
 pub async fn save_terminal_selection(state: State<'_, AppState>, session_id: String, tab_id: String, text: String) -> CmdResult<String> {
     let sessions = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || sessions.save_terminal_selection(&session_id, &tab_id, &text)).await.map_err(err)?.map_err(err)
+}
+
+/// Dump a shell pane's recent vt100 scrollback to a private session attachment file (PRO-213).
+#[tauri::command]
+pub async fn dump_terminal_output(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    pane_id: String,
+    max_lines: Option<usize>,
+) -> CmdResult<crate::session::TerminalOutputDump> {
+    let sessions = state.sessions().map_err(err)?;
+    let max = max_lines.unwrap_or(400);
+    tauri::async_runtime::spawn_blocking(move || sessions.dump_terminal_output(&session_id, &tab_id, &pane_id, max))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Discover Claude Code sub-agents in `<cwd>/.claude/agents` and `~/.claude/agents` (PRO-213).
+#[tauri::command]
+pub async fn list_claude_subagents(cwd: String) -> CmdResult<Vec<harness::claude::subagents::ClaudeSubagent>> {
+    tauri::async_runtime::spawn_blocking(move || Ok(harness::claude::subagents::list(Path::new(&cwd))))
+        .await
+        .map_err(err)?
+}
+
+/// Link an extra directory to an agent tab (PRO-213).
+#[tauri::command]
+pub async fn add_tab_directory(state: State<'_, AppState>, session_id: String, tab_id: String, path: String) -> CmdResult<Vec<String>> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.add_tab_directory(&session_id, &tab_id, &path))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Remove a linked directory from an agent tab (PRO-213).
+#[tauri::command]
+pub async fn remove_tab_directory(state: State<'_, AppState>, session_id: String, tab_id: String, path: String) -> CmdResult<Vec<String>> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.remove_tab_directory(&session_id, &tab_id, &path))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Cycle permission mode live via Shift+Tab on Claude (restart fallback on Codex) (PRO-216).
+#[tauri::command]
+pub async fn cycle_tab_permission_mode(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.cycle_permission_mode(&session_id, &tab_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Toggle Claude Fast mode live via `/fast` (PRO-216).
+#[tauri::command]
+pub async fn set_tab_fast_mode(state: State<'_, AppState>, session_id: String, tab_id: String, enabled: bool) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.set_fast_mode(&session_id, &tab_id, enabled))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Dismiss a Fast mode credit/availability warning notice on a tab (PRO-216).
+#[tauri::command]
+pub async fn dismiss_tab_fast_mode_notice(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.dismiss_fast_mode_notice(&session_id, &tab_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -4251,6 +5224,31 @@ pub async fn cloud_control_set_setting(app: tauri::AppHandle, enabled: bool) -> 
     }
     crate::cloud_control::set_enabled(enabled)?;
     Ok(CloudControlSettingChange { enabled: crate::cloud_control::enabled(), refused: None })
+}
+
+/// Whether agents may publish team artifacts (PRO-158).
+#[tauri::command]
+pub fn team_artifacts_publish_setting() -> bool {
+    crate::team_artifact_control::enabled()
+}
+
+/// Turn "Let agents publish team artifacts" on (after the person agrees in a native dialog) or off.
+#[tauri::command]
+pub async fn team_artifacts_publish_set_setting(app: tauri::AppHandle, enabled: bool) -> Result<CloudControlSettingChange, String> {
+    if enabled && !crate::team_artifact_control::enabled() {
+        let answer = cloud_control_question(
+            app,
+            "Let agents publish team artifacts?".to_string(),
+            "Agents in local sessions will be able to publish files from their session's folder to everyone in your organization. Tabs that ask before acting still ask you each time; tabs that run without asking publish without another question.".to_string(),
+            "Turn on".to_string(),
+        )
+        .await;
+        if answer != crate::cloud_control::Answer::Accepted {
+            return Ok(CloudControlSettingChange { enabled: crate::team_artifact_control::enabled(), refused: Some(answer.wire()) });
+        }
+    }
+    crate::team_artifact_control::set_enabled(enabled)?;
+    Ok(CloudControlSettingChange { enabled: crate::team_artifact_control::enabled(), refused: None })
 }
 
 /// Ask the person about a cloud request that came from the command line.
@@ -4481,6 +5479,30 @@ pub async fn notification_permission() -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(|| crate::notification_permission::permission().to_string()).await.map_err(err)
 }
 
+/// Whether TerminalX desktop notifications are enabled (`settings.json#notifications`, PRO-147).
+#[tauri::command]
+pub fn get_notifications_enabled() -> bool {
+    crate::store::settings::load().notifications
+}
+
+/// Persist `settings.json#notifications` and broadcast the new value to every window (PRO-147).
+#[tauri::command]
+pub async fn set_notifications_enabled(app: AppHandle, window: tauri::WebviewWindow, enabled: bool) -> CmdResult<bool> {
+    require_main_window(&window)?;
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = crate::store::settings::load();
+        settings.notifications = enabled;
+        crate::store::settings::save(&settings)?;
+        Ok::<bool, anyhow::Error>(settings.notifications)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    let _ = app.emit("notifications_setting_changed", saved);
+    let _ = app.emit("settings_file_changed", ());
+    Ok(saved)
+}
+
 // ------------------------------------------------------------------ dictation
 
 #[tauri::command]
@@ -4595,16 +5617,10 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 
 // ------------------------------------------------------------------ issues
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LinearStatus {
-    pub connected: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub viewer: Option<String>,
-}
+pub type LinearStatus = crate::linear_oauth::LinearStatus;
 
 fn linear_key() -> CmdResult<String> {
-    store::settings::load().linear_api_key.filter(|k| !k.trim().is_empty()).ok_or_else(|| "Linear is not connected. Add an API key in Settings → Integrations.".to_string())
+    crate::linear_oauth::require_auth_header().map_err(err)
 }
 
 #[tauri::command]
@@ -4720,19 +5736,16 @@ pub async fn issue_templates(project_path: String) -> IssueOpResult<Vec<crate::i
 
 #[tauri::command]
 pub async fn linear_status() -> CmdResult<LinearStatus> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let s = store::settings::load();
-        let connected = s.linear_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false);
-        LinearStatus { connected, viewer: if connected { s.linear_viewer } else { None } }
-    })
-    .await
-    .map_err(err)
+    tauri::async_runtime::spawn_blocking(|| crate::linear_oauth::global().status())
+        .await
+        .map_err(err)
 }
 
 /// Store a key after checking it answers; an empty key disconnects.
 #[tauri::command]
 pub async fn linear_set_api_key(window: tauri::WebviewWindow, key: String) -> CmdResult<LinearStatus> {
     require_main_window(&window)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let key = key.trim().to_string();
         let mut s = store::settings::load();
@@ -4740,16 +5753,78 @@ pub async fn linear_set_api_key(window: tauri::WebviewWindow, key: String) -> Cm
             s.linear_api_key = None;
             s.linear_viewer = None;
             store::settings::save(&s).map_err(err)?;
-            return Ok(LinearStatus { connected: false, viewer: None });
+            let status = crate::linear_oauth::global().status();
+            crate::linear_oauth::global().emit(&app);
+            return Ok(status);
         }
         let viewer = crate::issues::linear_viewer(&key).map_err(err)?;
         s.linear_api_key = Some(key);
-        s.linear_viewer = Some(viewer.clone());
+        s.linear_viewer = Some(viewer);
         store::settings::save(&s).map_err(err)?;
-        Ok(LinearStatus { connected: true, viewer: Some(viewer) })
+        let status = crate::linear_oauth::global().status();
+        crate::linear_oauth::global().emit(&app);
+        Ok(status)
     })
     .await
     .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_start(window: tauri::WebviewWindow) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::linear_oauth::global().start_oauth(&app).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_paste_callback(window: tauri::WebviewWindow, link: String) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::linear_oauth::global().paste_callback(&app, &link).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_disconnect(window: tauri::WebviewWindow, clear_api_key: Option<bool>) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    let clear = clear_api_key.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = crate::linear_oauth::global().disconnect(clear).map_err(err)?;
+        crate::linear_oauth::global().emit(&app);
+        Ok(status)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_refresh(window: tauri::WebviewWindow) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = crate::linear_oauth::global().refresh_status().map_err(err)?;
+        crate::linear_oauth::global().emit(&app);
+        Ok(status)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn linear_oauth_cancel(window: tauri::WebviewWindow) -> CmdResult<LinearStatus> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = crate::linear_oauth::global().cancel_pending();
+        crate::linear_oauth::global().emit(&app);
+        status
+    })
+    .await
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -4770,6 +5845,37 @@ pub async fn github_identity(project_path: String, refresh: Option<bool>) -> Cmd
     github_work(move || crate::github_identity::identity(Path::new(&project_path), refresh.unwrap_or(false)))
         .await
         .map_err(err)
+}
+
+/// Global GitHub identity TerminalX acts as on this computer (PRO-161, PRO-260).
+#[tauri::command]
+pub async fn github_account_identity(refresh: Option<bool>) -> CmdResult<crate::github_identity::AccountGithubIdentity> {
+    github_work(move || crate::github_identity::account_identity(refresh.unwrap_or(false)))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn github_pat_status() -> CmdResult<crate::github_pat::GitHubPatStatus> {
+    tauri::async_runtime::spawn_blocking(crate::github_pat::ensure_loaded)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn github_pat_set(window: tauri::WebviewWindow, token: String) -> CmdResult<crate::github_pat::GitHubPatStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::github_pat::set_pat(&token).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn github_pat_remove(window: tauri::WebviewWindow) -> CmdResult<crate::github_pat::GitHubPatStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| crate::github_pat::remove_pat().map_err(err))
+        .await
+        .map_err(err)?
 }
 
 // ------------------------------------------------------------------ issue pipelines
@@ -6248,7 +7354,7 @@ pub async fn update_project(app: AppHandle, window: tauri::WebviewWindow, path: 
 /// Copy a chosen image into the store so the project keeps it even if the
 /// original moves, and record it as the logo.
 #[tauri::command]
-pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source: Option<String>) -> CmdResult<Project> {
+pub async fn set_project_logo(app: AppHandle, window: tauri::WebviewWindow, path: String, source: Option<String>) -> CmdResult<Project> {
     require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let logo = match source {
@@ -6260,8 +7366,8 @@ pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(|e| e.to_ascii_lowercase())
-                    .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "ico"))
-                    .ok_or_else(|| "Project logo must be a PNG, JPEG, WebP, GIF, or ICO image.".to_string())?;
+                    .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "ico" | "svg"))
+                    .ok_or_else(|| "Project logo must be a PNG, JPEG, WebP, GIF, ICO, or SVG image.".to_string())?;
                 let canonical = crate::paths::canonicalize(src_path).map_err(err)?;
                 let parent = canonical.parent().ok_or_else(|| "Logo source has no parent directory.".to_string())?;
                 let mut file = crate::workspace_file::open(parent, &canonical).map_err(err)?;
@@ -6274,6 +7380,9 @@ pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source
                 if bytes.len() as u64 > MAX_LOGO_BYTES {
                     return Err("Project logo must be under 5 MB.".into());
                 }
+                if ext == "svg" && !crate::project_icons::is_safe_svg(&bytes) {
+                    return Err("SVG logo contains unsupported active content.".into());
+                }
                 let dir = store::root().map_err(err)?.join("logos");
                 std::fs::create_dir_all(&dir).map_err(err)?;
                 let name = format!("{:x}.{ext}", md5_like(&path));
@@ -6283,10 +7392,20 @@ pub async fn set_project_logo(window: tauri::WebviewWindow, path: String, source
             }
             None => None,
         };
-        projects::update(&path, projects::ProjectPatch { logo: Some(logo), ..Default::default() }).map_err(err)
+        let project = projects::update(&path, projects::ProjectPatch { logo: Some(logo), ..Default::default() }).map_err(err)?;
+        let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
+        Ok(project)
     })
     .await
     .map_err(err)?
+}
+
+/// Detect favicon files inside a repository for the project icon picker (PRO-185).
+#[tauri::command]
+pub async fn detect_project_favicons(path: String) -> CmdResult<Vec<crate::project_icons::DetectedFavicon>> {
+    tauri::async_runtime::spawn_blocking(move || crate::project_icons::detect_favicons(Path::new(&path)).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 fn md5_like(s: &str) -> u64 {
@@ -6518,12 +7637,79 @@ pub async fn set_read_only_commands(window: tauri::WebviewWindow, enabled: bool)
     .map_err(err)?
 }
 
+/// Default output style for new Claude Code chats (PRO-219).
+#[tauri::command]
+pub async fn set_claude_output_style(window: tauri::WebviewWindow, style: String) -> CmdResult<crate::store::settings::AgentSettings> {
+    require_main_window(&window)?;
+    let normalized = style.trim().to_ascii_lowercase();
+    if !store::settings::CLAUDE_OUTPUT_STYLES.contains(&normalized.as_str()) {
+        return Err(err(anyhow::anyhow!("unknown Claude output style: {style}")));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.agents.claude_output_style = normalized;
+        store::settings::save(&settings).map_err(err)?;
+        Ok(settings.agents)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Default personality for new Codex chats (PRO-219).
+#[tauri::command]
+pub async fn set_codex_personality(window: tauri::WebviewWindow, personality: String) -> CmdResult<crate::store::settings::AgentSettings> {
+    require_main_window(&window)?;
+    let normalized = personality.trim().to_ascii_lowercase();
+    if !store::settings::CODEX_PERSONALITIES.contains(&normalized.as_str()) {
+        return Err(err(anyhow::anyhow!("unknown Codex personality: {personality}")));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.agents.codex_personality = normalized;
+        store::settings::save(&settings).map_err(err)?;
+        Ok(settings.agents)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Settings → About: whether recovery incidents are recorded (#815).
 #[tauri::command]
 pub async fn diagnostics_settings() -> CmdResult<crate::store::settings::DiagnosticsSettings> {
     tauri::async_runtime::spawn_blocking(|| store::settings::load().diagnostics)
         .await
         .map_err(err)
+}
+
+/// Settings → Advanced: terminal scrollback size in MB (1–64, default 10) (PRO-192).
+#[tauri::command]
+pub async fn terminal_settings() -> CmdResult<crate::store::settings::TerminalSettings> {
+    tauri::async_runtime::spawn_blocking(|| store::settings::load().terminal)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_terminal_scrollback_mb(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    scrollback_mb: u32,
+) -> CmdResult<crate::store::settings::TerminalSettings> {
+    require_main_window(&window)?;
+    let clamped = scrollback_mb.clamp(
+        crate::store::settings::MIN_TERMINAL_SCROLLBACK_MB,
+        crate::store::settings::MAX_TERMINAL_SCROLLBACK_MB,
+    );
+    let terminals = state.terminals.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.terminal.scrollback_mb = clamped;
+        store::settings::save(&settings).map_err(err)?;
+        terminals.set_scrollback_mb(clamped);
+        Ok(settings.terminal)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// The runtime follows the change at its next line: it reads the file again
@@ -6632,6 +7818,9 @@ pub async fn set_experimental_settings(
     local_vm_tasks: Option<bool>,
     opencode: Option<bool>,
     bots: Option<bool>,
+    matrix_working_indicator: Option<bool>,
+    agent_tools_mcp: Option<bool>,
+    graphite_stacks: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -6658,6 +7847,15 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = local_vm_tasks {
         settings.experimental.local_vm_tasks = on;
+    }
+    if let Some(on) = matrix_working_indicator {
+        settings.experimental.matrix_working_indicator = on;
+    }
+    if let Some(on) = agent_tools_mcp {
+        settings.experimental.agent_tools_mcp = on;
+    }
+    if let Some(on) = graphite_stacks {
+        settings.experimental.graphite_stacks = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched
@@ -7839,6 +9037,179 @@ pub async fn cloud_mirror_purge(organization_id: String, workspace_id: String) -
 #[tauri::command]
 pub async fn cloud_mirror_claim_owner(account: String, legacy_email: Option<String>) -> CmdResult<usize> {
     tauri::async_runtime::spawn_blocking(move || crate::cloud_mirror::claim_owner(&store::root().map_err(err)?, &account, legacy_email.as_deref()).map_err(err)).await.map_err(err)?
+}
+
+/// Start watching a writable synced cloud workspace folder for local edits (PRO-139).
+#[tauri::command]
+pub async fn cloud_sync_watch_start(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    organization_id: String,
+    workspace_id: String,
+) -> CmdResult<()> {
+    let watchers = state.cloud_sync.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Emitter as _;
+        let home = store::root().map_err(err)?;
+        let emit_app = app.clone();
+        watchers
+            .start(
+                home,
+                &organization_id,
+                &workspace_id,
+                None,
+                Some(std::sync::Arc::new(move |event| {
+                    let _ = emit_app.emit("cloud_sync_queue_changed", &event);
+                })),
+            )
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Stop watching a synced cloud workspace folder.
+#[tauri::command]
+pub async fn cloud_sync_watch_stop(state: State<'_, AppState>, organization_id: String, workspace_id: String) -> CmdResult<()> {
+    state.cloud_sync.stop(&organization_id, &workspace_id);
+    Ok(())
+}
+
+/// Scan local edits into the persistent upload queue and return ready operations.
+#[tauri::command]
+pub async fn cloud_sync_scan(organization_id: String, workspace_id: String) -> CmdResult<Vec<crate::cloud_sync::SyncOp>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::scan_local_into_queue(&mirror).map_err(err)?;
+        crate::cloud_sync::list_queue(&mirror).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// List ready operations currently queued for upload.
+#[tauri::command]
+pub async fn cloud_sync_queue(organization_id: String, workspace_id: String) -> CmdResult<Vec<crate::cloud_sync::SyncOp>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::list_queue(&mirror).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Read one local file's payload for upload, enforcing ignore and safety rules.
+#[tauri::command]
+pub async fn cloud_sync_read_upload(organization_id: String, workspace_id: String, relative: String) -> CmdResult<crate::cloud_sync::UploadPayload> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::read_upload_payload(&mirror, &relative).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Mark a queued upload operation complete and update local ownership metadata.
+#[tauri::command]
+pub async fn cloud_sync_ack(
+    organization_id: String,
+    workspace_id: String,
+    op: crate::cloud_sync::SyncOp,
+    etag: Option<String>,
+    version: Option<String>,
+    size: Option<u64>,
+) -> CmdResult<usize> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mirror = cloud_mirror(&organization_id, &workspace_id)?;
+        crate::cloud_sync::ack_op(&mirror, &op, etag.as_deref(), version.as_deref(), size).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Mark an opt-in synced folder writable so two-way sync and executable project scripts are active (PRO-143).
+#[tauri::command]
+pub async fn cloud_mirror_set_writable(organization_id: String, workspace_id: String, writable: bool) -> CmdResult<crate::cloud_mirror::Status> {
+    tauri::async_runtime::spawn_blocking(move || cloud_mirror(&organization_id, &workspace_id)?.set_writable(writable).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+/// List paused per-file sync conflicts for a workspace (PRO-143).
+#[tauri::command]
+pub async fn cloud_sync_conflicts(organization_id: String, workspace_id: String) -> CmdResult<Vec<crate::cloud_mirror::SyncConflict>> {
+    tauri::async_runtime::spawn_blocking(move || cloud_mirror(&organization_id, &workspace_id)?.conflicts().map_err(err))
+        .await
+        .map_err(err)?
+}
+
+/// Record a sync conflict (for example from an `expectedEtag` refusal on upload).
+#[tauri::command]
+pub async fn cloud_sync_record_conflict(
+    organization_id: String,
+    workspace_id: String,
+    relative: String,
+    kind: crate::cloud_mirror::ConflictKind,
+    cloud_etag: Option<String>,
+    cloud_version: Option<String>,
+) -> CmdResult<Vec<crate::cloud_mirror::SyncConflict>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cloud_mirror(&organization_id, &workspace_id)?
+            .record_conflict(&relative, kind, cloud_etag.as_deref(), cloud_version.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Read the local version of a conflicted file for the conflict diff view.
+#[tauri::command]
+pub async fn cloud_sync_read_conflict_local(organization_id: String, workspace_id: String, relative: String) -> CmdResult<crate::cloud_mirror::LocalConflictFile> {
+    tauri::async_runtime::spawn_blocking(move || cloud_mirror(&organization_id, &workspace_id)?.read_local_conflict_file(&relative).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+/// Apply the user's resolution choice (`keep-local`, `keep-cloud`, `keep-both`) for one conflicted file.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn cloud_sync_resolve_conflict(
+    organization_id: String,
+    workspace_id: String,
+    relative: String,
+    choice: crate::cloud_mirror::ConflictChoice,
+    cloud_data_b64: Option<String>,
+    cloud_etag: Option<String>,
+    cloud_version: Option<String>,
+    uploaded_etag: Option<String>,
+    uploaded_version: Option<String>,
+    size: Option<u64>,
+    deleted: bool,
+    executable: bool,
+) -> CmdResult<crate::cloud_mirror::ConflictResolved> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine as _;
+        let cloud_bytes = match cloud_data_b64 {
+            Some(encoded) => Some(base64::engine::general_purpose::STANDARD.decode(encoded.as_bytes()).map_err(err)?),
+            None => None,
+        };
+        cloud_mirror(&organization_id, &workspace_id)?
+            .resolve_conflict(
+                &relative,
+                choice,
+                cloud_bytes.as_deref(),
+                cloud_etag.as_deref(),
+                cloud_version.as_deref(),
+                uploaded_etag.as_deref(),
+                uploaded_version.as_deref(),
+                size,
+                deleted,
+                executable,
+            )
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Selected-task operations run off the window thread. The adapter owns the

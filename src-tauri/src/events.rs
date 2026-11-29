@@ -383,6 +383,8 @@ pub struct Question {
     pub options: Vec<QuestionOption>,
     #[serde(default)]
     pub free_text: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -639,6 +641,12 @@ pub enum Payload {
         /// Ask every time, by the app.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The sub-agent id reported by the hook (`agent_id`), when a sub-agent triggered this approval.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        /// The sub-agent type/name reported by the hook (`agent_type`), e.g. `code-reviewer`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
         options: Vec<PermissionOption>,
     },
     QuestionsAsked {

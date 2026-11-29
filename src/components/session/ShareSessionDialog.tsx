@@ -18,8 +18,8 @@ import { errorMessage } from "@/lib/api";
 import { usePairing } from "@/lib/pairing";
 import { useAccount, signIn } from "@/lib/account";
 
-const field = "h-7 rounded-md border border-hairline bg-background px-2 text-[12px]";
-const sectionLabel = "text-[11px] uppercase tracking-[.08em] text-faint";
+const field = "h-7 rounded-md border border-hairline bg-background px-2 text-xs";
+const sectionLabel = "text-2xs uppercase tracking-[.08em] text-faint";
 const HOUR = 3_600_000;
 /** A link lasts 24 hours at most from when it was made (local_sharing.rs). */
 const CREDENTIAL_MS = 24 * HOUR;
@@ -61,8 +61,8 @@ function Row({ label, hint, children }: { label: string; hint?: React.ReactNode;
   return (
     <div className="flex min-h-12 items-center gap-4 py-2.5">
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] text-foreground">{label}</div>
-        {hint && <div className="mt-0.5 text-[11.5px] leading-snug text-faint">{hint}</div>}
+        <div className="text-xs text-foreground">{label}</div>
+        {hint && <div className="mt-0.5 text-xs leading-snug text-faint">{hint}</div>}
       </div>
       <div className="flex shrink-0 items-center">{children}</div>
     </div>
@@ -97,8 +97,8 @@ function SettingsForm({ value, set, link, extra }: { value: ShareSettings; set: 
     <div className="flex flex-col" data-testid="share-settings">
       <div className="flex flex-col gap-2 pb-3">
         <div className="flex items-baseline gap-2">
-          <span className="text-[13px] text-foreground" id="share-audience-label">Who can join</span>
-          <span className="text-[11.5px] text-faint">people sign in to TerminalX first</span>
+          <span className="text-xs text-foreground" id="share-audience-label">Who can join</span>
+          <span className="text-xs text-faint">people sign in to TerminalX first</span>
         </div>
         <Segmented
           aria-label="Who can join"
@@ -110,7 +110,7 @@ function SettingsForm({ value, set, link, extra }: { value: ShareSettings; set: 
         />
         {value.audience === "people" && (
           <div className="flex flex-col gap-2 pt-1">
-            <p className="text-[11.5px] text-faint">Only verified account emails are admitted. Choose access for each person.</p>
+            <p className="text-xs text-faint">Only verified account emails are admitted. Choose access for each person.</p>
             {value.people.map((person, i) => (
               <div key={i} className="flex items-center gap-2">
                 <input
@@ -153,11 +153,11 @@ function SettingsForm({ value, set, link, extra }: { value: ShareSettings; set: 
           <Switch aria-label="Guests may approve permissions" checked={value.canApprove} onCheckedChange={(canApprove) => patch({ canApprove })} />
         </Row>
         <div className="flex min-h-12 items-center gap-6 py-2.5">
-          <label className="flex items-center gap-3 text-[13px]">
+          <label className="flex items-center gap-3 text-xs">
             Single use
             <Switch aria-label="Single use" checked={value.singleUse} onCheckedChange={(singleUse) => patch({ singleUse })} />
           </label>
-          <label className="flex items-center gap-3 text-[13px]">
+          <label className="flex items-center gap-3 text-xs">
             Maximum people
             <input
               aria-label="Maximum people"
@@ -203,7 +203,7 @@ function SecretLink({ link, revoke }: { link: ShareLink; revoke: () => void }) {
       <div className="flex size-[180px] items-center justify-center overflow-hidden rounded-xl bg-white p-1.5">
         {image && <PrivacyImage src={image} alt="Secret share link QR code" className="size-full" />}
       </div>
-      <input aria-label="Secret share link" readOnly value={link.url} onFocus={(event) => event.currentTarget.select()} className={`${field} h-8 w-full font-mono text-[11.5px] text-muted-foreground`} />
+      <input aria-label="Secret share link" readOnly value={link.url} onFocus={(event) => event.currentTarget.select()} className={`${field} h-8 w-full font-mono text-xs text-muted-foreground`} />
       <div className="flex w-full gap-2">
         <Button size="sm" className="flex-1" onClick={() => void copy()}>
           <Copy />
@@ -213,7 +213,7 @@ function SecretLink({ link, revoke }: { link: ShareLink; revoke: () => void }) {
           Revoke
         </Button>
       </div>
-      <p className="flex gap-1.5 text-center text-[11.5px] leading-snug text-faint">
+      <p className="flex gap-1.5 text-center text-xs leading-snug text-faint">
         <Lock className="mt-px size-3 shrink-0" aria-hidden />
         <span>
           {link.directOnly ? "Local network only: guests need this Wi-Fi or Tailscale. End-to-end encrypted." : "Through TerminalX Relay, end-to-end encrypted."} Expires {clockTime(link.settings.expiresAt)}.
@@ -262,16 +262,16 @@ function PersonRow({
     : [roleLabel(guest.role), guest.typing ? "typing" : driving.length ? `driving ${tabTitle(driving[0]) ?? "a tab"}` : viewing ? `viewing ${viewing}` : null].filter(Boolean).join(" · ");
   return (
     <div className={cn("flex items-center gap-3 px-5 py-2.5", waiting && "bg-warning/[.06]")} data-testid="share-person">
-      <span className="relative flex size-8 shrink-0 items-center justify-center rounded-full bg-well text-[11px] font-medium text-muted-foreground" aria-hidden>
+      <span className="relative flex size-8 shrink-0 items-center justify-center rounded-full bg-well text-2xs font-medium text-muted-foreground" aria-hidden>
         {initials(name)}
         <span className={cn("absolute -bottom-px -right-px size-2 rounded-full ring-2 ring-popover", waiting ? "bg-warning" : guest.connections > 0 ? "bg-add" : "bg-faint")} />
       </span>
       <div className="min-w-0 flex-1 leading-tight">
-        <div className="truncate text-[13px]">
+        <div className="truncate text-xs">
           <span className="text-foreground">{name}</span>
           <span className="text-faint"> · {guest.connections > 1 ? `${guest.connections} devices` : guest.person.email}</span>
         </div>
-        <div className={cn("mt-0.5 truncate text-[11.5px]", waiting ? "text-warning" : "text-faint")}>{status}</div>
+        <div className={cn("mt-0.5 truncate text-xs", waiting ? "text-warning" : "text-faint")}>{status}</div>
       </div>
       {waiting ? (
         <div className="flex shrink-0 gap-2">
@@ -299,7 +299,7 @@ function PersonRow({
           <span className="relative flex items-center">
             <select
               aria-label={`Access for ${name}`}
-              className="h-7 cursor-pointer appearance-none rounded-md bg-transparent pl-2 pr-6 text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="h-7 cursor-pointer appearance-none rounded-md bg-transparent pl-2 pr-6 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               value={guest.role}
               onChange={(event) => {
                 const role = event.target.value as ShareRole;
@@ -332,8 +332,8 @@ function ShareTerm({ icon, title, children }: { icon: React.ReactNode; title: st
         {icon}
       </span>
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-[13px] text-foreground">{title}</span>
-        <span className="text-[12px] leading-snug text-muted-foreground">{children}</span>
+        <span className="text-xs text-foreground">{title}</span>
+        <span className="text-xs leading-snug text-muted-foreground">{children}</span>
       </span>
     </li>
   );
@@ -431,8 +431,8 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
             <CollaborationScene className="mb-5 mt-6" />
             <DialogHeader className="mb-5 items-center gap-0 text-center">
               <span className="flex min-w-0 flex-col gap-1">
-                <DialogTitle className="text-[15px] font-medium text-foreground">{signedIn && onboarded ? "How sharing works" : "Share this session"}</DialogTitle>
-                <DialogDescription className="text-[13px] leading-relaxed text-muted-foreground">
+                <DialogTitle className="text-sm font-medium text-foreground">{signedIn && onboarded ? "How sharing works" : "Share this session"}</DialogTitle>
+                <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
                   Invite people into this conversation. Sharing ends when TerminalX restarts.
                 </DialogDescription>
               </span>
@@ -445,7 +445,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
             {!signedIn ? (
               <div className="flex flex-col items-stretch gap-2" data-testid="share-sign-in">
                 <Button onClick={() => void signIn()}>Sign in to share</Button>
-                <p className="text-center text-[11px] text-faint">Share links are made with your TerminalX account.</p>
+                <p className="text-center text-2xs text-faint">Share links are made with your TerminalX account.</p>
               </div>
             ) : (
               <Button className="w-full" onClick={() => setIntro(false)}>{onboarded ? "Back to sharing" : "Continue"}</Button>
@@ -458,15 +458,15 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                 <RadioTower className="size-4" />
               </span>
               <span className="flex min-w-0 flex-col">
-                <DialogTitle className="text-[14px] font-semibold text-foreground">Share session</DialogTitle>
-                <DialogDescription className="truncate text-[12px] text-faint">
+                <DialogTitle className="text-sm font-semibold text-foreground">Share session</DialogTitle>
+                <DialogDescription className="truncate text-xs text-faint">
                   {sessionTitle ? `${sessionTitle} · local on ${thisComputer}` : `Local on ${thisComputer}`}
                 </DialogDescription>
               </span>
             </DialogHeader>
             <fieldset disabled={busy} className="grid grid-cols-[minmax(0,1fr)_252px]">
               <div className="flex min-w-0 flex-col gap-3 px-5 pb-2 pt-4">
-                <p className="text-[12.5px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   Invite people to this session. Sharing ends when TerminalX restarts.{" "}
                   <button type="button" className="text-foreground/80 underline decoration-hairline-strong underline-offset-2 hover:text-foreground" onClick={() => setIntro(true)}>
                     How sharing works
@@ -492,18 +492,18 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                   <SecretLink key={link.id} link={link} revoke={() => void run(() => changeShare(sessionId, "revoke", { linkId: link.id, removeGuests: true }))} />
                 ) : (
                   <>
-                    <div className="flex size-[180px] items-center justify-center self-center rounded-xl border border-dashed border-hairline-strong bg-well p-4 text-center text-[11.5px] leading-4 text-faint">
+                    <div className="flex size-[180px] items-center justify-center self-center rounded-xl border border-dashed border-hairline-strong bg-well p-4 text-center text-xs leading-4 text-faint">
                       The link and its QR code appear here once it is made.
                     </div>
                     {/* The session's permissions, beside the link that shares it: a tab where nothing asks (Bypass, or Codex
                         with no sandbox) would let a guest have the agent do anything here, so the host settles it now. */}
                     {agentTabs.length > 0 && (
-                      <label className={cn("relative flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-hairline bg-background pl-2.5 text-[12px] focus-within:ring-2 focus-within:ring-ring/40", unguarded && "border-warning/50")}>
+                      <label className={cn("relative flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-hairline bg-background pl-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40", unguarded && "border-warning/50")}>
                         {unguarded ? <ShieldAlert className="size-3.5 shrink-0 text-warning" aria-hidden /> : <ShieldCheck className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
                         <span className="shrink-0 text-muted-foreground">Permissions</span>
                         <select
                           aria-label="Session permissions"
-                          className="h-full min-w-0 flex-1 cursor-pointer appearance-none bg-transparent pr-5 text-[12px] text-foreground outline-none"
+                          className="h-full min-w-0 flex-1 cursor-pointer appearance-none bg-transparent pr-5 text-xs text-foreground outline-none"
                           value={sessionMode}
                           onChange={(event) => void run(async () => {
                             const mode = event.target.value;
@@ -522,7 +522,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                       </label>
                     )}
                     {unguarded && (
-                      <p role="status" className="rounded-lg bg-warning/10 px-3 py-2 text-[11.5px] leading-snug text-warning" data-testid="share-unguarded">
+                      <p role="status" className="rounded-lg bg-warning/10 px-3 py-2 text-xs leading-snug text-warning" data-testid="share-unguarded">
                         Bypass is on: a guest who can drive could have the agent do anything on this computer, with nothing
                         asking you first. Share only with people you trust, or choose another mode.
                       </p>
@@ -533,7 +533,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                   </>
                 )}
                 {live.length > 0 && (
-                  <div className="flex flex-col items-start gap-1 border-t border-hairline pt-2 text-[11.5px] text-faint" data-testid="share-links">
+                  <div className="flex flex-col items-start gap-1 border-t border-hairline pt-2 text-xs text-faint" data-testid="share-links">
                     {live.length > 1 && <span>{live.length} live links</span>}
                     {live.map((candidate, i) => candidate.id !== link?.id && (
                       <button key={candidate.id} type="button" className="text-left text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground" onClick={() => setPicked(candidate.id)}>
@@ -553,7 +553,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
               <section className="border-t border-hairline py-2" aria-label="People">
                 <div className="flex items-center justify-between px-5 py-1.5">
                   <h3 className={sectionLabel}>People</h3>
-                  <span className="text-[11.5px] tabular-nums text-faint">{link ? `${admitted} of ${link.settings.maximumPeople}` : admitted}</span>
+                  <span className="text-xs tabular-nums text-faint">{link ? `${admitted} of ${link.settings.maximumPeople}` : admitted}</span>
                 </div>
                 {share.people.map((guest) => (
                   <PersonRow
@@ -571,7 +571,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
             {notesOpen && share.active && (
               <div className="flex flex-col gap-2 border-t border-hairline px-5 py-3" data-testid="share-notes">
                 {share.notes.length > 0 && (
-                  <div className="flex max-h-28 flex-col gap-1 overflow-y-auto text-[12px] scrollbar-thin">
+                  <div className="flex max-h-28 flex-col gap-1 overflow-y-auto text-xs scrollbar-thin">
                     {share.notes.slice(-20).map((entry) => (
                       <p key={entry.id}>
                         <span className="text-foreground">{entry.author.displayName}:</span> <span className="text-muted-foreground">{entry.text}</span>
@@ -602,7 +602,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                   </Button>
                 </form>
                 {share.activity.length > 0 && (
-                  <details className="text-[11.5px] text-faint">
+                  <details className="text-xs text-faint">
                     <summary className="cursor-pointer">Activity</summary>
                     <div className="max-h-28 overflow-y-auto scrollbar-thin">
                       {share.activity.slice(-30).map((entry) => (
@@ -618,14 +618,14 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
             <footer className="flex items-center gap-3 border-t border-hairline px-5 py-3">
               <div className="min-w-0 flex-1">
                 {error ? (
-                  <p role="alert" className="text-[12px] text-destructive">{error}</p>
+                  <p role="alert" className="text-xs text-destructive">{error}</p>
                 ) : share.active ? (
-                  <button type="button" aria-expanded={notesOpen} className="flex items-center gap-1.5 text-[12px] text-faint hover:text-foreground" onClick={() => setNotesOpen(!notesOpen)}>
+                  <button type="button" aria-expanded={notesOpen} className="flex items-center gap-1.5 text-xs text-faint hover:text-foreground" onClick={() => setNotesOpen(!notesOpen)}>
                     <StickyNote className="size-3.5" aria-hidden />
                     Notes to people stay separate from the agent
                   </button>
                 ) : (
-                  <span className="flex items-center gap-1.5 text-[12px] text-faint">
+                  <span className="flex items-center gap-1.5 text-xs text-faint">
                     <StickyNote className="size-3.5" aria-hidden />
                     Notes to people stay separate from the agent
                   </span>
@@ -669,7 +669,7 @@ export function LocalShareButton({ sessionId }: { sessionId: string }) {
       variant="ghost"
       size="sm"
       // A 20px icon like the header's others, and a label sized to stand beside it.
-      className="gap-1.5 px-3 text-[13px] [&>svg]:size-5"
+      className="gap-1.5 px-3 text-xs [&>svg]:size-5"
       aria-label="Share session…"
       aria-describedby={waiting.length ? waitingId : undefined}
       disabled={privacy.enabled}

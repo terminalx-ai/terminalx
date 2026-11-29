@@ -307,11 +307,11 @@ it("keeps Mine, Shared, Following and current Active predicates over the identic
       { workspace: { id: "visible", createdBy: "other", state: "ready" }, following: false },
     ] },
   } } as unknown as CloudCatalogState;
-  const rows = [{ id: "local", ownerId: "me" }, ...["mine", "shared", "visible"].map((workspaceId) => ({ id: workspaceId, orgId: "org", workspaceId }))];
+  const rows = [{ id: "local", ownerId: "me" }, { id: "machine", kind: "machine" }, ...["mine", "shared", "visible"].map((workspaceId) => ({ id: workspaceId, orgId: "org", workspaceId }))];
   const active = (_org: string, id: string) => id === "shared";
   const ids = (view: Parameters<typeof teamPredicate>[1]) => rows.filter((row) => teamPredicate(row, view, catalog, active)).map((row) => row.id);
-  expect(ids("everyone")).toEqual(["local", "mine", "shared", "visible"]);
-  expect(ids("mine")).toEqual(["local", "mine"]);
+  expect(ids("everyone")).toEqual(["local", "machine", "mine", "shared", "visible"]);
+  expect(ids("mine")).toEqual(["local", "machine", "mine"]);
   expect(ids("shared")).toEqual(["shared"]);
   expect(ids("following")).toEqual(["shared"]);
   expect(ids("active")).toEqual(["shared"]);
@@ -330,11 +330,18 @@ it("isolates this Mac's multi-person By preference by account and organization",
   localStorage.removeItem(a);
 });
 
-it("renders a single owner filter without duplicate By Anyone controls and yields hotkeys to open dialogs", () => {
-  state.sessions = [session("Alpha"), session("Beta")];
+it("keeps the legacy owner preference when presence is held", () => {
+  setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["another-account"] } });
+  state.sessions = [session("Local task")];
   render(<AgentDashboard />);
   expect(screen.queryByRole("button", { name: "By Anyone" })).toBeNull();
   expect(screen.getByRole("button", { name: /^People:/ })).toBeTruthy();
+  expect(screen.queryByText("Local task")).toBeNull();
+});
+
+it("renders a single owner filter without duplicate By Anyone controls and yields hotkeys to open dialogs", () => {
+  state.sessions = [session("Alpha"), session("Beta")];
+  render(<AgentDashboard />);
 
   const dialog = document.createElement("div");
   dialog.setAttribute("role", "dialog");

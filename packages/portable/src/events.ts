@@ -125,6 +125,7 @@ export interface Question {
   multiSelect: boolean;
   options: QuestionOption[];
   freeText: boolean;
+  secret?: boolean;
 }
 
 export interface QuestionOption {
@@ -262,6 +263,10 @@ export type Payload =
       description?: string;
       /** Why the card is up, in TerminalX's words: in bypass mode, Claude Code's own safety check (#775). */
       reason?: string;
+      /** Sub-agent id from the hook payload (`agent_id`). */
+      agentId?: string;
+      /** Sub-agent type/name from the hook payload (`agent_type`). */
+      agentType?: string;
       options: PermissionOption[];
     }
   | { type: "questions_asked"; requestId: string; toolUseId: string; questions: Question[] }

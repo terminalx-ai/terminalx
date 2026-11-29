@@ -130,12 +130,12 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
 
   return (
     <div ref={root} data-testid="start-screen" data-stage={stage} className="relative flex h-full min-h-0 flex-col">
-      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-10 text-[13px] leading-5">
+      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-10 text-xs leading-5">
         <div className="mx-auto w-full max-w-[620px]">
           <header className="flex items-center gap-3">
             <PrivacyImage src={appMark} alt="" className="size-10 shrink-0 rounded-lg" />
             <div className="min-w-0">
-              <h1 className="text-[22px] font-semibold leading-7">Welcome to {name}</h1>
+              <h1 className="text-xl font-semibold leading-7">Welcome to {name}</h1>
               <p className="text-muted-foreground">Run coding agents side by side, each in its own worktree.</p>
             </div>
           </header>
@@ -173,7 +173,7 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
                     {BRIEF_ACTIONS.map(({ id, label }) => {
                       const action = START_ACTIONS.find((candidate) => candidate.id === id)!;
                       return (
-                        <Button key={id} variant="outline" data-start-card={id} disabled={busy !== null} className="text-[12.5px] font-normal text-muted-foreground" onClick={() => void run(action)}>
+                        <Button key={id} variant="outline" data-start-card={id} disabled={busy !== null} className="text-xs font-normal text-muted-foreground" onClick={() => void run(action)}>
                           {busy === id && <Loader2 aria-hidden className="animate-spin" />}
                           {label}
                         </Button>
@@ -225,7 +225,7 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
             </div>
           )}
 
-          <footer className="mt-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12.5px] text-faint">
+          <footer className="mt-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-faint">
             <span>{identity ? `Signed in as ${identity.name || identity.email}. You can sign out in Settings › Account.` : "A TerminalX account is optional for local work."}</span>
             <span className="flex flex-wrap items-center gap-x-5 gap-y-1">
               <button type="button" onClick={() => onOpenSettings("shortcuts")} className={cn(LINK, "inline-flex items-center gap-1.5")}>
@@ -293,11 +293,11 @@ function RecentProjects({ busy, onError }: { busy: boolean; onError: (message: s
                 onClick={() => void open(project.path)}
                 aria-label={`Open ${project.name}`}
                 title={project.path}
-                className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-[12.5px] outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
+                className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
               >
                 {opening === project.path ? <Loader2 aria-hidden className="size-[14px] shrink-0 animate-spin text-muted-foreground" /> : <Folder aria-hidden className="size-[14px] shrink-0 text-muted-foreground" />}
                 <span className="shrink-0 font-medium">{project.name}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-faint">{homeShort(project.path, home)}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{homeShort(project.path, home)}</span>
                 {openedAt > 0 && <span className="shrink-0 text-faint" data-recent-opened="">{ago(openedAt)}</span>}
               </button>
             </li>
@@ -342,7 +342,7 @@ function Step({ number, title, description, aside, children, active = false, don
         <div className="flex flex-wrap items-start gap-x-3 gap-y-2.5">
           <div className="min-w-0 flex-1 basis-56">
             <h2 id={id} className="font-medium">{title}</h2>
-            {description && <p className="mt-0.5 text-[12.5px] text-muted-foreground">{description}</p>}
+            {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
           </div>
           {aside}
         </div>
@@ -456,7 +456,7 @@ function PermissionStep({ saved, savedAgent, harnesses }: { saved: string; saved
               aria-busy={asking || undefined}
               disabled={asking}
               data-testid="start-permissions"
-              className="flex h-8 min-w-[150px] items-center justify-between gap-3 rounded-md border border-border bg-card px-2.5 text-[12.5px] outline-none transition-colors hover:bg-veil-raised focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
+              className="flex h-8 min-w-[150px] items-center justify-between gap-3 rounded-md border border-border bg-card px-2.5 text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
             >
               <span className="truncate">{mode.label}</span>
               <ChevronsUpDown aria-hidden className="size-3 shrink-0 text-faint" />

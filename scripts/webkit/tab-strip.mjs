@@ -121,6 +121,7 @@ let failed = 0;
 let shot = 0;
 
 const painted = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const settled = (page) => page.evaluate(() => Promise.all(document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime)).map((a) => a.finished.catch(() => null))));
 
 async function app(fixture, viewport, colorScheme) {
   const page = await browser.newPage({ viewport, ...(colorScheme ? { colorScheme } : {}) });
@@ -197,7 +198,7 @@ const measure = (page) =>
       allTabs: rect(strip.querySelector('[data-testid="all-tabs"]')),
       allTabsText: strip.querySelector('[data-testid="all-tabs"]')?.textContent.trim() ?? null,
       actions: rect(actions),
-      actionButtons: [...actions.querySelectorAll("button")].map((button) => {
+      actionButtons: [...actions.querySelectorAll("button")].filter(visible).map((button) => {
         const box = button.getBoundingClientRect();
         return { name: button.getAttribute("aria-label"), ...rect(button), visible: visible(button), reachable: button.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)) };
       }),
@@ -226,6 +227,7 @@ const measure = (page) =>
 /** The title bar and the row of tabs are each in one piece: nothing over the window controls, nothing off the edge, the row under the title bar. */
 function fits(layout, { sidebarHidden = false } = {}) {
   const lastTab = layout.tabs.at(-1);
+  const shareIndex = layout.actionButtons.findIndex((button) => button.name === "Share session…");
   const continuation = layout.actionButtons.find((button) => button.name === "Continue in New Session…");
   return {
     "the header does not overflow the window": !layout.headerOverflows && layout.actions.right <= layout.window + SLACK,
@@ -249,8 +251,8 @@ function fits(layout, { sidebarHidden = false } = {}) {
     "a tab does not drag the window": layout.tabDrags === false,
     // The crumb gives way to the chips and the actions when the title bar is tight.
     ...(layout.content >= 600 ? { "with room, the title bar names the workspace, by its branch or the conversation's title": layout.named } : {}),
-    "Share and the other actions are at the right edge": layout.actions.right >= layout.header.right - layout.paddingRight - SLACK && layout.actionButtons[0]?.name === "Share session…",
-    "Continue in New Session is visible and reachable immediately after Share": !!continuation && layout.actionButtons[1] === continuation && continuation.visible && continuation.reachable && continuation.width >= 28 - SLACK,
+    "Share and the other actions are at the right edge": layout.actions.right >= layout.header.right - layout.paddingRight - SLACK && shareIndex >= 0,
+    "Continue in New Session is visible and reachable immediately after Share": !!continuation && shareIndex >= 0 && layout.actionButtons[shareIndex + 1] === continuation && continuation.visible && continuation.reachable && continuation.width >= 28 - SLACK,
     "the actions do not overlap each other": layout.actionButtons.every((button, index, buttons) => index === 0 || button.left >= buttons[index - 1].right - SLACK),
     ...(sidebarHidden ? { "the continuation button leaves the window controls' inset clear": !!continuation && continuation.left >= 78 - SLACK } : {}),
   };
@@ -353,7 +355,7 @@ function tier(layout) {
     "the right-click menu",
     {
       // The design's groups (PRO-381, 03.14); the rest is under More.
-      "offers the tab's own actions": ["Rename chat…", "Mark as unread", "Pin tab", "Mute notifications for this tab", "Move to the right pane", "Switch to terminal view", "Fork conversation to new session", "Copy transcript", "Copy link to this tab", "More", "Close tab", "Close other tabs"].every((wanted) => items.some((item) => item.trim().startsWith(wanted))),
+      "offers the tab's own actions": ["Rename chat…", "Mark as unread", "Pin tab", "Mute notifications for this tab", "Move to the right pane", "Switch to terminal view", "Fork to new tab", "Copy concise transcript", "Copy full transcript", "Copy link to this tab", "More", "Close tab", "Close other tabs"].every((wanted) => items.some((item) => item.trim().startsWith(wanted))),
       "keeps the rest under More": ["Duplicate tab", "Close tabs to the right", "Close tabs to the left", "Close all tabs"].every((wanted) => items.some((item) => item.trim().startsWith(wanted))) === false,
     },
     items,
@@ -367,7 +369,7 @@ for (const colorScheme of shots ? ["dark", "light"] : ["dark"]) {
   const page = await app({ tabs: 3 }, { width: 1440, height: 900 }, colorScheme);
   await page.locator('[data-tab-key="agent:a1"]').click({ button: "right" });
   await page.getByRole("menuitem", { name: /^Rename chat/ }).waitFor();
-  if (shots) await page.waitForTimeout(300); else await painted(page);
+  if (shots) await page.waitForTimeout(300); else await settled(page);
   await snap(page, `designed-menu-${colorScheme}`);
   const menu = await page.getByRole("menu").first().evaluate((node) => {
     const box = node.getBoundingClientRect();
@@ -378,7 +380,7 @@ for (const colorScheme of shots ? ["dark", "light"] : ["dark"]) {
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "New tab" }).click();
   await page.getByRole("menuitem", { name: "Claude Code chat" }).waitFor();
-  if (shots) await page.waitForTimeout(300); else await painted(page);
+  if (shots) await page.waitForTimeout(300); else await settled(page);
   await snap(page, `new-tab-menu-${colorScheme}`);
   const picker = await page.getByRole("menu").first().evaluate((node) => ({
     width: node.getBoundingClientRect().width,

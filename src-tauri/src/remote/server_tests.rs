@@ -709,6 +709,7 @@ impl crate::cloud_agents::AgentOps for OneTab {
             follow_ups: Vec::new(),
             lease: None,
             sign_in: None,
+            login: None,
             last_seq: 0,
             created: String::new(),
             modified: String::new(),
@@ -3964,6 +3965,7 @@ impl crate::cloud_agents::AgentOps for StoredTabs {
             follow_ups: Vec::new(),
             lease: None,
             sign_in: None,
+            login: None,
             last_seq: 0,
             created: String::new(),
             modified: String::new(),
@@ -4175,4 +4177,119 @@ fn a_reset_tab_names_its_history_and_what_its_reset_did() {
         tab.unknown.remove(key);
     }
     assert_eq!(serde_json::to_value(crate::cloud_agents::ResetNotice::of(&tab).unwrap()).unwrap(), json!({ "undoable": false }));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cloud_desktop_requires_readiness_and_watchers_cannot_open_control_or_generic_ports() {
+    use std::os::unix::fs::PermissionsExt;
+    use base64::{engine::general_purpose, Engine as _};
+
+    let f = fixture();
+    let (viewer, mut events) = Peer::for_user("desktop-viewer".into(), Authority::Participate, Some("viewer".into()));
+    let (editor, mut editor_events) = Peer::for_user("desktop-editor".into(), Authority::Participate, Some("editor".into()));
+    let (stranger, _) = Peer::for_user("desktop-stranger".into(), Authority::Participate, Some("stranger".into()));
+    let hello = json!({ "protocol": PROTOCOL, "want": ["ports/1", protocol::CLOUD_DESKTOP] });
+    assert_eq!(call(&f.rpc, &viewer, "rpc.hello", hello.clone()).await.unwrap()["capabilities"], json!(["ports/1"]));
+    assert_eq!(code(call(&f.rpc, &viewer, "desktop.open", json!({})).await), "capability_not_granted");
+
+    f.rpc.set_desktop_readiness(7, true);
+    assert_eq!(call(&f.rpc, &viewer, "rpc.hello", hello.clone()).await.unwrap()["capabilities"], json!(["ports/1"]));
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "editor", "role": "driver", "canApprove": true },
+        { "userId": "viewer", "role": "viewer" },
+    ])));
+    let (anonymous, _) = Peer::for_user("desktop-anonymous".into(), Authority::Participate, None);
+    assert_eq!(call(&f.rpc, &anonymous, "rpc.hello", hello.clone()).await.unwrap()["capabilities"], json!(["ports/1"]));
+    let tools = tempfile::tempdir().unwrap();
+    let pool = super::super::cloud_desktop::DesktopPool::new(vec![tools.path().to_string_lossy().into_owned()], Duration::from_millis(10));
+    assert!(f.rpc.desktop.set(pool).is_ok());
+    let available = next_event(&mut events, "desktop.available").await;
+    assert_eq!(available, json!({ "runtimeGeneration": 7, "runtimeEpoch": f.rpc.epoch }));
+    // PRO-209: with it, whether agents may use the desktop's browser and who drives.
+    let agent = next_event(&mut events, "desktop.agent").await;
+    assert_eq!(agent, json!({ "browser": "off", "driving": null }));
+    assert!(viewer.granted(protocol::CLOUD_DESKTOP));
+    call(&f.rpc, &editor, "rpc.hello", hello.clone()).await.unwrap();
+    call(&f.rpc, &stranger, "rpc.hello", hello).await.unwrap();
+    // Taking control from an agent needs control of the desktop.
+    assert_eq!(code(call(&f.rpc, &viewer, "desktop.takeControl", json!({})).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &stranger, "desktop.takeControl", json!({})).await), "capability_not_granted");
+    assert_eq!(call(&f.rpc, &editor, "desktop.takeControl", json!({})).await.unwrap(), json!({ "browser": "off", "driving": null }));
+    call(&f.rpc, &editor, "desktop.handBack", json!({})).await.unwrap();
+    assert_eq!(code(call(&f.rpc, &stranger, "desktop.open", json!({})).await), "capability_not_granted");
+    assert_eq!(code(call(&f.rpc, &viewer, "desktop.open", json!({"control":true})).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &viewer, "ports.open", json!({"port":5900})).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &viewer, "desktop.open", json!({})).await), "cloud_desktop_image_unavailable");
+
+    for (name, body) in [
+        ("xauth", "umask 077; cat > \"$3\""),
+        ("Xvfb", "printf '42\\n'; exec /bin/sleep 15"),
+        ("openbox", "exec /bin/sleep 15"),
+        ("chromium", "exec /bin/sleep 15"),
+        ("x11vnc", "for arg; do [ \"$arg\" = -viewonly ] && printf watch; done; exec /bin/cat"),
+    ] {
+        let path = tools.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    f.rpc.answer_port_open(&viewer, &json!({ "id": "desktop-open", "method": "desktop.open", "params": { "control": false } })).await;
+    let opened = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+    assert_eq!(opened["id"], "desktop-open");
+    let stream = opened["result"]["streamId"].as_str().unwrap();
+    let data = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+    assert_eq!(data["event"], "desktop.data");
+    assert_eq!(data["params"]["data"], general_purpose::STANDARD.encode("watch"));
+
+    f.rpc.answer_port_open(&editor, &json!({ "id": "editor-open", "method": "desktop.open", "params": { "control": true } })).await;
+    let opened = tokio::time::timeout(Duration::from_secs(5), editor_events.recv()).await.unwrap().unwrap();
+    assert_eq!(opened["id"], "editor-open");
+    let editor_stream = opened["result"]["streamId"].as_str().unwrap();
+    call(&f.rpc, &editor, "desktop.write", json!({ "streamId": editor_stream, "data": "eA==" })).await.unwrap();
+    let echo = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = editor_events.recv().await.unwrap();
+            if event["event"] == "desktop.data" { break event; }
+        }
+    }).await.unwrap();
+    assert_eq!(echo["params"]["data"], "eA==");
+
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "editor", "role": "viewer" },
+        { "userId": "viewer", "role": "viewer" },
+    ])));
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = editor_events.recv().await.unwrap();
+            if event["event"] == "desktop.closed" { break event; }
+        }
+    }).await.unwrap();
+    assert_eq!(ended["params"]["streamId"], editor_stream);
+    assert_eq!(ended["params"]["reason"], "revoked");
+    assert!(call(&f.rpc, &editor, "desktop.write", json!({ "streamId": editor_stream, "data": "eA==" })).await.is_err());
+
+    f.rpc.set_desktop_readiness(7, false);
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event["event"] == "desktop.closed" { break event; }
+        }
+    }).await.unwrap();
+    assert_eq!(closed["event"], "desktop.closed");
+    assert_eq!(closed["params"]["streamId"], stream);
+    assert_eq!(closed["params"]["reason"], "revoked");
+    assert_eq!(code(call(&f.rpc, &viewer, "desktop.write", json!({"streamId":stream, "data":"eA=="})).await), "forbidden");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn workspace_ssh_does_not_offer_an_uninitialized_listener() {
+    let f = fixture();
+    let (peer, _) = Peer::for_user("ssh-device".into(), Authority::Manage, Some("owner".into()));
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true }
+    ])));
+    let hello = json!({ "protocol": PROTOCOL, "want": ["ports/1", protocol::WORKSPACE_SSH] });
+    assert_eq!(call(&f.rpc, &peer, "rpc.hello", hello).await.unwrap()["capabilities"], json!(["ports/1"]));
+    assert_eq!(code(call(&f.rpc, &peer, "ssh.open", json!({})).await), "capability_not_granted");
 }

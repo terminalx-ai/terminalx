@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, CircleX, Hammer, Loader2, LoaderCircle, MinusCircle, RefreshCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
+import { EnvironmentInfo } from "@/components/cloud/EnvironmentInfo";
+import { useEnvironmentInfoRuntime } from "@/lib/environmentInfoRuntime";
 import { listedProviders } from "@/lib/hiddenProviders";
 import { api } from "@/lib/api";
 import { providerLabel } from "@/lib/organizationCompute";
@@ -33,6 +35,29 @@ import { EnvironmentRecipes } from "./EnvironmentRecipes";
 const inputClass = "h-7 min-w-0 rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
 const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-xs disabled:opacity-60";
 const BUILD_POLL_MS = 5000;
+
+function MachineInstallScript({ organizationId, provider, contextRevision, value, disabled, onChange }: {
+  organizationId: string | null;
+  provider: string;
+  contextRevision: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const { enabled, scopeKey, target } = useEnvironmentInfoRuntime({ organizationId, provider, contextRevision });
+  const id = useId();
+  const Field = enabled ? "div" : "label";
+  return <Field className="flex flex-col gap-1 text-xs text-muted-foreground">
+    {enabled
+      ? <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <label htmlFor={id} className="text-xs font-medium text-foreground">Machine install script</label>
+        <EnvironmentInfo scopeKey={scopeKey} {...target} />
+      </div>
+      : <span className="text-xs font-medium text-foreground">Machine install script</span>}
+    Runs once on the machine, as root, when a version is built. Use it for tools every repository needs.
+    <textarea id={enabled ? id : undefined} aria-label="Machine install script" className={areaClass} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
+  </Field>;
+}
 
 interface ProviderOption {
   id: string;
@@ -515,7 +540,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
         <>
           <section className="overflow-hidden rounded-lg border border-hairline" aria-label="Environment builds">
             <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-2">
-              <span className="text-[13px] text-muted-foreground" role="status">
+              <span className="text-xs text-muted-foreground" role="status">
                 {template ? summary : "Save a template first; then you can build a version from it."}
               </span>
               <Button size="sm" variant="outline" disabled={!canBuild} onClick={() => setConfirming("build")}>
@@ -527,7 +552,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
               <>
                 <button
                   type="button"
-                  className="flex h-10 w-full items-center justify-between border-t border-hairline px-3 text-[13px] text-muted-foreground hover:text-foreground"
+                  className="flex h-10 w-full items-center justify-between border-t border-hairline px-3 text-xs text-muted-foreground hover:text-foreground"
                   aria-expanded={historyOpen}
                   onClick={() => setHistoryOpen((open) => !open)}
                 >
@@ -540,7 +565,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                       <li key={version.id} className="px-3" aria-label={`Version ${version.number}`}>
                         <div className="flex min-h-11 items-center gap-2.5">
                           <VersionIcon version={version} />
-                          <span className="shrink-0 text-[13px] font-medium">Environment v{version.number}</span>
+                          <span className="shrink-0 text-xs font-medium">Environment v{version.number}</span>
                           <span className="shrink-0 text-xs text-muted-foreground">{versionAge(version, now)}</span>
                           {version.state === "failed" && <span className="min-w-0 truncate text-xs text-destructive">{failureText(version)}</span>}
                           <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -633,14 +658,12 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
               <span className="text-xs text-muted-foreground">{template ? `Revision ${template.revision}, saved ${formatTime(template.updatedAt)}` : "Not saved yet"}</span>
             </div>
 
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              <span className="text-[13px] font-medium text-foreground">Machine install script</span>
-              Runs once on the machine, as root, when a version is built. Use it for tools every repository needs.
-              <textarea aria-label="Machine install script" className={areaClass} value={draft.installScript} disabled={disabled} onChange={(event) => change({ ...draft, installScript: event.target.value })} />
-            </label>
+            <MachineInstallScript organizationId={status.provider === provider && status.contextRevision === contextRevision ? organizationId : null}
+              provider={status.provider} contextRevision={contextRevision}
+              value={draft.installScript} disabled={disabled} onChange={(installScript) => change({ ...draft, installScript })} />
 
             <div className="flex flex-col gap-1.5">
-              <span className="text-[13px] font-medium">Repository setup</span>
+              <span className="text-xs font-medium">Repository setup</span>
               <span className="text-xs text-muted-foreground">Each repository is cloned into the image, then its own steps run inside it. These are kept apart from the machine script.</span>
               {draft.repositories.length > 0 && (
                 <ul className="flex flex-col gap-2">
@@ -690,7 +713,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
               aria-label={bar.title}
             >
               <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="flex items-center gap-2 text-[13px] font-medium">
+                <span className="flex items-center gap-2 text-xs font-medium">
                   <CircleAlert className="size-4 text-warning" aria-hidden />
                   {bar.title}
                 </span>

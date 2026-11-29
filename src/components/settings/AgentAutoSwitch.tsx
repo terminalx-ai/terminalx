@@ -112,16 +112,16 @@ export function AgentAutoSwitch({ harness, agentName, view, onView }: {
           <span className="w-10 text-right text-xs tabular-nums">{threshold}%</span>
         </div>} />
       <div className="py-2">
-        <div className="text-[13px] font-medium" id={`${harness}-auto-switch-accounts`}>Accounts to use</div>
+        <div className="text-xs font-medium" id={`${harness}-auto-switch-accounts`}>Accounts to use</div>
         <p className="text-xs text-muted-foreground">Checked accounts may be switched onto, first to last in this order. Others never are.</p>
         <ul aria-labelledby={`${harness}-auto-switch-accounts`} className="mt-2 rounded-md border border-hairline">
           {auto.accounts.map((account, index) => (
-            <li key={account.id} className="flex items-center gap-2 border-b border-hairline px-2 py-1.5 text-[13px] last:border-b-0">
+            <li key={account.id} className="flex items-center gap-2 border-b border-hairline px-2 py-1.5 text-xs last:border-b-0">
               <input type="checkbox" aria-label={`Use ${account.label}`} checked={account.use} disabled={busy}
                 onChange={(e) => void save({}, auto.accounts.map((other) => other.id === account.id ? { ...other, use: e.target.checked } : other))} />
               <span className="min-w-0 flex-1 truncate" title={account.label}>{account.label}</span>
-              {account.kind === "apiKey" && <span className="shrink-0 text-[12px] text-faint">{API_KEY_NOTE}</span>}
-              {!account.signedIn && <span className="shrink-0 text-[12px] text-faint">sign in again</span>}
+              {account.kind === "apiKey" && <span className="shrink-0 text-xs text-faint">{API_KEY_NOTE}</span>}
+              {!account.signedIn && <span className="shrink-0 text-xs text-faint">sign in again</span>}
               <Button size="icon-xs" variant="ghost" aria-label={`Move ${account.label} up`} disabled={busy || index === 0}
                 onClick={() => void save({}, moved(auto.accounts, index, -1))}><ChevronUp /></Button>
               <Button size="icon-xs" variant="ghost" aria-label={`Move ${account.label} down`} disabled={busy || index === auto.accounts.length - 1}
@@ -159,7 +159,7 @@ export function SwitchLog({ harness }: { harness: AgentAccountAgent }) {
   }, [harness]);
   const shown = entries ? (all ? entries : entries.slice(0, SHOWN)) : [];
   return <div className="py-2">
-    <div className="text-[13px] font-medium" id={`${harness}-switch-log`}>Switch log</div>
+    <div className="text-xs font-medium" id={`${harness}-switch-log`}>Switch log</div>
     <p className="text-xs text-muted-foreground">The last 30 days, on {thisComputer}.</p>
     {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
     {entries && !entries.length && <p className="mt-1 text-xs text-faint">No switches yet.</p>}

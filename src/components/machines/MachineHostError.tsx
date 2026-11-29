@@ -29,7 +29,7 @@ export function MachineHostError({
   const required = restartRequired(offer);
   const [restarting, setRestarting] = useState(false);
   const [failed, setFailed] = useState<{ for: string; message: string } | null>(null);
-  if (!required) return <p role="alert" className={cn("text-[12.5px] text-destructive", className)}>{error}</p>;
+  if (!required) return <p role="alert" className={cn("text-xs text-destructive", className)}>{error}</p>;
   const restart = async () => {
     setRestarting(true);
     setFailed(null);
@@ -47,7 +47,7 @@ export function MachineHostError({
     }
   };
   return (
-    <div role="alert" className={cn("grid gap-1.5 text-[12.5px]", className)}>
+    <div role="alert" className={cn("grid gap-1.5 text-xs", className)}>
       <div className="flex items-start gap-3">
         <p className="min-w-0 flex-1 text-destructive">{required.message}</p>
         <Button className="shrink-0" size="sm" variant="outline" disabled={restarting} onClick={() => void restart()}>

@@ -176,7 +176,7 @@ function RunState({ run }: { run: ActionRun | undefined }) {
   if (!text || !run) return null;
   return (
     <span
-      className={cn("ml-auto flex shrink-0 items-center gap-1 pl-3 text-[11px]", run.state === "running" ? "text-success" : run.exitCode ? "text-destructive" : "text-faint")}
+      className={cn("ml-auto flex shrink-0 items-center gap-1 pl-3 text-2xs", run.state === "running" ? "text-success" : run.exitCode ? "text-destructive" : "text-faint")}
       data-testid="run-state"
     >
       {run.state === "running" && <span aria-hidden className="size-1.5 rounded-full bg-current" />}
@@ -312,7 +312,7 @@ function OpenButton({ previews, ports, open, blocked }: { previews: RepositoryPr
                 <DropdownMenuItem key={preview.id} disabled={!shown.url} onSelect={() => void open(preview)} data-preview-id={preview.id}>
                   <Globe />
                   <span className="min-w-0 truncate">{preview.name}</span>
-                  <span className="ml-auto min-w-0 truncate pl-3 text-[11px] text-faint" title={shown.url ?? shown.error}>{shown.url ?? shown.error}</span>
+                  <span className="ml-auto min-w-0 truncate pl-3 text-2xs text-faint" title={shown.url ?? shown.error}>{shown.url ?? shown.error}</span>
                 </DropdownMenuItem>
               );
             })}

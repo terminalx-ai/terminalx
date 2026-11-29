@@ -45,6 +45,7 @@ pub(crate) fn git() -> Command {
             .env(format!("GIT_CONFIG_KEY_{given}"), "core.longpaths")
             .env(format!("GIT_CONFIG_VALUE_{given}"), "true");
     }
+    crate::github_pat::apply_to_git_env(&mut c);
     c
 }
 
@@ -225,10 +226,11 @@ pub(crate) fn fetch_admitted(cwd: &Path, branch: &str, timeout: std::time::Durat
     reject_dash_arg("branch", branch)?;
     let _request = crate::github_process::scope();
     let mut command = git();
+    crate::github_pat::apply_git_https_helper(&mut command, cwd);
     command.current_dir(cwd).args(["fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", "origin", branch]);
     let output = crate::github_process::git_verification_output(command, timeout)?;
     if !output.status.success() {
-        bail!("git fetch: {}", String::from_utf8_lossy(&output.stderr).trim());
+        bail!("git fetch: {}", crate::github_pat::redact(String::from_utf8_lossy(&output.stderr).trim()));
     }
     Ok(())
 }
@@ -360,6 +362,36 @@ pub(crate) fn output_within(command: Command, timeout: std::time::Duration) -> s
     answer_of(capture_within(command, timeout))
 }
 
+/// Capture a complete result with a time and byte limit. If a pipe reaches
+/// the limit, close it and refuse the result rather than parsing a prefix.
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn output_with_limit(mut command: Command, args: &[&str], timeout: std::time::Duration, limit: usize) -> std::result::Result<String, RunError> {
+    command.args(args);
+    let captured = capture_limited(command, None, None, timeout, Some(limit));
+    let captured = captured.and_then(|output| {
+        if output.stdout.len() > limit || output.stderr.len() > limit {
+            Err(std::io::Error::other("Git output exceeds the transfer limit"))
+        } else {
+            Ok(output)
+        }
+    });
+    answer_utf8_of(captured)
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn output_utf8_feeding(command: Command, input: Vec<u8>, timeout: std::time::Duration) -> std::result::Result<String, RunError> {
+    answer_utf8_of(capture(command, Some(input), None, timeout))
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn answer_utf8_of(captured: std::io::Result<std::process::Output>) -> std::result::Result<String, RunError> {
+    match captured {
+        Ok(output) if output.status.success() => String::from_utf8(output.stdout)
+            .map_err(|_| RunError::Failed("Git output is not valid UTF-8".into())),
+        other => answer_of(other),
+    }
+}
+
 /// [`output_within`] for a one-shot program given `input` on stdin, so long or
 /// private text is never on a command line. On Windows it runs without a
 /// console, and everything it started ends with it.
@@ -395,7 +427,11 @@ pub(crate) fn capture_within(command: Command, timeout: std::time::Duration) -> 
     capture(command, None, None, timeout)
 }
 
-fn capture(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration) -> std::io::Result<std::process::Output> {
+fn capture(command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration) -> std::io::Result<std::process::Output> {
+    capture_limited(command, input, cancel, timeout, None)
+}
+
+fn capture_limited(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration, limit: Option<usize>) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     let cancelled = || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -403,7 +439,7 @@ fn capture(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sy
     {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let child = command.spawn()?;
-        capture_unix(child, input, cancel, timeout, &cancelled)
+        capture_unix(child, input, cancel, timeout, limit, &cancelled)
     }
     #[cfg(windows)]
     {
@@ -415,7 +451,7 @@ fn capture(mut command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sy
         } else {
             command.spawn()?
         };
-        capture_windows(child, tied, input, cancel, timeout, &cancelled)
+        capture_windows(child, tied, input, cancel, timeout, limit, &cancelled)
     }
 }
 
@@ -427,6 +463,7 @@ fn capture_unix(
     input: Option<Vec<u8>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     timeout: std::time::Duration,
+    limit: Option<usize>,
     cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<std::process::Output> {
     use std::io::{Read, Write};
@@ -554,6 +591,7 @@ fn capture_unix(
             }
         }
 
+        let max_bytes = limit.map(|l| l.saturating_add(1));
         let drain_fd = |pipe: &mut Option<std::process::ChildStdout>, out: &mut Vec<u8>, revents: libc::c_short, buf: &mut [u8]| {
             if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0 {
                 return;
@@ -561,9 +599,23 @@ fn capture_unix(
             let mut closed = false;
             if let Some(ref mut p) = pipe {
                 loop {
-                    match p.read(buf) {
+                    let read_len = match max_bytes {
+                        Some(max) => {
+                            let rem = max.saturating_sub(out.len());
+                            if rem == 0 { closed = true; break; }
+                            rem.min(buf.len())
+                        }
+                        None => buf.len(),
+                    };
+                    match p.read(&mut buf[..read_len]) {
                         Ok(0) => { closed = true; break; }
-                        Ok(n) => out.extend_from_slice(&buf[..n]),
+                        Ok(n) => {
+                            out.extend_from_slice(&buf[..n]);
+                            if max_bytes.is_some_and(|max| out.len() >= max) {
+                                closed = true;
+                                break;
+                            }
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => { closed = true; break; }
@@ -584,9 +636,23 @@ fn capture_unix(
                 let mut closed = false;
                 if let Some(ref mut p) = stderr_pipe {
                     loop {
-                        match p.read(&mut buf) {
+                        let read_len = match max_bytes {
+                            Some(max) => {
+                                let rem = max.saturating_sub(stderr.len());
+                                if rem == 0 { closed = true; break; }
+                                rem.min(buf.len())
+                            }
+                            None => buf.len(),
+                        };
+                        match p.read(&mut buf[..read_len]) {
                             Ok(0) => { closed = true; break; }
-                            Ok(n) => stderr.extend_from_slice(&buf[..n]),
+                            Ok(n) => {
+                                stderr.extend_from_slice(&buf[..n]);
+                                if max_bytes.is_some_and(|max| stderr.len() >= max) {
+                                    closed = true;
+                                    break;
+                                }
+                            }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                             Err(_) => { closed = true; break; }
@@ -630,6 +696,7 @@ fn capture_windows(
     input: Option<Vec<u8>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     timeout: std::time::Duration,
+    limit: Option<usize>,
     cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<std::process::Output> {
     use std::io::{Read, Write};
@@ -645,11 +712,15 @@ fn capture_windows(
         });
     }
     let done = Arc::new((Mutex::new(0u8), Condvar::new()));
-    let drain = |pipe: Option<Box<dyn Read + Send>>, done: Arc<(Mutex<u8>, Condvar)>| {
+    let drain = move |pipe: Option<Box<dyn Read + Send>>, done: Arc<(Mutex<u8>, Condvar)>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+                if let Some(limit) = limit {
+                    let _ = pipe.take(limit as u64 + 1).read_to_end(&mut bytes);
+                } else {
+                    let _ = pipe.read_to_end(&mut bytes);
+                }
             }
             let mut count = done.0.lock().unwrap_or_else(|e| e.into_inner());
             *count += 1;
@@ -875,6 +946,20 @@ pub fn list_branches(cwd: &Path) -> Result<Vec<BranchInfo>> {
         });
     }
     Ok(v)
+}
+
+/// Configured Git remote names for `cwd`, sorted and deduplicated (PRO-181).
+pub fn list_remotes(cwd: &Path) -> Result<Vec<String>> {
+    let out = run(cwd, &["remote"])?;
+    let mut remotes: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect();
+    remotes.sort();
+    remotes.dedup();
+    Ok(remotes)
 }
 
 /// Tree id of the working tree right now, via a temp index so the real index,
@@ -1386,6 +1471,9 @@ pub struct WorkStatus {
     pub default_branch: Option<String>,
     /// Commits on this branch that `origin/<default>` doesn't have.
     pub ahead_of_base: Option<u32>,
+    /// Commits on `origin/<default>` (or local default) that this branch doesn't have (PRO-253).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_base: Option<u32>,
     pub head: Option<String>,
     /// A merge, rebase, cherry-pick, revert or bisect left in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1402,9 +1490,44 @@ pub(crate) fn comparison_ref(cwd: &Path) -> Option<String> {
         return Some(upstream.trim().into());
     }
     let branch = current_branch(cwd)?;
-    let remote = format!("refs/remotes/origin/{branch}");
-    run(cwd, &["rev-parse", "--verify", "--quiet", &remote]).ok()?;
-    Some(remote)
+    let remote_name = preferred_remote(cwd);
+    let remote = format!("refs/remotes/{remote_name}/{branch}");
+    if run(cwd, &["rev-parse", "--verify", "--quiet", &remote]).is_ok() {
+        return Some(remote);
+    }
+    if remote_name != "origin" {
+        let origin_ref = format!("refs/remotes/origin/{branch}");
+        if run(cwd, &["rev-parse", "--verify", "--quiet", &origin_ref]).is_ok() {
+            return Some(origin_ref);
+        }
+    }
+    None
+}
+
+/// The project's configured Git remote (PRO-181 / PRO-255), falling back to
+/// `"origin"` when unset or not configured in this checkout.
+pub fn preferred_remote(cwd: &Path) -> String {
+    let target = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let target_common = common_dir(&target);
+    if let Ok((projects, _)) = crate::store::projects::list() {
+        for project in projects {
+            let Some(configured) = project.repository_settings.remote.as_deref().map(str::trim).filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            let proj_path = Path::new(&project.path);
+            let proj_canon = crate::paths::canonicalize(proj_path).unwrap_or_else(|_| proj_path.to_path_buf());
+            let same_repo = proj_canon == target
+                || target.starts_with(&proj_canon)
+                || target_common.as_ref().is_some_and(|c| common_dir(&proj_canon).as_ref() == Some(c));
+            if same_repo
+                && reject_dash_arg("remote", configured).is_ok()
+                && run(cwd, &["remote", "get-url", "--", configured]).is_ok()
+            {
+                return configured.to_string();
+            }
+        }
+    }
+    "origin".to_string()
 }
 
 pub fn upstream_counts(cwd: &Path) -> (u32, u32) {
@@ -1580,18 +1703,22 @@ pub(crate) fn work_status_detailed(cwd: &Path) -> Result<(WorkStatus, WorkStatus
         (None, 0, 0)
     };
 
-    let ahead_of_base = if v2.head.is_none() {
-        None
+    let (ahead_of_base, behind_base) = if v2.head.is_none() {
+        (None, None)
     } else {
-        default.as_ref().filter(|d| reject_dash_arg("branch", d).is_ok()).and_then(|d| {
+        default.as_ref().filter(|d| reject_dash_arg("branch", d).is_ok()).map(|d| {
             if !default_has_origin && v2.branch.as_deref() == Some(d.as_str()) {
-                return Some(0);
+                return (Some(0), Some(0));
             }
             let base = if default_has_origin { format!("origin/{d}") } else { d.clone() };
-            run(cwd, &["rev-list", "--count", "--end-of-options", &format!("{base}..HEAD"), "--"])
+            match run(cwd, &["rev-list", "--left-right", "--count", "--end-of-options", &format!("{base}...HEAD"), "--"])
                 .ok()
-                .and_then(|s| s.trim().parse().ok())
-        })
+                .and_then(|s| parse_upstream_counts(&s))
+            {
+                Some((behind_b, ahead_b)) => (Some(ahead_b), Some(behind_b)),
+                None => (None, None),
+            }
+        }).unwrap_or((None, None))
     };
 
     let status = WorkStatus {
@@ -1603,6 +1730,7 @@ pub(crate) fn work_status_detailed(cwd: &Path) -> Result<(WorkStatus, WorkStatus
         behind,
         default_branch: default,
         ahead_of_base,
+        behind_base,
         head: v2.head,
         operation,
         conflicted: v2.conflicted,
@@ -1627,13 +1755,11 @@ pub fn work_status(cwd: &Path) -> WorkStatus {
 // ---------------------------------------------------------------- worktrees
 
 pub fn worktree_root(project: &Path) -> PathBuf {
-    let dir = crate::store::settings::load().worktree_dir;
-    // Written with `/` on every system: joined part by part, so the path is
-    // spelled the way git and a resolved path spell it here.
-    if Path::new(&dir).is_absolute() {
-        return project.join(dir);
-    }
-    dir.split(['/', '\\']).filter(|part| !part.is_empty()).fold(project.to_path_buf(), |path, part| path.join(part))
+    let project_override = crate::store::projects::repository_settings(project)
+        .ok()
+        .and_then(|s| s.worktree_dir);
+    let global_dir = crate::store::settings::load().worktree_dir;
+    crate::worktree_dir::resolve_root(project, project_override.as_deref(), &global_dir)
 }
 
 pub fn worktree_path(project: &Path, name: &str) -> PathBuf {
@@ -1672,8 +1798,9 @@ pub fn taken_worktree_names(project: &Path, index_names: &[String]) -> Vec<Strin
     v
 }
 
-/// Base ref for a new worktree: `origin/<default>` when it exists, else the
-/// local default branch, else HEAD.
+/// Base ref for a new worktree: explicit `requested` ref, else the repository's
+/// configured default base branch (PRO-181), else `<remote>/<default>` when it
+/// exists, else the local default branch, else HEAD.
 pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
     if let Some(r) = requested.filter(|r| !r.is_empty()) {
         reject_dash_arg("base ref", r)?;
@@ -1682,10 +1809,37 @@ pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
         }
         return Ok(r.to_string());
     }
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    let preferred_remote = repo_settings
+        .remote
+        .as_deref()
+        .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
+        .unwrap_or("origin");
+    if let Some(configured) = repo_settings
+        .default_base_branch
+        .as_deref()
+        .filter(|b| !b.is_empty() && reject_dash_arg("base ref", b).is_ok())
+    {
+        if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{configured}^{{commit}}")]) {
+            return Ok(configured.to_string());
+        }
+        let remote_prefixed = format!("{preferred_remote}/{configured}");
+        if !configured.starts_with(&format!("{preferred_remote}/"))
+            && run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote_prefixed}^{{commit}}")])
+        {
+            return Ok(remote_prefixed);
+        }
+    }
     if let Some(d) = default_branch(project).filter(|d| reject_dash_arg("branch", d).is_ok()) {
-        let remote = format!("origin/{d}");
+        let remote = format!("{preferred_remote}/{d}");
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote}^{{commit}}")]) {
             return Ok(remote);
+        }
+        if preferred_remote != "origin" {
+            let origin = format!("origin/{d}");
+            if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{origin}^{{commit}}")]) {
+                return Ok(origin);
+            }
         }
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{d}^{{commit}}")]) {
             return Ok(d);
@@ -1716,15 +1870,55 @@ const WORKTREE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// Refresh only the default remote-tracking ref, independent of configured
 /// fetch refspecs. Never update a local branch or the project's checkout.
 fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::time::Duration) -> (bool, Option<String>) {
-    if requested.is_some_and(|r| !r.is_empty()) || !run_ok(project, &["remote", "get-url", "origin"]) {
+    if requested.is_some_and(|r| !r.is_empty()) {
         return (false, None);
     }
-    let result = match default_branch(project).filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    let default_remote = repo_settings
+        .remote
+        .as_deref()
+        .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
+        .unwrap_or("origin");
+    let (fetch_remote, configured_branch) = match repo_settings
+        .default_base_branch
+        .as_deref()
+        .filter(|b| !b.is_empty())
+    {
+        Some(configured) => {
+            if let Some(branch) = configured
+                .strip_prefix(&format!("{default_remote}/"))
+                .filter(|b| !b.is_empty())
+            {
+                (default_remote.to_string(), Some(branch.to_string()))
+            } else {
+                // When `default_base_branch` names `<other>/<branch>` for another configured
+                // remote (e.g., `upstream/develop` while `remote` is unset / `origin`), fetch
+                // `<branch>` from `<other>` into `refs/remotes/<other>/<branch>`.
+                let mut remotes = list_remotes(project).unwrap_or_default();
+                remotes.sort_by_key(|r| std::cmp::Reverse(r.len()));
+                if let Some((other_remote, branch)) = remotes.into_iter().find_map(|r| {
+                    reject_dash_arg("remote", &r).ok()?;
+                    let stripped = configured.strip_prefix(&format!("{r}/"))?;
+                    if stripped.is_empty() { None } else { Some((r, stripped.to_string())) }
+                }) {
+                    (other_remote, Some(branch))
+                } else {
+                    (default_remote.to_string(), Some(configured.to_string()))
+                }
+            }
+        }
+        None => (default_remote.to_string(), None),
+    };
+    if !run_ok(project, &["remote", "get-url", "--", &fetch_remote]) {
+        return (false, None);
+    }
+    let target_branch = configured_branch.or_else(|| default_branch(project));
+    let result = match target_branch.filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
         Some(branch) => run_within(
             project,
             &[
                 "-c", "credential.interactive=false", "fetch", "--no-tags", "--no-recurse-submodules",
-                "--no-write-fetch-head", "--refmap=", "--end-of-options", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+                "--no-write-fetch-head", "--refmap=", "--end-of-options", &fetch_remote, &format!("+refs/heads/{branch}:refs/remotes/{fetch_remote}/{branch}"),
             ],
             timeout,
             &|| false,
@@ -1740,7 +1934,7 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
                 RunError::Failed(message) => message,
                 RunError::Spawn(error) => error.to_string(),
             };
-            (false, Some(format!("Could not fetch origin's default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
+            (false, Some(format!("Could not fetch {fetch_remote}'s default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
         }
     }
 }
@@ -2090,8 +2284,14 @@ pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<Create
 /// Keep the worktree directory out of the project's own status without
 /// touching `.gitignore`: `.git/info/exclude` is local to this clone.
 pub(crate) fn ensure_worktree_dir_ignored(project: &Path) {
-    let dir = crate::store::settings::load().worktree_dir;
-    let top = dir.split('/').next().unwrap_or(".raccoon").to_string();
+    let root = worktree_root(project);
+    let Ok(relative) = root.strip_prefix(project) else {
+        // External worktree directories live outside the repository and need no exclude entry.
+        return;
+    };
+    let Some(top) = relative.components().next().and_then(|c| c.as_os_str().to_str()).filter(|s| !s.is_empty()) else {
+        return;
+    };
     if let Ok(git_dir) = run(project, &["rev-parse", "--git-common-dir"]) {
         let git_dir = path_line(&git_dir);
         let git_dir = if Path::new(git_dir).is_absolute() { PathBuf::from(git_dir) } else { project.join(git_dir) };
@@ -2818,7 +3018,8 @@ pub fn push(cwd: &Path) -> Result<String> {
     if has_upstream {
         transfer(cwd, &["push"])
     } else {
-        transfer(cwd, &["push", "-u", "--", "origin", &branch])
+        let remote = preferred_remote(cwd);
+        transfer(cwd, &["push", "-u", "--", &remote, &branch])
     }
 }
 
@@ -2843,18 +3044,36 @@ pub fn pull(cwd: &Path) -> Result<String> {
     if run(cwd, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).is_err()
         && comparison_ref(cwd).is_some() {
         if let Some(branch) = current_branch(cwd).filter(|b| reject_dash_arg("branch", b).is_ok()) {
-            return run(cwd, &["pull", "--ff-only", "--", "origin", &branch]);
+            let remote = preferred_remote(cwd);
+            return run(cwd, &["pull", "--ff-only", "--", &remote, &branch]);
         }
     }
     run(cwd, &["pull", "--ff-only"])
 }
 
+/// Whether `branch.<current>.rebase` or `pull.rebase` asks Git to rebase
+/// instead of merge when pulling (PRO-253).
+pub fn pull_rebase_configured(cwd: &Path) -> bool {
+    let branch_key = current_branch(cwd).map(|b| format!("branch.{b}.rebase"));
+    let raw = branch_key
+        .as_deref()
+        .and_then(|key| run(cwd, &["config", "--get", key]).ok())
+        .or_else(|| run(cwd, &["config", "--get", "pull.rebase"]).ok());
+    raw.as_deref().is_some_and(|val| {
+        matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "true" | "merges" | "interactive" | "preserve" | "1" | "yes" | "on"
+        )
+    })
+}
+
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
     let mut command = git();
+    crate::github_pat::apply_git_https_helper(&mut command, cwd);
     command.current_dir(cwd).args(args);
     let out = crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket())?;
     if !out.status.success() {
-        bail!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
+        bail!("git {}: {}", args[0], crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -2906,7 +3125,12 @@ pub fn global_identity() -> Option<Identity> {
 }
 
 pub fn remote_url(cwd: &Path) -> Option<String> {
-    run(cwd, &["remote", "get-url", "origin"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    let remote = preferred_remote(cwd);
+    run(cwd, &["remote", "get-url", "--", &remote])
+        .ok()
+        .or_else(|| if remote != "origin" { run(cwd, &["remote", "get-url", "origin"]).ok() } else { None })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// The URL `branch` is pushed to, as `git push` picks the remote: the branch's
@@ -3960,6 +4184,105 @@ mod tests {
         assert!(p.join(".RACCOON-other").exists());
     }
 
+    #[test]
+    fn new_worktree_starts_from_repository_default_base_branch_and_lists_remotes() {
+        let _home = crate::store::temp_home();
+        let dir = repo();
+        let p = dir.path();
+        let project = crate::store::projects::add(p.to_str().unwrap()).unwrap();
+        // Create a `develop` branch with an extra commit ahead of `main`.
+        run(p, &["checkout", "-b", "develop"]).unwrap();
+        std::fs::write(p.join("develop.txt"), "from develop\n").unwrap();
+        run(p, &["add", "develop.txt"]).unwrap();
+        run(p, &["commit", "-m", "develop commit"]).unwrap();
+        let develop_sha = run(p, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(p, &["checkout", "main"]).unwrap();
+
+        run(p, &["remote", "add", "upstream", "https://example.test/acme/repo.git"]).unwrap();
+        assert_eq!(list_remotes(p).unwrap(), vec!["upstream".to_string()]);
+
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    default_base_branch: Some("develop".into()),
+                    remote: Some("upstream".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(resolve_base(p, None).unwrap(), "develop");
+        let created = create_worktree(p, "from-default-base", None).unwrap();
+        let wt_head = run(Path::new(&created.path), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        assert_eq!(wt_head, develop_sha);
+        assert!(Path::new(&created.path).join("develop.txt").is_file());
+    }
+
+    #[test]
+    fn fetch_worktree_base_uses_remote_prefixed_default_base_branch_when_remote_is_unset() {
+        let _home = crate::store::temp_home();
+        let origin_bare = tempfile::tempdir().unwrap();
+        let upstream_bare = tempfile::tempdir().unwrap();
+        run(origin_bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+        run(upstream_bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+
+        let dir = repo();
+        let p = dir.path();
+        run(p, &["remote", "add", "origin", origin_bare.path().to_str().unwrap()]).unwrap();
+        run(p, &["remote", "add", "upstream", upstream_bare.path().to_str().unwrap()]).unwrap();
+        run(p, &["push", "origin", "main"]).unwrap();
+        run(p, &["push", "upstream", "main"]).unwrap();
+
+        // Advance `develop` on `upstream` only, then delete local `develop` so `origin` does not have it.
+        run(p, &["checkout", "-b", "develop"]).unwrap();
+        std::fs::write(p.join("upstream-dev.txt"), "initial\n").unwrap();
+        run(p, &["add", "upstream-dev.txt"]).unwrap();
+        run(p, &["commit", "-m", "initial develop"]).unwrap();
+        run(p, &["push", "upstream", "develop"]).unwrap();
+        run(p, &["fetch", "upstream"]).unwrap();
+        // Push one more commit to upstream/develop from a second clone so local `refs/remotes/upstream/develop` is stale.
+        let other = tempfile::tempdir().unwrap();
+        run(other.path(), &["clone", "-b", "develop", upstream_bare.path().to_str().unwrap(), "."]).unwrap();
+        run(other.path(), &["config", "user.email", "test@example.com"]).unwrap();
+        run(other.path(), &["config", "user.name", "Test"]).unwrap();
+        std::fs::write(other.path().join("upstream-dev.txt"), "latest\n").unwrap();
+        run(other.path(), &["add", "upstream-dev.txt"]).unwrap();
+        run(other.path(), &["commit", "-m", "latest develop"]).unwrap();
+        let latest_sha = run(other.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(other.path(), &["push", "origin", "develop"]).unwrap();
+
+        run(p, &["checkout", "main"]).unwrap();
+        run(p, &["branch", "-D", "develop"]).unwrap();
+
+        let project = crate::store::projects::add(p.to_str().unwrap()).unwrap();
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(crate::store::projects::RepositorySettings {
+                    default_base_branch: Some("upstream/develop".into()),
+                    remote: None,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let created = create_worktree(p, "from-upstream-develop", None).unwrap();
+        let base_info = created.worktree_base.as_ref().expect("worktree_base");
+        assert!(base_info.fetched, "expected fetch from upstream to succeed, got warning: {:?}", base_info.warning);
+        assert_eq!(base_info.warning, None);
+        assert_eq!(base_info.from.as_deref(), Some("upstream/develop"));
+        assert_eq!(base_info.commit, latest_sha);
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&created.path).join("upstream-dev.txt")).unwrap(),
+            "latest\n"
+        );
+    }
+
     fn log_and_commit() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -4135,5 +4458,47 @@ mod tests {
         a_dot_git_that_names_no_repository_is_refused();
         a_name_in_another_case_never_reaches_outside_the_worktree_folder();
         log_and_commit();
+    }
+
+    #[test]
+    fn preferred_remote_is_used_by_push_and_pull() {
+        let _home = crate::store::temp_home();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("repo");
+        let origin_bare = root.path().join("origin.git");
+        let upstream_bare = root.path().join("upstream.git");
+        std::fs::create_dir(&cwd).unwrap();
+        run(&cwd, &["init", "--initial-branch=main"]).unwrap();
+        run(&cwd, &["config", "user.name", "Test"]).unwrap();
+        run(&cwd, &["config", "user.email", "test@example.com"]).unwrap();
+        run(&cwd, &["config", "commit.gpgsign", "false"]).unwrap();
+        std::fs::write(cwd.join("a.txt"), "one\n").unwrap();
+        commit_all(&cwd, "Init", None).unwrap();
+
+        run(root.path(), &["init", "--bare", "--initial-branch=main", origin_bare.to_str().unwrap()]).unwrap();
+        run(root.path(), &["init", "--bare", "--initial-branch=main", upstream_bare.to_str().unwrap()]).unwrap();
+        run(&cwd, &["remote", "add", "origin", origin_bare.to_str().unwrap()]).unwrap();
+        run(&cwd, &["remote", "add", "upstream", upstream_bare.to_str().unwrap()]).unwrap();
+
+        let project = crate::store::projects::ensure(cwd.to_str().unwrap()).unwrap();
+        let mut settings = project.repository_settings.clone();
+        settings.remote = Some("upstream".into());
+        crate::store::projects::update(
+            &project.path,
+            crate::store::projects::ProjectPatch {
+                repository_settings: Some(settings),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(preferred_remote(&cwd), "upstream");
+        assert_eq!(remote_url(&cwd).as_deref(), Some(upstream_bare.to_str().unwrap()));
+
+        run(&cwd, &["checkout", "-b", "feat-remote"]).unwrap();
+        push(&cwd).unwrap();
+        // Verify commit landed on `upstream`, NOT `origin`.
+        assert!(run(&upstream_bare, &["show-ref", "--verify", "refs/heads/feat-remote"]).is_ok());
+        assert!(run(&origin_bare, &["show-ref", "--verify", "refs/heads/feat-remote"]).is_err());
     }
 }

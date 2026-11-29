@@ -112,6 +112,16 @@
       },
       "type": "object"
     },
+    "removeWorkspaceBehavior": {
+      "default": "ask",
+      "description": "The default branch-deletion choice in the remove workspace dialog for this repository.",
+      "enum": [
+        "ask",
+        "keep",
+        "delete"
+      ],
+      "type": "string"
+    },
     "setupScript": {
       "description": "Shell script run by /bin/sh in each new worktree of this repository, after it is created. At most 64 KiB. A shared value needs the person's trust; a local or saved script replaces it.",
       "maxLength": 65536,

@@ -15,38 +15,62 @@ interface SessionDestination extends MessageActivity {
   archived?: boolean;
 }
 
+export function orderedVisibleSessions(sessions: readonly SessionDestination[], order: SidebarOrder = getSidebarOrder()): SessionDestination[] {
+  const active = sessions.filter((session) => !session.archived);
+  const recent = (a: SessionDestination, b: SessionDestination) => compareMessageActivity(a, b, a.id, b.id);
+  return order.custom
+    ? [...customSessionOrder(active.filter((s) => isLocalKey(s.id)), order), ...active.filter((s) => !isLocalKey(s.id)).sort(recent)]
+    : active.sort(recent);
+}
+
 /**
  * Follow the sidebar ordering preference. Wrap in either direction; skip archives.
  * A custom order is this Mac's; cloud and machine sessions follow it by recent activity.
  */
 export function adjacentSession(sessions: readonly SessionDestination[], current: string | null, direction: 1 | -1, order: SidebarOrder = getSidebarOrder()): string | null {
-  const active = sessions.filter((session) => !session.archived);
-  const recent = (a: SessionDestination, b: SessionDestination) => compareMessageActivity(a, b, a.id, b.id);
-  const visible = order.custom
-    ? [...customSessionOrder(active.filter((s) => isLocalKey(s.id)), order), ...active.filter((s) => !isLocalKey(s.id)).sort(recent)]
-    : active.sort(recent);
+  const visible = orderedVisibleSessions(sessions, order);
   if (!visible.length) return null;
   const index = visible.findIndex((session) => session.id === current);
   const next = index < 0 ? (direction === 1 ? 0 : visible.length - 1) : (index + direction + visible.length) % visible.length;
   return visible[next].id;
 }
 
-export function stepVisibleSession(direction: 1 | -1) {
+function allVisibleSessions() {
   const store = getSessionStore();
   const hiddenProjects = new Set(store.projects.filter((project) => project.archived).map((project) => project.path));
   const { visibleIds } = organizationVisibility(getAccount().status, getPrefs(), store.selectedSessionId);
-  const sessions = [
-    ...store.sessions.filter((session) => !hiddenProjects.has(session.projectPath)),
-    ...getCloudDashboard().filter((session) => visibleIds.has(session.orgId)),
-    // Sessions on paired machines (PRO-346).
-    ...getMachineDashboard(),
-  ];
+  return {
+    store,
+    sessions: [
+      ...store.sessions.filter((session) => !hiddenProjects.has(session.projectPath)),
+      ...getCloudDashboard().filter((session) => visibleIds.has(session.orgId)),
+      // Sessions on paired machines (PRO-346).
+      ...getMachineDashboard(),
+    ],
+  };
+}
+
+function openSessionDestination(id: string) {
+  if (isCloudKey(id)) openCloudSession(id);
+  else if (isMachineKey(id)) openMachineSession(id);
+  else selectSession(id);
+}
+
+export function stepVisibleSession(direction: 1 | -1) {
+  const { store, sessions } = allVisibleSessions();
   const next = adjacentSession(sessions, store.selectedSessionId, direction);
-  if (next) {
-    if (isCloudKey(next)) openCloudSession(next);
-    else if (isMachineKey(next)) openMachineSession(next);
-    else selectSession(next);
-  }
+  if (next) openSessionDestination(next);
+}
+
+/** Jump directly to the 0-based Nth visible session in sidebar order (PRO-134). */
+export function selectVisibleSessionAt(index: number): string | null {
+  if (index < 0) return null;
+  const { sessions } = allVisibleSessions();
+  const visible = orderedVisibleSessions(sessions);
+  const target = visible[index];
+  if (!target) return null;
+  openSessionDestination(target.id);
+  return target.id;
 }
 
 /** The Needs you column's order, wrapping once and excluding archives. */

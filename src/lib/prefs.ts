@@ -3,20 +3,47 @@ import { useSyncExternalStore } from "react";
 import { appWindow } from "@/lib/appWindow";
 import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { SHORTCUTS_VERSION, migrateShortcuts, shortcutsVersionOf } from "@/lib/shortcutMigration";
+import { applyTypographyVars, clampTerminalFontSize, coerceCodeFont, DEFAULT_TERMINAL_FONT_SIZE, sanitizeFontName } from "@/lib/fonts";
+import { applyCodeThemeCss, coerceCodeTheme, coerceMarkdownStyle } from "@/lib/codeThemes";
+import { syncAppZoom, zoomFactorToPercent, zoomPercentToFactor } from "@/lib/appZoom";
 import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
+import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
+import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
+import type { ReviewModelChoice } from "@/lib/onDemandReview";
+import {
+  clampTerminalScrollbackMb,
+  DEFAULT_TERMINAL_SCROLLBACK_MB,
+  normalizeDefaultNewTab,
+  normalizeNewTabPresets,
+  type DefaultNewTab,
+  type NewTabPreset,
+} from "@/lib/newTabPresets";
 import userPreferenceDefaults from "./userPreferenceDefaults.json";
 
 /**
  * User-facing preferences live in settings.json after the one-time migration.
  * Transient navigation/layout state stays in localStorage.
  */
-/** A prompt kept to send again: offered as `/name` in the composer, which puts its text in. */
+/** A prompt kept to send again: offered as `/name` and `;keyword` in the composer, which puts its text in. */
 export interface PromptSnippet {
   id: string;
   name: string;
+  title?: string;
+  keyword?: string;
   text: string;
 }
+
+/** One favourite model slot: what a new chat starts with when it is picked. */
+export interface FavouriteSlot {
+  agent: string;
+  model: string;
+  effort: string | null;
+  mode: string | null;
+  fast: boolean;
+}
+
+export type PersonalPromptKey = "general" | "review" | "createPr" | "resolveConflicts" | "branchNames";
 
 export interface Prefs {
   dashboard: DashboardPreferences;
@@ -28,6 +55,8 @@ export interface Prefs {
   shareOnboarded: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
+  /** Zen mode (PRO-134): hides sidebar, right panel, tab strip and status bar across session switches. */
+  zenMode: boolean;
   colourLineCounts: boolean;
   panelOpen: boolean;
   /** A session's tabs as a row under the title bar. Off leaves them to the sidebar alone. */
@@ -54,9 +83,43 @@ export interface Prefs {
   editorWrap: boolean;
   editorShowWhitespace: boolean;
   updateChannel: "stable" | "beta";
+  /** Install and relaunch a downloaded update once no tab is working or holding a queued message (PRO-147 / PRO-304). */
+  restartToUpdateWhenIdle: boolean;
   sounds: boolean;
+  /** Automatically sync files for new cloud workspaces when opening a local terminal or running a local task (PRO-143). */
+  syncFilesInNewCloudWorkspaces: boolean;
+  /** Completion tone played when a turn finishes (PRO-147). */
+  completionSound: "none" | "soft-chime" | "two-tone" | "glass-tap" | "typewriter-bell" | "shutter-click" | "raccoon-chirp" | "bubble-pop" | "wood-block";
+  /** Composer send key preference; kept in sync with composer.send / composer.newLine (PRO-147). */
+  sendKey: "enter" | "mod+enter";
+  /** Hide the stock "You're absolutely right!" opener in agent replies (PRO-147). */
+  hideSycophanticOpener: boolean;
+  /** PRO-141: an in-app notification and a macOS banner when a teammate @mentions you. Who follows is unchanged. */
+  mentionNotifications: boolean;
   animations: boolean;
   fontScale: "sm" | "md" | "lg";
+  /** App-wide webview zoom percentage (50–300 in 10% steps, PRO-165). */
+  appZoom: number;
+  /** Code font preset for editors, diffs and code blocks (PRO-165). */
+  codeFont: "geist-mono" | "ia-writer-mono" | "custom";
+  /** Custom font family name when `codeFont` is "custom" (PRO-165). */
+  codeFontCustom: string;
+  /** Enable programming ligatures in editors, diffs and code blocks (PRO-165). */
+  codeLigatures: boolean;
+  /** Syntax highlighting theme for editors, diffs and chat code blocks (PRO-168). */
+  codeTheme: "den" | "catppuccin-mocha" | "dracula" | "nord" | "tokyo-night" | "gruvbox-dark" | "solarized-dark" | "catppuccin-latte" | "github-light";
+  /** Document style for markdown file previews only (PRO-168). */
+  markdownStyle: "default" | "tufte";
+  /** Optional custom terminal font family name; empty uses Geist Mono (PRO-165). */
+  terminalFont: string;
+  /** Terminal font size in pixels, 10–20 (PRO-165). */
+  terminalFontSize: number;
+  /** Terminal scrollback size in MB, 1–64, default 10 (PRO-192). */
+  terminalScrollbackMb: number;
+  /** User-defined terminal command presets shown under Presets in the + menu (PRO-192). */
+  newTabPresets: NewTabPreset[];
+  /** Default tab opened on ⌘T and primary + click (PRO-192). Empty opens the menu. */
+  defaultNewTab: DefaultNewTab;
   transcriptLayout: "wide" | "chat";
   foldToolCalls: boolean;
   /** Under each finished turn, a chip per file it changed with the lines added and removed. */
@@ -70,14 +133,36 @@ export interface Prefs {
   resetFiles: boolean;
   /** Appended to the prompt that sends failed CI logs to an agent. */
   fixErrorsInstructions: string;
+  /** Extra instructions appended to agent Create PR prompts (PRO-253). */
+  createPrInstructions: string;
+  /** Hide Merge while any check has failed, including optional checks (PRO-255). */
+  treatOptionalChecksAsBlocking: boolean;
+  /** Where to open pull requests externally: GitHub, Linear, or Graphite (PRO-255). */
+  openPrIn: "github" | "linear" | "graphite";
+  /** Automatically suggest and rename unpushed placeholder branches after the first message (PRO-255). */
+  nameBranchesFromFirstMessage: boolean;
+  /** Rename the session title when its branch is automatically named (PRO-255). */
+  renameSessionWithBranch: boolean;
+  /** Show a GitHub Automerge toggle button in the PR panel (PRO-255). */
+  showAutomergeButton: boolean;
+  /** Tell agents they may split work into stacked pull requests (PRO-257). */
+  useStackedPrs: boolean;
   /** Prompts saved from a turn's menu (PRO-379), offered by name under / in the composer. */
   promptSnippets: PromptSnippet[];
+  /** Favourite model slots (PRO-154): five places, slot 1 the default for new chats. */
+  favouriteSlots: (FavouriteSlot | null)[];
+  /** Personal per-action prompts (PRO-154), sent after the organization's. Fix failing checks is `fixErrorsInstructions`. */
+  actionPrompts: Partial<Record<PersonalPromptKey, string>>;
   /**
    * The system's spelling correction, smart quotes and dashes, and text
    * replacements in the fields where the reader writes to an agent, and in the
    * notes beside them (see `@/lib/autocorrect`). Off unless the reader turned it on.
    */
   autocorrect: boolean;
+  /** Pasting plain text over 5,000 characters attaches it as a file with an `@path` mention (PRO-238). */
+  longPasteAsAttachment: boolean;
+  /** Render the composer with inline atom chips for mentions, commands, skills and linked folders (PRO-205). */
+  richComposer: boolean;
   /** The composer's AI Editor button. A draft leaves only when the reader asks. */
   aiEditor: boolean;
   /**
@@ -91,6 +176,14 @@ export interface Prefs {
   lastAgent: string;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
+  /** Five favourite model slots (PRO-219): agent, model, effort and Claude Fast mode. */
+  favouriteModelSlots: (FavouriteModelSlot | null)[];
+  /** Model used by on-demand Review and second-opinion actions (PRO-242); null follows the default model. */
+  reviewModel: ReviewModelChoice | null;
+  /** Default external editor/IDE/terminal id for Open in (PRO-247). */
+  defaultExternalApp: string | null;
+  /** Most recently used external app ids, newest first (PRO-247). */
+  recentExternalApps: string[];
   /**
    * The permission mode new chats start in: the last one the reader picked,
    * and Ask every time on a profile where they never picked one.
@@ -171,6 +264,13 @@ export interface Prefs {
   sidebarFilters: Record<string, "unread" | "needs">;
   /** The folder the reader last cloned or created a project in; the next one is suggested there. */
   projectsDir: string | null;
+  /**
+   * PRO-241: the first-run intro beside sign-in, behind its key (`desktop.intro-slides.v1`, off by default; Settings →
+   * Experimental → Intro). The slide it was on, so a quit resumes there, and whether signing in or Continue ended it.
+   */
+  introSlides: boolean;
+  introStep: number;
+  introDone: boolean;
 }
 
 const CLOUD_ISSUE_PIPELINES_VERSION = 1;
@@ -183,6 +283,7 @@ const DEFAULTS: Prefs = {
   shareOnboarded: false,
   sidebarOpen: true,
   sidebarWidth: 268,
+  zenMode: false,
   colourLineCounts: false,
   panelOpen: false,
   tabStrip: true,
@@ -198,9 +299,26 @@ const DEFAULTS: Prefs = {
   editorWrap: false,
   editorShowWhitespace: false,
   updateChannel: "stable",
+  restartToUpdateWhenIdle: false,
   sounds: true,
+  syncFilesInNewCloudWorkspaces: false,
+  completionSound: DEFAULT_COMPLETION_SOUND,
+  sendKey: "enter",
+  hideSycophanticOpener: false,
+  mentionNotifications: true,
   animations: true,
   fontScale: "md",
+  appZoom: 100,
+  codeFont: "geist-mono",
+  codeFontCustom: "",
+  codeLigatures: false,
+  codeTheme: "den",
+  markdownStyle: "default",
+  terminalFont: "",
+  terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+  terminalScrollbackMb: DEFAULT_TERMINAL_SCROLLBACK_MB,
+  newTabPresets: [],
+  defaultNewTab: "",
   transcriptLayout: "chat",
   // On: a settled turn's steps fold behind one summary row; opened, they read in the order the agent did them.
   foldToolCalls: true,
@@ -210,8 +328,19 @@ const DEFAULTS: Prefs = {
   promptMap: true,
   resetFiles: false,
   fixErrorsInstructions: "",
+  createPrInstructions: "",
+  treatOptionalChecksAsBlocking: false,
+  openPrIn: "github",
+  nameBranchesFromFirstMessage: false,
+  renameSessionWithBranch: false,
+  showAutomergeButton: false,
+  useStackedPrs: false,
   promptSnippets: [],
+  favouriteSlots: [],
+  actionPrompts: {},
   autocorrect: false,
+  longPasteAsAttachment: true,
+  richComposer: false,
   aiEditor: true,
   optionAsMeta: true,
   followUps: "now",
@@ -219,6 +348,10 @@ const DEFAULTS: Prefs = {
   lastAgent: "claude",
   lastModel: {},
   lastEffort: {},
+  favouriteModelSlots: emptyFavouriteSlots(),
+  reviewModel: null,
+  defaultExternalApp: null,
+  recentExternalApps: [],
   lastMode: FIRST_RUN_PERMISSION_MODE,
   prActivityOrder: "newest",
   issueProvider: "github",
@@ -245,6 +378,9 @@ const DEFAULTS: Prefs = {
   shortcutsVersion: SHORTCUTS_VERSION,
   sidebarFilters: {},
   projectsDir: null,
+  introSlides: false,
+  introStep: 0,
+  introDone: false,
 };
 
 const KEY = "raccoon.prefs";
@@ -332,19 +468,41 @@ function load(legacyOnly = false): Prefs {
     if (!legacyOnly) hasSidebarSortChoice = ["updated", "created", "custom"].includes(parsed.sidebarSort);
     prefs.sidebarProject = typeof prefs.sidebarProject === "string" ? prefs.sidebarProject : null;
     prefs.sidebarShowArchived = prefs.sidebarShowArchived === true;
+    prefs.zenMode = prefs.zenMode === true;
     for (const key of ["sidebarFilters", "sidebarSections"] as const) {
       if (!prefs[key] || typeof prefs[key] !== "object" || Array.isArray(prefs[key])) prefs[key] = {};
     }
+    prefs.introSlides = prefs.introSlides === true;
+    prefs.introDone = prefs.introDone === true;
+    prefs.introStep = Number.isInteger(prefs.introStep) && prefs.introStep >= 0 && prefs.introStep <= 3 ? prefs.introStep : 0;
     prefs.autocorrect = prefs.autocorrect === true;
+    prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
+    prefs.richComposer = prefs.richComposer === true;
     prefs.aiEditor = prefs.aiEditor !== false;
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
+    prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
+    prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
+    prefs.hideSycophanticOpener = prefs.hideSycophanticOpener === true;
+    prefs.restartToUpdateWhenIdle = prefs.restartToUpdateWhenIdle === true;
+    prefs.syncFilesInNewCloudWorkspaces = prefs.syncFilesInNewCloudWorkspaces === true;
     prefs.prActivityOrder = prefs.prActivityOrder === "oldest" ? "oldest" : "newest";
     prefs.diffMode = prefs.diffMode === "split" ? "split" : "unified";
     prefs.diffHideWhitespace = prefs.diffHideWhitespace === true;
     prefs.diffWrap = prefs.diffWrap !== false;
     prefs.editorWrap = prefs.editorWrap === true;
     prefs.editorShowWhitespace = prefs.editorShowWhitespace === true;
+    prefs.appZoom = zoomFactorToPercent(zoomPercentToFactor(typeof prefs.appZoom === "number" ? prefs.appZoom : 100));
+    prefs.codeFont = coerceCodeFont(prefs.codeFont);
+    prefs.codeFontCustom = typeof prefs.codeFontCustom === "string" ? sanitizeFontName(prefs.codeFontCustom) : "";
+    prefs.codeLigatures = prefs.codeLigatures === true;
+    prefs.codeTheme = coerceCodeTheme(prefs.codeTheme);
+    prefs.markdownStyle = coerceMarkdownStyle(prefs.markdownStyle);
+    prefs.terminalFont = typeof prefs.terminalFont === "string" ? sanitizeFontName(prefs.terminalFont) : "";
+    prefs.terminalFontSize = clampTerminalFontSize(prefs.terminalFontSize);
+    prefs.terminalScrollbackMb = clampTerminalScrollbackMb(prefs.terminalScrollbackMb);
+    prefs.newTabPresets = normalizeNewTabPresets(prefs.newTabPresets);
+    prefs.defaultNewTab = normalizeDefaultNewTab(prefs.defaultNewTab);
     prefs.diffWrapFiles = prefs.diffWrapFiles && typeof prefs.diffWrapFiles === "object" && !Array.isArray(prefs.diffWrapFiles)
       ? Object.fromEntries(Object.entries(prefs.diffWrapFiles).filter(([, value]) => typeof value === "boolean")) : {};
     prefs.cloudSections = cleanCloudSections(prefs.cloudSections);
@@ -358,6 +516,34 @@ function load(legacyOnly = false): Prefs {
     prefs.fixErrorsInstructions = prefs.fixErrorsInstructions.slice(0, 8000);
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
+    prefs.favouriteModelSlots = normalizeFavouriteSlots(prefs.favouriteModelSlots);
+    const rawReview = prefs.reviewModel as unknown;
+    prefs.reviewModel =
+      rawReview && typeof rawReview === "object" && !Array.isArray(rawReview)
+        && ((rawReview as Record<string, unknown>).agent === "claude" || (rawReview as Record<string, unknown>).agent === "codex")
+        && typeof (rawReview as Record<string, unknown>).model === "string"
+        && ((rawReview as Record<string, unknown>).model as string).trim().length > 0
+        ? {
+            agent: (rawReview as Record<string, unknown>).agent as "claude" | "codex",
+            model: ((rawReview as Record<string, unknown>).model as string).trim(),
+            effort: typeof (rawReview as Record<string, unknown>).effort === "string" && ((rawReview as Record<string, unknown>).effort as string).trim()
+              ? ((rawReview as Record<string, unknown>).effort as string).trim()
+              : null,
+          }
+        : null;
+    prefs.defaultExternalApp = typeof prefs.defaultExternalApp === "string" && prefs.defaultExternalApp.trim()
+      ? prefs.defaultExternalApp.trim()
+      : null;
+    prefs.recentExternalApps = Array.isArray(prefs.recentExternalApps)
+      ? [...new Set(prefs.recentExternalApps.filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0))]
+      : [];
+    prefs.favouriteSlots = Array.isArray(prefs.favouriteSlots) ? prefs.favouriteSlots.slice(0, 5).map((slot: Partial<FavouriteSlot> | null) =>
+      slot && typeof slot.agent === "string" && typeof slot.model === "string"
+        ? { agent: slot.agent, model: slot.model, effort: typeof slot.effort === "string" ? slot.effort : null, mode: typeof slot.mode === "string" ? slot.mode : null, fast: slot.fast === true }
+        : null) : [];
+    prefs.actionPrompts = prefs.actionPrompts && typeof prefs.actionPrompts === "object" && !Array.isArray(prefs.actionPrompts)
+      ? Object.fromEntries(Object.entries(prefs.actionPrompts).filter(([, value]) => typeof value === "string").map(([key, value]) => [key, (value as string).slice(0, 8000)]))
+      : {};
     let migrated = false;
     // Older versions saved the whole object, including the TerminalX default,
     // without recording whether it was chosen. Migrate unmarked values once;
@@ -412,9 +598,9 @@ function load(legacyOnly = false): Prefs {
 let state: Prefs = load();
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-type FileWriter = (patch: Record<string, unknown>) => void;
+type FileWriter = (patch: Record<string, unknown>) => Promise<void> | void;
 let fileWriter: FileWriter | null = null;
-const fileKeys = Object.keys(userPreferenceDefaults).filter((key) => key !== "theme" && key !== "mode") as (keyof Prefs)[];
+const fileKeys = Object.keys(userPreferenceDefaults).filter((key) => key !== "theme" && key !== "mode" && key !== "accent" && key !== "colourVision" && key !== "lowContrast") as (keyof Prefs)[];
 
 /** Only choices actually kept by the old build, with its migrations applied. */
 export function legacyUserPreferences(): Record<string, unknown> {
@@ -430,7 +616,9 @@ export function preferenceDefault(key: string): unknown {
   return Object.hasOwn(DEFAULTS, key) ? (DEFAULTS as unknown as Record<string, unknown>)[key] : undefined;
 }
 
-export function connectPreferenceFile(writer: FileWriter) { fileWriter = writer; }
+export function connectPreferenceFile(writer: FileWriter | null) { fileWriter = writer; }
+
+export function hasPreferenceFileWriter(): boolean { return fileWriter !== null; }
 
 /** Apply a complete file view: removing a key restores its default. */
 export function applyFilePreferences(values: Record<string, unknown>, persist = true) {
@@ -439,8 +627,10 @@ export function applyFilePreferences(values: Record<string, unknown>, persist = 
   let own: Partial<Prefs> = {};
   try { own = windowChoices(JSON.parse(localStorage.getItem(windowKey()) ?? "{}")); } catch { /* Ignore a broken window record. */ }
   state = { ...state, ...patch, ...own };
+  if (typeof values.appZoom === "number") syncAppZoom(zoomPercentToFactor(values.appZoom));
   if (persist) persistLocal();
   applyFontScale();
+  applyTypography();
   for (const listener of listeners) listener();
 }
 
@@ -472,14 +662,32 @@ export function getSidebarSortChoice(): Prefs["sidebarSort"] | null {
   return hasSidebarSortChoice ? state.sidebarSort : null;
 }
 
-export function setPrefs(patch: Partial<Prefs>) {
+function writePrefs(patch: Partial<Prefs>): Promise<void> | null {
   if (patch.sidebarSort !== undefined) hasSidebarSortChoice = true;
   state = { ...state, ...patch };
   persistLocal(patch);
   const saved = Object.fromEntries(Object.entries(patch).filter(([key]) => fileKeys.includes(key as keyof Prefs) && !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number])));
-  if (Object.keys(saved).length) fileWriter?.(saved);
+  let pendingWrite: Promise<void> | null = null;
+  if (Object.keys(saved).length && fileWriter) {
+    const result = fileWriter(saved);
+    if (result && typeof (result as Promise<void>).then === "function") {
+      pendingWrite = result;
+    }
+  }
   applyFontScale();
+  applyTypography();
   for (const l of listeners) l();
+  return pendingWrite;
+}
+
+export function setPrefs(patch: Partial<Prefs>) {
+  const pendingWrite = writePrefs(patch);
+  if (pendingWrite) void pendingWrite.catch(() => {});
+}
+
+/** Like `setPrefs`, returning a Promise that rejects if the settings file write fails (PRO-302). */
+export function setPrefsWithResult(patch: Partial<Prefs>): Promise<void> {
+  return writePrefs(patch) ?? Promise.resolve();
 }
 
 function applyFontScale() {
@@ -488,7 +696,19 @@ function applyFontScale() {
   document.documentElement.style.setProperty("--fs-base", scale);
 }
 
+function applyTypography() {
+  applyTypographyVars({
+    codeFont: state.codeFont,
+    codeFontCustom: state.codeFontCustom,
+    codeLigatures: state.codeLigatures,
+    terminalFont: state.terminalFont,
+  });
+  const mode = typeof document !== "undefined" && document.documentElement.getAttribute("data-mode") === "light" ? "light" : "dark";
+  applyCodeThemeCss(state.codeTheme, mode);
+}
+
 applyFontScale();
+applyTypography();
 
 // Another window of the app changed the preferences: take them here too, so a
 // shortcut changed in one window is the shortcut in every window at once.
@@ -498,6 +718,7 @@ if (typeof window !== "undefined") {
     const fileValues = fileWriter ? Object.fromEntries(fileKeys.filter((key) => !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number])).map((key) => [key, state[key]])) : {};
     state = { ...load(), ...fileValues };
     applyFontScale();
+    applyTypography();
     for (const l of listeners) l();
   });
 }

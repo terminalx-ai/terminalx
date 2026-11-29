@@ -1,0 +1,119 @@
+/*
+ * Tufte markdown preview style (PRO-168).
+ *
+ * Scoped strictly to `.prose-preview[data-markdown-style="tufte"]` so chat
+ * transcripts stay completely unchanged. Adapts automatically to light and dark
+ * mode through the app's colour tokens.
+ */
+
+.prose-preview[data-markdown-style="tufte"] {
+  container-type: inline-size;
+  max-width: 56rem;
+}
+
+.prose-preview[data-markdown-style="tufte"] .prose-chat {
+  font-family: "ETBook", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  font-size: 16px;
+  line-height: 1.78;
+  color: var(--foreground);
+}
+
+.prose-preview[data-markdown-style="tufte"] .prose-chat p,
+.prose-preview[data-markdown-style="tufte"] .prose-chat li,
+.prose-preview[data-markdown-style="tufte"] .prose-chat blockquote,
+.prose-preview[data-markdown-style="tufte"] .prose-chat h1,
+.prose-preview[data-markdown-style="tufte"] .prose-chat h2,
+.prose-preview[data-markdown-style="tufte"] .prose-chat h3,
+.prose-preview[data-markdown-style="tufte"] .prose-chat h4 {
+  max-width: 55ch;
+}
+
+.prose-preview[data-markdown-style="tufte"] .prose-chat p {
+  margin: 1.15em 0;
+}
+
+.prose-preview[data-markdown-style="tufte"] .prose-chat h1 {
+  font-size: 26px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  margin: 0 0 0.85em;
+}
+
+.prose-preview[data-markdown-style="tufte"] .prose-chat h2 {
+  font-size: 19px;
+  font-style: italic;
+  font-weight: 400;
+  line-height: 1.3;
+  margin: 2em 0 0.7em;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.prose-preview[data-markdown-style="tufte"] .prose-chat h3 {
+  font-size: 16px;
+  font-style: italic;
+  font-weight: 400;
+  margin: 1.6em 0 0.5em;
+}
+
+.prose-preview[data-markdown-style="tufte"] .prose-chat blockquote {
+  border-left: 0;
+  padding-left: 1.8em;
+  margin: 1.4em 0;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+
+/* Inline code blocks stay monospace and crisp inside Tufte prose. */
+.prose-preview[data-markdown-style="tufte"] .prose-chat code,
+.prose-preview[data-markdown-style="tufte"] .prose-chat pre {
+  font-family: var(--font-code, var(--font-mono));
+}
+
+/* Footnotes rendered as Tufte side notes in the right margin on wide previews. */
+.prose-preview[data-markdown-style="tufte"] .tufte-sidenote {
+  display: block;
+  margin: 0.6em 0 1em 1.2em;
+  padding-left: 0.75em;
+  border-left: 1px solid var(--hairline-strong);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.prose-preview[data-markdown-style="tufte"] .tufte-sidenote-number {
+  font-size: 0.78em;
+  vertical-align: super;
+  margin-right: 0.25em;
+  color: var(--ink-muted);
+}
+
+@container (min-width: 720px) {
+  .prose-preview[data-markdown-style="tufte"] .prose-chat {
+    padding-right: 17rem;
+    position: relative;
+  }
+
+  .prose-preview[data-markdown-style="tufte"] .tufte-sidenote {
+    float: right;
+    clear: right;
+    width: 15rem;
+    margin: 0.2rem -17rem 0.9rem 0;
+    padding-left: 0;
+    border-left: 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+}
+
+/* When footnotes are promoted into inline sidenotes, hide the duplicate footer list. */
+.prose-preview[data-markdown-style="tufte"][data-sidenotes-ready="true"] section[data-footnotes] {
+  display: none;
+}
+
+/* Chat code blocks adopt the active explicit code theme ground when set. */
+:root[data-code-theme]:not([data-code-theme="den"]) .prose-chat [data-streamdown="code-block"] {
+  background: var(--code-theme-bg, var(--code-bg)) !important;
+  color: var(--code-theme-fg, var(--foreground));
+}

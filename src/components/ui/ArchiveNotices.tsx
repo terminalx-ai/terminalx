@@ -43,7 +43,7 @@ function ArchiveNoticeCard({ notice }: { notice: ArchiveNotice }) {
     >
       <Archive aria-hidden className="mt-px size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <div id={`${notice.id}-title`} className="break-words text-[13px] font-medium leading-[18px]">Archived {notice.title}</div>
+        <div id={`${notice.id}-title`} className="break-words text-xs font-medium leading-[18px]">Archived {notice.title}</div>
         {notice.project && (
           <div className="mt-0.5 flex min-w-0 items-center gap-1 text-xs leading-[17px] text-faint">
             <Folder aria-hidden className="size-3 shrink-0" />

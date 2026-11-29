@@ -24,7 +24,7 @@ export function setupOutcome(run: Pick<WorkspaceSetup, "status" | "exitCode">, d
   }
 }
 
-const Label = ({ children }: { children: string }) => <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">{children}</h3>;
+const Label = ({ children }: { children: string }) => <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">{children}</h3>;
 
 /** The script, in the mono block the design shows under "After setup". */
 function Script({ text }: { text: string }) {

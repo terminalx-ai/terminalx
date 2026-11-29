@@ -15,6 +15,8 @@ export interface TabEntry {
   id: string;
   harness: string;
   title?: string | null;
+  /** The automatic title kept before the reader gave the tab their own name (PRO-289). */
+  generatedTitle?: string | null;
   /** The model the agent is running: what the next prompt runs on. */
   model: string;
   effort?: string | null;
@@ -31,6 +33,10 @@ export interface TabEntry {
   /** After a reset: the turn it went back to, and how many files "Also reset files" restored. */
   resetTurn?: number;
   resetFilesRestored?: number;
+  /** After a fork (PRO-236): the source tab's title, optional 1-based turn number, and tab id. */
+  forkedFromTitle?: string | null;
+  forkedFromTurn?: number | null;
+  forkedFromTabId?: string | null;
   /**
    * How the app reaches the agent. Absent is its CLI in the tab's terminal.
    * An experimental Codex connection has no terminal: opening the terminal
@@ -87,6 +93,14 @@ export interface TabEntry {
   conversation?: string | null;
   /** The conversations the tab held before, oldest first. */
   history?: PastConversation[];
+  /** Extra directories linked to this tab via /add-dir or the @ menu (PRO-213). */
+  addedDirs?: string[];
+  /** Effective Claude Fast mode state confirmed by the CLI status line (PRO-216). */
+  fastMode?: boolean | null;
+  /** Requested Claude Fast mode awaiting CLI confirmation (PRO-216). */
+  requestedFastMode?: boolean | null;
+  /** Credit warning or refusal message from Claude's `/fast` command (PRO-216). */
+  fastModeNotice?: string | null;
 }
 
 export type TabFront = "agent" | "by_hand" | "terminal";
@@ -270,6 +284,18 @@ export interface RepositoryScripts {
   archiveTimeoutMinutes?: number | null;
 }
 
+export type ProjectIcon =
+  | { kind: "icon"; id: string }
+  | { kind: "emoji"; value: string }
+  | { kind: "github"; owner: string };
+
+export interface DetectedFavicon {
+  relativePath: string;
+  path: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
 export interface Project {
   /** Older project stores contain Git projects without an explicit kind. */
   kind?: "git" | "folder";
@@ -279,6 +305,7 @@ export interface Project {
   color?: string | null;
   mascot?: string | null;
   logo?: string | null;
+  icon?: ProjectIcon | null;
   pinned?: boolean;
   /** Hidden from the sidebar; its sessions keep running. Absent is shown. */
   hidden?: boolean;
@@ -303,6 +330,7 @@ export interface ProjectPatch {
   color?: string | null;
   mascot?: string | null;
   logo?: string | null;
+  icon?: ProjectIcon | null;
   pinned?: boolean;
   hidden?: boolean;
   archived?: boolean;
@@ -522,6 +550,8 @@ export interface WorkStatus {
   behind: number;
   defaultBranch: string | null;
   aheadOfBase: number | null;
+  /** Commits on the base branch that this branch does not have yet (PRO-253). */
+  behindBase?: number | null;
   head: string | null;
   /** A merge, rebase, cherry-pick, revert or bisect left in progress. */
   operation?: string | null;

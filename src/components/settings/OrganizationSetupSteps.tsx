@@ -453,7 +453,7 @@ export function OrganizationSetupSteps({
             Create “{prepared.form.name}” from {prepared.form.repositories[0]?.fullName}: {formatMicros(prepared.quote.activeHourlyMicros, prepared.quote.currency)} per hour while it runs.
             {prepared.form.prompt ? ` ${AGENTS.find((option) => option.id === prepared.form.agent)?.label ?? prepared.form.agent} starts with this prompt:` : " No agent is started: you get a terminal."}
           </p>
-          {prepared.form.prompt && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-hairline p-2 text-[11px]">{prepared.form.prompt}</pre>}
+          {prepared.form.prompt && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-hairline p-2 text-2xs">{prepared.form.prompt}</pre>}
           <div className="mt-2 flex gap-2">
             <Button size="sm" disabled={busy} onClick={() => void send(prepared.form, prepared.pending)}>
               {busy ? <Loader2 className="animate-spin" /> : "Create setup workspace"}

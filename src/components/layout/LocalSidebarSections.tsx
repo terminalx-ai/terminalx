@@ -38,9 +38,9 @@ export function MoveToLocalSectionItems({ sessionIds, home, contextMenu = false 
       {sections.map((section) => {
         const current = sessionIds.every((id) => section.sessions.includes(id));
         return <Item key={section.id} role="menuitemradio" aria-checked={current} onSelect={() => { if (!current) runSectionEdit({ kind: "move", sessionIds, sectionId: section.id }); }}>
-          {section.emoji ? <span aria-hidden className="grid size-4 shrink-0 place-items-center text-[13px] leading-none">{section.emoji}</span> : <Folder />}
+          {section.emoji ? <span aria-hidden className="grid size-4 shrink-0 place-items-center text-xs leading-none">{section.emoji}</span> : <Folder />}
           <span className="min-w-0 flex-1 truncate">{section.name}</span>
-          <span aria-hidden className="font-mono text-[11px] text-faint tabular-nums">{section.sessions.filter((id) => live.has(id)).length}</span>
+          <span aria-hidden className="font-mono text-2xs text-faint tabular-nums">{section.sessions.filter((id) => live.has(id)).length}</span>
           <span className="grid w-4 shrink-0 place-items-center">{current && <Check className="text-foreground!" />}</span>
         </Item>;
       })}
@@ -67,8 +67,8 @@ export function GroupHeader({ icon, name, count, open, onToggle, handle, actions
     <div ref={headerRef} className={cn("group/row relative mt-2 flex h-7 min-w-0 items-center gap-0.5 rounded-md pr-1 hover:bg-selected/50", className)} {...surface}>
       <button type="button" aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center">{icon}</span>
-        <span className="min-w-0 truncate text-[12.5px] font-medium">{name}</span>
-        <span className="shrink-0 font-mono text-[11px] tabular-nums text-faint">{count}</span>
+        <span className="min-w-0 truncate text-xs font-medium">{name}</span>
+        <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{count}</span>
       </button>
       {handle}
       {actions && <span className="hidden shrink-0 items-center gap-0.5 group-hover/row:flex group-focus-within/row:flex group-has-[[data-state=open]]/row:flex">{actions}</span>}
@@ -108,7 +108,7 @@ function Section({ section, sessions, index, count, filtered, groupByStatus, ren
   const open = expanded || filtered;
   const drag = useSidebarSectionDrag(section, count > 1);
   // The section's emoji is its icon; one with none has a line icon in the accent colour (02.14).
-  const icon = section.emoji ? <span className="max-w-6 truncate text-[13px] leading-none">{section.emoji}</span> : <Layers className="size-3.5 text-accent" />;
+  const icon = section.emoji ? <span className="max-w-6 truncate text-xs leading-none">{section.emoji}</span> : <Layers className="size-3.5 text-accent" />;
   return <section ref={drag.ref} style={drag.style} aria-label={`${section.name} section`} className={cn("mb-2 rounded-md", drag.over && "bg-info/10 ring-1 ring-inset ring-info/45")} data-local-section={section.id} data-drop-over={drag.over || undefined}>
     <DropdownMenu {...menu.root}>
       <GroupHeader
@@ -136,6 +136,6 @@ function Section({ section, sessions, index, count, filtered, groupByStatus, ren
         <DropdownMenuItem destructive onSelect={() => openDialog({ kind: "delete", section })}>Delete section…</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {open && <SidebarSection id={section.id} name={section.name}>{sessions.length ? <ul className="flex flex-col [--indent:10px]">{groupByStatus ? <SortableStatusGroups sessions={sessions} scope={`local-section:${section.id}`} onAdd={() => startSessionInSection(section.id)}>{renderSession}</SortableStatusGroups> : <SidebarSortList items={sessions.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{sessions.map(renderSession)}</SidebarSortList>}</ul> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-[12px] text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
+    {open && <SidebarSection id={section.id} name={section.name}>{sessions.length ? <ul className="flex flex-col [--indent:10px]">{groupByStatus ? <SortableStatusGroups sessions={sessions} scope={`local-section:${section.id}`} onAdd={() => startSessionInSection(section.id)}>{renderSession}</SortableStatusGroups> : <SidebarSortList items={sessions.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{sessions.map(renderSession)}</SidebarSortList>}</ul> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
   </section>;
 }

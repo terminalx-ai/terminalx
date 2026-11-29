@@ -60,7 +60,9 @@ pub const TOKEN_PATH_ENV: &str = "TERMINALX_CLOUD_WORKSPACE_BOOTSTRAP_TOKEN_PATH
 /// `attachment-installation-v1` asks for `installationKey` on each attachment:
 /// what stays the same when a person's installation is issued a new
 /// attachment and device (`remote::server`, `resume_control`).
-pub const CAPABILITIES: &str = "organization-access-v1,agent-grants-v1,github-broker-v1,quiesce-v1,environment-template-v1,collaboration-v1,attachment-installation-v1";
+/// `collaboration-v2-everyone-write-per-tab` identifies the native guard.
+/// The server still makes the separate per-organization readiness decision.
+pub const CAPABILITIES: &str = "organization-access-v1,agent-grants-v1,github-broker-v1,quiesce-v1,environment-template-v1,collaboration-v1,attachment-installation-v1,phase2-readiness-v1,collaboration-v2,collaboration-v2-everyone-write-per-tab";
 pub(crate) const CAPABILITIES_HEADER: &str = "x-terminalx-cloud-workspace-runtime-capabilities";
 pub(crate) const VERSION_HEADER: &str = "x-terminalx-cloud-workspace-runtime-version";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -235,6 +237,23 @@ pub struct Session {
     /// Who the workspace is shared with (contract §21.3), kept raw and read
     /// by the relay host; absent from an API before PRO-30.
     pub collaboration: Option<serde_json::Value>,
+    /// Untrusted until checked against the installed collaboration snapshot.
+    pub(crate) workspace_ssh: Option<serde_json::Value>,
+    pub(crate) ssh_updater: Option<serde_json::Value>,
+    pub(crate) desktop_ready: bool,
+    /// The workspace's Cloud browser for agents switch (PRO-209).
+    pub(crate) agent_browser_ready: bool,
+}
+
+impl Session {
+    /// The locally requested tokens determine whether the extension is usable.
+    /// A response cannot negotiate capabilities on the runtime's behalf.
+    #[allow(dead_code)]
+    pub(crate) fn workspace_ssh_v2(&self, requested_capabilities: &str) -> Option<serde_json::Value> {
+        let requested = |token| requested_capabilities.split(',').any(|value| value == token);
+        (requested("collaboration-v2") && requested("workspace-ssh-v2"))
+            .then(|| self.workspace_ssh.clone()).flatten()
+    }
 }
 
 /// Read leniently: a field the server adds later must not fail the whole
@@ -259,6 +278,8 @@ pub struct Redeemed {
     relay_token_expires_at: u64,
     director_url: String,
     runtime_credential: String,
+    #[serde(default)]
+    phase2_readiness: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -287,6 +308,12 @@ pub struct Refreshed {
     // Sent because this runtime advertises `collaboration-v1`.
     #[serde(default)]
     collaboration: Option<serde_json::Value>,
+    #[serde(default)]
+    workspace_ssh: Option<serde_json::Value>,
+    #[serde(default)]
+    ssh_updater: Option<serde_json::Value>,
+    #[serde(default)]
+    phase2_readiness: Option<serde_json::Value>,
 }
 
 impl Drop for Redeemed {
@@ -314,6 +341,10 @@ pub enum CallError {
 pub trait Api {
     fn redeem(&self, token: &str, key: &HostKey) -> Result<Redeemed, CallError>;
     fn refresh(&self, credential: &str) -> Result<Refreshed, CallError>;
+    #[cfg(target_os = "linux")]
+    fn refresh_workspace_ssh(&self, credential: &str, _listener_ready: bool) -> Result<Refreshed, CallError> {
+        self.refresh(credential)
+    }
 }
 
 pub struct HttpApi {
@@ -350,12 +381,28 @@ impl HttpApi {
 impl Api for HttpApi {
     fn redeem(&self, token: &str, key: &HostKey) -> Result<Redeemed, CallError> {
         let body = serde_json::json!({ "relayHostId": key.relay_host_id(), "hostPublicKeyB64": key.public_key_b64() });
-        self.post("/v1/cloud-workspace-bootstrap/redeem", token, body, None)
+        self.post("/v1/cloud-workspace-bootstrap/redeem", token, body, Some((CAPABILITIES_HEADER, CAPABILITIES)))
     }
 
     fn refresh(&self, credential: &str) -> Result<Refreshed, CallError> {
         self.post("/v1/cloud-workspace-bootstrap/refresh", credential, serde_json::json!({}), Some((CAPABILITIES_HEADER, CAPABILITIES)))
     }
+    #[cfg(target_os = "linux")]
+    fn refresh_workspace_ssh(&self, credential: &str, listener_ready: bool) -> Result<Refreshed, CallError> {
+        let updater = crate::workspace_ssh_updater::CAPABILITY;
+        let suffix = if listener_ready { ",workspace-ssh-v1,workspace-ssh-v2" } else { "" };
+        let capabilities = format!("{CAPABILITIES},{updater}{suffix}");
+        self.post("/v1/cloud-workspace-bootstrap/refresh", credential, serde_json::json!({}), Some((CAPABILITIES_HEADER, &capabilities)))
+    }
+}
+
+/// The workspace and organisation are bound by the authenticated bootstrap
+/// response. Read only literal true from the supported readiness version.
+fn read_desktop_readiness(readiness: Option<&serde_json::Value>) -> bool {
+    readiness.is_some_and(|readiness| {
+        readiness.get("version").and_then(serde_json::Value::as_u64) == Some(1)
+            && readiness.pointer("/flags/cloud.desktop.v1").and_then(serde_json::Value::as_bool) == Some(true)
+    })
 }
 
 /// A bootstrapped runtime: its session and what it needs to refresh it.
@@ -366,6 +413,10 @@ pub struct Bootstrapped {
     /// Set while the server rejects the runtime credential (the workspace
     /// was revoked or rotated); the relay host stops serving meanwhile.
     rejected: std::sync::atomic::AtomicBool,
+    desktop_refresh_failures: Mutex<u8>,
+    refresh_lock: Mutex<()>,
+    #[cfg(target_os = "linux")]
+    pub(crate) ssh_runtime: std::sync::OnceLock<Arc<crate::workspace_ssh_listener::Runtime>>,
     baseline_path: PathBuf,
     /// The generation the baseline was last recorded for.
     baseline_generation: std::sync::atomic::AtomicU64,
@@ -411,6 +462,10 @@ impl Policy {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the refresh answered for a different workspace or organization")]
+struct RefreshIdentityMismatch;
+
 /// One attempt's failure.
 enum Failure {
     /// Retry: the server could not be reached, or it said no (which lasts
@@ -434,12 +489,18 @@ pub fn establish(config: &Config, api: &dyn Api, policy: &Policy) -> Result<Boot
     let started = Instant::now();
     loop {
         let (error, rejected) = match attempt(config, api, &key) {
-            Ok((session, credential)) => {
+            Ok((mut session, credential)) => {
+                // Establishment does not request SSH grants.
+                session.workspace_ssh = None;
                 return Ok(Bootstrapped {
                     key,
                     session: Mutex::new(session),
                     credential,
                     rejected: std::sync::atomic::AtomicBool::new(false),
+                    desktop_refresh_failures: Mutex::new(0),
+                    refresh_lock: Mutex::new(()),
+                    #[cfg(target_os = "linux")]
+                    ssh_runtime: std::sync::OnceLock::new(),
                     baseline_path: config.baseline_path(),
                     baseline_generation: std::sync::atomic::AtomicU64::new(u64::MAX),
                     environment_attempted: Mutex::new(None),
@@ -501,7 +562,7 @@ fn attempt(config: &Config, api: &dyn Api, key: &HostKey) -> Result<(Session, Ze
         Ok(refreshed) => {
             let session = session_from_refresh(refreshed, &relay_host_id).map_err(Failure::Fatal)?;
             if session.workspace_id != stored.workspace_id || session.organization_id != stored.organization_id {
-                return Err(Failure::Fatal(anyhow!("the server answered for a different workspace")));
+                return Err(Failure::Fatal(RefreshIdentityMismatch.into()));
             }
             // A previous run stored the credential but was stopped before
             // it could delete the token it spent. A different token is a
@@ -551,12 +612,15 @@ fn redeem(config: &Config, api: &dyn Api, key: &HostKey, stored: Option<(&str, &
     let bytes = Zeroizing::new(serde_json::to_vec(&stored).map_err(|error| Failure::Fatal(error.into()))?);
     write_durable(&config.state_dir.join(STATE_FILE), &bytes).map_err(Failure::Fatal)?;
     crash_point("identity-persisted");
-    remove_spent_token(&config.token_path, &stored.token_sha256).map_err(Failure::Fatal)?;
-    crash_point("token-removed");
     // The redeem answer has no attachments; ask for them now rather than at
     // the first tick.
     let session = match api.refresh(&stored.runtime_credential) {
-        Ok(refreshed) => session_from_refresh(refreshed, &relay_host_id).map_err(Failure::Fatal)?,
+        Ok(refreshed) => {
+            if refreshed.workspace_id != stored.workspace_id || refreshed.organization_id != stored.organization_id {
+                return Err(Failure::Fatal(RefreshIdentityMismatch.into()));
+            }
+            session_from_refresh(refreshed, &relay_host_id).map_err(Failure::Fatal)?
+        }
         Err(error) => {
             log::warn!("first refresh after redeem failed: {}", describe(&error));
             Session {
@@ -572,30 +636,125 @@ fn redeem(config: &Config, api: &dyn Api, key: &HostKey, stored: Option<(&str, &
                 quiesce: None,
                 environment: None,
                 collaboration: None,
+                workspace_ssh: None,
+                ssh_updater: None,
+                desktop_ready: read_desktop_readiness(redeemed.phase2_readiness.as_ref()),
+                agent_browser_ready: crate::cloud_browser::read_readiness(redeemed.phase2_readiness.as_ref()),
             }
         }
     };
+    remove_spent_token(&config.token_path, &stored.token_sha256).map_err(Failure::Fatal)?;
+    crash_point("token-removed");
+    crate::cloud_browser::set_switch(session.agent_browser_ready);
     Ok((session, Zeroizing::new(stored.runtime_credential.clone())))
 }
 
 impl Bootstrapped {
     /// Refresh once, replacing the session on success.
     pub fn refresh(&self, api: &dyn Api) -> Result<(), CallError> {
-        let refreshed = match api.refresh(&self.credential) {
-            Err(CallError::Rejected) => {
-                self.rejected.store(true, std::sync::atomic::Ordering::SeqCst);
-                return Err(CallError::Rejected);
-            }
-            other => other?,
-        };
-        self.rejected.store(false, std::sync::atomic::Ordering::SeqCst);
+        const DESKTOP_REFRESH_FAILURE_LIMIT: u8 = 3;
+        // The updater's pre-switch refresh and the routine refresh must
+        // publish their authoritative responses in request order.
+        let _refresh = self.refresh_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let relay_host_id = self.key.relay_host_id();
-        let session = session_from_refresh(refreshed, &relay_host_id).map_err(CallError::Transient)?;
+        #[cfg(target_os = "linux")]
+        let requested_ssh = self.ssh_runtime.get().is_some_and(|runtime| runtime.is_active())
+            && crate::workspace_ssh::LoginShell::current_account().hold_reason().is_none();
+        #[cfg(target_os = "linux")]
+        let refreshed = api.refresh_workspace_ssh(&self.credential, requested_ssh);
+        #[cfg(not(target_os = "linux"))]
+        let refreshed = api.refresh(&self.credential);
+        #[cfg(not(target_os = "linux"))]
+        let requested_ssh = false;
+        let mut failures = self
+            .desktop_refresh_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut current = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if session.workspace_id != current.workspace_id || session.organization_id != current.organization_id {
-            return Err(CallError::Transient(anyhow!("the server answered for a different workspace")));
+        let refreshed = refreshed.and_then(|response| {
+            if response.workspace_id != current.workspace_id || response.organization_id != current.organization_id {
+                current.desktop_ready = false;
+                current.agent_browser_ready = false;
+                crate::cloud_browser::set_switch(false);
+                return Err(CallError::Transient(RefreshIdentityMismatch.into()));
+            }
+            session_from_refresh(response, &relay_host_id).map_err(CallError::Transient)
+        });
+        match refreshed {
+            Ok(mut session) => {
+                session.workspace_ssh = if requested_ssh {
+                    match session.collaboration.as_ref().and_then(|snapshot| snapshot["v"].as_u64()) {
+                        Some(1) => session.collaboration.clone(),
+                        Some(2) => session.workspace_ssh.take(),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                self.rejected.store(false, std::sync::atomic::Ordering::SeqCst);
+                *failures = 0;
+                crate::cloud_browser::set_switch(session.agent_browser_ready);
+                *current = session;
+                Ok(())
+            }
+            Err(error) => {
+                current.workspace_ssh = None;
+                current.ssh_updater = None;
+                let rejected = matches!(error, CallError::Rejected);
+                if rejected {
+                    self.rejected.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                *failures = failures.saturating_add(1);
+                if rejected || *failures >= DESKTOP_REFRESH_FAILURE_LIMIT {
+                    current.desktop_ready = false;
+                    current.agent_browser_ready = false;
+                    crate::cloud_browser::set_switch(false);
+                }
+                Err(error)
+            }
         }
-        *current = session;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn workspace_ssh_update_decision(&self, now_ms: u64) -> Option<crate::workspace_ssh_updater::Decision> {
+        use crate::workspace_ssh_updater::{Decision, CAPABILITY};
+        if self.is_rejected() {
+            return None;
+        }
+        let session = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let generation = crate::remote::host::token_identity(&session.relay_token).ok()?.runtime_generation;
+        Decision::read(session.ssh_updater.as_ref(), CAPABILITY, &session.workspace_id, generation, now_ms)
+    }
+
+    /// Report only through the credential bound to the current workspace.
+    /// The capability is supplied explicitly so a report cannot negotiate
+    /// updater support on behalf of the refresh path.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn report_ssh_update(
+        &self,
+        api: &HttpApi,
+        decision: &crate::workspace_ssh_updater::Decision,
+        requested_capabilities: &str,
+        status: &crate::workspace_ssh_updater::Status,
+        now_ms: u64,
+    ) -> Result<(), CallError> {
+        use crate::workspace_ssh_updater::{self as updater, CAPABILITY};
+        let current = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let generation = crate::remote::host::token_identity(&current.relay_token)
+            .map(|identity| identity.runtime_generation).unwrap_or(0);
+        let still_allowed = updater::Decision::read(
+            current.ssh_updater.as_ref(), requested_capabilities, &current.workspace_id, generation, now_ms,
+        ).is_some_and(|current| current == *decision);
+        if self.is_rejected() || !still_allowed {
+            return Err(CallError::Rejected);
+        }
+        drop(current);
+        let _: serde_json::Value = api.post(
+            "/v1/cloud-workspace-bootstrap/ssh-updater-status",
+            &self.credential,
+            serde_json::to_value(status).map_err(|error| CallError::Transient(error.into()))?,
+            Some((CAPABILITIES_HEADER, CAPABILITY)),
+        )?;
         Ok(())
     }
 
@@ -764,6 +923,10 @@ fn session_from_refresh(mut refreshed: Refreshed, relay_host_id: &str) -> Result
         attachments: std::mem::take(&mut refreshed.attachments),
         revocations: std::mem::take(&mut refreshed.revocations),
         collaboration: refreshed.collaboration.take().filter(|value| !value.is_null()),
+        workspace_ssh: refreshed.workspace_ssh.take(),
+        ssh_updater: refreshed.ssh_updater.take(),
+        desktop_ready: read_desktop_readiness(refreshed.phase2_readiness.as_ref()),
+        agent_browser_ready: crate::cloud_browser::read_readiness(refreshed.phase2_readiness.as_ref()),
         quiesce: refreshed.quiesce.take().filter(|value| !value.is_null()).and_then(|value| {
             match serde_json::from_value::<QuiesceRequest>(value) {
                 Ok(request) if opaque_id(&request.operation_id) => Some(request),
@@ -1053,6 +1216,8 @@ mod tests {
         refreshes: RefCell<usize>,
         no_replay: bool,
         down: RefCell<bool>,
+        refresh_desktop_ready: bool,
+        foreign_refresh: bool,
     }
 
     impl FakeServer {
@@ -1061,6 +1226,125 @@ mod tests {
             server.tokens.borrow_mut().insert(token.into(), None);
             server
         }
+    }
+
+    #[test]
+    fn workspace_ssh_refresh_grants_require_both_locally_requested_tokens() {
+        use serde_json::json;
+        let grants = json!({"v":1, "workspaceId":WORKSPACE, "runtimeGeneration":3, "revision":"7", "grants":[]});
+        let response: Refreshed = serde_json::from_value(json!({
+            "v":1, "workspaceId":WORKSPACE, "organizationId":"org_1",
+            "relayToken":"fresh-relay-token", "relayTokenExpiresAt":1,
+            "directorUrl":"https://relay.example", "attachments":[], "revocations":[],
+            "workspaceSsh":grants
+        })).unwrap();
+        let session = session_from_refresh(response, "host_1").unwrap();
+        for held in [CAPABILITIES, "collaboration-v2", "workspace-ssh-v2"] {
+            assert!(session.workspace_ssh_v2(held).is_none());
+        }
+        assert_eq!(session.workspace_ssh_v2("collaboration-v2,workspace-ssh-v2"), Some(grants));
+    }
+
+    #[test]
+    fn cloud_desktop_requires_the_versioned_literal_boolean_and_replaces_it_on_refresh() {
+        use serde_json::json;
+        assert!(!read_desktop_readiness(None));
+        for denied in [
+            json!(null), json!({"version": 2, "flags": {"cloud.desktop.v1": true}}),
+            json!({"version": 1, "flags": {"cloud.desktop.v1": "true"}}),
+            json!({"version": 1, "flags": {"cloud.desktop.v1": false}}),
+            json!({"version": 1, "flags": {}}),
+        ] {
+            assert!(!read_desktop_readiness(Some(&denied)));
+        }
+        let ready = json!({"version": 1, "flags": {"cloud.desktop.v1": true}});
+        let response = |readiness: Option<serde_json::Value>| {
+            let mut raw = json!({
+                "v": 1, "workspaceId": WORKSPACE, "organizationId": "org_1",
+                "relayToken": "fresh-relay-token", "relayTokenExpiresAt": 1,
+                "directorUrl": "https://relay.example", "attachments": [], "revocations": []
+            });
+            if let Some(readiness) = readiness { raw["phase2Readiness"] = readiness; }
+            serde_json::from_value::<Refreshed>(raw).unwrap()
+        };
+        assert!(session_from_refresh(response(Some(ready)), "host_1").unwrap().desktop_ready);
+        assert!(!session_from_refresh(response(None), "host_1").unwrap().desktop_ready);
+    }
+
+    /// PRO-209: the workspace's Cloud browser for agents switch reaches the
+    /// runtime as its own readiness flag, replaced on every refresh.
+    #[test]
+    fn agent_browser_switch_is_read_from_readiness_and_replaced_on_refresh() {
+        use serde_json::json;
+        let response = |flags: serde_json::Value| serde_json::from_value::<Refreshed>(json!({
+            "v": 1, "workspaceId": WORKSPACE, "organizationId": "org_1",
+            "relayToken": "fresh-relay-token", "relayTokenExpiresAt": 1,
+            "directorUrl": "https://relay.example", "attachments": [], "revocations": [],
+            "phase2Readiness": { "version": 1, "flags": flags }
+        })).unwrap();
+        let on = session_from_refresh(response(json!({"cloud.desktop.v1": true, "cloud.desktop.agent-browser.v1": true})), "host_1").unwrap();
+        assert!(on.desktop_ready && on.agent_browser_ready);
+        let off = session_from_refresh(response(json!({"cloud.desktop.v1": true, "cloud.desktop.agent-browser.v1": false})), "host_1").unwrap();
+        assert!(off.desktop_ready && !off.agent_browser_ready);
+        let absent = session_from_refresh(response(json!({"cloud.desktop.v1": true})), "host_1").unwrap();
+        assert!(!absent.agent_browser_ready);
+    }
+
+    #[test]
+    fn cloud_desktop_holds_after_three_failed_refreshes_and_recovers() {
+        let token = random_credential();
+        let mut server = FakeServer::with_token(&token);
+        server.refresh_desktop_ready = true;
+        let (_dir, config) = setup(&token);
+        let boot = establish(&config, &server, &quick()).unwrap();
+        assert!(boot.session.lock().unwrap().desktop_ready);
+        *server.down.borrow_mut() = true;
+        assert!(boot.session.lock().unwrap().agent_browser_ready);
+        for expected in [true, true, false, false] {
+            assert!(boot.refresh(&server).is_err());
+            assert_eq!(boot.session.lock().unwrap().desktop_ready, expected);
+            // PRO-209: the cloud browser for agents fails closed with it.
+            assert_eq!(boot.session.lock().unwrap().agent_browser_ready, expected);
+        }
+        *server.down.borrow_mut() = false;
+        boot.refresh(&server).unwrap();
+        assert!(boot.session.lock().unwrap().desktop_ready);
+        *server.down.borrow_mut() = true;
+        assert!(boot.refresh(&server).is_err());
+        assert!(boot.session.lock().unwrap().desktop_ready);
+        *server.down.borrow_mut() = false;
+        *server.credential.borrow_mut() = None;
+        assert!(matches!(boot.refresh(&server), Err(CallError::Rejected)));
+        assert!(boot.is_rejected());
+        assert!(!boot.session.lock().unwrap().desktop_ready);
+        assert!(!boot.session.lock().unwrap().agent_browser_ready);
+    }
+
+    #[test]
+    fn foreign_periodic_refresh_holds_desktop_immediately() {
+        let token = random_credential();
+        let mut server = FakeServer::with_token(&token);
+        server.refresh_desktop_ready = true;
+        let (_dir, config) = setup(&token);
+        let boot = establish(&config, &server, &quick()).unwrap();
+        assert!(boot.session.lock().unwrap().desktop_ready);
+        server.foreign_refresh = true;
+        assert!(matches!(boot.refresh(&server), Err(CallError::Transient(error))
+            if error.downcast_ref::<RefreshIdentityMismatch>().is_some()));
+        assert!(!boot.session.lock().unwrap().desktop_ready);
+    }
+
+    #[test]
+    fn foreign_first_refresh_is_typed_and_preserves_the_token() {
+        let token = random_credential();
+        let mut server = FakeServer::with_token(&token);
+        server.foreign_refresh = true;
+        let (_dir, config) = setup(&token);
+        let original_token_file = fs::read(&config.token_path).unwrap();
+        let error = establish(&config, &server, &quick()).err().unwrap();
+        assert!(error.downcast_ref::<RefreshIdentityMismatch>().is_some());
+        assert_eq!(fs::read(&config.token_path).unwrap(), original_token_file);
+        assert!(read_identity(&config.state_dir).unwrap().is_some());
     }
 
     fn session_fields() -> (String, String, String, u64, String) {
@@ -1084,7 +1368,7 @@ mod tests {
             let credential = random_credential();
             *self.credential.borrow_mut() = Some(credential.clone());
             let (workspace_id, organization_id, relay_token, relay_token_expires_at, director_url) = session_fields();
-            Ok(Redeemed { v: 1, workspace_id, organization_id, relay_token, relay_token_expires_at, director_url, runtime_credential: credential })
+            Ok(Redeemed { v: 1, workspace_id, organization_id, relay_token, relay_token_expires_at, director_url, runtime_credential: credential, phase2_readiness: None })
         }
 
         fn refresh(&self, credential: &str) -> Result<Refreshed, CallError> {
@@ -1099,7 +1383,7 @@ mod tests {
             Ok(Refreshed {
                 v: 1,
                 workspace_id,
-                organization_id,
+                organization_id: if self.foreign_refresh { "different_org".into() } else { organization_id },
                 relay_token,
                 relay_token_expires_at,
                 director_url,
@@ -1109,6 +1393,11 @@ mod tests {
                 access_mode: Some(AccessMode::Organization),
                 quiesce: None,
                 collaboration: None,
+                workspace_ssh: None,
+                ssh_updater: None,
+                phase2_readiness: self.refresh_desktop_ready.then(|| serde_json::json!({
+                    "version": 1, "flags": { "cloud.desktop.v1": true, "cloud.desktop.agent-browser.v1": true }
+                })),
             })
         }
     }

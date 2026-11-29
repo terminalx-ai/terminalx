@@ -19,6 +19,8 @@ use crate::store::projects::{self, Project};
 
 #[path = "review_control.rs"]
 pub(crate) mod review;
+#[path = "mcp_control.rs"]
+pub(crate) mod mcp_control;
 
 const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
@@ -165,7 +167,7 @@ pub fn call(
         })?;
     // The tab's own secret, for commands whose answer depends on which agent tab asks: the
     // session and tab a caller names are only claims.
-    if matches!(command, "review.comment" | "runs.takeOver" | "runs.merge" | "runs.finish") || command.starts_with("bots.") {
+    if matches!(command, "review.comment" | "runs.takeOver" | "runs.merge" | "runs.finish" | "artifacts.publish") || command.starts_with("bots.") {
         params["hookToken"] = json!(std::env::var(crate::hooks::TOKEN_ENV).unwrap_or_default());
     }
     let request = ControlRequest {
@@ -377,7 +379,11 @@ impl WindowControl {
             let machines = self.machines.as_ref().ok_or_else(|| ControlError::new("unsupported", "This TerminalX has no paired machines.", None::<String>))?;
             return crate::machine_control::execute(machines, self.sink.as_ref(), action, params);
         }
+        // Team artifacts (PRO-158): their own switch, the session's own file, and the tab's mode.
+        if command == "artifacts.publish" { return crate::team_artifact_control::publish(self.sink.as_ref(), self.questions.as_ref(), params); }
+        if command == "artifacts.show" { return crate::team_artifact_control::show(self.sink.as_ref(), params); }
         if let Some(action) = command.strip_prefix("cloud.") {
+            if action.starts_with("artifacts.") { return Err(ControlError::new("unsupported", "Team artifacts are published with terminalx artifact publish.", None::<String>)); }
             if action != "status" && !crate::cloud_control::enabled() { return Err(crate::cloud_control::disabled_error()); }
             let params = if action == "sessions.create" { cloud_issue_start(params)? } else { params };
             return crate::cloud_control::call(self.sink.as_ref(), action, params);
@@ -486,6 +492,8 @@ impl ControlService {
     }
 
     fn execute(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        // PRO-158: who publishes is settled here, never taken from what the command says.
+        let params = if command == "artifacts.publish" { self.with_proved_caller(params) } else { params };
         #[cfg(unix)]
         if let Some(guest) = &self.guest {
             if command != "local_vm.guest" {
@@ -535,6 +543,15 @@ impl ControlService {
 
     /// [`Self::execute`] once who sent the command has been settled.
     fn execute_gated(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        // Local-first Artifacts (PRO-245): `terminalx artifact publish <file> [--title]`
+        // without team-specific flags (--org/--template/--new-version/--note) publishes
+        // directly into `$TERMINALX_HOME/artifacts/<session>/` on any owner.
+        if command == "artifacts.publish" && !crate::artifacts::is_team_publish(&params) {
+            return crate::artifacts::publish_control(&self.manager, self.sink.as_ref(), params);
+        }
+        if command == "artifacts.list" {
+            return crate::artifacts::list_control(params);
+        }
         if let Some(lifetime) = &self.local_lifetime {
             if command == crate::serve_cli::consent::WINDOW_REGISTER {
                 // S-37: Unconditionally block scoped agent tabs, unreadable peers,
@@ -813,6 +830,9 @@ impl ControlService {
             }
             // The person's switch is checked here, in native code, before the
             // window hears of the command. `status` still answers, to say so.
+            if action.starts_with("artifacts.") {
+                return Err(ControlError::new("unsupported", "Team artifacts are published with terminalx artifact publish.", None::<String>));
+            }
             if action != "status" && !crate::cloud_control::enabled() {
                 return Err(crate::cloud_control::disabled_error());
             }
@@ -1069,6 +1089,7 @@ impl ControlService {
             }
             "worktrees.delete" => self.worktree_delete(params),
             "review.comment" | "review.comments" => self.review_comments(command, params),
+            cmd if cmd.starts_with("mcp.") => self.mcp_tool(cmd, params, request_id),
             "issues.list" => self.issues_list(params),
             // Non-deletion operations use the owner's credentials without a
             // desktop attachment. Cloud workspace capabilities stay unchanged.
@@ -1706,6 +1727,37 @@ impl ControlService {
             }
             other => Err(ControlError::invalid(format!("Unknown control command {other}."))),
         }
+    }
+
+    /// The session and tab a command really runs in (PRO-158): where the
+    /// kernel places the process that sent it, else the tab its claim names
+    /// when that tab's launch secret proves it. An unproved claim is dropped,
+    /// so nothing past here can read it; `provedCaller` is null when neither
+    /// holds. The window reads only `provedCaller`.
+    fn with_proved_caller(&self, mut params: Value) -> Value {
+        let placed = match crate::hooks::caller() {
+            #[cfg(unix)]
+            crate::hooks::Peer::Pid(pid) => self.manager.session_of_process(pid).ok().flatten(),
+            _ => None,
+        };
+        let proved = match placed {
+            Some(crate::session::Placed { session: Some(session), tab: Some(tab) }) => Some((session, tab)),
+            _ => match (params["caller"]["session"].as_str(), params["caller"]["tab"].as_str()) {
+                (Some(session), Some(tab)) if self.manager.authenticates_cli(session, tab, params["hookToken"].as_str().unwrap_or_default()) => {
+                    Some((session.to_string(), tab.to_string()))
+                }
+                _ => None,
+            },
+        };
+        if let Some(object) = params.as_object_mut() {
+            // The bot gate below reads `caller` (with the secret); it now names only what was proved.
+            match &proved {
+                Some((session, tab)) => { object.insert("caller".into(), json!({"session": session, "tab": tab})); }
+                None => { object.remove("caller"); }
+            }
+            object.insert("provedCaller".into(), proved.map_or(Value::Null, |(session, tab)| json!({"session": session, "tab": tab})));
+        }
+        params
     }
 
     fn has_webview(&self) -> bool {
@@ -2789,9 +2841,9 @@ impl ControlService {
         let issues = match provider.as_str() {
             "github" => crate::issues::github_list(Path::new(&project.path), &filter),
             "linear" => {
-                let key = crate::store::settings::load()
-                    .linear_api_key
-                    .filter(|key| !key.trim().is_empty())
+                let key = crate::linear_oauth::active_auth_header()
+                    .ok()
+                    .flatten()
                     .ok_or_else(|| {
                         ControlError::new(
                             "integration_unavailable",
@@ -2978,7 +3030,7 @@ fn issue_for_session(project_path: &str, reference: &str, provider: Option<&str>
         }
     }
     let issue = if provider == "linear" {
-        let key = crate::store::settings::load().linear_api_key.filter(|key| !key.trim().is_empty()).ok_or_else(|| {
+        let key = crate::linear_oauth::active_auth_header().ok().flatten().ok_or_else(|| {
             ControlError::new("integration_unavailable", "Linear is not connected.", Some(LINEAR_INTEGRATION_RECOVERY.into()))
         })?;
         crate::issues::linear_details(&key, &id)
@@ -3732,6 +3784,13 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "permissions.list",
     "worktrees.list",
     "review.comments",
+    "mcp.workspace_diff",
+    "mcp.terminal_output",
+    "mcp.diff_comments",
+    "mcp.update_progress",
+    "mcp.open_browser_tab",
+    "mcp.ask_user_question",
+    "artifacts.list",
     "issues.list",
     "issues.view",
     "pipelines.list",
@@ -4288,7 +4347,13 @@ impl Caller {
             if self.bot.is_some() && BOT_SELF_SERVICE_COMMANDS.contains(&command) {
                 return Ok(());
             }
-            // Allow `review.comment` only when scoped to the caller's own session/tab.
+            // Allow `review.comment` and local `artifacts.publish` scoped to the caller's own session/tab.
+            if command == "artifacts.publish" && !crate::artifacts::is_team_publish(params) {
+                let target_session = params["caller"]["session"].as_str();
+                if target_session.is_none_or(|s| s == cap.session_id) {
+                    return Ok(());
+                }
+            }
             if command == "review.comment" && !is_verifier {
                 let target_session = params["sessionId"].as_str().or(params["session"].as_str());
                 let target_tab = params["tabId"].as_str().or(params["tab"].as_str());
@@ -4451,6 +4516,8 @@ impl Caller {
             "pipelines.act" if OUTWARD_SAFE_ACTIONS.contains(&params["action"].as_str().unwrap_or_default()) => Ok(()),
             "pipelines.act" => self.refuse_outward("move an issue pipeline on: it pushes, reviews and merges"),
             "issues.comment" | "issues.create" | "issues.status" | "issues.assign" | "issues.label" => self.refuse_outward("write to an issue"),
+            "artifacts.publish" => self.refuse_outward("publish to everyone in an organization"),
+            // Held to the bot's access as its local sessions are (PRO-514): how, in `Self::cloud`.
             "cloud.sessions.create" | "cloud.send" | "cloud.resume" => self.refuse_cloud_while_paused(),
             "send" => {
                 self.refuse_while_paused("prompt sessions")?;
@@ -4932,6 +4999,34 @@ mod tests {
         service.execute("runtime.stopAll",stop,"test").unwrap();
         assert!(life.is_stopping());
         assert!(crate::local_vm::supervisor::admit(&life).is_err());
+    }
+
+    /// PRO-158: a team artifact publish names only the tab that was proved.
+    #[test]
+    fn an_artifact_publish_carries_only_a_proved_caller() {
+        let _home = crate::store::temp_home();
+        let (service, _sink) = headless_service();
+        let root = tempfile::tempdir().unwrap();
+        let session = crate::session_ops::create_session_entry(
+            serde_json::from_value(json!({"projectPath": root.path(), "useWorktree": false, "tab": {"harness": "codex"}})).unwrap(),
+        ).unwrap();
+        index::update_session(&session.id, |stored| { *stored = session.clone(); Ok(()) }).unwrap();
+        let tab = session.tabs[0].id.clone();
+        service.manager.install_review_test_cli(&session.id, &tab, "launch-secret");
+        let claim = json!({"session": session.id, "tab": tab});
+        // A claim with no secret, a wrong one, or a proof written by the caller itself proves nothing.
+        for params in [
+            json!({"path": "/x.md", "caller": claim}),
+            json!({"path": "/x.md", "caller": claim, "hookToken": "forged"}),
+            json!({"path": "/x.md", "caller": claim, "provedCaller": claim}),
+        ] {
+            let proved = service.with_proved_caller(params);
+            assert_eq!(proved["provedCaller"], Value::Null, "{proved}");
+            assert!(proved.get("caller").is_none(), "the unproved claim is dropped: {proved}");
+        }
+        // The tab's own launch secret proves it.
+        let proved = service.with_proved_caller(json!({"path": "/x.md", "caller": claim, "hookToken": "launch-secret"}));
+        assert_eq!(proved["provedCaller"], claim);
     }
 
     pub(super) fn headless_service() -> (ControlService, Arc<crate::sink::BroadcastSink>) {

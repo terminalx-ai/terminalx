@@ -61,7 +61,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
             <button
               type="button"
               tabIndex={-1}
-              className={cn("w-full truncate rounded-md px-2 py-1.5 text-left text-[13px]", index === active ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil-raised")}
+              className={cn("w-full truncate rounded-md px-2 py-1.5 text-left text-xs", index === active ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil-raised")}
               onMouseEnter={() => setRow(index)}
               onClick={() => onPick(text)}
             >

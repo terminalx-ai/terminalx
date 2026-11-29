@@ -4,7 +4,8 @@ import { useEffect } from "react";
 import { isCompactWindow } from "./appWindow";
 import { hotkeysSuspended, registerShortcut, runShortcut, subscribeHotkeySuspension } from "./hotkeys";
 import { buildNativeMenu } from "./nativeMenu";
-import { subscribePrefs } from "./prefs";
+import { getPrefs, setPrefs, subscribePrefs } from "./prefs";
+import { clampAppZoom, getAppZoom, readStoredZoom, resetAppZoom, stepAppZoom, subscribeAppZoom, syncAppZoom, zoomFactorToPercent, ZOOM_STORAGE_KEY } from "./appZoom";
 import { getSessionStore, openProjectOverview, subscribeSessionStore } from "./sessions";
 import { currentKeymap, isShortcutId, SHORTCUT_ACTIONS } from "./shortcuts";
 
@@ -26,14 +27,16 @@ export function startNativeMenu(): () => void {
   let stopped = false;
   const cleanups: (() => void)[] = [];
   let previous = "";
-  let inputs: { keymap: ReturnType<typeof currentKeymap>; projects: ReturnType<typeof getSessionStore>["projects"]; suspended: boolean } | null = null;
+  let inputs: { keymap: ReturnType<typeof currentKeymap>; projects: ReturnType<typeof getSessionStore>["projects"]; suspended: boolean; intro: boolean } | null = null;
   const sync = () => {
     const keymap = currentKeymap();
     const projects = getSessionStore().projects;
     const suspended = hotkeysSuspended();
+    // Help › Show intro comes and goes with its switch (PRO-241).
+    const intro = getPrefs().introSlides;
     // Streaming tab status changes do not change the native menu.
-    if (inputs?.keymap === keymap && inputs.projects === projects && inputs.suspended === suspended) return;
-    inputs = { keymap, projects, suspended };
+    if (inputs?.keymap === keymap && inputs.projects === projects && inputs.suspended === suspended && inputs.intro === intro) return;
+    inputs = { keymap, projects, suspended, intro };
     const groups = buildNativeMenu(keymap, projects, suspended);
     const next = JSON.stringify(groups);
     if (next === previous) return;
@@ -72,57 +75,47 @@ export function startNativeMenu(): () => void {
   return () => { stopped = true; cleanups.forEach((cleanup) => cleanup()); };
 }
 
-export const ZOOM_STORAGE_KEY = "terminalx.zoom";
-
-function clampZoom(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  return Math.max(0.5, Math.min(2, Math.round(value * 10) / 10));
-}
-
-function readStoredZoom(): number {
-  try {
-    const raw = localStorage.getItem(ZOOM_STORAGE_KEY);
-    if (!raw) return 1;
-    return clampZoom(Number(raw));
-  } catch {
-    return 1;
-  }
-}
-
-function writeStoredZoom(zoom: number) {
-  try {
-    localStorage.setItem(ZOOM_STORAGE_KEY, String(zoom));
-  } catch {
-    /* storage unavailable */
-  }
-}
+export { ZOOM_STORAGE_KEY };
 
 /** Window actions share the ordinary shortcut dispatcher, in both shells. */
 export function useNativeMenus() {
   useEffect(() => {
     if (!isTauri()) return;
-    let zoom = readStoredZoom();
+    let hasStoredZoom = false;
+    try {
+      hasStoredZoom = localStorage.getItem(ZOOM_STORAGE_KEY) !== null;
+    } catch {
+      hasStoredZoom = false;
+    }
+    // Preserve appZoom already loaded from settings.json when localStorage has no override.
+    let appliedZoom = hasStoredZoom && getAppZoom() === 1 ? readStoredZoom() : getAppZoom();
+    syncAppZoom(appliedZoom);
     const failed = (error: unknown) => console.error("Window action failed", error);
     const applyZoom = (next: number) => {
-      zoom = clampZoom(next);
+      const clamped = clampAppZoom(next);
+      appliedZoom = clamped;
       const win = getCurrentWebviewWindow();
       if (typeof win.setZoom === "function") {
-        void win.setZoom(zoom).catch(failed);
+        void win.setZoom(clamped).catch(failed);
       }
     };
     const changeZoom = (delta: number | null) => {
-      const next = delta === null ? 1 : clampZoom(zoom + delta);
-      writeStoredZoom(next);
-      applyZoom(next);
+      const next = delta === null ? resetAppZoom() : stepAppZoom(delta);
+      setPrefs({ appZoom: zoomFactorToPercent(next) });
     };
-    if (zoom !== 1) applyZoom(zoom);
+    if (appliedZoom !== 1) applyZoom(appliedZoom);
+    const unsubZoom = subscribeAppZoom((next) => {
+      if (next !== appliedZoom) applyZoom(next);
+    });
     const onStorage = (event: StorageEvent) => {
       if (event.key !== ZOOM_STORAGE_KEY) return;
-      const next = event.newValue === null ? 1 : clampZoom(Number(event.newValue));
-      if (next !== zoom) applyZoom(next);
+      const next = event.newValue === null ? 1 : clampAppZoom(Number(event.newValue));
+      syncAppZoom(next);
+      if (next !== appliedZoom) applyZoom(next);
     };
     window.addEventListener("storage", onStorage);
     const cleanups = [
+      unsubZoom,
       () => window.removeEventListener("storage", onStorage),
       // Main exists even when every window is minimized. Compact windows
       // forward this action just like any other main-owned menu command.

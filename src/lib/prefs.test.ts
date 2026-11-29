@@ -230,11 +230,11 @@ describe("shortcuts saved before Escape was split into interrupt and stop", () =
   it("does not migrate twice: a hard stop set in this version survives a restart", async () => {
     await load({ shortcuts: { "session.stop": ["shift+escape"] } });
     const { saveShortcut } = await import("./shortcuts");
-    expect(saveShortcut("session.stop", ["mod+."])).toEqual({ ok: true });
+    expect(saveShortcut("session.stop", ["mod+shift+escape"])).toEqual({ ok: true });
 
     vi.resetModules();
     const prefs = await import("./prefs");
-    expect(prefs.getPrefs().shortcuts).toEqual({ "session.interrupt": ["shift+escape"], "session.stop": ["mod+."] });
+    expect(prefs.getPrefs().shortcuts).toEqual({ "session.interrupt": ["shift+escape"], "session.stop": ["mod+shift+escape"] });
   });
 
   it("does not touch shortcuts written by a newer version", async () => {

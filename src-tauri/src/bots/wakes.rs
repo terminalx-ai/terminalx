@@ -559,9 +559,8 @@ pub fn branch_checks(value: &Value, branch: &str) -> Vec<BotEvent> {
 /// Comments that mention the bot, found by Linear itself, newest first and at
 /// most [`MENTION_PAGES`] pages; past that the read says how many it looked at.
 fn linear_mentions(source: &BotSource, since: Option<&str>) -> Result<BotRead, SourceError> {
-    let key = crate::store::settings::load()
-        .linear_api_key
-        .filter(|key| !key.trim().is_empty())
+    let key = crate::linear_oauth::active_auth_header()
+        .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(crate::automations::sources::NO_LINEAR_KEY))?;
     let handle = source.handle();
     let mut filter = json!({"body": {"containsIgnoreCase": format!("@{handle}")}});

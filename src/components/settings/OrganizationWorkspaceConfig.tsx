@@ -24,7 +24,7 @@ import {
 import { usePromptTextProps } from "@/lib/autocorrect";
 
 const inputClass = "h-7 rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
-const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-[11px] disabled:opacity-60";
+const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-2xs disabled:opacity-60";
 
 interface LayerDraft {
   env: string;
@@ -46,15 +46,15 @@ function LayerFields({ label, draft, disabled, onChange }: { label: string; draf
   const textProps = usePromptTextProps();
   return (
     <div className="flex flex-col gap-1.5">
-      <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
         Variables (NAME=value per line, no secrets)
         <textarea aria-label={`${label} variables`} className={areaClass} value={draft.env} disabled={disabled} onChange={(event) => onChange({ ...draft, env: event.target.value })} />
       </label>
-      <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
         Prompt
         <textarea aria-label={`${label} prompt`} {...textProps} className={areaClass} value={draft.prompt} maxLength={16384} disabled={disabled} onChange={(event) => onChange({ ...draft, prompt: event.target.value })} />
       </label>
-      <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
         MCP servers (JSON array)
         <textarea aria-label={`${label} MCP servers`} className={areaClass} value={draft.mcp} disabled={disabled} onChange={(event) => onChange({ ...draft, mcp: event.target.value })} />
       </label>
@@ -182,7 +182,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
         <div className="text-sm font-medium">Workspace configuration</div>
         {error ? (
           <div className="mt-1 flex items-center gap-2">
-            <p className="text-[11px] text-destructive" role="alert">{error}</p>
+            <p className="text-2xs text-destructive" role="alert">{error}</p>
             <Button size="xs" variant="outline" onClick={() => { setError(null); void load(true); }}>
               Retry
             </Button>
@@ -249,11 +249,11 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
           <RefreshCw className={loading ? "animate-spin" : undefined} />
         </Button>
       </div>
-      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground" aria-label="Configuration precedence">
+      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground" aria-label="Configuration precedence">
         Cloud workspaces get variables, prompts and MCP servers from the organization, then the repository, then the workspace itself; a later layer wins. Configuration is
         delivered to the running workspace, never built into an image, so nothing needs a rebuild.
       </p>
-      <ul className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground" aria-label="Change impact">
+      <ul className="mt-1 flex flex-wrap gap-x-3 text-2xs text-muted-foreground" aria-label="Change impact">
         {(Object.keys(FIELD_NAMES) as ConfigField[]).map((field) => (
           <li key={field}>
             {FIELD_NAMES[field]}: {IMPACT_LABEL[view.fieldImpact[field]]}
@@ -261,12 +261,12 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
         ))}
       </ul>
       {error && (
-        <p className="mt-2 text-[11px] text-destructive" role="alert">
+        <p className="mt-2 text-2xs text-destructive" role="alert">
           {error}
         </p>
       )}
       {notice && (
-        <p className="mt-2 text-[11px] text-muted-foreground" role="status">
+        <p className="mt-2 text-2xs text-muted-foreground" role="status">
           {notice}
         </p>
       )}
@@ -276,7 +276,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
         {canEdit ? (
           <>
             <LayerFields label="Organization" draft={orgDraft} disabled={Boolean(busy)} onChange={setOrgDraft} />
-            <fieldset className="flex flex-wrap gap-3 text-[11px]">
+            <fieldset className="flex flex-wrap gap-3 text-2xs">
               <legend className="mb-1 text-muted-foreground">Workspace creators may override</legend>
               {(["env", "prompt", "mcpServers"] as const).map((field) => (
                 <label key={field} className="flex items-center gap-1">
@@ -285,7 +285,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
                 </label>
               ))}
             </fieldset>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+            <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
               Locked variables (comma-separated; repositories and workspaces cannot change them)
               <input aria-label="Locked variables" className={inputClass} value={locked} disabled={Boolean(busy)} onChange={(event) => setLocked(event.target.value)} />
             </label>
@@ -294,7 +294,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
             </Button>
           </>
         ) : (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Only owners and admins can change workspace configuration. {Object.keys(view.organization.env).length} variable(s)
             {view.organization.prompt ? ", a prompt" : ""} and {view.organization.mcpServers.length} MCP server(s) apply to every workspace.
           </p>
@@ -304,7 +304,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
       <section className="mt-3 flex flex-col gap-2" aria-label="Repository configuration">
         <div className="text-xs font-medium text-muted-foreground">Repositories</div>
         {view.repositories.length > 0 && (
-          <ul className="flex flex-col gap-1 text-[11px]" aria-label="Configured repositories">
+          <ul className="flex flex-col gap-1 text-2xs" aria-label="Configured repositories">
             {view.repositories.map((layer) => (
               <li key={layer.scopeKey} className="flex items-center justify-between gap-2">
                 <span>
@@ -346,12 +346,12 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
 
       <section className="mt-3 flex flex-col gap-2" aria-label="Secrets">
         <div className="text-xs font-medium text-muted-foreground">Secrets</div>
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <p className="text-2xs leading-relaxed text-muted-foreground">
           Secret values are write-only and shown only as a mask. A workspace receives a secret only through a binding, sealed to that workspace&apos;s runtime. Anything a
           runtime receives can be read by the processes and agents running in it, so bind narrowly scoped credentials. Private-workspace secrets are never sent to
           workspaces shared with the organization.
         </p>
-        <ul className="flex flex-col gap-2 text-[11px]" aria-label="Stored secrets">
+        <ul className="flex flex-col gap-2 text-2xs" aria-label="Stored secrets">
           {secrets.secrets.map((secret) => (
             <li key={secret.id} aria-label={secret.name} className="rounded-md border border-hairline p-2">
               <div className="flex items-center justify-between gap-2">

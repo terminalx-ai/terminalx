@@ -11,7 +11,11 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::account::{AccountContext, AccountManager, OrgAccess};
+use crate::account::{
+    AccountContext, AccountManager, OrgAccess, PHASE2_EVENTS, PHASE2_FOLLOW_REASSIGN, PHASE2_ANNOUNCEMENTS, PHASE2_MENTIONS, PHASE2_NUDGES, PHASE2_TEAM_ARTIFACTS, PHASE2_MCP_SERVERS, PHASE2_SHARED_SETUPS,
+    PHASE2_FRESH_WORKSPACE, PHASE2_GITHUB_TRIGGER, PHASE2_PRESENCE, PHASE2_RESTART_DETAILS,
+    PHASE2_ADMIN_SHARE, PHASE2_AFFECTED_WORKSPACES, PHASE2_DESKTOP_BILLING, PHASE2_GENERAL_ACCESS, PHASE2_PRECREATE_USAGE, PHASE2_WEBHOOK_TRIGGER, PHASE2_WORKSPACE_GROUPS,
+};
 
 const CONTRACT: &str = "providers-v1";
 /// Archive, tombstones and cleanup reports (terminalx-saas contract §10.6).
@@ -54,7 +58,7 @@ impl CloudWorkspaceProviderId {
         let bytes = value.as_bytes();
         (1..=63).contains(&bytes.len())
             && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
-            && bytes.iter().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+            && bytes.iter().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
     }
 }
 
@@ -449,6 +453,8 @@ pub enum AgentLoginKind {
     ApiKey,
     /// The agent's own login document (a subscription sign-in).
     LoginDocument,
+    /// Claude Code through the organization's Amazon Bedrock (PRO-200).
+    Bedrock,
 }
 
 impl AgentLoginKind {
@@ -456,8 +462,90 @@ impl AgentLoginKind {
         match self {
             Self::ApiKey => "api-key",
             Self::LoginDocument => "oauth-credentials-json",
+            Self::Bedrock => "bedrock",
         }
     }
+
+    /// The kind the service names in its list.
+    fn of_stored(kind: &str) -> Self {
+        match kind {
+            "api-key" => Self::ApiKey,
+            "bedrock" => Self::Bedrock,
+            _ => Self::LoginDocument,
+        }
+    }
+}
+
+/// How Claude Code reaches Amazon Bedrock (PRO-200): what the page sends.
+/// Never a secret: the secret access key or Bedrock API key is collected
+/// by the app in a native secure dialog.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BedrockSettings {
+    pub auth: BedrockAuth,
+    pub region: String,
+    pub model: String,
+    /// AWS access keys only: the access key ID, which is not a secret.
+    #[serde(default)]
+    pub access_key_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum BedrockAuth {
+    AwsKeys,
+    ApiKey,
+}
+
+impl BedrockSettings {
+    /// The same shapes the account service accepts.
+    pub(crate) fn valid(&self) -> bool {
+        crate::cloud_grants::valid_bedrock_region(&self.region)
+            && crate::cloud_grants::valid_bedrock_model(&self.model)
+            && match self.auth {
+                BedrockAuth::AwsKeys => self.access_key_id.as_deref().is_some_and(valid_access_key_id),
+                BedrockAuth::ApiKey => self.access_key_id.is_none(),
+            }
+    }
+}
+
+fn valid_access_key_id(id: &str) -> bool {
+    id.len() == 20 && id.starts_with("AKIA") && id.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
+/// What Bedrock answered to the test call when it refused it: its error
+/// type and message, as the account service relays them. Never a key.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BedrockTestFailure {
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(rename = "type", default)]
+    pub error_type: String,
+    #[serde(default)]
+    pub message: String,
+}
+
+/// A failed Bedrock save: the usual error, and Bedrock's own answer when
+/// the test call was refused.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BedrockConnectError {
+    #[serde(flatten)]
+    pub error: CloudWorkspaceClientError,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bedrock: Option<BedrockTestFailure>,
+}
+
+impl From<CloudWorkspaceClientError> for BedrockConnectError {
+    fn from(error: CloudWorkspaceClientError) -> Self {
+        Self { error, bedrock: None }
+    }
+}
+
+/// Text from the service shown as it is, made safe for one line.
+fn bounded_text(text: &str, limit: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(limit).collect()
 }
 
 /// What the service says about a stored login. There is no field for the
@@ -485,6 +573,21 @@ pub struct AgentLogin {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AgentLoginList {
     pub credentials: Vec<AgentLogin>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AffectedWorkspace {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLoginAffectedWorkspaces {
+    pub workspaces: Vec<AffectedWorkspace>,
+    pub count: usize,
+    pub has_more: bool,
+    pub has_hidden: bool,
 }
 
 /// A sign-in the account service has begun: the page to approve it on, and
@@ -626,7 +729,7 @@ impl AgentLoginAuthorization {
 
     #[cfg(test)]
     pub(crate) fn for_test(context: AccountContext, stored: Option<(&str, Option<&str>)>) -> Self {
-        let replaces = stored.map(|(kind, _)| if kind == "api-key" { AgentLoginKind::ApiKey } else { AgentLoginKind::LoginDocument });
+        let replaces = stored.map(|(kind, _)| AgentLoginKind::of_stored(kind));
         Self { context, access: OrgAccess::Active, replaces, stored: stored.map(|(kind, scope)| (kind.to_owned(), scope.map(str::to_owned))) }
     }
 }
@@ -812,6 +915,12 @@ pub enum WorkspaceAccessMode {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudWorkspace {
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
     pub id: String,
     pub org_id: String,
     pub name: String,
@@ -847,7 +956,7 @@ pub struct CloudWorkspace {
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub creator: Option<PresencePerson>,
+    pub creator: Option<WorkspaceCreator>,
 
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<i64>,
@@ -969,6 +1078,102 @@ pub struct CloudWorkspaceQuota {
     pub running: Option<QuotaUsage>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub total: Option<QuotaUsage>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudPrecreateUsage {
+    caller_owned_running: u32,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    caller_owned_running_limit: Option<u32>,
+    quota: CloudWorkspaceQuota,
+}
+
+/// The desktop Organization > Billing page (PRO-596): plan, seats and next
+/// charge. Only the fields named here reach the webview.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationBilling {
+    plan: BillingPlan,
+    billed_to: BillingView,
+    seats: Option<BillingSeats>,
+    seat_price: Option<BillingSeatPrice>,
+    next_charge: Option<BillingCharge>,
+    payer: Option<String>,
+    can_manage_billing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    managed_compute: Option<ManagedComputeBillingUsage>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManagedComputeBillingUsage {
+    provider: String,
+    plan: BillingPlan,
+    seats: u32,
+    period_start: u64,
+    period_end: u64,
+    running_hours_used: f64,
+    running_hours_included: f64,
+    running_hours_remaining: f64,
+    stopped_disk_gib_hours_used: f64,
+    stopped_disk_gib_hours_included: f64,
+    stopped_disk_gib_hours_remaining: f64,
+    active_workspaces: u32,
+    concurrent_limit: u32,
+    quota_exceeded: bool,
+    compute_suspended_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum BillingPlan { Free, Pro, Teams }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BillingView { Personal, Organization }
+
+#[derive(Debug, Deserialize, Serialize)]
+struct BillingSeats { used: u32, limit: u32 }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BillingSeatPrice { currency: String, unit_amount_minor: u64, interval: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BillingCharge { date: String, amount_minor: u64, currency: String }
+
+#[derive(Debug, Deserialize)]
+struct BillingPortal { url: String }
+
+fn billing_currency(code: &str) -> bool {
+    code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+impl OrganizationBilling {
+    fn valid(&self) -> bool {
+        self.seat_price.as_ref().is_none_or(|price| billing_currency(&price.currency) && price.interval == "month")
+            && self.next_charge.as_ref().is_none_or(|charge| billing_currency(&charge.currency)
+                && chrono::DateTime::parse_from_rfc3339(&charge.date).is_ok())
+            && self.seats.as_ref().is_none_or(|seats| seats.limit > 0)
+            // A lapsed Teams subscription is still the organization's to manage, whatever the plan now is.
+            && (!matches!(self.plan, BillingPlan::Teams) || self.billed_to == BillingView::Organization)
+    }
+}
+
+/// A Polar customer portal session: https on polar.sh (or a subdomain such as
+/// its sandbox), no port and no credentials.
+fn polar_portal_url(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    (raw.starts_with("https://")
+        && url.scheme() == "https"
+        && (host == "polar.sh" || host.ends_with(".polar.sh"))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none())
+        .then(|| url.to_string())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1198,6 +1403,67 @@ pub enum OperationType {
 #[serde(rename_all = "kebab-case")]
 pub enum RetryReason {
     RateLimited,
+}
+
+// Project only the member-safe fields the desktop presents.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStartProgress {
+    organization_id: String,
+    workspace_id: String,
+    operation: CloudStartProgressOperation,
+    steps: Vec<CloudStartProgressStep>,
+    events: Vec<CloudStartProgressEvent>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CloudStartProgressOperation {
+    id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudStartProgressStep {
+    key: String,
+    started_at: Option<u64>,
+    finished_at: Option<u64>,
+    duration_ms: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudStartProgressEvent {
+    id: String,
+    state: String,
+    stage: String,
+    milestone: Option<String>,
+    occurred_at: u64,
+}
+
+/// The workspace's "Cloud browser for agents" switch (PRO-209).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBrowserState {
+    pub enabled: bool,
+    pub can_change: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_by: Option<AgentBrowserEnabler>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBrowserEnabler {
+    pub user_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentBrowserReply {
+    agent_browser: AgentBrowserState,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1653,9 +1919,182 @@ pub struct ShareViewer {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudWorkspacePreviewLink {
+    pub id: String,
+    pub workspace_id: String,
+    pub organization_id: String,
+    pub port: u16,
+    pub hostname: String,
+    pub url: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudWorkspacePreviewLinks {
+    pub links: Vec<CloudWorkspacePreviewLink>,
+    pub can_manage: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CloudWorkspacePreviewLinkCreated {
+    pub link: CloudWorkspacePreviewLink,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudWorkspacePreviewLinkRevoked {
+    pub revoked: bool,
+    pub port: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct CloudWorkspaceShares {
     pub shares: Vec<CloudWorkspaceShare>,
     pub you: ShareViewer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_shares: Option<Vec<CloudGroupShare>>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub general_access: Option<GeneralAccess>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ShareCapabilities>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum GeneralAccess {
+    InvitedOnly,
+    Organisation { role: GeneralAccessRole },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneralAccessRole {
+    Read,
+    Write,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareCapabilities {
+    pub can_change_general_access: bool,
+    pub can_grant_admin: bool,
+    pub can_use_organisation_write: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneralAccessChange {
+    pub access_revision: String,
+    pub general_access: GeneralAccess,
+}
+
+fn valid_access_revision(value: &str) -> bool {
+    !value.is_empty() && (value == "0" || !value.starts_with('0'))
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<i64>().is_ok()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyWorkspaceShares {
+    shares: Vec<CloudWorkspaceShare>,
+    you: ShareViewer,
+    #[serde(default, deserialize_with = "lenient")]
+    general_access: Option<GeneralAccess>,
+    #[serde(default, deserialize_with = "lenient")]
+    access_revision: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    capabilities: Option<ShareCapabilities>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudGroup {
+    id: String,
+    name: String,
+    member_count: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudGroupPage {
+    groups: Vec<CloudGroup>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudGroupShare {
+    group_id: String,
+    group: CloudGroup,
+    role: ShareRole,
+    can_approve: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ShareSubjectType { User, Group }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ShareSubject {
+    #[serde(rename = "type")]
+    kind: ShareSubjectType,
+    id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "lowercase", rename_all_fields = "camelCase", deny_unknown_fields)]
+enum AccessChange {
+    Put { id: String, subject: ShareSubject, role: ShareRole, can_approve: bool },
+    Remove { id: String, subject: ShareSubject },
+}
+
+impl AccessChange {
+    fn identifiers(&self) -> (&str, &str) {
+        match self {
+            Self::Put { id, subject, .. } | Self::Remove { id, subject } => (id, &subject.id),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudAccessApply {
+    access_revision: String,
+    request_id: String,
+    changes: Vec<AccessChange>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "lowercase", rename_all_fields = "camelCase")]
+enum AccessResult {
+    Applied { id: String },
+    Failed { id: String, code: String, message: String },
+}
+
+impl AccessResult {
+    fn id(&self) -> &str {
+        match self {
+            Self::Applied { id } | Self::Failed { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAccessApplied {
+    access_revision: String,
+    shares: Vec<CloudWorkspaceShare>,
+    group_shares: Vec<CloudGroupShare>,
+    results: Vec<AccessResult>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1757,16 +2196,242 @@ pub struct CloudScheduleRun {
     pub finished_at: Option<i64>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct CloudScheduleRunNow {
+    pub run: CloudScheduleRun,
+    pub duplicate: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudScheduleCreator {
+    pub user_id: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceNudgeInput {
+    target_user_id: String,
+    workspace_id: String,
+    session_id: String,
+    text: String,
+}
+
+/// PRO-239: an organization's shared MCP server; its record only, never a secret.
+pub type SharedMcpServer = crate::mcp_servers::Shared;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SharedMcpServers {
+    pub servers: Vec<SharedMcpServer>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SharedMcpServerCreated {
+    server: SharedMcpServer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharedMcpServerInput {
+    pub name: String,
+    pub target: String,
+    pub auth_kind: crate::mcp_servers::Auth,
+    pub header_names: Vec<String>,
+    pub agents: crate::mcp_servers::Agents,
+}
+
+/// PRO-158: what the server says of a team artifact's people.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamArtifactPerson {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamArtifact {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub template: bool,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub version: u32,
+    pub author: Option<TeamArtifactPerson>,
+    pub updated_by: Option<TeamArtifactPerson>,
+    pub source: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub can_delete: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamArtifactList {
+    pub artifacts: Vec<TeamArtifact>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamArtifactVersion {
+    pub version: u32,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub note: Option<String>,
+    pub source: Option<String>,
+    pub author: Option<TeamArtifactPerson>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamArtifactDetail {
+    pub artifact: TeamArtifact,
+    pub versions: Vec<TeamArtifactVersion>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamArtifactContent {
+    pub artifact_id: String,
+    pub version: u32,
+    pub content_type: String,
+    pub content: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamArtifactPublished {
+    pub artifact: TeamArtifact,
+    pub created: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamArtifactDeleted {
+    pub deleted: bool,
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamArtifactVersionDeleted {
+    pub deleted: bool,
+    pub artifact_id: String,
+    pub version: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamArtifactPublishInput {
+    pub title: String,
+    pub content_type: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub template: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// What the caller saw of the slug: none had it, or its current version.
+    /// The server refuses with `team_artifact_slug_taken` when that has changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<TeamArtifactExpect>,
+}
+
+/// `"new"`, or `{"version": n}`: the slug's state a publish is held to (PRO-158).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum TeamArtifactExpect {
+    New(TeamArtifactExpectNew),
+    Version {
+        version: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamArtifactExpectNew {
+    New,
+}
+
+/// The server's cap on one version (1 MiB of UTF-8); refused here before sending.
+pub const TEAM_ARTIFACT_CONTENT_BYTES: usize = 1_048_576;
+const TEAM_ARTIFACT_CONTENT_TYPES: [&str; 3] = ["text/markdown", "text/html", "text/plain"];
+
+fn team_artifact_input_valid(input: &TeamArtifactPublishInput) -> Result<(), CloudWorkspaceClientError> {
+    if input.content.len() > TEAM_ARTIFACT_CONTENT_BYTES {
+        return Err(CloudWorkspaceClientError::local("team_artifact_too_large", false));
+    }
+    let title = input.title.trim();
+    let slug_ok = input.slug.as_deref().is_none_or(|slug| {
+        (1..=64).contains(&slug.len())
+            && slug.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !slug.starts_with('-') && !slug.ends_with('-')
+    });
+    if title.is_empty() || title.chars().count() > 120 || title.chars().any(char::is_control)
+        || !TEAM_ARTIFACT_CONTENT_TYPES.contains(&input.content_type.as_str()) || input.content.contains('\0') || !slug_ok
+        // An expectation is about a slug the caller names, and a version is never 0.
+        || (input.expect.is_some() && input.slug.is_none())
+        || matches!(input.expect, Some(TeamArtifactExpect::Version { version: 0 })) {
+        return Err(inbox_invalid());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NudgePreference {
+    pub enabled: bool,
+}
+
+/// PRO-241: what the sidebar's card shows, for this app's version.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DesktopAnnouncement {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub link: Option<String>,
+    pub is_new: bool,
+    pub published_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentAnnouncement {
+    pub announcement: Option<DesktopAnnouncement>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NudgeReceipt {
+    pub delivered: bool,
+}
+
 /// A scheduled task as the API shows it. The prompt is never returned:
 /// `prompt_bytes` says how long it is.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSchedule {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
     pub workspace_id: String,
     pub name: String,
     #[serde(default)]
     pub created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<CloudScheduleCreator>,
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1780,6 +2445,8 @@ pub struct CloudSchedule {
     pub schedule: Option<CloudScheduleTiming>,
     #[serde(default)]
     pub github_trigger: Option<CloudScheduleGithubTrigger>,
+    #[serde(default)]
+    pub webhook_trigger: Option<CloudScheduleWebhookTrigger>,
     #[serde(default = "existing_workspace_mode", deserialize_with = "response_workspace_mode")]
     pub workspace_mode: String,
     #[serde(default)]
@@ -1815,9 +2482,109 @@ pub struct CloudScheduleDetail {
     pub runs: Vec<CloudScheduleRun>,
 }
 
+#[derive(Deserialize, Serialize)]
+pub struct CloudScheduleEdit {
+    schedule: CloudSchedule,
+    configuration: Value,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct CloudScheduleAnswer {
     schedule: CloudSchedule,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudScheduleWebhookTrigger {
+    #[serde(skip_deserializing)]
+    pub url: String,
+    #[serde(skip_deserializing)]
+    pub secret_updated_at: Option<i64>,
+    #[serde(skip_serializing)]
+    path: String,
+}
+
+/// The request opts into a webhook without supplying any configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloudScheduleWebhookInput;
+
+impl<'de> Deserialize<'de> for CloudScheduleWebhookInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = std::collections::BTreeMap::<String, serde::de::IgnoredAny>::deserialize(deserializer)?;
+        if !fields.is_empty() {
+            return Err(serde::de::Error::custom("webhookTrigger must be an empty object"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudScheduleSecretAnswer {
+    schedule: CloudScheduleSecretView,
+}
+
+// Read responses deserialize straight into CloudSchedule, which ignores secret fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudScheduleSecretView {
+    #[serde(flatten)]
+    view: CloudSchedule,
+    webhook_trigger: Option<CloudScheduleSecretTrigger>,
+}
+
+#[derive(Deserialize)]
+struct CloudScheduleSecretTrigger {
+    #[serde(flatten)]
+    metadata: CloudScheduleWebhookTrigger,
+    #[serde(default, deserialize_with = "deserialize_webhook_secret")]
+    secret: Option<zeroize::Zeroizing<String>>,
+}
+
+fn deserialize_webhook_secret<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<zeroize::Zeroizing<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(|secret| secret.map(zeroize::Zeroizing::new))
+}
+
+/// Only create and rotate can serialize the one-time secret to the webview.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudScheduleWriteResult {
+    #[serde(flatten)]
+    view: CloudSchedule,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "serialize_webhook_secret")]
+    webhook_secret: Option<zeroize::Zeroizing<String>>,
+}
+
+fn serialize_webhook_secret<S: serde::Serializer>(
+    secret: &Option<zeroize::Zeroizing<String>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    secret.as_deref().serialize(serializer)
+}
+
+impl std::fmt::Debug for CloudScheduleWriteResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("CloudScheduleWriteResult")
+            .field("view", &self.view)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CloudScheduleSecretView {
+    fn into_write_result(mut self, client: &Client, webhook: bool) -> Result<CloudScheduleWriteResult, CloudWorkspaceClientError> {
+        let webhook_secret = match (self.webhook_trigger, webhook) {
+            (Some(trigger), true) if trigger.secret.as_ref().is_some_and(|secret| !secret.is_empty()) => {
+                self.view.webhook_trigger = Some(trigger.metadata);
+                trigger.secret
+            }
+            (None, false) => None,
+            _ => return Err(post_send_error(RequestRisk::Mutation)),
+        };
+        client.normalize_schedule(&mut self.view, &mut [], RequestRisk::Mutation)?;
+        Ok(CloudScheduleWriteResult { view: self.view, webhook_secret })
+    }
 }
 
 /// What a schedule would cost and when it would first run, before it is saved.
@@ -1849,6 +2616,8 @@ pub struct CloudScheduleEstimateInput {
     #[serde(default, deserialize_with = "present_automation_field")]
     pub github_trigger: Option<CloudScheduleGithubTrigger>,
     #[serde(default, deserialize_with = "present_automation_field")]
+    pub webhook_trigger: Option<CloudScheduleWebhookInput>,
+    #[serde(default, deserialize_with = "present_automation_field")]
     pub workspace_mode: Option<String>,
     pub completion_policy: String,
     pub max_run_minutes: u32,
@@ -1872,6 +2641,8 @@ pub struct CloudScheduleCreateInput {
     pub schedule: Option<CloudScheduleTiming>,
     #[serde(default, deserialize_with = "present_automation_field")]
     pub github_trigger: Option<CloudScheduleGithubTrigger>,
+    #[serde(default, deserialize_with = "present_automation_field")]
+    pub webhook_trigger: Option<CloudScheduleWebhookInput>,
     #[serde(default, deserialize_with = "present_automation_field")]
     pub workspace_mode: Option<String>,
     #[serde(default, deserialize_with = "present_automation_field")]
@@ -1954,7 +2725,7 @@ fn automation_run_identity(schedule: &mut CloudSchedule, runs: &mut [CloudSchedu
 
 /// Validate before consulting account/provider state or making HTTP requests.
 fn automation_body(
-    timing: Option<&CloudScheduleTiming>, github: Option<&CloudScheduleGithubTrigger>,
+    timing: Option<&CloudScheduleTiming>, github: Option<&CloudScheduleGithubTrigger>, webhook: bool,
     mode: Option<&str>, archive_days: Option<u32>, archive_merge: Option<bool>,
 ) -> Option<Value> {
     let fresh = mode == Some("fresh");
@@ -1963,9 +2734,10 @@ fn automation_body(
         || (archive_merge == Some(true) && !fresh)
     { return None; }
     let mut body = json!({});
-    match (timing, github) {
-        (Some(timing), None) => body["schedule"] = schedule_timing_body(timing)?,
-        (None, Some(trigger)) => {
+    match (timing, github, webhook) {
+        (None, None, true) => body["webhookTrigger"] = json!({}),
+        (Some(timing), None, false) => body["schedule"] = schedule_timing_body(timing)?,
+        (None, Some(trigger), false) => {
             if trigger.repository_id.is_empty() || trigger.repository_id.encode_utf16().count() > 255
                 || !matches!(trigger.event.as_str(), "opened" | "pushed" | "merged")
                 || trigger.filters.len() > 5
@@ -1985,6 +2757,10 @@ fn automation_body(
     Some(body)
 }
 
+fn valid_schedule_revision(value: u64) -> bool {
+    value < (1u64 << 53)
+}
+
 fn valid_schedule_id(value: &str) -> bool {
     value.len() == "schedule_".len() + 36
         && value.strip_prefix("schedule_").is_some_and(|rest| rest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-')))
@@ -2000,7 +2776,7 @@ fn valid_following_id(value: &str) -> bool {
         byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'@' | b'-'))
 }
 
-fn valid_following_path_id(value: &str) -> bool {
+pub(crate) fn valid_following_path_id(value: &str) -> bool {
     // URL parsers normalize standalone dot segments; never address a different route.
     valid_following_id(value) && !matches!(value, "." | "..")
 }
@@ -2042,6 +2818,42 @@ fn reassign_input(body: Value) -> Result<WorkspaceReassignInput, CloudWorkspaceC
                 (ch <= '\u{1f}' && ch != '\n' && ch != '\t') || matches!(ch, '\u{7f}' | '<' | '>'))
         }) { return Err(inbox_invalid()); }
     Ok(input)
+}
+
+/// A chat mention (PRO-141). No text field exists, so none can be sent.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceMentionsInput {
+    session_id: String,
+    tab_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
+    user_ids: Vec<String>,
+    #[serde(default)]
+    check: bool,
+}
+
+fn mentions_input(body: Value) -> Result<WorkspaceMentionsInput, CloudWorkspaceClientError> {
+    if !body.is_object() { return Err(inbox_invalid()); }
+    let input: WorkspaceMentionsInput = serde_json::from_value(body).map_err(|_| inbox_invalid())?;
+    let distinct: std::collections::HashSet<&String> = input.user_ids.iter().collect();
+    let tab_ok = !input.tab_id.is_empty() && input.tab_id.len() <= 128
+        && input.tab_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'));
+    if !valid_following_id(&input.session_id) || !tab_ok
+        || input.message_id.as_deref().map_or(!input.check, |id| !valid_following_id(id))
+        || input.user_ids.is_empty() || input.user_ids.len() > 10 || distinct.len() != input.user_ids.len()
+        || !input.user_ids.iter().all(|id| valid_following_id(id)) { return Err(inbox_invalid()); }
+    Ok(input)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceMentionsResponse {
+    pub workspace_id: String,
+    /// Now following the workspace and notified.
+    pub mentioned: Vec<String>,
+    /// Cannot watch the workspace; when any are listed nothing was written.
+    pub no_access: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2104,6 +2916,15 @@ pub struct PresencePerson {
     #[serde(deserialize_with = "required_nullable_string")]
     pub display_name: Option<String>,
     #[serde(deserialize_with = "required_nullable_string")]
+    pub photo_url: Option<String>,
+}
+
+/// Catalog creator names are additive and do not require a presence photo.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceCreator {
+    pub user_id: String,
+    pub display_name: Option<String>,
     pub photo_url: Option<String>,
 }
 
@@ -2222,6 +3043,26 @@ impl Client {
         }
     }
 
+    fn normalize_schedule(
+        &self,
+        schedule: &mut CloudSchedule,
+        runs: &mut [CloudScheduleRun],
+        risk: RequestRisk,
+    ) -> Result<(), CloudWorkspaceClientError> {
+        if let Some(trigger) = &mut schedule.webhook_trigger {
+            let valid_path = trigger.path.strip_prefix("/v1/automation-webhooks/whk_")
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7')));
+            if !valid_path {
+                return Err(post_send_error(risk));
+            }
+            trigger.url = format!("{}{}", self.base.origin().ascii_serialization(), trigger.path);
+            // The API returns an hourly placeholder for event-driven schedules.
+            schedule.schedule = None;
+        }
+        automation_run_identity(schedule, runs);
+        Ok(())
+    }
+
     fn request<T: DeserializeOwned>(
         &self,
         context: &AccountContext,
@@ -2298,18 +3139,19 @@ impl Client {
         risk: RequestRisk,
         limit: u64,
     ) -> Result<T, CloudWorkspaceClientError> {
-        let mut url = self.base.clone();
-        {
-            let mut segments = url.path_segments_mut().map_err(|_| {
-                CloudWorkspaceClientError::local("cloud_workspace_client_invalid", false)
-            })?;
-            segments.extend(["v1", "desktop", "orgs", context.organization_id.as_str()]);
-            segments.extend(tail.iter().copied());
-        }
+        let mut url = self.organization_url(context, tail)?;
         if let Some((key, value)) = query {
             url.query_pairs_mut().append_pair(key, value);
         }
         self.send_url(method, context, url, body, idempotency_key, risk, limit)
+    }
+
+    fn organization_url(&self, context: &AccountContext, tail: &[&str]) -> Result<Url, CloudWorkspaceClientError> {
+        let mut url = self.base.clone();
+        url.path_segments_mut().map_err(|_| {
+            CloudWorkspaceClientError::local("cloud_workspace_client_invalid", false)
+        })?.extend(["v1", "desktop", "orgs", context.organization_id.as_str()]).extend(tail.iter().copied());
+        Ok(url)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2390,28 +3232,92 @@ fn valid_cursor(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedWorkspaceLink {
+    pub org_id: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirected_from_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
+}
+
 pub struct CloudWorkspaceService {
+    pending_link: crate::desktop_links::PendingWorkspaceLink,
     account: Arc<AccountManager>,
     client: Client,
-    // No authoritative SaaS readiness flag exists yet. Never infer readiness from providers-v1.
-    phase2_enabled: bool,
+    #[cfg(test)]
+    force_phase2_for_test: bool,
+}
+
+/// One shared-setups call (PRO-154), as the web view names it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SharedSetupsOp {
+    ListSlots,
+    ShareSlots { slots: Value },
+    StopSharingSlots,
+    ListSnippets,
+    CreateSnippet { snippet: Value },
+    UpdateSnippet { id: String, snippet: Value },
+    DeleteSnippet { id: String },
+    ListPrompts,
+    SavePrompt { action: String, body: String, revision: u32 },
+}
+
+const SHARED_PROMPT_ACTIONS: [&str; 6] = ["general", "review", "createPr", "fixChecks", "resolveConflicts", "branchNames"];
+/// The server's limits (`sharedSetups/input.ts`), in its units: UTF-16 code units after trimming.
+const SHARED_PROMPT_MAX: usize = 8000;
+const SNIPPET_NAME_MAX: usize = 80;
+const SNIPPET_KEYWORD_MAX: usize = 40;
+const SNIPPET_BODY_MAX: usize = 10_000;
+
+fn within(text: &str, max: usize) -> bool {
+    text.trim().encode_utf16().count() <= max
+}
+
+/// A snippet is refused here, before anything is sent, when a field is missing or longer than the server takes.
+fn valid_snippet(snippet: &Value) -> bool {
+    let field = |key: &str, max: usize| snippet.get(key).and_then(Value::as_str).is_some_and(|text| within(text, max));
+    snippet.is_object() && field("name", SNIPPET_NAME_MAX) && field("keyword", SNIPPET_KEYWORD_MAX) && field("body", SNIPPET_BODY_MAX)
+}
+
+impl SharedSetupsOp {
+    pub(crate) fn risk(&self) -> RequestRisk {
+        match self {
+            Self::ListSlots | Self::ListSnippets | Self::ListPrompts => RequestRisk::Read,
+            _ => RequestRisk::Mutation,
+        }
+    }
 }
 
 impl CloudWorkspaceService {
     pub fn new(account: Arc<AccountManager>) -> Self {
         Self {
+            pending_link: crate::desktop_links::PendingWorkspaceLink::default(),
             account,
             client: Client::production(),
-            phase2_enabled: false,
+            #[cfg(test)]
+            force_phase2_for_test: false,
         }
     }
 
     #[cfg(test)]
     fn for_test(account: Arc<AccountManager>, base: &str, timeout: Duration) -> Self {
         Self {
+            pending_link: crate::desktop_links::PendingWorkspaceLink::default(),
             account,
             client: Client::for_test(base, timeout),
-            phase2_enabled: false,
+            force_phase2_for_test: false,
         }
     }
 
@@ -2478,11 +3384,11 @@ impl CloudWorkspaceService {
 
     /// Account-wide inbox; never accepts a user or organization selector.
     pub fn inbox(&self, after: &str, wait_ms: u32) -> Result<crate::desktop_inbox::InboxPage, CloudWorkspaceClientError> {
-        self.phase2_gate(true)?;
+        self.phase2_gate(PHASE2_EVENTS, None, None, "inbox_unavailable")?;
         if !crate::desktop_inbox::valid_cursor(after) || wait_ms > 25_000 { return Err(inbox_invalid()); }
         self.inbox_account(RequestRisk::Read, |client, context| {
             let mut url = client.inbox_url(&[])?;
-            url.query_pairs_mut().append_pair("after", after).append_pair("waitMs", &wait_ms.to_string()).append_pair("presence", "1");
+            url.query_pairs_mut().append_pair("after", after).append_pair("waitMs", &wait_ms.to_string()).append_pair("presence", "1").append_pair("mentions", "1").append_pair("nudges", "1");
             let page: crate::desktop_inbox::InboxPage = client.send_url("GET", context, url, None, None, RequestRisk::Read, CATALOG_RESPONSE_LIMIT_BYTES)?;
             if page.v != 1 || page.events.len() > 100 || page.cursor.parse::<i64>().unwrap() < after.parse::<i64>().unwrap()
                 || page.events.iter().any(|event| event.id().parse::<i64>().unwrap() > page.cursor.parse::<i64>().unwrap()) { return Err(post_send_error(RequestRisk::Read)); }
@@ -2491,11 +3397,11 @@ impl CloudWorkspaceService {
     }
 
     pub fn inbox_stream(&self, after: &str, last_event_id: Option<&str>) -> Result<crate::desktop_inbox::InboxStreamPage, CloudWorkspaceClientError> {
-        self.phase2_gate(true)?;
+        self.phase2_gate(PHASE2_EVENTS, None, None, "inbox_unavailable")?;
         if !crate::desktop_inbox::valid_cursor(after) || last_event_id.is_some_and(|id| !crate::desktop_inbox::valid_cursor(id)) { return Err(inbox_invalid()); }
         self.inbox_account(RequestRisk::Read, |client, context| {
             let mut url = client.inbox_url(&["stream"])?;
-            url.query_pairs_mut().append_pair("after", after).append_pair("presence", "1");
+            url.query_pairs_mut().append_pair("after", after).append_pair("presence", "1").append_pair("mentions", "1").append_pair("nudges", "1");
             let mut request = client.authorized_request("GET", context, &url).set("accept", "text/event-stream");
             if let Some(id) = last_event_id { request = request.set("Last-Event-ID", id); }
             let response = match request.call() {
@@ -2511,13 +3417,14 @@ impl CloudWorkspaceService {
     }
 
     pub fn inbox_receipts(&self, event_ids: Vec<String>) -> Result<crate::desktop_inbox::InboxReceipt, CloudWorkspaceClientError> {
-        self.phase2_gate(true)?;
+        self.phase2_gate(PHASE2_EVENTS, None, None, "inbox_unavailable")?;
         if event_ids.is_empty() || event_ids.len() > 100 || event_ids.iter().any(|id| !crate::desktop_inbox::valid_cursor(id)) { return Err(inbox_invalid()); }
         self.inbox_account(RequestRisk::Mutation, |client, context| client.send_url("POST", context, client.inbox_url(&["receipts"])? , Some(RequestBody::Json(json!({"eventIds": event_ids}))), None, RequestRisk::Mutation, RESPONSE_LIMIT_BYTES))
     }
 
     fn inbox_account<T>(&self, risk: RequestRisk, operation: impl FnOnce(&Client, &AccountContext) -> Result<T, CloudWorkspaceClientError>) -> Result<T, CloudWorkspaceClientError> {
         let context = self.account.context().ok_or_else(|| CloudWorkspaceClientError::local("account_signed_out", false))?;
+        self.phase2_gate(PHASE2_EVENTS, None, Some(&context), "inbox_unavailable")?;
         let before = self.account.scope_if_same_account(&context).ok_or_else(|| context_changed_error(risk))?;
         let result = operation(&self.client, &context);
         if !self.account.scope_if_same_account(&context).is_some_and(|scope| scope.members == before.members) {
@@ -2527,11 +3434,12 @@ impl CloudWorkspaceService {
     }
 
     pub fn read_marker(&self, org: &str, workspace: &str, session_id: Option<String>, read_at: String) -> Result<crate::desktop_inbox::ReadMarker, CloudWorkspaceClientError> {
-        self.phase2_gate(true)?;
+        self.phase2_gate(PHASE2_EVENTS, Some(org), None, "inbox_unavailable")?;
         if !valid_resource_id(org) || !valid_resource_id(workspace)
             || session_id.as_ref().is_some_and(|id| id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:@-".contains(&b)))
             || chrono::DateTime::parse_from_rfc3339(&read_at).is_err() { return Err(inbox_invalid()); }
         let context = self.account.inbox_member_context(org).map_err(|code| CloudWorkspaceClientError::local(code, false))?;
+        self.phase2_gate(PHASE2_EVENTS, Some(org), Some(&context), "inbox_unavailable")?;
         let mut body = json!({"readAt": read_at});
         if let Some(session) = &session_id { body["sessionId"] = json!(session); }
         let result: Result<crate::desktop_inbox::ReadMarker, _> = self.client.request_as("PUT", &context, &["cloud-workspaces", workspace, "read-marker"], None, Some(body), None, RequestRisk::Mutation);
@@ -2541,10 +3449,16 @@ impl CloudWorkspaceService {
         Ok(marker)
     }
 
-    /// Held source-only transport; retain the original context across the entire request.
+    /// Retain the original context across the entire request.
     fn following_in<T>(&self, org: &str, risk: RequestRisk,
         operation: impl FnOnce(&Client, &AccountContext) -> Result<T, CloudWorkspaceClientError>) -> Result<T, CloudWorkspaceClientError> {
-        if !self.phase2_enabled { return Err(CloudWorkspaceClientError::local("workspace_following_unavailable", true)); }
+        self.phase2_member_in(PHASE2_FOLLOW_REASSIGN, "workspace_following_unavailable", org, risk, operation)
+    }
+
+    /// A phase 2 call in an Organization the person belongs to, fenced like following.
+    fn phase2_member_in<T>(&self, feature: &str, unavailable: &'static str, org: &str, risk: RequestRisk,
+        operation: impl FnOnce(&Client, &AccountContext) -> Result<T, CloudWorkspaceClientError>) -> Result<T, CloudWorkspaceClientError> {
+        self.phase2_gate(feature, Some(org), None, unavailable)?;
         if !valid_following_path_id(org) { return Err(inbox_invalid()); }
         let original = self.account.context().ok_or_else(|| CloudWorkspaceClientError::local("account_signed_out", false))?;
         let context = self.account.inbox_member_context(org).map_err(|code| CloudWorkspaceClientError::local(code, false))?;
@@ -2552,6 +3466,7 @@ impl CloudWorkspaceService {
             || original.access_token != context.access_token {
             return Err(context_changed_error(risk));
         }
+        self.phase2_gate(feature, Some(org), Some(&context), unavailable)?;
         let result = operation(&self.client, &context);
         // Generation fences A-B-A; active org, profile, session and membership are
         // checked again even for errors. There is no successful cached fallback.
@@ -2593,10 +3508,189 @@ impl CloudWorkspaceService {
         })
     }
 
-    /// Both presence routes are held locally in production, before context or HTTP.
+    /// PRO-141: ids only. The message text stays in the end-to-end encrypted transcript.
+    pub fn workspace_mentions(&self, org: &str, workspace: &str, body: Value) -> Result<WorkspaceMentionsResponse, CloudWorkspaceClientError> {
+        let input = mentions_input(body)?;
+        if !valid_following_path_id(workspace) { return Err(inbox_invalid()); }
+        self.phase2_member_in(PHASE2_MENTIONS, "workspace_mentions_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let body: Value = client.request_as("POST", context, &["cloud-workspaces", workspace, "mentions"],
+                None, Some(json!(input)), None, RequestRisk::Mutation)?;
+            if !body.is_object() { return Err(post_send_error(RequestRisk::Mutation)); }
+            let value: WorkspaceMentionsResponse = serde_json::from_value(body).map_err(|_| post_send_error(RequestRisk::Mutation))?;
+            let asked = |id: &String| input.user_ids.contains(id) && id != &context.user_id;
+            if value.workspace_id != workspace || !value.mentioned.iter().all(asked) || !value.no_access.iter().all(asked)
+                || (input.check || !value.no_access.is_empty()) && !value.mentioned.is_empty() {
+                return Err(post_send_error(RequestRisk::Mutation));
+            }
+            Ok(value)
+        })
+    }
+
+    /// PRO-158: the Organization's published artifacts, newest first.
+    pub fn team_artifacts(&self, org: &str) -> Result<TeamArtifactList, CloudWorkspaceClientError> {
+        self.phase2_member_in(PHASE2_TEAM_ARTIFACTS, "team_artifacts_unavailable", org, RequestRisk::Read, |client, context| {
+            client.request(context, &["team-artifacts"], None, None, None, RequestRisk::Read)
+        })
+    }
+
+    pub fn team_artifact(&self, org: &str, artifact: &str) -> Result<TeamArtifactDetail, CloudWorkspaceClientError> {
+        if !valid_following_path_id(artifact) { return Err(inbox_invalid()); }
+        self.phase2_member_in(PHASE2_TEAM_ARTIFACTS, "team_artifacts_unavailable", org, RequestRisk::Read, |client, context| {
+            let detail: TeamArtifactDetail = client.request(context, &["team-artifacts", artifact], None, None, None, RequestRisk::Read)?;
+            if detail.artifact.id != artifact { return Err(post_send_error(RequestRisk::Read)); }
+            Ok(detail)
+        })
+    }
+
+    pub fn team_artifact_content(&self, org: &str, artifact: &str, version: u32) -> Result<TeamArtifactContent, CloudWorkspaceClientError> {
+        if !valid_following_path_id(artifact) || version == 0 { return Err(inbox_invalid()); }
+        let number = version.to_string();
+        self.phase2_member_in(PHASE2_TEAM_ARTIFACTS, "team_artifacts_unavailable", org, RequestRisk::Read, |client, context| {
+            // One version may be 1 MiB, more once escaped as JSON.
+            let content: TeamArtifactContent = client.request_limited(context, &["team-artifacts", artifact, "versions", &number],
+                None, None, None, RequestRisk::Read, 8 * 1024 * 1024)?;
+            if content.artifact_id != artifact || content.version != version { return Err(post_send_error(RequestRisk::Read)); }
+            Ok(content)
+        })
+    }
+
+    pub fn publish_team_artifact(&self, org: &str, input: TeamArtifactPublishInput) -> Result<TeamArtifactPublished, CloudWorkspaceClientError> {
+        team_artifact_input_valid(&input)?;
+        self.phase2_member_in(PHASE2_TEAM_ARTIFACTS, "team_artifacts_unavailable", org, RequestRisk::Mutation, |client, context| {
+            client.request(context, &["team-artifacts"], None, Some(json!(input)), None, RequestRisk::Mutation)
+        })
+    }
+
+    pub fn delete_team_artifact(&self, org: &str, artifact: &str) -> Result<TeamArtifactDeleted, CloudWorkspaceClientError> {
+        if !valid_following_path_id(artifact) { return Err(inbox_invalid()); }
+        self.phase2_member_in(PHASE2_TEAM_ARTIFACTS, "team_artifacts_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let deleted: TeamArtifactDeleted = client.request_as("DELETE", context, &["team-artifacts", artifact], None, None, None, RequestRisk::Mutation)?;
+            if !deleted.deleted || deleted.id != artifact { return Err(post_send_error(RequestRisk::Mutation)); }
+            Ok(deleted)
+        })
+    }
+
+    /// Whether the organization has team artifacts, asked before the file picker opens.
+    pub fn team_artifacts_ready(&self, org: &str) -> Result<(), CloudWorkspaceClientError> {
+        self.phase2_member_in(PHASE2_TEAM_ARTIFACTS, "team_artifacts_unavailable", org, RequestRisk::Read, |_, _| Ok(()))
+    }
+
+    /// An old version, pruned by its author or an admin; the server keeps the current one.
+    pub fn delete_team_artifact_version(&self, org: &str, artifact: &str, version: u32) -> Result<TeamArtifactVersionDeleted, CloudWorkspaceClientError> {
+        if !valid_following_path_id(artifact) || version == 0 { return Err(inbox_invalid()); }
+        let number = version.to_string();
+        self.phase2_member_in(PHASE2_TEAM_ARTIFACTS, "team_artifacts_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let deleted: TeamArtifactVersionDeleted = client.request_as("DELETE", context, &["team-artifacts", artifact, "versions", &number], None, None, None, RequestRisk::Mutation)?;
+            if !deleted.deleted || deleted.artifact_id != artifact || deleted.version != version { return Err(post_send_error(RequestRisk::Mutation)); }
+            Ok(deleted)
+        })
+    }
+
+    pub fn nudge_preference(&self, org: &str) -> Result<NudgePreference, CloudWorkspaceClientError> {
+        self.phase2_member_in(PHASE2_NUDGES, "nudges_unavailable", org, RequestRisk::Read, |client, context| {
+            client.request(context, &["nudges", "preference"], None, None, None, RequestRisk::Read)
+        })
+    }
+
+    /// The organization's current announcement for this build (PRO-241). The version is the app's own, never the
+    /// page's. A link that is not https is dropped: the card opens it in the browser.
+    pub fn current_announcement(&self, org: &str) -> Result<CurrentAnnouncement, CloudWorkspaceClientError> {
+        self.phase2_member_in(PHASE2_ANNOUNCEMENTS, "announcements_unavailable", org, RequestRisk::Read, |client, context| {
+            let mut value: CurrentAnnouncement = client.request(context, &["announcements", "current"],
+                Some(("appVersion", env!("CARGO_PKG_VERSION"))), None, None, RequestRisk::Read)?;
+            if let Some(announcement) = value.announcement.as_mut() {
+                if announcement.link.as_deref().is_some_and(|link| !link.starts_with("https://")) { announcement.link = None; }
+            }
+            Ok(value)
+        })
+    }
+
+    pub fn set_nudge_preference(&self, org: &str, enabled: bool) -> Result<NudgePreference, CloudWorkspaceClientError> {
+        self.phase2_member_in(PHASE2_NUDGES, "nudges_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let saved: NudgePreference = client.request_as("PUT", context, &["nudges", "preference"],
+                None, Some(json!({ "enabled": enabled })), None, RequestRisk::Mutation)?;
+            if saved.enabled != enabled { return Err(post_send_error(RequestRisk::Mutation)); }
+            Ok(saved)
+        })
+    }
+
+    /// PRO-239: the organization's shared MCP servers. No secret is ever sent or received.
+    pub fn mcp_servers(&self, org: &str) -> Result<SharedMcpServers, CloudWorkspaceClientError> {
+        self.phase2_member_in(PHASE2_MCP_SERVERS, "mcp_servers_unavailable", org, RequestRisk::Read, |client, context| {
+            client.request(context, &["mcp-servers"], None, None, None, RequestRisk::Read)
+        })
+    }
+
+    pub fn mcp_server_create(&self, org: &str, input: SharedMcpServerInput) -> Result<SharedMcpServer, CloudWorkspaceClientError> {
+        self.phase2_member_in(PHASE2_MCP_SERVERS, "mcp_servers_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let created: SharedMcpServerCreated = client.request_as("POST", context, &["mcp-servers"],
+                None, Some(json!(input)), None, RequestRisk::Mutation)?;
+            if created.server.name != input.name || created.server.target != input.target { return Err(post_send_error(RequestRisk::Mutation)); }
+            Ok(created.server)
+        })
+    }
+
+    pub fn mcp_server_delete(&self, org: &str, server: &str) -> Result<(), CloudWorkspaceClientError> {
+        if !valid_following_path_id(server) { return Err(inbox_invalid()); }
+        self.phase2_member_in(PHASE2_MCP_SERVERS, "mcp_servers_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let _: Value = client.request_as("DELETE", context, &["mcp-servers", server], None, None, None, RequestRisk::Mutation)?;
+            Ok(())
+        })
+    }
+
+    pub fn send_nudge(&self, org: &str, mut input: WorkspaceNudgeInput) -> Result<NudgeReceipt, CloudWorkspaceClientError> {
+        if ![&input.target_user_id, &input.workspace_id, &input.session_id].into_iter().all(|id| valid_following_path_id(id))
+            || input.text.chars().any(char::is_control) {
+            return Err(inbox_invalid());
+        }
+        let text = input.text.trim();
+        if !(1..=240).contains(&text.chars().count()) { return Err(inbox_invalid()); }
+        input.text = text.to_owned();
+        self.phase2_member_in(PHASE2_NUDGES, "nudges_unavailable", org, RequestRisk::Mutation, |client, context| {
+            client.request(context, &["nudges"], None, Some(json!(input)), None, RequestRisk::Mutation)
+        })
+    }
+
+    /// PRO-154: shared model slots, organization snippets and action prompts.
+    /// Paths are fixed here; the server checks membership and who may edit.
+    pub fn shared_setups(&self, org: &str, op: SharedSetupsOp) -> Result<Value, CloudWorkspaceClientError> {
+        let risk = op.risk();
+        let (method, tail, body): (&str, Vec<&str>, Option<Value>) = match &op {
+            SharedSetupsOp::ListSlots => ("GET", vec!["model-slots"], None),
+            SharedSetupsOp::ShareSlots { slots } if slots.as_array().is_some_and(|slots| slots.len() == 5) =>
+                ("PUT", vec!["model-slots", "mine"], Some(json!({ "slots": slots }))),
+            SharedSetupsOp::StopSharingSlots => ("DELETE", vec!["model-slots", "mine"], None),
+            SharedSetupsOp::ListSnippets => ("GET", vec!["snippets"], None),
+            SharedSetupsOp::CreateSnippet { snippet } if valid_snippet(snippet) => ("POST", vec!["snippets"], Some(snippet.clone())),
+            SharedSetupsOp::UpdateSnippet { id, snippet } if valid_snippet(snippet) && valid_following_path_id(id) =>
+                ("PUT", vec!["snippets", id], Some(snippet.clone())),
+            SharedSetupsOp::DeleteSnippet { id } if valid_following_path_id(id) => ("DELETE", vec!["snippets", id], None),
+            SharedSetupsOp::ListPrompts => ("GET", vec!["action-prompts"], None),
+            SharedSetupsOp::SavePrompt { action, body, revision } if SHARED_PROMPT_ACTIONS.contains(&action.as_str()) && within(body, SHARED_PROMPT_MAX) =>
+                ("PUT", vec!["action-prompts", action], Some(json!({ "body": body, "revision": revision }))),
+            _ => return Err(inbox_invalid()),
+        };
+        let list_snippets = matches!(op, SharedSetupsOp::ListSnippets);
+        self.phase2_member_in(PHASE2_SHARED_SETUPS, "shared_setups_unavailable", org, risk, |client, context| {
+            let mut answer: Value = client.request_as(method, context, &tail, None, body, None, risk)?;
+            if !answer.is_object() { return Err(post_send_error(risk)); }
+            // Which snippets the signed-in person created, from the account itself: the page need not wait for the roster.
+            if list_snippets {
+                if let Some(snippets) = answer.get_mut("snippets").and_then(Value::as_array_mut) {
+                    for snippet in snippets.iter_mut().filter_map(Value::as_object_mut) {
+                        let mine = snippet.get("createdBy").and_then(Value::as_str) == Some(context.user_id.as_str());
+                        snippet.insert("mine".into(), Value::Bool(mine));
+                    }
+                }
+            }
+            Ok(answer)
+        })
+    }
+
+    /// Both presence routes require readiness in the target organization.
     fn presence_in<T>(&self, org: &str, risk: RequestRisk,
         operation: impl FnOnce(&Client, &AccountContext) -> Result<T, CloudWorkspaceClientError>) -> Result<T, CloudWorkspaceClientError> {
-        if !self.phase2_enabled { return Err(CloudWorkspaceClientError::local("presence_unavailable", true)); }
+        self.phase2_gate(PHASE2_PRESENCE, Some(org), None, "presence_unavailable")?;
         if !valid_presence_id(org) { return Err(inbox_invalid()); }
         let original = self.account.context().ok_or_else(|| CloudWorkspaceClientError::local("account_signed_out", false))?;
         let context = self.account.inbox_member_context(org).map_err(|code| CloudWorkspaceClientError::local(code, false))?;
@@ -2604,6 +3698,7 @@ impl CloudWorkspaceService {
             || original.access_token != context.access_token {
             return Err(context_changed_error(risk));
         }
+        self.phase2_gate(PHASE2_PRESENCE, Some(org), Some(&context), "presence_unavailable")?;
         let result = operation(&self.client, &context);
         // Generation fences A-B-A; active org, profile, session and membership are
         // checked again even for errors. There is no successful cached fallback.
@@ -2658,26 +3753,107 @@ impl CloudWorkspaceService {
         })
     }
 
-    pub fn phase2_contracts_available(&self) -> bool { self.phase2_enabled }
+    pub fn phase2_contracts_available(&self) -> bool {
+        self.phase2_ready(PHASE2_EVENTS, None, None)
+    }
 
-    fn phase2_gate(&self, inbox: bool) -> Result<(), CloudWorkspaceClientError> {
-        if self.phase2_enabled { Ok(()) } else {
-            Err(CloudWorkspaceClientError::local(if inbox { "inbox_unavailable" } else { "cloud_workspace_runtime_not_ready" }, true))
+    fn phase2_ready(&self, feature: &str, org: Option<&str>, context: Option<&AccountContext>) -> bool {
+        #[cfg(test)]
+        if self.force_phase2_for_test { return true; }
+        self.account.phase2_ready(feature, org, context)
+    }
+
+    fn phase2_target(&self, org: Option<&str>) -> String {
+        match org {
+            Some(org) => org.to_owned(),
+            None => self.account.current_scope().map(|scope| scope.active_org_id).unwrap_or_default(),
         }
+    }
+
+    fn phase2_gate(&self, feature: &str, org: Option<&str>, context: Option<&AccountContext>, code: &str) -> Result<(), CloudWorkspaceClientError> {
+        if self.phase2_ready(feature, org, context) { Ok(()) } else {
+            Err(CloudWorkspaceClientError::local(code, true))
+        }
+    }
+
+    fn schedule_readiness(&self, org: Option<&str>, context: Option<&AccountContext>, mode: Option<&str>, github: bool, webhook: bool) -> Result<(), CloudWorkspaceClientError> {
+        if webhook {
+            self.phase2_gate(PHASE2_WEBHOOK_TRIGGER, org, context, "cloud_workspace_runtime_not_ready")?;
+        }
+        if (mode == Some("fresh") && !self.phase2_ready(PHASE2_FRESH_WORKSPACE, org, context))
+            || (github && !self.phase2_ready(PHASE2_GITHUB_TRIGGER, org, context)) {
+            return Err(CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false));
+        }
+        Ok(())
     }
 
     /// PRO-212 integrated routes authorize by target membership, independent of CS-18.
     pub fn restart(&self, org: Option<&str>, workspace_id: &str) -> Result<CloudWorkspaceSnapshot, CloudWorkspaceClientError> {
-        self.phase2_gate(false)?;
+        let target = self.phase2_target(org);
+        self.phase2_gate(PHASE2_RESTART_DETAILS, Some(&target), None, "cloud_workspace_runtime_not_ready")?;
         self.member_phase2_workspace(org, workspace_id, RequestRisk::Mutation, |client, context| {
+            self.phase2_gate(PHASE2_RESTART_DETAILS, Some(&context.organization_id), Some(context), "cloud_workspace_runtime_not_ready")?;
             let snapshot = client.request(context, &["cloud-workspaces", workspace_id, "restart"], None, Some(json!({})), None, RequestRisk::Mutation)?;
             ensure_snapshot(snapshot, &context.organization_id, Some(workspace_id), RequestRisk::Mutation)
         })
     }
 
+    /// PRO-596: any member reads their organization's billing once it opted in.
+    pub fn organization_billing(&self, org: &str) -> Result<OrganizationBilling, CloudWorkspaceClientError> {
+        let risk = RequestRisk::Read;
+        let unavailable = "organization_billing_unavailable";
+        if !valid_resource_id(org) { return Err(inbox_invalid()); }
+        self.phase2_gate(PHASE2_DESKTOP_BILLING, Some(org), None, unavailable)?;
+        let context = self.account.inbox_member_context(org)
+            .map_err(|code| CloudWorkspaceClientError::local(code, false))?;
+        self.phase2_gate(PHASE2_DESKTOP_BILLING, Some(org), Some(&context), unavailable)?;
+        let result = self.client.request(&context, &["billing"], None, None, None, risk);
+        if !self.account.inbox_member_is_current(&context, org) { return Err(context_changed_error(risk)); }
+        self.phase2_gate(PHASE2_DESKTOP_BILLING, Some(org), Some(&context), unavailable)?;
+        let billing: OrganizationBilling = result?;
+        if !billing.valid() { return Err(invalid_response()); }
+        Ok(billing)
+    }
+
+    /// PRO-596: a fresh Polar customer portal for the payer; the server refuses anyone else.
+    pub fn organization_billing_portal(&self, org: &str, view: BillingView) -> Result<String, CloudWorkspaceClientError> {
+        let risk = RequestRisk::Read;
+        let unavailable = "organization_billing_unavailable";
+        if !valid_resource_id(org) { return Err(inbox_invalid()); }
+        self.phase2_gate(PHASE2_DESKTOP_BILLING, Some(org), None, unavailable)?;
+        let context = self.account.inbox_member_context(org)
+            .map_err(|code| CloudWorkspaceClientError::local(code, false))?;
+        self.phase2_gate(PHASE2_DESKTOP_BILLING, Some(org), Some(&context), unavailable)?;
+        let view = match view { BillingView::Personal => "personal", BillingView::Organization => "teams" };
+        let result = self.client.request_as("POST", &context, &["billing", view, "portal"], None, Some(json!({})), None, risk);
+        if !self.account.inbox_member_is_current(&context, org) { return Err(context_changed_error(risk)); }
+        let portal: BillingPortal = result?;
+        polar_portal_url(&portal.url).ok_or_else(invalid_response)
+    }
+
+    pub fn precreate_usage(&self, org: &str) -> Result<CloudPrecreateUsage, CloudWorkspaceClientError> {
+        let risk = RequestRisk::Read;
+        let unavailable = "cloud_workspace_usage_unavailable";
+        if !valid_resource_id(org) { return Err(inbox_invalid()); }
+        self.phase2_gate(PHASE2_PRECREATE_USAGE, Some(org), None, unavailable)?;
+        let context = self.account.inbox_member_context(org)
+            .map_err(|code| CloudWorkspaceClientError::local(code, false))?;
+        self.phase2_gate(PHASE2_PRECREATE_USAGE, Some(org), Some(&context), unavailable)?;
+        let result = self.client.request(&context, &["cloud-workspaces", "precreate-usage"], None, None, None, risk);
+        if !self.account.inbox_member_is_current(&context, org) { return Err(context_changed_error(risk)); }
+        self.phase2_gate(PHASE2_PRECREATE_USAGE, Some(org), Some(&context), unavailable)?;
+        let usage: CloudPrecreateUsage = result?;
+        if !usage.quota.running.is_some_and(|running| usage.caller_owned_running <= running.used) {
+            return Err(invalid_response());
+        }
+        Ok(usage)
+    }
+
     pub fn details(&self, org: Option<&str>, workspace_id: &str) -> Result<CloudWorkspaceDetailsResponse, CloudWorkspaceClientError> {
-        self.phase2_gate(false)?;
+        let target = self.phase2_target(org);
+        self.phase2_gate(PHASE2_RESTART_DETAILS, Some(&target), None, "cloud_workspace_runtime_not_ready")?;
         self.member_phase2_workspace(org, workspace_id, RequestRisk::Read, |client, context| {
+            self.phase2_gate(PHASE2_RESTART_DETAILS, Some(&context.organization_id), Some(context), "cloud_workspace_runtime_not_ready")?;
             let value: CloudWorkspaceDetailsResponse = client.request(context, &["cloud-workspaces", workspace_id, "details"], None, None, None, RequestRisk::Read)?;
             if value.workspace.id != workspace_id || value.workspace.org_id != context.organization_id
                 || value.details.workspace_id != workspace_id || value.details.organization_id != context.organization_id
@@ -2685,6 +3861,48 @@ impl CloudWorkspaceService {
                 return Err(post_send_error(RequestRisk::Read));
             }
             Ok(value)
+        })
+    }
+
+    /// Reads the switch, or sets it when `enabled` is given. Only the
+    /// workspace owner and Organization admins may set it; the server checks.
+    pub fn agent_browser(&self, org: Option<&str>, workspace_id: &str, enabled: Option<bool>) -> Result<AgentBrowserState, CloudWorkspaceClientError> {
+        use crate::account::PHASE2_AGENT_BROWSER;
+        let unavailable = "cloud_workspace_agent_browser_unavailable";
+        let risk = if enabled.is_some() { RequestRisk::Mutation } else { RequestRisk::Read };
+        let target = self.phase2_target(org);
+        self.phase2_gate(PHASE2_AGENT_BROWSER, Some(&target), None, unavailable)?;
+        self.member_phase2_workspace(org, workspace_id, risk, |client, context| {
+            self.phase2_gate(PHASE2_AGENT_BROWSER, Some(&context.organization_id), Some(context), unavailable)?;
+            let tail = ["cloud-workspaces", workspace_id, "agent-browser"];
+            let reply: AgentBrowserReply = match enabled {
+                Some(enabled) => client.request_as("PUT", context, &tail, None, Some(json!({ "enabled": enabled })), None, risk)?,
+                None => client.request(context, &tail, None, None, None, risk)?,
+            };
+            let state = reply.agent_browser;
+            if enabled.is_some_and(|enabled| enabled != state.enabled) || (state.enabled_at.is_some() && !state.enabled) {
+                return Err(post_send_error(risk));
+            }
+            Ok(state)
+        })
+    }
+
+    pub fn start_progress(&self, org: &str, workspace: &str, operation: &str) -> Result<CloudStartProgress, CloudWorkspaceClientError> {
+        let risk = RequestRisk::Read;
+        let unavailable = "cloud_workspace_start_progress_unavailable";
+        let feature = "cloud.workspaces.start-progress.v1";
+        if !valid_resource_id(operation) {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        self.phase2_gate(feature, Some(org), None, unavailable)?;
+        self.member_phase2_workspace(Some(org), workspace, risk, |client, context| {
+            self.phase2_gate(feature, Some(org), Some(context), unavailable)?;
+            let reply: CloudStartProgress = client.request(context, &["cloud-workspaces", workspace, "start-progress", operation], None, None, None, risk)?;
+            self.phase2_gate(feature, Some(org), Some(context), unavailable)?;
+            if reply.organization_id != org || reply.workspace_id != workspace || reply.operation.id != operation {
+                return Err(post_send_error(risk));
+            }
+            Ok(reply)
         })
     }
 
@@ -2972,6 +4190,42 @@ impl CloudWorkspaceService {
         self.run_in(organization, RequestRisk::Read, Self::read_agent_logins)
     }
 
+    pub fn agent_login_affected_workspaces(
+        &self,
+        provider: AgentLoginProvider,
+        context_revision: &str,
+        organization: Option<&str>,
+    ) -> Result<AgentLoginAffectedWorkspaces, CloudWorkspaceClientError> {
+        let risk = RequestRisk::Read;
+        let unavailable = "cloud_agent_login_affected_workspaces_unavailable";
+        let (context, access) = self.agent_login_context(organization, context_revision, risk)?;
+        let org = Some(context.organization_id.as_str());
+        self.phase2_gate(PHASE2_AFFECTED_WORKSPACES, org, Some(&context), unavailable)?;
+        if !self.account.is_current_in(&context, access) {
+            return Err(context_changed_error(risk));
+        }
+        let result: Result<AgentLoginAffectedWorkspaces, _> = self.client.request_as(
+            "GET",
+            &context,
+            &["cloud-workspace-credentials", provider.as_str(), "affected-workspaces"],
+            None,
+            None,
+            None,
+            risk,
+        );
+        if !self.account.is_current_in(&context, access) {
+            return Err(context_changed_error(risk));
+        }
+        self.phase2_gate(PHASE2_AFFECTED_WORKSPACES, org, Some(&context), unavailable)?;
+        let preview = result?;
+        if preview.count != preview.workspaces.len() || preview.count > 100
+            || preview.workspaces.iter().any(|workspace| !valid_resource_id(&workspace.id))
+        {
+            return Err(post_send_error(risk));
+        }
+        Ok(preview)
+    }
+
     /// The context a change to agent logins is made in: `organization` (the
     /// active one when none), for the account and default organization the
     /// page knew when the person chose it (`context_revision`, the page's
@@ -3023,7 +4277,7 @@ impl CloudWorkspaceService {
             .into_iter()
             .find(|login| login.provider == provider.as_str() && login.state.as_deref() != Some("disconnected"))
             .map(|login| (login.auth_kind, login.shared_use));
-        let replaces = stored.as_ref().map(|(kind, _)| if kind == "api-key" { AgentLoginKind::ApiKey } else { AgentLoginKind::LoginDocument });
+        let replaces = stored.as_ref().map(|(kind, _)| AgentLoginKind::of_stored(kind));
         if replaces.is_some() && !consent.replace_existing {
             return Err(CloudWorkspaceClientError::local("cloud_agent_login_replace_unconfirmed", false));
         }
@@ -3068,6 +4322,74 @@ impl CloudWorkspaceService {
         }
         if login.provider != provider.as_str() {
             return Err(invalid_response());
+        }
+        Ok(login)
+    }
+
+    /// Store Claude Code's Amazon Bedrock login (PRO-200). The account
+    /// service makes one short test call to Bedrock with it and stores it
+    /// only if Bedrock answers; a refusal comes back with Bedrock's own
+    /// error type and message. `secret` is the secret access key or the
+    /// Bedrock API key, sent once inside the login document and cleared.
+    pub(crate) fn save_bedrock_login(
+        &self,
+        authorization: AgentLoginAuthorization,
+        settings: &BedrockSettings,
+        secret: zeroize::Zeroizing<String>,
+    ) -> Result<AgentLogin, BedrockConnectError> {
+        let invalid = || CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false);
+        let secret_shape = (1..=8192).contains(&secret.len()) && secret.bytes().all(|byte| byte.is_ascii_graphic());
+        if !settings.valid() || !secret_shape || (settings.auth == BedrockAuth::AwsKeys && !(16..=128).contains(&secret.len())) {
+            return Err(invalid().into());
+        }
+        if !self.account.is_current_in(&authorization.context, authorization.access) {
+            return Err(context_changed_error(RequestRisk::Mutation).into());
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Document<'a> {
+            v: u8,
+            auth: BedrockAuth,
+            region: &'a str,
+            model: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            access_key_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            secret_access_key: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            api_key: Option<&'a str>,
+        }
+        let keys = settings.auth == BedrockAuth::AwsKeys;
+        let document = zeroize::Zeroizing::new(serde_json::to_string(&Document {
+            v: 1,
+            auth: settings.auth,
+            region: &settings.region,
+            model: &settings.model,
+            access_key_id: settings.access_key_id.as_deref().filter(|_| keys),
+            secret_access_key: keys.then_some(secret.as_str()),
+            api_key: (!keys).then_some(secret.as_str()),
+        }).map_err(|_| invalid())?);
+        drop(secret);
+        let escaped = zeroize::Zeroizing::new(serde_json::to_string(document.as_str()).map_err(|_| invalid())?);
+        drop(document);
+        let body = zeroize::Zeroizing::new(format!(
+            r#"{{"authKind":"bedrock","secret":{},"confirmOrganizationSharing":true,"confirmMachineInstallation":true}}"#,
+            escaped.as_str()
+        ));
+        drop(escaped);
+        let url = self.client.organization_url(&authorization.context, &["cloud-workspace-credentials", AgentLoginProvider::Claude.as_str()])?;
+        let request = self.client.authorized_request("PUT", &authorization.context, &url);
+        let login: AgentLogin = match request.send_string(&body) {
+            Ok(response) => decode_response(response, RequestRisk::Mutation, RESPONSE_LIMIT_BYTES)?,
+            Err(ureq::Error::Status(status, response)) => return Err(bedrock_http_error(status, response)),
+            Err(ureq::Error::Transport(_)) => return Err(transport_error(RequestRisk::Mutation).into()),
+        };
+        drop(body);
+        if !self.account.is_current_in(&authorization.context, authorization.access) {
+            return Err(context_changed_error(RequestRisk::Mutation).into());
+        }
+        if login.provider != AgentLoginProvider::Claude.as_str() {
+            return Err(invalid_response().into());
         }
         Ok(login)
     }
@@ -3258,6 +4580,42 @@ impl CloudWorkspaceService {
         })
     }
 
+    pub fn set_pending_link(&self, link: crate::desktop_links::WorkspaceLink) {
+        self.pending_link.set(link);
+    }
+
+    pub fn pending_link(&self) -> Option<crate::desktop_links::WorkspaceLink> {
+        self.pending_link.peek()
+    }
+
+    pub fn clear_pending_link(&self, link: &crate::desktop_links::WorkspaceLink) {
+        self.pending_link.clear_if(link);
+    }
+
+    pub fn resolve_link(&self, link: &crate::desktop_links::WorkspaceLink) -> Result<ResolvedWorkspaceLink, CloudWorkspaceClientError> {
+        if !link.valid() {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        // Uses the authenticated, bounded HTTP path. The server checks target
+        // organization membership and collaboration access before answering;
+        // the active organization in the URL path grants nothing.
+        self.run(RequestRisk::Read, |client, context| {
+            let result: ResolvedWorkspaceLink = client.request(
+                context,
+                &["workspace-links", &link.org, &link.number.to_string()],
+                None,
+                None,
+                None,
+                RequestRisk::Read,
+            )?;
+            if !valid_resource_id(&result.org_id) || !valid_resource_id(&result.workspace_id) {
+                return Err(invalid_response());
+            }
+            self.account.context_in(&result.org_id).map_err(|code| CloudWorkspaceClientError::local(code, false))?;
+            Ok(result)
+        })
+    }
+
     pub fn workspaces(&self, org: Option<&str>) -> Result<CloudWorkspaceList, CloudWorkspaceClientError> {
         self.run_in(org, RequestRisk::Read, |client, context| {
             let result = client.request(
@@ -3285,8 +4643,9 @@ impl CloudWorkspaceService {
             return Err(CloudWorkspaceClientError::local("cloud_catalog_feed_unavailable", false));
         }
         let cursor = cursor.filter(|cursor| valid_cursor(cursor));
-        let answer = self.client.catalog_feed(&context, cursor, self.phase2_enabled);
-        if self.phase2_enabled && !self.account.is_current(&context) { return Err(context_changed_error(risk)); }
+        let presence = self.phase2_ready(PHASE2_PRESENCE, None, Some(&context));
+        let answer = self.client.catalog_feed(&context, cursor, presence);
+        if presence && !self.account.is_current(&context) { return Err(context_changed_error(risk)); }
         let scope = self.account.scope_if_same_account(&context).filter(|scope| scope.multi_org).ok_or_else(|| context_changed_error(risk))?;
         let Some(body) = answer? else {
             return Ok(CloudCatalogFeed { viewer_user_id: context.user_id.clone(), changed: false, cursor: cursor.map(str::to_string), reset: false, organizations: Vec::new(), deleted_workspace_ids: Vec::new() });
@@ -3296,11 +4655,15 @@ impl CloudWorkspaceService {
         }
         let mut seen = std::collections::BTreeSet::new();
         let mut organizations = Vec::new();
-        for organization in body.organizations {
+        for mut organization in body.organizations {
             if !valid_resource_id(&organization.org_id) || !scope.allows(&organization.org_id) || !seen.insert(organization.org_id.clone()) {
                 continue;
             }
             let org_id = organization.org_id;
+            if !self.phase2_ready(PHASE2_PRESENCE, Some(&org_id), Some(&context)) {
+                organization.presence = None;
+                for item in &mut organization.workspaces { item.presence = None; }
+            }
             let failed = |code: String| CloudCatalogOrganization { presence: None, org_id: org_id.clone(), workspaces: Vec::new(), tombstones: Vec::new(), quota: None, error: Some(code) };
             organizations.push(match organization.error {
                 // Only a code this desktop knows crosses to the webview.
@@ -3565,11 +4928,11 @@ impl CloudWorkspaceService {
     /// (§21.2), `private` hides it from everyone but its creator and revokes
     /// every share in the same transaction. Only an organization owner or
     /// admin may; anyone else gets `organization_admin_required`.
-    pub fn set_access(&self, org: Option<&str>, workspace_id: &str, access_mode: WorkspaceAccessMode) -> Result<CloudWorkspace, CloudWorkspaceClientError> {
+    pub fn set_access(&self, org: Option<&str>, workspace_id: &str, access_mode: WorkspaceAccessMode, context_revision: Option<&str>) -> Result<CloudWorkspace, CloudWorkspaceClientError> {
         if !valid_resource_id(workspace_id) {
             return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
         }
-        self.run_in(org, RequestRisk::Mutation, |client, context| {
+        let change = |client: &Client, context: &AccountContext| {
             let result: CloudWorkspace = client.request(
                 context,
                 &["cloud-workspaces", workspace_id, "access"],
@@ -3584,18 +4947,33 @@ impl CloudWorkspaceService {
                 return Err(post_send_error(RequestRisk::Mutation));
             }
             Ok(result)
-        })
+        };
+        if let Some(revision) = context_revision {
+            self.run_group_sharing(org, revision, RequestRisk::Mutation, |client, context| {
+                // The visibility endpoint keeps the legacy organization
+                // scope rules, even when invoked from the staged editor.
+                if !self.account.current_scope().is_some_and(|scope| scope.allows(&context.organization_id)) {
+                    return Err(CloudWorkspaceClientError::local("cloud_organization_unavailable", false));
+                }
+                change(client, context)
+            })
+        } else {
+            self.run_in(org, RequestRisk::Mutation, change)
+        }
     }
 
     /// Only explicit shares use the accepted target-membership contract here.
     /// Keep the initiating active context as well as target membership: neither
     /// a late success nor an HTTP error may escape into a replacement session.
-    fn run_share_in<T>(&self, org: Option<&str>, risk: RequestRisk,
+    fn run_share_in<T>(&self, org: Option<&str>, context_revision: Option<&str>, risk: RequestRisk,
         operation: impl FnOnce(&Client, &AccountContext) -> Result<T, CloudWorkspaceClientError>) -> Result<T, CloudWorkspaceClientError> {
         if org.is_some_and(|org| !valid_resource_id(org)) { return Err(inbox_invalid()); }
         // An explicit member target does not require an active organization.
         let active = self.account.context()
             .ok_or_else(|| CloudWorkspaceClientError::local("account_signed_out", false))?;
+        if context_revision.is_some_and(|revision| revision != AccountManager::context_revision(&active)) {
+            return Err(context_changed_error(risk));
+        }
         if org.is_none() && active.organization_id.is_empty() {
             return Err(CloudWorkspaceClientError::local("account_organization_unavailable", false));
         }
@@ -3605,18 +4983,44 @@ impl CloudWorkspaceService {
             .map_err(|code| CloudWorkspaceClientError::local(code, false))?;
         // is_current includes generation/user/profile/active org, but not token
         // rotation. Fence the captured token too, even without a generation bump.
-        let session_is_current = || self.account.context().is_some_and(|now|
-            now.access_token == active.access_token && self.account.is_current(&active));
+        let scope_is_current = || self.account.is_current(&active) && self.account.inbox_member_is_current(&context, target);
+        let token_is_current = || self.account.context().is_some_and(|now| now.access_token == active.access_token);
         if context.generation != active.generation || context.user_id != active.user_id
             || context.profile_id != active.profile_id || context.access_token != active.access_token
-            || !session_is_current() || !self.account.inbox_member_is_current(&context, target) {
+            || !token_is_current() || !scope_is_current() {
             return Err(context_changed_error(risk));
         }
         let result = operation(&self.client, &context);
-        if !session_is_current() || !self.account.inbox_member_is_current(&context, target) {
+        let same_token = token_is_current();
+        if !scope_is_current() {
             return Err(context_changed_error(risk));
         }
+        if !same_token {
+            // A rotated token fences the reply. Within the same group editor
+            // scope, a mutation may already have committed under the old token.
+            return Err(if context_revision.is_some() && matches!(risk, RequestRisk::Mutation) {
+                post_send_error(risk)
+            } else {
+                context_changed_error(risk)
+            });
+        }
         result
+    }
+
+    fn run_group_sharing<T>(&self, org: Option<&str>, context_revision: &str, risk: RequestRisk,
+        operation: impl FnOnce(&Client, &AccountContext) -> Result<T, CloudWorkspaceClientError>) -> Result<T, CloudWorkspaceClientError> {
+        self.run_share_in(org, Some(context_revision), risk, |client, context| {
+            let gate = || self.phase2_gate(PHASE2_WORKSPACE_GROUPS, Some(&context.organization_id), Some(context), "cloud_workspace_groups_unavailable");
+            gate()?;
+            let result = operation(client, context);
+            // Reads can be hidden when readiness is withdrawn. A sent
+            // mutation must keep its confirmed result or unknown outcome so
+            // the caller can resolve it through the same request receipt.
+            if matches!(risk, RequestRisk::Read) {
+                gate()?;
+            }
+            result
+        })
     }
 
     /// The workspace's idle window and what it may be changed to (PRO-410),
@@ -3667,21 +5071,139 @@ impl CloudWorkspaceService {
     }
 
     /// Who the workspace is shared with, and what the caller may do (§21.2).
-    pub fn shares(&self, org: Option<&str>, workspace_id: &str) -> Result<CloudWorkspaceShares, CloudWorkspaceClientError> {
+    pub fn shares(&self, org: Option<&str>, workspace_id: &str, context_revision: Option<&str>) -> Result<CloudWorkspaceShares, CloudWorkspaceClientError> {
         if !valid_resource_id(workspace_id) {
             return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
         }
-        self.run_share_in(org, RequestRisk::Read, |client, context| {
-            let result: CloudWorkspaceShares = client.request(
-                context,
-                &["cloud-workspaces", workspace_id, "shares"],
-                None,
-                None,
-                None,
-                RequestRisk::Read,
+        let read = |client: &Client, context: &AccountContext| {
+            let tail = ["cloud-workspaces", workspace_id, "shares"];
+            let mut result = if context_revision.is_some() {
+                let result: CloudWorkspaceShares = client.request(context, &tail, None, None, None, RequestRisk::Read)?;
+                if !result.access_revision.as_deref().is_some_and(valid_share_id)
+                    || !result.group_shares.as_deref().is_some_and(valid_group_shares)
+                    || result.shares.iter().any(|share| !valid_share_id(&share.user_id)) {
+                    return Err(invalid_response());
+                }
+                result
+            } else {
+                let LegacyWorkspaceShares { shares, you, access_revision, general_access, capabilities } =
+                    client.request(context, &tail, None, None, None, RequestRisk::Read)?;
+                if shares.iter().any(|share| !valid_resource_id(&share.user_id)) {
+                    return Err(invalid_response());
+                }
+                CloudWorkspaceShares { shares, you, access_revision, group_shares: None, general_access, capabilities }
+            };
+            if !self.phase2_ready(PHASE2_GENERAL_ACCESS, Some(&context.organization_id), Some(context))
+                || matches!(result.general_access, Some(GeneralAccess::Organisation { role: GeneralAccessRole::Write }))
+                || !result.access_revision.as_deref().is_some_and(valid_access_revision) {
+                result.general_access = None;
+                result.capabilities = None;
+                if result.group_shares.is_none() { result.access_revision = None; }
+            }
+            Ok(result)
+        };
+        if let Some(revision) = context_revision {
+            self.run_group_sharing(org, revision, RequestRisk::Read, read)
+        } else {
+            self.run_share_in(org, None, RequestRisk::Read, read)
+        }
+    }
+
+    pub fn general_access_put(
+        &self,
+        org: Option<&str>,
+        workspace_id: &str,
+        access_revision: &str,
+        general_access: GeneralAccess,
+        context_revision: &str,
+    ) -> Result<GeneralAccessChange, CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace_id) || !valid_access_revision(access_revision) {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        if matches!(general_access, GeneralAccess::Organisation { role: GeneralAccessRole::Write }) {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_runtime_unsupported", false));
+        }
+        self.run_share_in(org, Some(context_revision), RequestRisk::Mutation, |client, context| {
+            self.phase2_gate(
+                PHASE2_GENERAL_ACCESS, Some(&context.organization_id), Some(context),
+                "cloud_workspace_general_access_unavailable",
             )?;
-            if result.shares.iter().any(|share| !valid_resource_id(&share.user_id)) {
+            let result: GeneralAccessChange = client.request_as(
+                "PUT", context, &["cloud-workspaces", workspace_id, "general-access"], None,
+                Some(json!({ "accessRevision": access_revision, "generalAccess": general_access })),
+                None, RequestRisk::Mutation,
+            )?;
+            if result.general_access != general_access || !valid_access_revision(&result.access_revision) {
+                return Err(post_send_error(RequestRisk::Mutation));
+            }
+            Ok(result)
+        })
+    }
+
+    pub fn workspace_groups(&self, org: &str, query: &str, cursor: Option<&str>, context_revision: &str) -> Result<CloudGroupPage, CloudWorkspaceClientError> {
+        if query.trim().encode_utf16().count() > 120 || query.contains('\0') || cursor.is_some_and(|cursor| !valid_share_id(cursor)) {
+            return Err(inbox_invalid());
+        }
+        self.run_group_sharing(Some(org), context_revision, RequestRisk::Read, |client, context| {
+            let mut url = client.organization_url(context, &["groups"])?;
+            url.query_pairs_mut().append_pair("q", query).extend_pairs(cursor.map(|cursor| ("cursor", cursor)));
+            let result: CloudGroupPage = client.send_url("GET", context, url, None, None, RequestRisk::Read, RESPONSE_LIMIT_BYTES)?;
+            if result.groups.len() > 50 || result.groups.iter().any(|group| !valid_share_id(&group.id))
+                || result.next_cursor.as_deref().is_some_and(|next| !valid_share_id(next) || Some(next) == cursor) {
                 return Err(invalid_response());
+            }
+            Ok(result)
+        })
+    }
+
+    pub fn apply_shares(&self, org: &str, workspace_id: &str, request: CloudAccessApply, context_revision: &str) -> Result<CloudAccessApplied, CloudWorkspaceClientError> {
+        let mut ids = std::collections::HashSet::with_capacity(request.changes.len().min(128));
+        if !valid_resource_id(workspace_id) || !valid_share_id(&request.access_revision) || !valid_share_id(&request.request_id)
+            || !(1..=128).contains(&request.changes.len())
+            || request.changes.iter().any(|change| {
+                let (id, subject) = change.identifiers();
+                !valid_share_id(id) || !valid_share_id(subject) || !ids.insert(id)
+            }) {
+            return Err(inbox_invalid());
+        }
+        let risk = RequestRisk::Mutation;
+        self.run_group_sharing(Some(org), context_revision, risk, |client, context| {
+            for change in &request.changes {
+                if let AccessChange::Put {
+                    subject: ShareSubject { kind: ShareSubjectType::User, .. },
+                    role: ShareRole::Manager,
+                    can_approve,
+                    ..
+                } = change {
+                    self.require_admin_share(context, *can_approve)?;
+                }
+            }
+            let mut result: CloudAccessApplied = client.request(
+                context, &["cloud-workspaces", workspace_id, "shares", "apply"], None, Some(json!(request)), None, risk,
+            ).map_err(|mut error| {
+                if error.code == "cloud_workspace_request_outcome_unknown" || error.status.is_some_and(|status| status == 408 || status == 429 || status >= 500) {
+                    error.retry_with_same_idempotency_key = true;
+                    error.requires_original_account_context = true;
+                }
+                error
+            })?;
+            if !valid_share_id(&result.access_revision) || !valid_group_shares(&result.group_shares)
+                || result.shares.iter().any(|share| !valid_share_id(&share.user_id))
+                || result.results.len() != request.changes.len()
+                || result.results.iter().zip(&request.changes).any(|(result, change)| result.id() != change.identifiers().0) {
+                let mut error = post_send_error(risk);
+                error.retry_with_same_idempotency_key = true;
+                return Err(error);
+            }
+            // Project only recognized failure codes and use local copy. The
+            // server message itself is unnecessary for unrecognized failures.
+            for outcome in &mut result.results {
+                if let AccessResult::Failed { code, message, .. } = outcome {
+                    if !known_error_code(code) {
+                        *code = "cloud_workspace_unknown_error".into();
+                        *message = "The server refused this change.".into();
+                    }
+                }
             }
             Ok(result)
         })
@@ -3689,26 +5211,37 @@ impl CloudWorkspaceService {
 
     /// Grant or change one member's share. Idempotent: the same body twice
     /// leaves one share.
-    pub fn share_put(
+    #[cfg(test)]
+    fn share_put(&self, org: Option<&str>, workspace_id: &str, user_id: &str, role: ShareRole, can_approve: bool) -> Result<CloudWorkspaceShareChange, CloudWorkspaceClientError> {
+        self.share_put_in_context(org, workspace_id, user_id, role, can_approve, None)
+    }
+
+    fn require_admin_share(&self, context: &AccountContext, can_approve: bool) -> Result<(), CloudWorkspaceClientError> {
+        if !can_approve {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_runtime_unsupported", false));
+        }
+        self.phase2_gate(PHASE2_ADMIN_SHARE, Some(&context.organization_id), Some(context), "cloud_workspace_runtime_not_ready")
+    }
+
+    pub fn share_put_in_context(
         &self,
         org: Option<&str>,
         workspace_id: &str,
         user_id: &str,
         role: ShareRole,
         can_approve: bool,
+        context_revision: Option<&str>,
     ) -> Result<CloudWorkspaceShareChange, CloudWorkspaceClientError> {
         if !valid_resource_id(workspace_id) || !valid_resource_id(user_id) {
             return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
         }
-        // Native v1 cannot enforce a manager without approval. Never upgrade the
-        // requested boolean, downgrade the role or retry with a different body.
-        if role == ShareRole::Manager {
-            if !can_approve {
-                return Err(CloudWorkspaceClientError::local("cloud_workspace_runtime_unsupported", false));
-            }
-            self.phase2_gate(false)?;
+        if role == ShareRole::Manager && !can_approve {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_runtime_unsupported", false));
         }
-        self.run_share_in(org, RequestRisk::Mutation, |client, context| {
+        self.run_share_in(org, context_revision, RequestRisk::Mutation, |client, context| {
+            if role == ShareRole::Manager {
+                self.require_admin_share(context, can_approve)?;
+            }
             let result: CloudWorkspaceShareChange = client.request_as(
                 "PUT",
                 context,
@@ -3736,7 +5269,7 @@ impl CloudWorkspaceService {
         if !valid_resource_id(workspace_id) || !valid_resource_id(user_id) {
             return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
         }
-        self.run_share_in(org, RequestRisk::Mutation, |client, context| {
+        self.run_share_in(org, None, RequestRisk::Mutation, |client, context| {
             let result: CloudWorkspaceShareChange = client.request_as(
                 "DELETE",
                 context,
@@ -3753,6 +5286,177 @@ impl CloudWorkspaceService {
         })
     }
 
+    /// Active signed-in preview links for a cloud workspace (PRO-135).
+    pub fn preview_links(
+        &self,
+        org: Option<&str>,
+        workspace_id: &str,
+    ) -> Result<CloudWorkspacePreviewLinks, CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace_id) {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        self.run_share_in(org, None, RequestRisk::Read, |client, context| {
+            client.request(
+                context,
+                &["cloud-workspaces", workspace_id, "preview-links"],
+                None,
+                None,
+                None,
+                RequestRisk::Read,
+            )
+        })
+    }
+
+    /// Create or enable a signed-in preview link for a workspace port (PRO-135).
+    pub fn create_preview_link(
+        &self,
+        org: Option<&str>,
+        workspace_id: &str,
+        port: u16,
+    ) -> Result<CloudWorkspacePreviewLink, CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace_id) || port == 0 {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        self.run_share_in(org, None, RequestRisk::Mutation, |client, context| {
+            let result: CloudWorkspacePreviewLinkCreated = client.request_as(
+                "POST",
+                context,
+                &["cloud-workspaces", workspace_id, "preview-links"],
+                None,
+                Some(json!({ "port": port })),
+                None,
+                RequestRisk::Mutation,
+            )?;
+            Ok(result.link)
+        })
+    }
+
+    /// Turn off / revoke a signed-in preview link for a workspace port (PRO-135).
+    pub fn revoke_preview_link(
+        &self,
+        org: Option<&str>,
+        workspace_id: &str,
+        port: u16,
+    ) -> Result<CloudWorkspacePreviewLinkRevoked, CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace_id) || port == 0 {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        let port_str = port.to_string();
+        self.run_share_in(org, None, RequestRisk::Mutation, |client, context| {
+            client.request_as(
+                "DELETE",
+                context,
+                &["cloud-workspaces", workspace_id, "preview-links", &port_str],
+                None,
+                None,
+                None,
+                RequestRisk::Mutation,
+            )
+        })
+    }
+
+    /// Replace or revoke only the authenticated caller's registration.
+    #[allow(dead_code)]
+    pub(crate) fn workspace_ssh_registration(&self, org: &str, workspace: &str, public_key: Option<&str>) -> Result<(), CloudWorkspaceClientError> {
+        use crate::account::PHASE2_WORKSPACE_SSH;
+
+        if !valid_resource_id(workspace) { return Err(inbox_invalid()); }
+        let (method, body) = match public_key {
+            Some(key) => {
+                let key = crate::workspace_ssh::parse_public_key(key).ok_or_else(inbox_invalid)?;
+                ("PUT", Some(json!({ "publicKey": key })))
+            }
+            None => ("DELETE", None),
+        };
+        self.phase2_member_in(PHASE2_WORKSPACE_SSH, "cloud_workspace_ssh_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let _: Value = client.request_as(method, context, &["cloud-workspaces", workspace, "ssh-key"], None, body, None, RequestRisk::Mutation)?;
+            Ok(())
+        })
+    }
+
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn check_workspace_ssh_scope(
+        &self, org: &str, workspace: &str, scope: &str,
+    ) -> Result<(), CloudWorkspaceClientError> {
+        if !valid_resource_id(workspace) { return Err(inbox_invalid()); }
+        self.phase2_member_in(crate::account::PHASE2_WORKSPACE_SSH, "cloud_workspace_ssh_unavailable", org, RequestRisk::Read, |_, context| {
+            if crate::workspace_ssh::scope(&context.user_id, org, workspace) != scope {
+                return Err(context_changed_error(RequestRisk::Read));
+            }
+            Ok(())
+        })
+    }
+
+    /// Begin explicit SSH setup by registering the scoped public key.
+    /// The runtime offers the host pin only after it sees that registration.
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn prepare_workspace_ssh(
+        &self, org: &str, workspace: &str,
+    ) -> Result<String, CloudWorkspaceClientError> {
+        use crate::account::PHASE2_WORKSPACE_SSH;
+
+        if !valid_resource_id(workspace) { return Err(inbox_invalid()); }
+        self.phase2_member_in(PHASE2_WORKSPACE_SSH, "cloud_workspace_ssh_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let scope = crate::workspace_ssh::scope(&context.user_id, org, workspace);
+            let local = |_| CloudWorkspaceClientError::local("ssh_configuration_failed", false);
+            let identity = crate::store::root().map_err(local)?.join("ssh").join(&scope).join("id_ed25519");
+            let public_key = crate::workspace_ssh::public_key(&identity, true).map_err(local)?;
+            let _: Value = client.request_as("PUT", context, &["cloud-workspaces", workspace, "ssh-key"], None,
+                Some(json!({ "publicKey": public_key })), None, RequestRisk::Mutation)?;
+            Ok(AccountManager::context_revision(context))
+        })
+    }
+
+    /// Finish the same explicit setup action using the authenticated runtime
+    /// pin. Refresh and connection paths never write the personal Include.
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn finish_workspace_ssh(
+        &self, org: &str, workspace: &str, revision: &str, host_key: &str,
+    ) -> Result<String, CloudWorkspaceClientError> {
+        use crate::account::PHASE2_WORKSPACE_SSH;
+        use crate::workspace_ssh::{self as ssh, IncludeConfig};
+
+        if !valid_resource_id(workspace) || ssh::parse_public_key(host_key).is_none() {
+            return Err(inbox_invalid());
+        }
+        self.phase2_member_in(PHASE2_WORKSPACE_SSH, "cloud_workspace_ssh_unavailable", org, RequestRisk::Mutation, |_, context| {
+            if revision != AccountManager::context_revision(context) || !self.account.inbox_member_is_current(context, org) {
+                return Err(context_changed_error(RequestRisk::Mutation));
+            }
+            let scope = ssh::scope(&context.user_id, org, workspace);
+            let local = |_| CloudWorkspaceClientError::local("ssh_configuration_failed", false);
+            let identity = crate::store::root().map_err(local)?.join("ssh").join(&scope).join("id_ed25519");
+            ssh::public_key(&identity, false).map_err(local)?;
+            let home = dirs::home_dir().ok_or_else(|| CloudWorkspaceClientError::local("ssh_home_unavailable", false))?;
+            let executable = std::env::current_exe().map_err(|_| CloudWorkspaceClientError::local("ssh_configuration_failed", false))?;
+            if !self.account.inbox_member_is_current(context, org) {
+                return Err(context_changed_error(RequestRisk::Mutation));
+            }
+            ssh::install(&home.join(".ssh"), IncludeConfig {
+                scope: &scope, org, workspace, user: "terminalx-runtime",
+                identity: &identity, executable: &executable, host_key,
+            }).map_err(local)
+        })
+    }
+
+    /// Explicit removal cleans the local Include even when revocation fails.
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn remove_workspace_ssh(&self, org: &str, workspace: &str) -> Result<(), CloudWorkspaceClientError> {
+        use crate::account::PHASE2_WORKSPACE_SSH;
+
+        if !valid_resource_id(workspace) {
+            return Err(inbox_invalid());
+        }
+        self.phase2_member_in(PHASE2_WORKSPACE_SSH, "cloud_workspace_ssh_unavailable", org, RequestRisk::Mutation, |client, context| {
+            let home = dirs::home_dir().ok_or_else(|| CloudWorkspaceClientError::local("ssh_home_unavailable", false))?;
+            let scope = crate::workspace_ssh::scope(&context.user_id, org, workspace);
+            crate::workspace_ssh::remove(&home.join(".ssh"), &scope)
+                .map_err(|_| CloudWorkspaceClientError::local("ssh_configuration_failed", false))?;
+            let _: Value = client.request_as("DELETE", context, &["cloud-workspaces", workspace, "ssh-key"], None, None, None, RequestRisk::Mutation)?;
+            Ok(())
+        })
+    }
+
     /// The organization's scheduled tasks, or one workspace's (saas contract
     /// §24.2). For owners and admins; a server with the feature off answers
     /// `cloud_workspace_unavailable` with status 404.
@@ -3766,7 +5470,9 @@ impl CloudWorkspaceService {
             if result.schedules.iter().any(|schedule| !valid_schedule_id(&schedule.id) || workspace_id.is_some_and(|id| schedule.workspace_id != id)) {
                 return Err(invalid_response());
             }
-            for schedule in &mut result.schedules { automation_run_identity(schedule, &mut []); }
+            for schedule in &mut result.schedules {
+                client.normalize_schedule(schedule, &mut [], RequestRisk::Read)?;
+            }
             Ok(result)
         })
     }
@@ -3781,7 +5487,7 @@ impl CloudWorkspaceService {
             if result.schedule.id != schedule_id {
                 return Err(invalid_response());
             }
-            automation_run_identity(&mut result.schedule, &mut result.runs);
+            client.normalize_schedule(&mut result.schedule, &mut result.runs, RequestRisk::Read)?;
             Ok(result)
         })
     }
@@ -3789,18 +5495,18 @@ impl CloudWorkspaceService {
     /// What a schedule would cost and when it would first run. It writes
     /// nothing on the server, so it is asked like a read.
     pub fn schedule_estimate(&self, org: Option<&str>, input: &CloudScheduleEstimateInput) -> Result<CloudScheduleQuote, CloudWorkspaceClientError> {
-        let timing = automation_body(input.schedule.as_ref(), input.github_trigger.as_ref(), input.workspace_mode.as_deref(), None, None);
+        let timing = automation_body(input.schedule.as_ref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some(), input.workspace_mode.as_deref(), None, None);
         let (Some(timing), true) = (timing, valid_resource_id(&input.workspace_id) && valid_schedule_policies(None, &input.completion_policy, input.max_run_minutes)) else {
             return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
         };
-        if !self.phase2_enabled && (input.workspace_mode.as_deref() == Some("fresh") || input.github_trigger.is_some()) {
-            return Err(CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false));
-        }
+        let target = self.phase2_target(org);
+        self.schedule_readiness(Some(&target), None, input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
         let mut body = timing;
         body["workspaceId"] = json!(input.workspace_id);
         body["completionPolicy"] = json!(input.completion_policy);
         body["maxRunMinutes"] = json!(input.max_run_minutes);
         self.run_in(org, RequestRisk::Read, |client, context| {
+            self.schedule_readiness(Some(&context.organization_id), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
             client.request_as("POST", context, &["cloud-schedules", "estimate"], None, Some(body), None, RequestRisk::Read).map_err(|mut error: CloudWorkspaceClientError| {
                 // A 404 that names no refusal is a server without the route
                 // (another person's private workspace says so by its code).
@@ -3816,10 +5522,10 @@ impl CloudWorkspaceService {
     /// Make a scheduled task. It starts billed compute by itself, which the
     /// person confirmed before this was called; the request says so. A mode
     /// is always sent and is never bypass permissions.
-    pub fn schedule_create(&self, org: Option<&str>, input: &CloudScheduleCreateInput) -> Result<CloudSchedule, CloudWorkspaceClientError> {
+    fn schedule_configuration(input: &CloudScheduleCreateInput) -> Result<Value, CloudWorkspaceClientError> {
         let invalid = |code: &str| Err(CloudWorkspaceClientError::local(code, false));
         let name = input.name.trim();
-        let Some(trigger_body) = automation_body(input.schedule.as_ref(), input.github_trigger.as_ref(), input.workspace_mode.as_deref(), input.archive_after_days, input.archive_on_pr_merge) else { return invalid("cloud_workspace_request_invalid") };
+        let Some(trigger_body) = automation_body(input.schedule.as_ref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some(), input.workspace_mode.as_deref(), input.archive_after_days, input.archive_on_pr_merge) else { return invalid("cloud_workspace_request_invalid") };
         // As the server reads it: printable ASCII, no space.
         let model_ok = input.model.as_deref().is_none_or(|model| (1..=100).contains(&model.len()) && model.bytes().all(|byte| (0x21..=0x7e).contains(&byte)));
         let effort_ok = input.effort.as_deref().is_none_or(|effort| (1..=16).contains(&effort.len()) && effort.bytes().all(|byte| byte.is_ascii_lowercase()));
@@ -3838,9 +5544,6 @@ impl CloudWorkspaceService {
         if input.prompt.trim().is_empty() || input.prompt.len() > MAX_PROMPT_BYTES || input.prompt.contains('\0') {
             return invalid("cloud_workspace_prompt_too_long");
         }
-        if !self.phase2_enabled && (input.workspace_mode.as_deref() == Some("fresh") || input.github_trigger.is_some()) {
-            return invalid("cloud_schedule_runtime_unsupported");
-        }
         let mut body = json!({
             "workspaceId": input.workspace_id,
             "name": name,
@@ -3850,7 +5553,6 @@ impl CloudWorkspaceService {
             "missedRunPolicy": input.missed_run_policy,
             "completionPolicy": input.completion_policy,
             "maxRunMinutes": input.max_run_minutes,
-            "confirmProviderSpend": true,
         });
         body.as_object_mut().unwrap().extend(trigger_body.as_object().unwrap().clone());
         if let Some(model) = input.model.as_deref() {
@@ -3859,13 +5561,40 @@ impl CloudWorkspaceService {
         if let Some(effort) = input.effort.as_deref() {
             body["effort"] = json!(effort);
         }
+        Ok(body)
+    }
+
+    pub fn schedule_create(&self, org: Option<&str>, input: &CloudScheduleCreateInput) -> Result<CloudScheduleWriteResult, CloudWorkspaceClientError> {
+        let mut body = Self::schedule_configuration(input)?;
+        body["confirmProviderSpend"] = json!(true);
+        let target = self.phase2_target(org);
+        self.schedule_readiness(Some(&target), None, input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
         self.run_in(org, RequestRisk::Mutation, |client, context| {
-            let mut result: CloudScheduleAnswer = client.request(context, &["cloud-schedules"], None, Some(body), None, RequestRisk::Mutation)?;
-            if result.schedule.workspace_id != input.workspace_id || !valid_schedule_id(&result.schedule.id) {
+            self.schedule_readiness(Some(&context.organization_id), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+            let result: CloudScheduleSecretAnswer = client.request(context, &["cloud-schedules"], None, Some(body), None, RequestRisk::Mutation)?;
+            if result.schedule.view.workspace_id != input.workspace_id || !valid_schedule_id(&result.schedule.view.id) {
                 return Err(post_send_error(RequestRisk::Mutation));
             }
-            automation_run_identity(&mut result.schedule, &mut []);
-            Ok(result.schedule)
+            result.schedule.into_write_result(client, input.webhook_trigger.is_some())
+        })
+    }
+
+    pub fn schedule_webhook_rotate(&self, org: Option<&str>, schedule_id: &str) -> Result<CloudScheduleWriteResult, CloudWorkspaceClientError> {
+        let target = self.phase2_target(org);
+        self.phase2_gate(PHASE2_WEBHOOK_TRIGGER, Some(&target), None, "cloud_workspace_runtime_not_ready")?;
+        if !valid_schedule_id(schedule_id) {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        self.run_in(org, RequestRisk::Mutation, |client, context| {
+            self.phase2_gate(PHASE2_WEBHOOK_TRIGGER, Some(&context.organization_id), Some(context), "cloud_workspace_runtime_not_ready")?;
+            let result: CloudScheduleSecretAnswer = client.request(
+                context, &["cloud-schedules", schedule_id, "webhook", "rotate"],
+                None, Some(json!({})), None, RequestRisk::Mutation,
+            )?;
+            if result.schedule.view.id != schedule_id {
+                return Err(post_send_error(RequestRisk::Mutation));
+            }
+            result.schedule.into_write_result(client, true)
         })
     }
 
@@ -3876,19 +5605,21 @@ impl CloudWorkspaceService {
             return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
         }
         let (context, access) = self.context_in(org)?;
-        // Resume can start billed compute. While activation is held, inspect
-        // the saved trigger/mode through the existing authorized detail route
-        // before sending any spend mutation, regardless of the UI adapter.
-        if active && !self.phase2_enabled {
+        // Resume can start billed compute. Read the saved trigger and mode
+        // before the mutation so each required readiness key is enforced.
+        if active {
             let detail: Result<CloudScheduleDetail, _> = self.client.request(&context, &["cloud-schedules", schedule_id], None, None, None, RequestRisk::Read);
             if !self.account.is_current_in(&context, access) {
                 return Err(context_changed_error(RequestRisk::Read));
             }
             let saved = detail?.schedule;
             if saved.id != schedule_id { return Err(invalid_response()); }
-            if saved.workspace_mode != "existing" || saved.github_trigger.is_some() || saved.schedule.is_none() {
+            if !matches!(saved.workspace_mode.as_str(), "existing" | "fresh")
+                || (saved.schedule.is_none() && saved.github_trigger.is_none() && saved.webhook_trigger.is_none()) {
                 return Err(CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false));
             }
+            self.schedule_readiness(Some(&context.organization_id), Some(&context), Some(&saved.workspace_mode), saved.github_trigger.is_some(), saved.webhook_trigger.is_some())
+                .map_err(|_| CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false))?;
         }
         let (action, body) = if active { ("resume", json!({ "confirmProviderSpend": true })) } else { ("pause", json!({})) };
         // Use the same captured authority for both requests; never recapture
@@ -3901,13 +5632,80 @@ impl CloudWorkspaceService {
             if result.schedule.id != schedule_id {
                 return Err(post_send_error(RequestRisk::Mutation));
             }
-            automation_run_identity(&mut result.schedule, &mut []);
+            self.client.normalize_schedule(&mut result.schedule, &mut [], RequestRisk::Mutation)?;
             Ok(result.schedule)
         })();
         if !self.account.is_current_in(&context, access) {
             return Err(context_changed_error(RequestRisk::Mutation));
         }
         result
+    }
+
+    /// Read the editable configuration using the server’s edit authorization.
+    pub fn schedule_edit(&self, org: &str, schedule_id: &str) -> Result<CloudScheduleEdit, CloudWorkspaceClientError> {
+        use crate::account::PHASE2_ORGANIZATION_AUTOMATIONS;
+        if !valid_schedule_id(schedule_id) {
+            return Err(inbox_invalid());
+        }
+        self.phase2_member_in(PHASE2_ORGANIZATION_AUTOMATIONS, "cloud_workspace_runtime_not_ready", org, RequestRisk::Read, |client, context| {
+            let mut result: CloudScheduleEdit = client.request_as(
+                "GET", context, &["cloud-schedules", schedule_id, "edit"], None, None, None, RequestRisk::Read,
+            )?;
+            if result.schedule.id != schedule_id || !result.schedule.updated_at.is_some_and(valid_schedule_revision) {
+                return Err(post_send_error(RequestRisk::Read));
+            }
+            if result.configuration.get("webhookTrigger") == Some(&Value::Bool(true)) {
+                result.configuration["webhookTrigger"] = json!({});
+            }
+            let input: CloudScheduleCreateInput = serde_json::from_value(result.configuration)
+                .map_err(|_| post_send_error(RequestRisk::Read))?;
+            if input.workspace_id != result.schedule.workspace_id {
+                return Err(post_send_error(RequestRisk::Read));
+            }
+            self.schedule_readiness(Some(org), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+            result.configuration = Self::schedule_configuration(&input).map_err(|_| post_send_error(RequestRisk::Read))?;
+            // The editor consumes a full timing DTO. The create/PATCH wire
+            // format omits fields that do not apply to the chosen preset.
+            if let Some(timing) = input.schedule {
+                result.configuration["schedule"] = json!(timing);
+            }
+            client.normalize_schedule(&mut result.schedule, &mut [], RequestRisk::Read)?;
+            Ok(result)
+        })
+    }
+
+    pub fn schedule_patch(&self, org: &str, schedule_id: &str, expected_updated_at: u64, confirm_provider_spend: bool, input: &CloudScheduleCreateInput) -> Result<CloudSchedule, CloudWorkspaceClientError> {
+        use crate::account::PHASE2_ORGANIZATION_AUTOMATIONS;
+        if !valid_schedule_id(schedule_id) || !valid_schedule_revision(expected_updated_at) || !confirm_provider_spend {
+            return Err(inbox_invalid());
+        }
+        let mut body = Self::schedule_configuration(input)?;
+        body["expectedUpdatedAt"] = json!(expected_updated_at);
+        body["confirmProviderSpend"] = json!(true);
+        self.phase2_member_in(PHASE2_ORGANIZATION_AUTOMATIONS, "cloud_workspace_runtime_not_ready", org, RequestRisk::Mutation, |client, context| {
+            self.schedule_readiness(Some(org), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+            let mut result: CloudScheduleAnswer = client.request_as(
+                "PATCH", context, &["cloud-schedules", schedule_id], None, Some(body), None, RequestRisk::Mutation,
+            )?;
+            if result.schedule.id != schedule_id || result.schedule.workspace_id != input.workspace_id
+                || !result.schedule.updated_at.is_some_and(valid_schedule_revision)
+            {
+                return Err(post_send_error(RequestRisk::Mutation));
+            }
+            client.normalize_schedule(&mut result.schedule, &mut [], RequestRisk::Mutation)?;
+            Ok(result.schedule)
+        })
+    }
+
+    pub fn schedule_run_now(&self, org: &str, schedule_id: &str, confirm_provider_spend: bool, idempotency_key: &str) -> Result<CloudScheduleRunNow, CloudWorkspaceClientError> {
+        use crate::account::PHASE2_ORGANIZATION_AUTOMATIONS;
+        if !confirm_provider_spend || !valid_schedule_id(schedule_id) || !valid_idempotency_key(idempotency_key) {
+            return Err(inbox_invalid());
+        }
+        self.phase2_member_in(PHASE2_ORGANIZATION_AUTOMATIONS, "cloud_workspace_runtime_not_ready", org, RequestRisk::Mutation, |client, context| {
+            client.request(context, &["cloud-schedules", schedule_id, "run-now"], None,
+                Some(json!({ "confirmProviderSpend": true })), Some(idempotency_key), RequestRisk::Mutation)
+        })
     }
 
     /// Delete a scheduled task, its prompt and its runs.
@@ -3983,8 +5781,11 @@ impl CloudWorkspaceService {
         };
         // Once the accepted Phase 2 routes are activated, their existing poll
         // endpoint also accepts a member target without requiring it active.
-        if self.phase2_enabled && matches!(risk, RequestRisk::Read) {
-            self.member_phase2_workspace(org, operation_id, risk, request)
+        if matches!(risk, RequestRisk::Read) && org.is_some_and(|org| self.phase2_ready(PHASE2_RESTART_DETAILS, Some(org), None)) {
+            self.member_phase2_workspace(org, operation_id, risk, |client, context| {
+                self.phase2_gate(PHASE2_RESTART_DETAILS, Some(&context.organization_id), Some(context), "cloud_workspace_runtime_not_ready")?;
+                request(client, context)
+            })
         } else {
             self.run_in(org, risk, request)
         }
@@ -3996,14 +5797,17 @@ fn decode_response<T: DeserializeOwned>(
     risk: RequestRisk,
     limit: u64,
 ) -> Result<T, CloudWorkspaceClientError> {
+    let no_content = response.status() == 204;
     let bytes = bounded_body_limited(response, risk, limit)?;
+    // A 204 (PRO-239's DELETE) has no body: it reads as JSON null, which only `()` and `Value` accept.
+    let bytes = if no_content && bytes.iter().all(u8::is_ascii_whitespace) { b"null".to_vec() } else { bytes.to_vec() };
     serde_json::from_slice(&bytes).map_err(|_| post_send_error(risk))
 }
 
 fn bounded_body(
     response: ureq::Response,
     risk: RequestRisk,
-) -> Result<Vec<u8>, CloudWorkspaceClientError> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>, CloudWorkspaceClientError> {
     bounded_body_limited(response, risk, RESPONSE_LIMIT_BYTES)
 }
 
@@ -4011,8 +5815,8 @@ fn bounded_body_limited(
     response: ureq::Response,
     risk: RequestRisk,
     limit: u64,
-) -> Result<Vec<u8>, CloudWorkspaceClientError> {
-    let mut bytes = Vec::new();
+) -> Result<zeroize::Zeroizing<Vec<u8>>, CloudWorkspaceClientError> {
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
     response
         .into_reader()
         .take(limit + 1)
@@ -4051,6 +5855,36 @@ fn http_error(
     }
 }
 
+/// A refused Bedrock save: the code as for any request, and with
+/// `cloud_agent_bedrock_test_failed` what Bedrock answered to the test call.
+fn bedrock_http_error(status: u16, response: ureq::Response) -> BedrockConnectError {
+    #[derive(Deserialize)]
+    struct Envelope {
+        error: String,
+        #[serde(default)]
+        bedrock: Option<BedrockTestFailure>,
+    }
+    let retry_after_seconds = parse_retry_after(response.header("Retry-After"));
+    let envelope = bounded_body(response, RequestRisk::Mutation).ok().and_then(|body| serde_json::from_slice::<Envelope>(&body).ok());
+    let code = envelope.as_ref().map(|envelope| envelope.error.clone()).filter(|code| known_error_code(code)).unwrap_or_else(|| "cloud_workspace_unavailable".into());
+    let bedrock = envelope
+        .and_then(|envelope| envelope.bedrock)
+        .filter(|_| code == "cloud_agent_bedrock_test_failed")
+        .map(|failure| BedrockTestFailure { status: failure.status, error_type: bounded_text(&failure.error_type, 100), message: bounded_text(&failure.message, 500) });
+    let uncertain = status == 429 || status >= 500;
+    BedrockConnectError {
+        error: CloudWorkspaceClientError {
+            code,
+            status: Some(status),
+            retryable: false,
+            retry_after_seconds,
+            retry_with_same_idempotency_key: false,
+            requires_original_account_context: uncertain,
+        },
+        bedrock,
+    }
+}
+
 fn transport_error(risk: RequestRisk) -> CloudWorkspaceClientError {
     match risk {
         RequestRisk::Read => CloudWorkspaceClientError::local("cloud_workspace_unavailable", true),
@@ -4075,6 +5909,10 @@ fn known_error_code(code: &str) -> bool {
     matches!(
         code,
         "invalid_access_token"
+            | "cloud_agent_bedrock_test_failed"
+            | "cloud_agent_bedrock_unavailable"
+            // PRO-175: the invite welcome route while its readiness key is off.
+            | "invites_welcome_unavailable"
             | "workspace_owner_changed"
             | "workspace_reassign_same_owner"
             | "workspace_reassign_private_confirmation_required"
@@ -4085,13 +5923,47 @@ fn known_error_code(code: &str) -> bool {
             | "workspace_reassign_runtime_unsupported"
             | "workspace_reassign_idempotency_conflict"
             | "cloud_workspace_last_admin"
+            | "cloud_workspace_access_revision_conflict"
+            | "cloud_workspace_general_access_unavailable"
+            | "cloud_workspace_agent_browser_unavailable"
+            | "cloud_workspace_agent_browser_forbidden"
+            | "cloud_workspace_groups_unavailable"
+            | "cloud_workspace_group_share_not_found"
+            | "cloud_workspace_group_manager_unsupported"
+            | "organization_group_not_found"
             | "workspace_following_unavailable"
+            | "workspace_mentions_unavailable"
+            | "nudge_rate_limited"
+            | "nudges_unavailable"
+            // Team artifacts (PRO-158)
+            | "team_artifacts_unavailable"
+            | "team_artifact_not_found"
+            | "team_artifact_too_large"
+            | "team_artifact_limit_reached"
+            | "team_artifact_delete_forbidden"
+            | "team_artifact_publish_forbidden"
+            | "team_artifact_storage_full"
+            | "team_artifact_version_current"
+            | "team_artifact_slug_taken"
+            | "shared_setups_unavailable"
+            | "snippet_keyword_taken"
+            | "action_prompt_conflict"
+            | "mcp_servers_unavailable"
+            | "mcp_server_invalid"
+            | "mcp_server_target_query"
+            | "mcp_server_target_private"
+            | "mcp_server_name_taken"
+            | "mcp_server_not_found"
+            | "mcp_server_limit_reached"
+            | "announcements_unavailable"
             | "presence_rate_limited"
             | "presence_device_limit"
             | "presence_capacity_exceeded"
             | "presence_unavailable"
             | "inbox_unavailable"
             | "organization_admin_required"
+            | "organization_member_limit_reached"
+            | "organization_billing_unavailable"
             | "active_organization_required"
             | "cloud_workspace_not_found"
             | "cloud_workspace_operation_not_found"
@@ -4135,6 +6007,8 @@ fn known_error_code(code: &str) -> bool {
             | "cloud_workspace_quota_exceeded"
             | "cloud_schedule_runtime_unsupported"
             | "cloud_schedule_cleanup_pending"
+            | "cloud_schedule_revision_conflict"
+            | "cloud_schedule_run_active"
             | "cloud_schedule_prompt_shell_command"
             | "cloud_schedule_prompt_slash_command"
             | "cloud_schedule_prompt_file_mention"
@@ -4153,6 +6027,8 @@ fn known_error_code(code: &str) -> bool {
             | "machine0_invalid_response"
             | "machine0_unavailable"
             | "cloud_workspace_policy_denied"
+            | "COMPUTE_QUOTA_EXCEEDED"
+            | "compute_suspended"
             | "cloud_provisioning_paused"
             | "cloud_compute_policy_conflict"
             | "cloud_environment_changed"
@@ -4186,6 +6062,10 @@ fn known_error_code(code: &str) -> bool {
             | "cloud_agent_route_credential_invalid"
             | "cloud_agent_route_credential_required"
             | "cloud_agent_route_conflict"
+            | "cloud_organization_routes_unavailable"
+            | "cloud_organization_route_repository_invalid"
+            | "cloud_organization_route_exists"
+            | "cloud_organization_route_not_found"
     )
 }
 
@@ -4203,6 +6083,14 @@ fn valid_idempotency_key(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+fn valid_share_id(value: &str) -> bool {
+    (1..=128).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-' | b'@'))
+}
+
+fn valid_group_shares(shares: &[CloudGroupShare]) -> bool {
+    shares.len() <= 64 && shares.iter().all(|share| share.group_id == share.group.id && valid_share_id(&share.group_id))
 }
 
 fn invalid_response() -> CloudWorkspaceClientError {
@@ -4450,7 +6338,7 @@ fn ensure_list(
 }
 
 mod agent_model_routes;
-pub use agent_model_routes::{AgentRouteAgent, AgentRouteSave, AgentRouteSaved};
+pub use agent_model_routes::{AgentRouteAgent, AgentRouteSave, AgentRouteSaved, OrganizationRouteAdd};
 
 #[cfg(test)]
 mod tests {
@@ -4461,6 +6349,33 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    /// PRO-158: what a publish expects of its slug goes to the server as `"new"` or `{"version": n}`.
+    #[test]
+    fn a_team_artifact_publish_carries_what_it_expects_of_the_slug() {
+        let input = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({"title": "Plan", "contentType": "text/markdown", "content": "# Plan"});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<TeamArtifactPublishInput>(body)
+        };
+        let new = input(serde_json::json!({"slug": "plan", "expect": "new"})).unwrap();
+        assert_eq!(new.expect, Some(TeamArtifactExpect::New(TeamArtifactExpectNew::New)));
+        assert_eq!(serde_json::to_value(&new).unwrap()["expect"], "new");
+        assert!(team_artifact_input_valid(&new).is_ok());
+        let version = input(serde_json::json!({"slug": "plan", "expect": {"version": 3}})).unwrap();
+        assert_eq!(serde_json::to_value(&version).unwrap()["expect"], serde_json::json!({"version": 3}));
+        assert!(team_artifact_input_valid(&version).is_ok());
+        // Left out, nothing is sent: a publish is as before.
+        let plain = input(serde_json::json!({})).unwrap();
+        assert!(serde_json::to_value(&plain).unwrap().get("expect").is_none());
+        // Malformed, or with no slug to hold it to: refused before sending.
+        assert!(input(serde_json::json!({"slug": "plan", "expect": "old"})).is_err());
+        assert!(input(serde_json::json!({"slug": "plan", "expect": {"version": -1}})).is_err());
+        assert!(team_artifact_input_valid(&input(serde_json::json!({"expect": "new"})).unwrap()).is_err());
+        assert!(team_artifact_input_valid(&input(serde_json::json!({"slug": "plan", "expect": {"version": 0}})).unwrap()).is_err());
+        // The server's refusal keeps its own code.
+        assert!(known_error_code("team_artifact_slug_taken"));
+    }
 
     fn context() -> AccountContext {
         AccountContext {
@@ -4545,6 +6460,17 @@ mod tests {
         mpsc::Receiver<()>,
         thread::JoinHandle<CapturedRequest>,
     ) {
+        serve_once_after(response, move || thread::sleep(response_delay))
+    }
+
+    fn serve_once_after(
+        response: String,
+        before_reply: impl FnOnce() + Send + 'static,
+    ) -> (
+        String,
+        mpsc::Receiver<()>,
+        thread::JoinHandle<CapturedRequest>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -4585,7 +6511,7 @@ mod tests {
                 }
             }
             let _ = accepted_tx.send(());
-            thread::sleep(response_delay);
+            before_reply();
             let _ = stream.write_all(response.as_bytes());
             drop(stream);
             thread::sleep(Duration::from_millis(40));
@@ -4674,6 +6600,213 @@ mod tests {
             assert!(!request.contains("presence=1"));
             assert_eq!(serde_json::from_str::<Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap(), expected);
         }
+    }
+
+    fn nudge_input(text: &str) -> WorkspaceNudgeInput {
+        WorkspaceNudgeInput {
+            target_user_id: "teammate".into(),
+            workspace_id: "workspace-1".into(),
+            session_id: "session-1".into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn phase2_announcement_sends_the_app_version_and_drops_a_link_that_is_not_https() {
+        let card = |link: &str| format!(r#"{{"announcement":{{"id":"a","title":"Team cloud workspaces","body":"Run sessions on your own machines.","link":{link},"isNew":true,"publishedAt":"2026-11-20T00:00:00.000Z"}}}}"#);
+        let (base, requests) = serve_each(vec![
+            response("200 OK", &card(r#""https://example.com/changelog""#), ""),
+            response("200 OK", &card(r#""javascript:alert(1)""#), ""),
+            response("200 OK", r#"{"announcement":null}"#, ""),
+        ]);
+        let (_, service) = phase2_service(&base);
+        let first = service.current_announcement("org-1").unwrap().announcement.unwrap();
+        assert_eq!((first.title.as_str(), first.link.as_deref(), first.is_new), ("Team cloud workspaces", Some("https://example.com/changelog"), true));
+        assert_eq!(service.current_announcement("org-1").unwrap().announcement.unwrap().link, None);
+        assert!(service.current_announcement("org-1").unwrap().announcement.is_none());
+        let requests = requests.join().unwrap();
+        for request in &requests {
+            assert!(request.starts_with(&format!("GET /v1/desktop/orgs/org-1/announcements/current?appVersion={} HTTP/1.1", env!("CARGO_PKG_VERSION"))));
+            phase2_headers(request);
+        }
+    }
+
+    #[test]
+    fn phase2_announcement_is_gated_and_strict() {
+        let (base, _requests) = serve_each(vec![response("200 OK", r#"{"announcement":null,"extra":1}"#, "")]);
+        let (_, gated) = test_service(&base);
+        assert_eq!(gated.current_announcement("org-1").unwrap_err().code, "announcements_unavailable");
+        let (_, service) = phase2_service(&base);
+        assert!(service.current_announcement("org-1").is_err());
+        assert!(known_error_code("announcements_unavailable"));
+    }
+
+    #[test]
+    fn phase2_team_nudges_use_exact_paths_and_receipts() {
+        let (base, requests) = serve_each(vec![
+            response("200 OK", r#"{"enabled":false}"#, ""),
+            response("200 OK", r#"{"enabled":true}"#, ""),
+            response("200 OK", r#"{"delivered":false}"#, ""),
+        ]);
+        let (_, service) = phase2_service(&base);
+        assert!(!service.nudge_preference("org-1").unwrap().enabled);
+        assert!(service.set_nudge_preference("org-1", true).unwrap().enabled);
+        assert!(!service.send_nudge("org-1", nudge_input("  Look at the changes 🔎  ")).unwrap().delivered);
+        let requests = requests.join().unwrap();
+        assert!(requests[0].starts_with("GET /v1/desktop/orgs/org-1/nudges/preference HTTP/1.1"));
+        assert!(requests[1].starts_with("PUT /v1/desktop/orgs/org-1/nudges/preference HTTP/1.1"));
+        assert!(requests[2].starts_with("POST /v1/desktop/orgs/org-1/nudges HTTP/1.1"));
+        for request in &requests { phase2_headers(request); }
+        let body: Value = serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({
+            "targetUserId": "teammate", "workspaceId": "workspace-1", "sessionId": "session-1", "text": "Look at the changes 🔎"
+        }));
+    }
+
+    #[test]
+    fn phase2_team_nudges_refuse_bad_input_and_hold_on_missing_readiness() {
+        let (_, gated) = test_service("http://127.0.0.1:1");
+        assert_eq!(gated.send_nudge("org-1", nudge_input("Hello")).unwrap_err().code, "nudges_unavailable");
+        for text in [" ", "Line 1\nLine 2", &"🦝".repeat(241)] {
+            assert_eq!(gated.send_nudge("org-1", nudge_input(text)).unwrap_err().code, "cloud_workspace_request_invalid");
+        }
+    }
+
+    #[test]
+    fn phase2_shared_setups_use_fixed_paths_and_hold_without_readiness() {
+        let (_, gated) = test_service("http://127.0.0.1:1");
+        assert_eq!(gated.shared_setups("org-1", SharedSetupsOp::ListSnippets).unwrap_err().code, "shared_setups_unavailable");
+        let (base, requests) = serve_each(vec![
+            response("200 OK", r#"{"sets":[]}"#, ""),
+            response("200 OK", r#"{"userId":"u","slots":[]}"#, ""),
+            response("200 OK", r#"{"deleted":true}"#, ""),
+            response("200 OK", r#"{"action":"createPr","body":"x"}"#, ""),
+            response("200 OK", r#"[]"#, ""),
+            response("200 OK", r#"{"snippets":[{"id":"a","createdBy":"user-1"},{"id":"b","createdBy":"user-2"}]}"#, ""),
+        ]);
+        let (_, service) = phase2_service(&base);
+        let op = |value: Value| serde_json::from_value::<SharedSetupsOp>(value).unwrap();
+        service.shared_setups("org-1", op(json!({"op": "listSlots"}))).unwrap();
+        service.shared_setups("org-1", op(json!({"op": "shareSlots", "slots": [null, null, null, null, {"agent": "claude", "model": "m"}]}))).unwrap();
+        service.shared_setups("org-1", op(json!({"op": "deleteSnippet", "id": "snippet-1"}))).unwrap();
+        service.shared_setups("org-1", op(json!({"op": "savePrompt", "action": "createPr", "body": "x", "revision": 0}))).unwrap();
+        assert_eq!(service.shared_setups("org-1", op(json!({"op": "listPrompts"}))).unwrap_err().code, "cloud_workspace_invalid_response");
+        // The signed-in person's own snippets are marked from the account, not the roster.
+        let listed = service.shared_setups("org-1", op(json!({"op": "listSnippets"}))).unwrap();
+        assert_eq!(listed["snippets"][0]["mine"], json!(true));
+        assert_eq!(listed["snippets"][1]["mine"], json!(false));
+        for refused in [json!({"op": "savePrompt", "action": "deploy", "body": "x", "revision": 0}), json!({"op": "shareSlots", "slots": []}),
+            json!({"op": "deleteSnippet", "id": "../x"}), json!({"op": "createSnippet", "snippet": "x"}),
+            // The server's limits, refused before sending: an 8000-character prompt, a 10000-character snippet body, a 40-character keyword.
+            json!({"op": "savePrompt", "action": "general", "body": "x".repeat(8001), "revision": 0}),
+            json!({"op": "createSnippet", "snippet": {"name": "n", "keyword": "k", "body": "x".repeat(10_001)}}),
+            json!({"op": "updateSnippet", "id": "snippet-1", "snippet": {"name": "n", "keyword": "k".repeat(41), "body": "b"}}),
+            json!({"op": "createSnippet", "snippet": {"name": "n", "body": "b"}})] {
+            assert_eq!(service.shared_setups("org-1", op(refused)).unwrap_err().code, "cloud_workspace_request_invalid");
+        }
+        let requests = requests.join().unwrap();
+        assert!(requests[0].starts_with("GET /v1/desktop/orgs/org-1/model-slots HTTP/1.1"));
+        assert!(requests[1].starts_with("PUT /v1/desktop/orgs/org-1/model-slots/mine HTTP/1.1"));
+        assert!(requests[2].starts_with("DELETE /v1/desktop/orgs/org-1/snippets/snippet-1 HTTP/1.1"));
+        assert!(requests[3].starts_with("PUT /v1/desktop/orgs/org-1/action-prompts/createPr HTTP/1.1"));
+        assert!(requests[4].starts_with("GET /v1/desktop/orgs/org-1/action-prompts HTTP/1.1"));
+        assert!(requests[5].starts_with("GET /v1/desktop/orgs/org-1/snippets HTTP/1.1"));
+        for request in &requests { phase2_headers(request); }
+    }
+
+    #[test]
+    fn phase2_mcp_servers_use_exact_paths_send_no_secret_and_read_204() {
+        let server = r#"{"id":"srv-1","name":"docs","target":"https://docs.example.com/mcp","authKind":"bearer","headerNames":[],"agents":{"claudeCode":true,"codex":false}}"#;
+        let (base, requests) = serve_each(vec![
+            response("200 OK", &format!(r#"{{"servers":[{server}]}}"#), ""),
+            response("201 Created", &format!(r#"{{"server":{server}}}"#), ""),
+            response("204 No Content", "", ""),
+            // An echo naming another server is not a receipt.
+            response("201 Created", &format!(r#"{{"server":{}}}"#, server.replace("\"docs\"", "\"other\"")), ""),
+        ]);
+        let (_, service) = phase2_service(&base);
+        let listed = service.mcp_servers("org-1").unwrap();
+        assert_eq!(listed.servers.len(), 1);
+        assert_eq!(listed.servers[0].auth_kind, crate::mcp_servers::Auth::Bearer);
+        let input = || SharedMcpServerInput {
+            name: "docs".into(), target: "https://docs.example.com/mcp".into(), auth_kind: crate::mcp_servers::Auth::Bearer,
+            header_names: vec![], agents: crate::mcp_servers::Agents { claude_code: true, codex: false },
+        };
+        assert_eq!(service.mcp_server_create("org-1", input()).unwrap().id, "srv-1");
+        service.mcp_server_delete("org-1", "srv-1").unwrap();
+        assert!(service.mcp_server_create("org-1", input()).is_err());
+        let requests = requests.join().unwrap();
+        assert!(requests[0].starts_with("GET /v1/desktop/orgs/org-1/mcp-servers HTTP/1.1"));
+        assert!(requests[1].starts_with("POST /v1/desktop/orgs/org-1/mcp-servers HTTP/1.1"));
+        assert!(requests[2].starts_with("DELETE /v1/desktop/orgs/org-1/mcp-servers/srv-1 HTTP/1.1"));
+        for request in &requests { phase2_headers(request); }
+        assert_eq!(serde_json::from_str::<Value>(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap(), json!({
+            "name": "docs", "target": "https://docs.example.com/mcp", "authKind": "bearer", "headerNames": [], "agents": {"claudeCode": true, "codex": false}
+        }));
+        let (_, gated) = test_service("http://127.0.0.1:1");
+        assert_eq!(gated.mcp_servers("org-1").unwrap_err().code, "mcp_servers_unavailable");
+        assert!(service.mcp_server_delete("org-1", "../x").is_err());
+    }
+
+    fn mention_body() -> Value {
+        json!({"sessionId":"session-1", "tabId":"tab-1", "messageId":"msg-1", "userIds":["user-2", "user-3"]})
+    }
+
+    #[test]
+    fn phase2_mentions_contract_posts_ids_only_and_validates_the_reply() {
+        let (base, requests) = serve_each(vec![
+            response("200 OK", r#"{"workspaceId":"workspace-1","mentioned":["user-2","user-3"],"noAccess":[]}"#, ""),
+            response("200 OK", r#"{"workspaceId":"workspace-1","mentioned":[],"noAccess":["user-3"]}"#, ""),
+            // A follow the check must never report, someone not asked about, another workspace, an extra field.
+            response("200 OK", r#"{"workspaceId":"workspace-1","mentioned":["user-2"],"noAccess":[]}"#, ""),
+            response("200 OK", r#"{"workspaceId":"workspace-1","mentioned":["user-9"],"noAccess":[]}"#, ""),
+            response("200 OK", r#"{"workspaceId":"workspace-2","mentioned":[],"noAccess":[]}"#, ""),
+            response("200 OK", r#"{"workspaceId":"workspace-1","mentioned":[],"noAccess":[],"text":"x"}"#, ""),
+        ]);
+        let (account, service) = phase2_service(&base);
+        account.set_memberships_for_test(&["org-1"], false);
+        let done = service.workspace_mentions("org-1", "workspace-1", mention_body()).unwrap();
+        assert_eq!(done.mentioned, ["user-2", "user-3"]);
+        let check = json!({"sessionId":"session-1", "tabId":"tab-1", "userIds":["user-2", "user-3"], "check":true});
+        assert_eq!(service.workspace_mentions("org-1", "workspace-1", check.clone()).unwrap().no_access, ["user-3"]);
+        for body in [check.clone(), mention_body(), mention_body(), mention_body()] {
+            assert!(service.workspace_mentions("org-1", "workspace-1", body).is_err());
+        }
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert!(requests[0].starts_with("POST /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/mentions HTTP/1.1"));
+        phase2_headers(&requests[0]);
+        assert_eq!(serde_json::from_str::<Value>(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap(),
+            json!({"sessionId":"session-1", "tabId":"tab-1", "messageId":"msg-1", "userIds":["user-2", "user-3"], "check":false}));
+        assert_eq!(serde_json::from_str::<Value>(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap(), check);
+    }
+
+    #[test]
+    fn phase2_mentions_contract_refuses_text_bad_ids_and_production_hold_without_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (account, service) = phase2_service(&base);
+        account.set_memberships_for_test(&["org-1"], false);
+        let mut production = CloudWorkspaceService::new(account.clone());
+        production.client = Client::for_test(&base, Duration::from_millis(30));
+        assert_eq!(production.workspace_mentions("org-1", "workspace-1", mention_body()).unwrap_err().code, "workspace_mentions_unavailable");
+        let with = |key: &str, value: Value| { let mut body = mention_body(); body[key] = value; body };
+        let without = |key: &str| { let mut body = mention_body(); body.as_object_mut().unwrap().remove(key); body };
+        for body in [
+            Value::Null, json!([]), json!("{}"),
+            // The message never goes to the server: there is no field for it.
+            with("text", json!("@Aisha can you check?")),
+            without("messageId"), without("tabId"), without("sessionId"), without("userIds"),
+            with("userIds", json!([])), with("userIds", json!(["user-2", "user-2"])),
+            with("userIds", json!((0..11).map(|i| format!("user-{i}")).collect::<Vec<_>>())),
+            with("userIds", json!(["has space"])), with("tabId", json!("a/b")), with("tabId", json!("")),
+            with("messageId", json!("x".repeat(129))), with("check", json!("yes")),
+        ] {
+            assert_eq!(service.workspace_mentions("org-1", "workspace-1", body).unwrap_err().code, "cloud_workspace_request_invalid");
+        }
+        assert_eq!(service.workspace_mentions("org-1", "bad/ws", mention_body()).unwrap_err().code, "cloud_workspace_request_invalid");
+        assert!(listener.accept().is_err(), "nothing reached the server");
     }
 
     fn phase2_following_contract_uuid_versions_variants_and_utf16_boundaries() {
@@ -4828,6 +6961,7 @@ mod tests {
             ("409 Conflict", "workspace_reassign_credential_restricted"), ("409 Conflict", "workspace_reassign_runtime_unsupported"),
             ("409 Conflict", "cloud_workspace_member_concurrency_exceeded"), ("409 Conflict", "cloud_teardown_in_progress"),
             ("409 Conflict", "workspace_reassign_idempotency_conflict"), ("409 Conflict", "cloud_workspace_last_admin"),
+            ("409 Conflict", "cloud_workspace_group_manager_unsupported"),
             ("503 Service Unavailable", "workspace_following_unavailable"),
         ] {
             assert!(known_error_code(code));
@@ -4853,7 +6987,7 @@ mod tests {
             let (base, _, request) = serve_once(response("200 OK", &following_reply(action).to_string(), ""), Duration::from_millis(150));
             let (account, _) = test_service(&base);
             let mut service = CloudWorkspaceService::for_test(account, &base, Duration::from_millis(30));
-            service.phase2_enabled = true;
+            service.force_phase2_for_test = true;
             let error = following_call(&service, action, "org-1").unwrap_err();
             assert_eq!(error.code, "cloud_workspace_request_outcome_unknown");
             assert_eq!(error.status, None);
@@ -4874,7 +7008,7 @@ mod tests {
                 let reply = if rejected { response("401 Unauthorized", r#"{"error":"invalid_access_token"}"#, "") }
                     else { response("200 OK", &body.to_string(), "") };
                 let (base, accepted, request) = serve_once(reply, Duration::from_millis(100));
-                let (account, mut service) = test_service(&base); service.phase2_enabled = true;
+                let (account, mut service) = test_service(&base); service.force_phase2_for_test = true;
                 account.set_memberships_for_test(&["org-1", "org-2"], false);
                 let handle = thread::spawn(move || following_call(&service, action, "org-2"));
                 accepted.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -4931,7 +7065,7 @@ mod tests {
             response("200 OK", r#"{"ttlSeconds":45,"activeMembers":[],"workspaces":[]}"#, ""),
         ]);
         let (account, mut service) = test_service(&base);
-        service.phase2_enabled = true;
+        service.force_phase2_for_test = true;
         // Membership alone authorizes the inactive org, without CS-18 opt-in.
         account.set_memberships_for_test(&["org-1", "org-2"], false);
         let mut body = presence_put_body();
@@ -4965,6 +7099,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn server_readiness_only_opens_its_target_route_and_a_refresh_can_close_it() {
+        let answer = json!({"ttlSeconds": 45, "activeMembers": [], "workspaces": []});
+        let (base, _, request) = serve_once(response("200 OK", &answer.to_string(), ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1", "org-2"], true);
+        let readiness = |enabled| json!({
+            "version": 1,
+            "organizations": {
+                "org-1": { (PHASE2_EVENTS): true },
+                "org-2": { (PHASE2_PRESENCE): enabled }
+            }
+        });
+        account.apply_phase2_readiness_for_test(readiness(true));
+
+        assert!(service.phase2_contracts_available());
+        assert_eq!(
+            service.presence_read("org-1", json!({"workspaceIds": []})).unwrap_err().code,
+            "presence_unavailable"
+        );
+        assert_eq!(
+            service.workspace_follow("org-2", "workspace-1", true, json!({})).unwrap_err().code,
+            "workspace_following_unavailable"
+        );
+        assert_eq!(service.presence_read("org-2", json!({"workspaceIds": []})).unwrap().ttl_seconds, 45);
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with("POST /v1/desktop/orgs/org-2/presence/read HTTP/1.1"));
+        assert!(!captured.extra_request);
+
+        account.apply_phase2_readiness_for_test(readiness(false));
+        assert!(service.phase2_contracts_available());
+        assert_eq!(
+            service.presence_read("org-2", json!({"workspaceIds": []})).unwrap_err().code,
+            "presence_unavailable"
+        );
+    }
+
     fn phase2_presence_contract_invalid_inputs_and_production_hold_never_http() {
         // A bound listener proves no connection was attempted (unlike a dead port).
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4980,7 +7151,7 @@ mod tests {
         assert!(!service.phase2_contracts_available());
         assert_eq!(service.presence_put("org-1", presence_put_body()).unwrap_err().code, "presence_unavailable");
         assert_eq!(service.presence_read("org-1", json!({"workspaceIds":[]})).unwrap_err().code, "presence_unavailable");
-        service.phase2_enabled = true;
+        service.force_phase2_for_test = true;
         let valid = presence_put_body();
         let mut invalid = vec![Value::Null, json!([]), json!([valid["deviceId"], 1, null]), json!({}), json!({"deviceId":"x","sequence":1}), json!({"deviceId":1,"sequence":1,"workspaceId":null})];
         for (key, value) in [
@@ -5048,7 +7219,7 @@ mod tests {
             missing_photo, mistyped_name, mistyped_photo, bad_owner, extra_workspace, extra_top, too_many_people,
             json!([45, [], []]), Value::Null, json!({"ttlSeconds":45,"activeMembers":[]})]);
         let (base, requests) = serve_each(bodies.iter().map(|body| response("200 OK", &body.to_string(), "")).collect());
-        let (_, mut service) = test_service(&base); service.phase2_enabled = true;
+        let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
         assert!(service.presence_read("org-1", json!({"workspaceIds":["workspace-1"]})).unwrap().workspaces.is_empty());
         for _ in 1..bodies.len() {
             assert!(service.presence_read("org-1", json!({"workspaceIds":["workspace-1"]})).is_err());
@@ -5070,7 +7241,7 @@ mod tests {
             response("404 Not Found", r#"{"error":"cloud_workspace_not_found"}"#, ""),
             response("503 Service Unavailable", r#"{"error":"presence_unavailable"}"#, ""),
         ]);
-        let (_, mut service) = test_service(&base); service.phase2_enabled = true;
+        let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
         let read = || service.presence_read("org-1", json!({"workspaceIds":["workspace-1"]}));
         assert_eq!(read().unwrap().workspaces[0].owner.user_id, "previous-owner");
         let latest = read().unwrap();
@@ -5099,7 +7270,7 @@ mod tests {
         ] {
             for put in [true, false] {
                 let (base, _, request) = serve_once(response(status, &json!({"error":code}).to_string(), if retry.is_some() { "Retry-After: 7\r\n" } else { "" }), Duration::ZERO);
-                let (_, mut service) = test_service(&base); service.phase2_enabled = true;
+                let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
                 let error = if put { service.presence_put("org-1", presence_put_body()).unwrap_err() }
                     else { service.presence_read("org-1", json!({"workspaceIds":[]})).unwrap_err() };
                 assert_eq!(error.code, code);
@@ -5116,7 +7287,7 @@ mod tests {
         assert_eq!(parse_retry_after(Some("Wed, 21 Oct 2015 07:28:00 GMT")), None);
         assert_eq!(parse_retry_after(Some("1.5")), None);
         let (base, _, request) = serve_once(response("413 Payload Too Large", "framework body limit", ""), Duration::ZERO);
-        let (_, mut service) = test_service(&base); service.phase2_enabled = true;
+        let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
         assert_eq!(service.presence_read("org-1", json!({"workspaceIds":[]})).unwrap_err().status, Some(413));
         assert!(!request.join().unwrap().extra_request);
     }
@@ -5124,20 +7295,20 @@ mod tests {
     fn phase2_presence_contract_bounds_malformed_put_and_bounded_timeout() {
         let ids: Vec<String> = (0..100).map(|i| format!("workspace_{i}-A")).collect();
         let (base, _, request) = serve_once(response("200 OK", r#"{"ttlSeconds":45,"activeMembers":[],"workspaces":[]}"#, ""), Duration::ZERO);
-        let (_, mut service) = test_service(&base); service.phase2_enabled = true;
+        let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
         service.presence_read("org-1", json!({"workspaceIds":ids})).unwrap();
         assert!(!request.join().unwrap().extra_request);
         for body in [json!([true,45]), Value::Null, json!({"applied":true,"ttlSeconds":46}), json!({"applied":"true","ttlSeconds":45}),
             json!({"ttlSeconds":45}), json!({"applied":true,"ttlSeconds":45,"extra":1})] {
             let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
-            let (_, mut service) = test_service(&base); service.phase2_enabled = true;
+            let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
             assert!(service.presence_put("org-1", presence_put_body()).is_err());
             assert!(!request.join().unwrap().extra_request);
         }
         let (base, _, request) = serve_once(response("200 OK", &presence_read_body().to_string(), ""), Duration::from_millis(150));
         let (account, _) = test_service(&base);
         let mut service = CloudWorkspaceService::for_test(account, &base, Duration::from_millis(30));
-        service.phase2_enabled = true;
+        service.force_phase2_for_test = true;
         // The delayed reply is valid for this request: only the transport
         // deadline, not an unrequested workspace, may make this call fail.
         let error = service.presence_read("org-1", json!({"workspaceIds":["workspace-1"]})).unwrap_err();
@@ -5154,7 +7325,7 @@ mod tests {
                 else { presence_read_body().to_string() };
             body.push_str(&" ".repeat(RESPONSE_LIMIT_BYTES as usize + 1));
             let (base, _, request) = serve_once(response("200 OK", &body, ""), Duration::ZERO);
-            let (_, mut service) = test_service(&base); service.phase2_enabled = true;
+            let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
             let error = if put { service.presence_put("org-1", presence_put_body()).unwrap_err() }
                 else { service.presence_read("org-1", json!({"workspaceIds":["workspace-1"]})).unwrap_err() };
             assert_eq!(error.code, if put { "cloud_workspace_request_outcome_unknown" } else { "cloud_workspace_invalid_response" });
@@ -5170,7 +7341,7 @@ mod tests {
                 let reply = if rejected { response("401 Unauthorized", r#"{"error":"invalid_access_token"}"#, "") }
                     else { response("200 OK", &body.to_string(), "") };
                 let (base, accepted, request) = serve_once(reply, Duration::from_millis(100));
-                let (account, mut service) = test_service(&base); service.phase2_enabled = true;
+                let (account, mut service) = test_service(&base); service.force_phase2_for_test = true;
                 account.set_memberships_for_test(&["org-1", "org-2"], false);
                 let handle = thread::spawn(move || if put { service.presence_put("org-2", presence_put_body()).map(|_| ()) }
                     else { service.presence_read("org-2", json!({"workspaceIds":["workspace-1"]})).map(|_| ()) });
@@ -5230,9 +7401,53 @@ mod tests {
         value.to_string()
     }
 
+    #[cfg(all(feature = "desktop", unix))]
+    #[test]
+    fn phase2_workspace_ssh_explicit_configuration_is_held_by_default() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let (_, held) = test_service("http://127.0.0.1:1");
+        let mut raw = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+        raw.extend([9; 32]);
+        let key = format!("ssh-ed25519 {}", STANDARD.encode(raw));
+        let prepare = held.prepare_workspace_ssh("org-1", "workspace-1").unwrap_err();
+        let finish = held.finish_workspace_ssh("org-1", "workspace-1", "revision", &key).unwrap_err();
+        let remove = held.remove_workspace_ssh("org-1", "workspace-1").unwrap_err();
+        for error in [prepare, finish, remove] {
+            assert_eq!(error.code, "cloud_workspace_ssh_unavailable");
+        }
+    }
+
+    #[test]
+    fn phase2_workspace_ssh_registration_is_caller_scoped_and_held_by_default() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let mut public = vec![0, 0, 0, 11];
+        public.extend(b"ssh-ed25519");
+        public.extend([0, 0, 0, 32]);
+        public.extend([9; 32]);
+        let key = format!("ssh-ed25519 {}", STANDARD.encode(public));
+        let (_, held) = test_service("http://127.0.0.1:1");
+        assert_eq!(held.workspace_ssh_registration("org-1", "workspace-1", Some(&key)).unwrap_err().code, "cloud_workspace_ssh_unavailable");
+        let (base, requests) = serve_each(vec![
+            response("200 OK", "{}", ""),
+            response("200 OK", "{}", ""),
+        ]);
+        let (_, ready) = phase2_service(&base);
+        ready.workspace_ssh_registration("org-1", "workspace-1", Some(&key)).unwrap();
+        ready.workspace_ssh_registration("org-1", "workspace-1", None).unwrap();
+        let requests = requests.join().unwrap();
+        assert!(requests[0].starts_with("PUT /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/ssh-key HTTP/1.1"));
+        assert!(requests[1].starts_with("DELETE /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/ssh-key HTTP/1.1"));
+        for request in &requests { phase2_headers(request); }
+        let body: Value = serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({ "publicKey": key }));
+        assert!(requests[1].split_once("\r\n\r\n").unwrap().1.is_empty());
+    }
+
     fn phase2_service(base: &str) -> (Arc<AccountManager>, CloudWorkspaceService) {
         let (account, mut service) = test_service(base);
-        service.phase2_enabled = true;
+        service.force_phase2_for_test = true;
         (account, service)
     }
 
@@ -5326,6 +7541,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn agent_browser_switch_reads_and_puts_the_exact_body() {
+        assert!(known_error_code("cloud_workspace_agent_browser_unavailable"));
+        assert!(known_error_code("cloud_workspace_agent_browser_forbidden"));
+        let off = json!({"agentBrowser": {"enabled": false, "canChange": true}});
+        let on = json!({"agentBrowser": {"enabled": true, "canChange": true, "enabledAt": "2026-11-27T10:28:00.000Z",
+            "enabledBy": {"userId": "user-1", "name": "Fixture Person"}}});
+        let (base, requests) = serve_each(vec![
+            response("200 OK", &off.to_string(), ""),
+            response("200 OK", &on.to_string(), ""),
+            response("403 Forbidden", &json!({"error": "cloud_workspace_agent_browser_forbidden"}).to_string(), ""),
+        ]);
+        let (_, service) = phase2_service(&base);
+        assert_eq!(service.agent_browser(None, "workspace-1", None).unwrap(), AgentBrowserState { enabled: false, can_change: true, enabled_at: None, enabled_by: None });
+        let state = service.agent_browser(None, "workspace-1", Some(true)).unwrap();
+        assert_eq!(state.enabled_by.unwrap().name.as_deref(), Some("Fixture Person"));
+        assert_eq!(service.agent_browser(None, "workspace-1", Some(false)).unwrap_err().code, "cloud_workspace_agent_browser_forbidden");
+        let requests = requests.join().unwrap();
+        assert!(requests[0].starts_with("GET /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/agent-browser HTTP/1.1"));
+        assert_eq!(requests[0].split_once("\r\n\r\n").unwrap().1, "");
+        assert!(requests[1].starts_with("PUT /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/agent-browser HTTP/1.1"));
+        let body: Value = serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({"enabled": true}));
+        for request in &requests { phase2_headers(request); }
+    }
+
+    #[test]
+    fn agent_browser_switch_is_held_without_readiness_and_rejects_a_mismatched_reply() {
+        let (_, service) = test_service("http://127.0.0.1:9");
+        assert_eq!(service.agent_browser(None, "workspace-1", None).unwrap_err().code, "cloud_workspace_agent_browser_unavailable");
+        let (base, requests) = serve_each(vec![response("200 OK", &json!({"agentBrowser": {"enabled": false, "canChange": true}}).to_string(), "")]);
+        let (_, service) = phase2_service(&base);
+        assert!(service.agent_browser(None, "workspace-1", Some(true)).is_err());
+        requests.join().unwrap();
+    }
+
     fn phase2_desktop_contract_restart_details_keep_membership_and_existing_errors() {
         for code in ["cloud_workspace_manager_required", "cloud_workspace_runtime_unsupported", "cloud_workspace_runtime_not_ready", "cloud_workspace_member_concurrency_exceeded", "cloud_preparation_workspace_expired"] {
             assert!(known_error_code(code));
@@ -5378,7 +7629,7 @@ mod tests {
         let filtered = service.inbox(id, 0).unwrap();
         assert!(filtered.has_more && filtered.events.is_empty());
         let requests = requests.join().unwrap();
-        assert!(requests[0].starts_with("GET /v1/desktop/organization-inbox?after=0&waitMs=25000&presence=1 HTTP/1.1"));
+        assert!(requests[0].starts_with("GET /v1/desktop/organization-inbox?after=0&waitMs=25000&presence=1&mentions=1&nudges=1 HTTP/1.1"));
         assert!(requests[1].starts_with("POST /v1/desktop/organization-inbox/receipts HTTP/1.1"));
         assert_eq!(serde_json::from_str::<Value>(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap(), json!({"eventIds":[id]}));
         for request in requests { phase2_headers(&request); assert!(!request.contains("userId")); }
@@ -5409,7 +7660,7 @@ mod tests {
         assert!(service.inbox_stream(&page.cursor, None).is_err());
         assert_eq!(service.inbox(&page.cursor, 0).unwrap().cursor, page.cursor);
         let requests = requests.join().unwrap();
-        assert!(requests[0].starts_with("GET /v1/desktop/organization-inbox/stream?after=0&presence=1 HTTP/1.1"));
+        assert!(requests[0].starts_with("GET /v1/desktop/organization-inbox/stream?after=0&presence=1&mentions=1&nudges=1 HTTP/1.1"));
         assert!(requests[0].to_ascii_lowercase().contains("last-event-id: 9007199254740992"));
         assert!(requests[2].contains("after=9007199254740994"));
         for request in requests { phase2_headers(&request); }
@@ -5585,7 +7836,7 @@ mod tests {
             let (account, mut service) = test_service(&base);
             account.set_memberships_for_test(&["org-1"], true);
             account.set_catalog_feed_for_test(true);
-            service.phase2_enabled = enabled;
+            service.force_phase2_for_test = enabled;
             let feed = service.catalog_feed(Some("cursor-1")).unwrap();
             assert_eq!(feed.viewer_user_id, "user-1");
             let item = &feed.organizations[0].workspaces[0];
@@ -5600,6 +7851,38 @@ mod tests {
             assert!(request.to_ascii_lowercase().contains("if-none-match: \"cursor-1\""));
             phase2_headers(&request);
         }
+    }
+
+    #[test]
+    fn phase2_presence_catalog_strips_presence_only_in_organizations_without_readiness() {
+        let presence = json!({"activeMembers":[{"userId":"user-2","displayName":null,"photoUrl":null}]});
+        let organization = |org, workspace| {
+            let mut item = feed_item(org, workspace);
+            item["presence"] = presence.clone();
+            item["following"] = json!(true);
+            json!({"orgId":org,"workspaces":[item],"presence":presence})
+        };
+        let body = feed_body(json!([organization("org-1", "workspace-1"), organization("org-2", "workspace-2")]));
+        let (base, _, request) = serve_once(response("200 OK", &body, ""), Duration::ZERO);
+        let (account, service) = feed_service(&base, &["org-1", "org-2"]);
+        account.apply_phase2_readiness_for_test(json!({
+            "version": 1,
+            "organizations": {
+                "org-1": { (PHASE2_PRESENCE): true },
+                "org-2": { (PHASE2_PRESENCE): false, (PHASE2_FOLLOW_REASSIGN): true }
+            }
+        }));
+
+        let feed = service.catalog_feed(None).unwrap();
+        assert_eq!(feed.organizations.len(), 2);
+        for (org, enabled) in feed.organizations.iter().zip([true, false]) {
+            assert_eq!(org.org_id, if enabled { "org-1" } else { "org-2" });
+            assert_eq!(org.presence.is_some(), enabled);
+            assert_eq!(org.workspaces.len(), 1);
+            assert_eq!(org.workspaces[0].presence.is_some(), enabled);
+            assert_eq!(org.workspaces[0].following, Some(true));
+        }
+        assert!(request.join().unwrap().text.contains("presence=1"));
     }
 
     fn the_catalog_feed_is_only_asked_of_a_server_that_offers_it() {
@@ -5773,12 +8056,12 @@ mod tests {
         for name in SUPPORTED_PROVIDERS.split(',').skip(1) {
             assert!(serde_json::from_value::<CloudWorkspaceProviderId>(json!(name)).is_ok(), "{name}");
         }
-        for name in ["hetzner", "acme-cloud", "0x", &"a".repeat(63)] {
+        for name in ["hetzner", "acme-cloud", "terminalx_managed", "0x", &"a".repeat(63)] {
             let parsed: CloudWorkspaceProviderId = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(parsed.as_str(), name);
             assert_eq!(serde_json::to_value(&parsed).unwrap(), json!(name));
         }
-        for name in ["", "Box", "-leading", "a/b", "a b", "a_b", "é", &"a".repeat(64)] {
+        for name in ["", "Box", "-leading", "_leading", "a/b", "a b", "a.b", "é", &"a".repeat(64)] {
             assert!(serde_json::from_value::<CloudWorkspaceProviderId>(json!(name)).is_err(), "{name:?}");
         }
     }
@@ -6115,6 +8398,123 @@ mod tests {
         assert!(requests.join().unwrap()[0].starts_with("DELETE /v1/desktop/orgs/org-1/agent-model-routes/codex "));
     }
 
+    // ---- organization routes (PRO-310)
+
+    const ORGANIZATION_ROUTE_ID: &str = "orgroute_0b6f3c1e-1d2a-4f5b-8c7d-9e0f1a2b3c4d";
+
+    fn organization_routes_body(can_manage: bool) -> String {
+        json!({
+            "canManage": can_manage,
+            "templates": [
+                { "id": "claude-gateway", "version": 1, "provider": "claude", "mode": "custom-endpoint", "label": "LLM gateway", "capabilities": { "modelList": "anthropic" } }
+            ],
+            "routes": [{ "id": ORGANIZATION_ROUTE_ID, "provider": "claude", "repository": "acme/terminalx", "templateId": "claude-gateway", "settings": { "baseUrl": "https://gateway.example.com" } }]
+        })
+        .to_string()
+    }
+
+    fn organization_route_add(revision: &str, repository: &str, template: &str) -> OrganizationRouteAdd {
+        OrganizationRouteAdd {
+            organization_id: None,
+            context_revision: revision.into(),
+            agent: AgentRouteAgent::Claude,
+            repository: repository.into(),
+            template_id: template.into(),
+            settings: json!({ "baseUrl": "https://gateway.example.com", "authScheme": "bearer" }).as_object().unwrap().clone(),
+            save_unchecked: false,
+        }
+    }
+
+    fn organization_routes_ready(account: &AccountManager) {
+        account.set_memberships_for_test(&["org-1"], true);
+        account.apply_phase2_readiness_for_test(json!({
+            "version": 1,
+            "organizations": { "org-1": { (crate::account::PHASE2_ORGANIZATION_ROUTES): true } }
+        }));
+    }
+
+    #[test]
+    fn organization_routes_are_read_only_behind_their_readiness_key() {
+        let (_, service) = test_service("http://127.0.0.1:9");
+        assert_eq!(service.organization_routes(None).unwrap_err().code, "cloud_organization_routes_unavailable");
+        let revision = AccountManager::context_revision(&context());
+        assert_eq!(service.remove_organization_route(None, &revision, ORGANIZATION_ROUTE_ID).unwrap_err().code, "cloud_organization_routes_unavailable");
+
+        let (base, requests) = serve_each(vec![response("200 OK", &organization_routes_body(false), "")]);
+        let (account, service) = test_service(&base);
+        organization_routes_ready(&account);
+        let routes = service.organization_routes(None).unwrap();
+        assert_eq!(routes["routes"][0]["repository"], "acme/terminalx");
+        assert_eq!(routes["canManage"], false);
+        assert!(requests.join().unwrap()[0].starts_with("GET /v1/desktop/orgs/org-1/organization-model-routes "));
+
+        // An answer without canManage is not trusted.
+        let (base, requests) = serve_each(vec![response("200 OK", r#"{"routes":[]}"#, "")]);
+        let (account, service) = test_service(&base);
+        organization_routes_ready(&account);
+        assert!(service.organization_routes(None).is_err());
+        requests.join().unwrap();
+    }
+
+    #[test]
+    fn an_organization_route_is_added_by_a_manager_with_its_credential_sent_once() {
+        let revision = AccountManager::context_revision(&context());
+        let (base, requests) = serve_each(vec![response("200 OK", &organization_routes_body(true), ""), response("200 OK", &organization_routes_body(true), "")]);
+        let (account, service) = test_service(&base);
+        organization_routes_ready(&account);
+        let add = organization_route_add(&revision, " Acme/TerminalX ", "claude-gateway");
+        let change = service.prepare_organization_route(&add).unwrap();
+        assert_eq!(change.host().as_deref(), Some("gateway.example.com"));
+        let routes = service.add_organization_route(&change, &add, zeroize::Zeroizing::new("sk-org-native-1".into())).unwrap();
+        let requests = requests.join().unwrap();
+        assert!(requests[1].starts_with("POST /v1/desktop/orgs/org-1/organization-model-routes "), "{}", requests[1]);
+        let body: Value = serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body, json!({ "agent": "claude", "repository": "acme/terminalx", "templateId": "claude-gateway", "settings": { "baseUrl": "https://gateway.example.com", "authScheme": "bearer" }, "credential": "sk-org-native-1" }));
+        assert!(!routes.to_string().contains("sk-org-native-1"));
+    }
+
+    #[test]
+    fn an_organization_route_is_refused_before_a_credential_is_asked_for() {
+        let revision = AccountManager::context_revision(&context());
+        // Nothing is sent for a bad repository or a stale page.
+        let (account, service) = test_service("http://127.0.0.1:9");
+        organization_routes_ready(&account);
+        assert_eq!(service.prepare_organization_route(&organization_route_add(&revision, "not a repo", "claude-gateway")).err().unwrap().code, "cloud_organization_route_repository_invalid");
+        assert_eq!(service.prepare_organization_route(&organization_route_add("stale", "acme/x", "claude-gateway")).err().unwrap().code, "account_context_changed");
+        // An address the check would refuse, or none.
+        for base_url in [json!("http://gateway.example.com"), json!("https://user@gateway.example.com"), json!("")] {
+            let mut add = organization_route_add(&revision, "acme/x", "claude-gateway");
+            add.settings.insert("baseUrl".into(), base_url);
+            assert_eq!(service.prepare_organization_route(&add).err().unwrap().code, "cloud_agent_route_invalid");
+        }
+        // A member, and a template the service does not offer for organization routes.
+        for (can_manage, template, code) in [(false, "claude-gateway", "organization_admin_required"), (true, "claude-key-helper", "cloud_agent_route_template_unknown")] {
+            let (base, requests) = serve_each(vec![response("200 OK", &organization_routes_body(can_manage), "")]);
+            let (account, service) = test_service(&base);
+            organization_routes_ready(&account);
+            assert_eq!(service.prepare_organization_route(&organization_route_add(&revision, "acme/x", template)).err().unwrap().code, code);
+            assert_eq!(requests.join().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn removing_an_organization_route_deletes_it_by_id_and_keeps_refusals() {
+        let revision = AccountManager::context_revision(&context());
+        let (base, requests) = serve_each(vec![response("200 OK", r#"{"canManage":true,"templates":[],"routes":[]}"#, "")]);
+        let (account, service) = test_service(&base);
+        organization_routes_ready(&account);
+        assert_eq!(service.remove_organization_route(None, &revision, ORGANIZATION_ROUTE_ID).unwrap()["routes"], json!([]));
+        assert!(requests.join().unwrap()[0].starts_with(&format!("DELETE /v1/desktop/orgs/org-1/organization-model-routes/{ORGANIZATION_ROUTE_ID} ")));
+        assert_eq!(service.remove_organization_route(None, &revision, "../x").unwrap_err().code, "cloud_organization_route_not_found");
+        for code in ["organization_admin_required", "cloud_organization_route_not_found"] {
+            let (base, requests) = serve_each(vec![response("403 Forbidden", &json!({ "error": code }).to_string(), "")]);
+            let (account, service) = test_service(&base);
+            organization_routes_ready(&account);
+            assert_eq!(service.remove_organization_route(None, &revision, ORGANIZATION_ROUTE_ID).unwrap_err().code, code);
+            requests.join().unwrap();
+        }
+    }
+
     // ---- agent logins (PRO-79)
 
     fn consent(revision: &str, sharing: bool, machines: bool) -> AgentLoginConsent {
@@ -6395,6 +8795,58 @@ mod tests {
         assert!(other.is_err());
     }
 
+    // PRO-200: Amazon Bedrock as Claude Code's organization login.
+    #[test]
+    fn a_bedrock_login_is_sent_as_one_document_and_a_refusal_carries_bedrocks_error() {
+        let body_of = |text: &str| serde_json::from_str::<Value>(text.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let keys = BedrockSettings { auth: BedrockAuth::AwsKeys, region: "eu-central-1".into(), model: "eu.anthropic.claude-opus-5-5".into(), access_key_id: Some("AKIAFAKEFAKEFAKE0000".into()) };
+        let stored = r#"{"id":"c1","provider":"claude","authKind":"bedrock","fingerprint":"sha256:ab","displayIdentity":"eu-central-1 · eu.anthropic.claude-opus-5-5","version":1,"updatedAt":9,"state":"connected"}"#;
+        let (base, _, request) = serve_once(response("200 OK", stored, ""), Duration::ZERO);
+        let (_, service) = test_service(&base);
+        let login = service.save_bedrock_login(AgentLoginAuthorization::for_test(context(), None), &keys, zeroize::Zeroizing::new("fake/secret+access+key0".to_string())).unwrap();
+        assert_eq!(login.auth_kind, "bedrock");
+        let request = request.join().unwrap().text;
+        assert!(request.starts_with("PUT ") && request.contains("/cloud-workspace-credentials/claude "), "{request}");
+        let sent = body_of(&request);
+        assert_eq!(sent["authKind"], "bedrock");
+        assert!(sent.get("displayIdentity").is_none() && sent.get("sharedUse").is_none());
+        let document: Value = serde_json::from_str(sent["secret"].as_str().unwrap()).unwrap();
+        assert_eq!(document, json!({"v": 1, "auth": "aws-keys", "region": "eu-central-1", "model": "eu.anthropic.claude-opus-5-5",
+            "accessKeyId": "AKIAFAKEFAKEFAKE0000", "secretAccessKey": "fake/secret+access+key0"}));
+
+        let refused = r#"{"error":"cloud_agent_bedrock_test_failed","bedrock":{"status":403,"type":"AccessDeniedException","message":"You don't have access to the model with the specified model ID.\u0007"}}"#;
+        let (base, _, _request) = serve_once(response("422 Unprocessable Entity", refused, ""), Duration::ZERO);
+        let (_, service) = test_service(&base);
+        let failed = service.save_bedrock_login(AgentLoginAuthorization::for_test(context(), None), &keys, zeroize::Zeroizing::new("fake/secret+access+key0".to_string())).unwrap_err();
+        assert_eq!(failed.error.code, "cloud_agent_bedrock_test_failed");
+        assert_eq!(failed.bedrock, Some(BedrockTestFailure { status: Some(403), error_type: "AccessDeniedException".into(), message: "You don't have access to the model with the specified model ID.".into() }));
+        let shown = serde_json::to_value(&failed).unwrap();
+        assert_eq!(shown["code"], "cloud_agent_bedrock_test_failed");
+        assert_eq!(shown["bedrock"]["type"], "AccessDeniedException");
+
+        // Another refusal never carries a Bedrock answer, and an unknown code is not passed on.
+        let other = r#"{"error":"cloud_agent_bedrock_unavailable","bedrock":{"type":"X","message":"y"}}"#;
+        let (base, _, _request) = serve_once(response("404 Not Found", other, ""), Duration::ZERO);
+        let (_, service) = test_service(&base);
+        let failed = service.save_bedrock_login(AgentLoginAuthorization::for_test(context(), None), &keys, zeroize::Zeroizing::new("fake/secret+access+key0".to_string())).unwrap_err();
+        assert_eq!((failed.error.code.as_str(), failed.bedrock), ("cloud_agent_bedrock_unavailable", None));
+    }
+
+    #[test]
+    fn bedrock_settings_take_only_the_shapes_the_service_accepts() {
+        let api = |region: &str, model: &str| BedrockSettings { auth: BedrockAuth::ApiKey, region: region.into(), model: model.into(), access_key_id: None };
+        assert!(api("eu-central-1", "eu.anthropic.claude-opus-5-5").valid());
+        assert!(api("us-gov-west-1", "arn:aws:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.anthropic.claude-sonnet-5-5").valid());
+        for (region, model) in [("eu-central", "m"), ("EU-central-1", "m"), ("eu-central-123", "m"), ("eu-central-1", ""), ("eu-central-1", "a b"), ("eu-central-1", "m?x"), ("cn-north-1", "m"), ("cn-northwest-1", "m")] {
+            assert!(!api(region, model).valid(), "{region} {model}");
+        }
+        let keys = |id: Option<&str>| BedrockSettings { auth: BedrockAuth::AwsKeys, region: "eu-central-1".into(), model: "m".into(), access_key_id: id.map(str::to_owned) };
+        assert!(keys(Some("AKIAFAKEFAKEFAKE0000")).valid());
+        assert!(!keys(None).valid() && !keys(Some("ASIAFAKEFAKEFAKE0000")).valid() && !keys(Some("AKIA123")).valid());
+        assert!(!BedrockSettings { access_key_id: Some("AKIAFAKEFAKEFAKE0000".into()), ..api("eu-central-1", "m") }.valid(), "an API key names no access key ID");
+        assert!(serde_json::from_value::<BedrockSettings>(json!({"auth": "api-key", "region": "eu-central-1", "model": "m", "apiKey": "k"})).is_err(), "no secret field is taken from the page");
+    }
+
     // Review of #429: the desktop sent `sharedUse: organization` with every sign-in, which widened a
     // login an admin had narrowed to managers whenever someone logged in again.
     fn replacing_a_login_sends_no_scope_so_the_service_keeps_the_one_it_has() {
@@ -6526,6 +8978,180 @@ mod tests {
         ] {
             assert!(!claude_login_page(page), "{page}");
         }
+    }
+
+    #[test]
+    fn organization_billing_reads_the_enabled_target_organization_only() {
+        let body = json!({
+            "plan": "teams", "billedTo": "organization",
+            "seats": { "used": 3, "limit": 5 },
+            "seatPrice": { "currency": "USD", "unitAmountMinor": 2000, "interval": "month" },
+            "nextCharge": { "date": "2099-02-15T00:00:00.000Z", "amountMinor": 6000, "currency": "USD" },
+            "payer": "Fixture Payer", "canManageBilling": true, "customerId": "never-forwarded"
+        });
+        let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1", "org-2"], true);
+        assert_eq!(service.organization_billing("org-2").unwrap_err().code, "organization_billing_unavailable");
+        account.apply_phase2_readiness_for_test(json!({
+            "version": 1, "organizations": { "org-2": { (PHASE2_DESKTOP_BILLING): true } }
+        }));
+        assert_eq!(service.organization_billing("org-1").unwrap_err().code, "organization_billing_unavailable");
+        let billing = serde_json::to_value(service.organization_billing("org-2").unwrap()).unwrap();
+        let mut expected = body.clone();
+        expected.as_object_mut().unwrap().remove("customerId");
+        assert_eq!(billing, expected);
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with("GET /v1/desktop/orgs/org-2/billing HTTP/1.1"));
+        assert!(!captured.extra_request);
+    }
+
+    #[test]
+    fn organization_billing_rejects_inconsistent_answers_and_keeps_its_error_code() {
+        for body in [
+            r#"{"plan":"teams","billedTo":"personal","seats":null,"seatPrice":null,"nextCharge":null,"payer":null,"canManageBilling":false}"#,
+            r#"{"plan":"free","billedTo":"personal","seats":null,"seatPrice":null,"nextCharge":{"date":"soon","amountMinor":1,"currency":"USD"},"payer":null,"canManageBilling":false}"#,
+            r#"{"plan":"free","billedTo":"personal","seats":null,"seatPrice":null,"nextCharge":{"date":"2099-02-15T00:00:00Z","amountMinor":1,"currency":"usd"},"payer":null,"canManageBilling":false}"#,
+        ] {
+            let (base, _, request) = serve_once(response("200 OK", body, ""), Duration::ZERO);
+            let (account, service) = test_service(&base);
+            account.set_memberships_for_test(&["org-1"], true);
+            account.apply_phase2_readiness_for_test(json!({
+                "version": 1, "organizations": { "org-1": { (PHASE2_DESKTOP_BILLING): true } }
+            }));
+            assert!(service.organization_billing("org-1").is_err(), "{body}");
+            request.join().unwrap();
+        }
+        let (base, _, request) = serve_once(
+            response("404 Not Found", r#"{"error":"organization_billing_unavailable"}"#, ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1"], true);
+        account.apply_phase2_readiness_for_test(json!({
+            "version": 1, "organizations": { "org-1": { (PHASE2_DESKTOP_BILLING): true } }
+        }));
+        let error = service.organization_billing("org-1").unwrap_err();
+        request.join().unwrap();
+        assert_eq!((error.code.as_str(), error.status), ("organization_billing_unavailable", Some(404)));
+    }
+
+    #[test]
+    fn organization_billing_portal_posts_the_view_and_opens_only_polar() {
+        for (url, accepted) in [
+            ("https://polar.sh/acme/portal?customer_session_token=fixture", true),
+            ("https://sandbox.polar.sh/acme/portal", true),
+            ("http://polar.sh/acme/portal", false),
+            ("https://polar.sh.evil.test/portal", false),
+            ("https://evilpolar.sh/portal", false),
+            ("https://user@polar.sh/portal", false),
+            ("https://polar.sh:444/portal", false),
+        ] {
+            let (base, _, request) = serve_once(response("200 OK", &json!({ "url": url }).to_string(), ""), Duration::ZERO);
+            let (account, service) = test_service(&base);
+            account.set_memberships_for_test(&["org-1"], true);
+            account.apply_phase2_readiness_for_test(json!({
+                "version": 1, "organizations": { "org-1": { (PHASE2_DESKTOP_BILLING): true } }
+            }));
+            let result = service.organization_billing_portal("org-1", BillingView::Organization);
+            assert_eq!(result.is_ok(), accepted, "{url}");
+            let captured = request.join().unwrap();
+            assert!(captured.text.starts_with("POST /v1/desktop/orgs/org-1/billing/teams/portal HTTP/1.1"));
+        }
+        let (base, _, _request) = serve_once(response("200 OK", "{}", ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1"], true);
+        assert_eq!(service.organization_billing_portal("org-1", BillingView::Personal).unwrap_err().code, "organization_billing_unavailable");
+    }
+
+    #[test]
+    fn precreate_usage_reads_the_enabled_target_organization_and_preserves_unlimited() {
+        let body = r#"{"callerOwnedRunning":2,"callerOwnedRunningLimit":null,"quota":{"used":5,"limit":8,"running":{"used":5,"limit":8},"total":{"used":7,"limit":10}}}"#;
+        let (base, _, request) = serve_once(response("200 OK", body, ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1", "org-2"], true);
+        for org in ["org-1", "org-2"] {
+            account.apply_phase2_readiness_for_test(json!({
+                "version": 1, "organizations": { (org): { (PHASE2_PRECREATE_USAGE): true } }
+            }));
+            let result = service.precreate_usage("org-2");
+            if org == "org-1" {
+                assert_eq!(result.unwrap_err().code, "cloud_workspace_usage_unavailable");
+            } else {
+                let usage = serde_json::to_value(result.unwrap()).unwrap();
+                assert_eq!(usage, serde_json::from_str::<Value>(body).unwrap());
+            }
+        }
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with("GET /v1/desktop/orgs/org-2/cloud-workspaces/precreate-usage HTTP/1.1"));
+        assert!(!captured.extra_request);
+    }
+
+    #[test]
+    fn start_progress_checks_target_readiness_and_projects_member_safe_fields() {
+        let payload = json!({
+            "organizationId": "org-2", "workspaceId": "workspace-1",
+            "operation": { "id": "op-1", "state": "running" },
+            "steps": [{ "key": "preflight", "startedAt": 1000, "finishedAt": null, "durationMs": null }],
+            "events": [{ "id": "event-1", "state": "running", "stage": "preflight", "milestone": null, "occurredAt": 1000, "output": "raw" }],
+            "setup": null
+        });
+        let (base, _, request) = serve_once(response("200 OK", &payload.to_string(), ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1", "org-2"], true);
+        let feature = "cloud.workspaces.start-progress.v1";
+        for org in ["org-1", "org-2"] {
+            account.apply_phase2_readiness_for_test(json!({
+                "version": 1, "organizations": { (org): { (feature): true } }
+            }));
+            let result = service.start_progress("org-2", "workspace-1", "op-1");
+            if org == "org-1" {
+                assert_eq!(result.err().unwrap().code, "cloud_workspace_start_progress_unavailable");
+            } else {
+                let projected = serde_json::to_value(result.unwrap()).unwrap();
+                assert_eq!(projected["steps"][0]["durationMs"], Value::Null);
+                assert!(projected["events"][0].get("output").is_none());
+                assert!(projected.get("setup").is_none());
+            }
+        }
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with("GET /v1/desktop/orgs/org-2/cloud-workspaces/workspace-1/start-progress/op-1 HTTP/1.1"));
+        assert!(!captured.extra_request);
+    }
+
+    #[test]
+    fn agent_login_impact_reads_only_the_gated_preview() {
+        let body = r#"{"workspaces":[{"id":"workspace_123","name":"API verification"}],"count":1,"hasMore":false,"hasHidden":true}"#;
+        let (base, _, request) = serve_once(response("200 OK", body, ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1"], true);
+        let context_revision = AccountManager::context_revision(&context());
+        let read = |revision: &str| {
+            service.agent_login_affected_workspaces(AgentLoginProvider::Cursor, revision, Some("org-1"))
+        };
+        assert_eq!(read(&context_revision).unwrap_err().code, "cloud_agent_login_affected_workspaces_unavailable");
+        account.apply_phase2_readiness_for_test(json!({
+            "version": 1,
+            "organizations": { "org-1": { (PHASE2_AFFECTED_WORKSPACES): true } }
+        }));
+        assert_eq!(read("previous-account").unwrap_err().code, "account_context_changed");
+        let preview = read(&context_revision).unwrap();
+        assert_eq!(preview.count, 1);
+        assert_eq!(preview.workspaces[0].name, "API verification");
+        assert!(preview.has_hidden && !preview.has_more);
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with("GET /v1/desktop/orgs/org-1/cloud-workspace-credentials/cursor/affected-workspaces HTTP/1.1"));
+        assert!(!captured.extra_request);
+    }
+
+    #[test]
+    fn agent_login_impact_rejects_an_inconsistent_server_count() {
+        let body = r#"{"workspaces":[],"count":1,"hasMore":false,"hasHidden":false}"#;
+        let (base, _, request) = serve_once(response("200 OK", body, ""), Duration::ZERO);
+        let (_, mut service) = test_service(&base);
+        service.force_phase2_for_test = true;
+        assert!(service.agent_login_affected_workspaces(
+            AgentLoginProvider::Claude, &AccountManager::context_revision(&context()), None,
+        ).is_err());
+        request.join().unwrap();
     }
 
     fn an_agent_login_is_removed_with_delete_and_a_rejected_key_says_so() {
@@ -6751,6 +9377,18 @@ mod tests {
             .contains("provider account secret"));
     }
 
+    #[test]
+    fn organization_member_limit_reached_is_preserved() {
+        let (base, _, request) = serve_once(
+            response("409 Conflict", r#"{"error":"organization_member_limit_reached"}"#, ""),
+            Duration::ZERO,
+        );
+        let (_, service) = test_service(&base);
+        let error = service.providers().unwrap_err();
+        request.join().unwrap();
+        assert_eq!((error.code.as_str(), error.status), ("organization_member_limit_reached", Some(409)));
+    }
+
     fn unknown_http_error_code_is_not_disclosed() {
         let body = r#"{"error":"syntactically_valid_canary"}"#;
         let (base, _, request) = serve_once(
@@ -6941,6 +9579,9 @@ mod tests {
         let list = CloudWorkspaceList {
             workspaces: vec![CloudWorkspaceListItem {
                 workspace: CloudWorkspace {
+                    number: None,
+                    owner_name: None,
+                    web_url: None,
                     id: "workspace-1".into(),
                     org_id: "another-org".into(),
                     name: "one".into(),
@@ -7774,6 +10415,140 @@ mod tests {
         })
     }
 
+    fn enable_workspace_groups(account: &AccountManager, org: &str) -> String {
+        account.apply_phase2_readiness_for_test(json!({
+            "version": 1,
+            "organizations": { (org): { (PHASE2_WORKSPACE_GROUPS): true } }
+        }));
+        AccountManager::context_revision(&account.context().unwrap())
+    }
+
+    fn workspace_group_access_request(body: &Value) -> CloudAccessApply {
+        serde_json::from_value(body.clone()).unwrap()
+    }
+
+    #[test]
+    fn workspace_group_sharing_projects_target_search_pages_and_held_share_reads() {
+        let group = json!({"id": "group@opaque", "name": "Release crew", "memberCount": 3});
+        let you = json!({"role": "manager", "canApprove": true, "canManageShares": true});
+        let legacy = json!({"shares": [], "you": you});
+        let response_snapshot = json!({"shares": [], "you": you, "accessRevision": "rev:1",
+            "groupShares": [{"groupId": "group@opaque", "role": "viewer", "canApprove": true, "group": group}]});
+        let mut future_snapshot = response_snapshot.clone();
+        future_snapshot["groupShares"][0]["role"] = json!("unknown-role");
+        let search = json!({"groups": [group], "nextCursor": "next+not-a-valid-id"});
+        let (base, captured) = serve_each(vec![
+            response("200 OK", &future_snapshot.to_string(), ""),
+            response("200 OK", &response_snapshot.to_string(), ""),
+            response("200 OK", &json!({"groups": [group], "nextCursor": "next@opaque"}).to_string(), ""),
+            response("200 OK", &json!({"groups": [], "nextCursor": null}).to_string(), ""),
+            response("200 OK", &search.to_string(), ""),
+        ]);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1", "org-2"], false);
+        let revision = enable_workspace_groups(&account, "org-2");
+        assert_eq!(service.workspace_groups("org-1", "", None, &revision).unwrap_err().code, "cloud_workspace_groups_unavailable");
+        assert_eq!(service.workspace_groups("org-non-member", "", None, &revision).unwrap_err().code, "cloud_organization_unavailable");
+        assert_eq!(service.workspace_groups("org-2", "", None, "another-account").unwrap_err().code, "account_context_changed");
+        assert_eq!(serde_json::to_value(service.shares(Some("org-1"), "workspace-1", None).unwrap()).unwrap(), legacy);
+        assert_eq!(serde_json::to_value(service.shares(Some("org-2"), "workspace-1", Some(&revision)).unwrap()).unwrap(), response_snapshot);
+        let first = service.workspace_groups("org-2", "Rel & % É", None, &revision).unwrap();
+        assert_eq!(first.groups[0].member_count, 3);
+        service.workspace_groups("org-2", "Rel & % É", first.next_cursor.as_deref(), &revision).unwrap();
+        assert_eq!(service.workspace_groups("org-2", "", None, &revision).unwrap_err().code, "cloud_workspace_invalid_response");
+        let requests = captured.join().unwrap();
+        assert!(requests[0].starts_with("GET /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/shares "));
+        assert!(requests[1].starts_with("GET /v1/desktop/orgs/org-2/cloud-workspaces/workspace-1/shares "));
+        assert!(requests[2].starts_with("GET /v1/desktop/orgs/org-2/groups?q=Rel+%26+%25+%C3%89 "));
+        assert!(requests[3].starts_with("GET /v1/desktop/orgs/org-2/groups?q=Rel+%26+%25+%C3%89&cursor=next%40opaque "));
+        for request in requests { phase2_headers(&request); }
+    }
+
+    #[test]
+    fn workspace_group_sharing_applies_one_envelope_preserves_partial_results_and_same_payload_retries() {
+        let submit = json!({"accessRevision": "opaque:r1", "requestId": "request-1", "changes": [
+            {"id": "one", "op": "put", "subject": {"type": "group", "id": "group-1"}, "role": "viewer", "canApprove": false},
+            {"id": "two", "op": "remove", "subject": {"type": "user", "id": "user-1"}}
+        ]});
+        let snapshot = json!({"accessRevision": "opaque:r2", "shares": [], "groupShares": [], "results": [
+            {"id": "one", "status": "applied"},
+            {"id": "two", "status": "failed", "code": "cloud_workspace_last_admin", "message": "Keep an administrator."}
+        ]});
+        let mut invalid = snapshot.clone();
+        invalid["results"][0]["id"] = json!("unexpected");
+        let (base, captured) = serve_each(vec![
+            response("503 Service Unavailable", r#"{"error":"cloud_workspace_share_unavailable"}"#, ""),
+            response("200 OK", &snapshot.to_string(), ""),
+            response("200 OK", &invalid.to_string(), ""),
+            response("409 Conflict", r#"{"error":"cloud_workspace_access_revision_conflict"}"#, ""),
+        ]);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1"], false);
+        let revision = enable_workspace_groups(&account, "org-1");
+        let mut duplicate = submit.clone();
+        duplicate["changes"][1]["id"] = json!("one");
+        let apply = |body: &Value| {
+            service.apply_shares("org-1", "workspace-1", workspace_group_access_request(body), &revision)
+                .map(|response| serde_json::to_value(response).unwrap())
+        };
+        assert_eq!(apply(&duplicate).unwrap_err().code, "cloud_workspace_request_invalid");
+        let unavailable = apply(&submit).unwrap_err();
+        assert_eq!(unavailable.code, "cloud_workspace_share_unavailable");
+        assert!(unavailable.retry_with_same_idempotency_key && unavailable.requires_original_account_context);
+        assert_eq!(apply(&submit).unwrap(), snapshot);
+        let unknown = apply(&submit).unwrap_err();
+        assert_eq!(unknown.code, "cloud_workspace_request_outcome_unknown");
+        assert!(unknown.retry_with_same_idempotency_key);
+        let conflict = apply(&submit).unwrap_err();
+        assert_eq!(conflict.code, "cloud_workspace_access_revision_conflict");
+        assert!(!conflict.retry_with_same_idempotency_key);
+        for request in captured.join().unwrap() {
+            assert!(request.starts_with("POST /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/shares/apply "));
+            phase2_headers(&request);
+            assert_eq!(serde_json::from_str::<Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap(), submit);
+        }
+    }
+
+    #[test]
+    fn workspace_group_sharing_preserves_sent_mutation_outcomes_when_readiness_is_withdrawn() {
+        let submit = json!({"accessRevision": "rev:1", "requestId": "request-1", "changes": [
+            {"id": "one", "op": "remove", "subject": {"type": "user", "id": "user-1"}}
+        ]});
+        let reply = json!({"accessRevision": "rev:2", "shares": [], "groupShares": [],
+            "results": [{"id": "one", "status": "applied"}]});
+        let fixtures = [
+            (response("200 OK", &reply.to_string(), ""), None, false),
+            (response("409 Conflict", r#"{"error":"cloud_workspace_access_revision_conflict"}"#, ""),
+                Some("cloud_workspace_access_revision_conflict"), false),
+            (response("200 OK", "", ""), Some("cloud_workspace_request_outcome_unknown"), true),
+        ];
+        for (response, expected_error, retry) in fixtures {
+            let (release, wait) = mpsc::channel();
+            let (base, accepted, captured) =
+                serve_once_after(response, move || wait.recv_timeout(Duration::from_secs(2)).unwrap());
+            let (account, service) = test_service(&base);
+            account.set_memberships_for_test(&["org-1"], false);
+            let revision = enable_workspace_groups(&account, "org-1");
+            let request = workspace_group_access_request(&submit);
+            let worker = thread::spawn(move || service.apply_shares("org-1", "workspace-1", request, &revision));
+            accepted.recv_timeout(Duration::from_secs(2)).unwrap();
+            account.apply_phase2_readiness_for_test(json!({"version": 1, "organizations": {}}));
+            assert!(!account.phase2_ready(PHASE2_WORKSPACE_GROUPS, Some("org-1"), None));
+            release.send(()).unwrap();
+            match (worker.join().unwrap(), expected_error) {
+                (Ok(value), None) => assert_eq!(serde_json::to_value(value).unwrap(), reply),
+                (Err(error), Some(code)) => {
+                    assert_eq!(error.code, code);
+                    assert_eq!(error.retry_with_same_idempotency_key, retry);
+                }
+                _ => panic!("readiness withdrawal changed the mutation outcome"),
+            }
+            let request = captured.join().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(request.text.split_once("\r\n\r\n").unwrap().1).unwrap(), submit);
+            assert!(!request.extra_request);
+        }
+    }
+
     fn phase2_admin_share_contract_get_mixed_nullable_rows_and_effective_you() {
         for effective in ["manager", "driver", "viewer", "none"] {
             let mut manager = share_json("user-2", "manager");
@@ -7785,7 +10560,7 @@ mod tests {
                 "you": {"role": effective, "canApprove": true, "canManageShares": effective == "manager"}});
             let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
             let (_, service) = test_service(&base);
-            let listed = service.shares(None, "workspace-1").unwrap();
+            let listed = service.shares(None, "workspace-1", None).unwrap();
             assert_eq!(serde_json::to_value(&listed).unwrap(), body);
             assert_eq!(listed.shares[0].role, ShareRole::Manager);
             assert_eq!(listed.shares[0].name, None);
@@ -7795,6 +10570,34 @@ mod tests {
             assert_eq!(captured.text.split_once("\r\n\r\n").unwrap().1, "");
             assert!(!captured.extra_request);
         }
+    }
+
+    #[test]
+    fn phase2_admin_grant_requires_target_readiness_and_the_original_context() {
+        let mut manager = share_json("user-2", "manager");
+        manager["canApprove"] = json!(true);
+        let body = json!({ "share": manager, "created": false });
+        let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+        let (account, service) = test_service(&base);
+        account.set_memberships_for_test(&["org-1", "org-2"], false);
+        account.apply_phase2_readiness_for_test(json!({
+            "version": 1, "organizations": { "org-2": { (PHASE2_ADMIN_SHARE): true } }
+        }));
+        let revision = AccountManager::context_revision(&context());
+        let held = service.share_put_in_context(
+            Some("org-1"), "workspace-1", "user-2", ShareRole::Manager, true, Some(&revision),
+        ).unwrap_err();
+        assert_eq!(held.code, "cloud_workspace_runtime_not_ready");
+        assert!(service.share_put_in_context(
+            Some("org-2"), "workspace-1", "user-2", ShareRole::Manager, true, Some("replaced"),
+        ).is_err());
+        assert_eq!(service.share_put_in_context(
+            Some("org-2"), "workspace-1", "user-2", ShareRole::Manager, true, Some(&revision),
+        ).unwrap().share.role, ShareRole::Manager);
+
+        let sent = request.join().unwrap().text;
+        assert!(sent.starts_with("PUT /v1/desktop/orgs/org-2/cloud-workspaces/workspace-1/shares/user-2 HTTP/"));
+        assert!(sent.contains(r#""canApprove":true"#));
     }
 
     fn phase2_admin_share_contract_enabled_manager_put_and_delete_receipts() {
@@ -7832,7 +10635,7 @@ mod tests {
         // The production constructor and its HTTP fixture both start held.
         assert!(!CloudWorkspaceService::new(account).phase2_contracts_available());
         for enabled in [false, true] {
-            service.phase2_enabled = enabled;
+            service.force_phase2_for_test = enabled;
             let error = service.share_put(None, "workspace-1", "user-2", ShareRole::Manager, false).unwrap_err();
             assert_eq!(error.code, "cloud_workspace_runtime_unsupported");
             assert_eq!(serde_json::to_value(error).unwrap(), json!({"code": "cloud_workspace_runtime_unsupported",
@@ -7846,7 +10649,7 @@ mod tests {
             for invalid in ["", "../user", "user/2", "user?x", ".", ".."] {
                 assert_eq!(service.share_put(None, "workspace-1", invalid, ShareRole::Manager, true).unwrap_err().code, "cloud_workspace_request_invalid");
                 assert_eq!(service.share_revoke(None, "workspace-1", invalid).unwrap_err().code, "cloud_workspace_request_invalid");
-                assert_eq!(service.shares(None, invalid).unwrap_err().code, "cloud_workspace_request_invalid");
+                assert_eq!(service.shares(None, invalid, None).unwrap_err().code, "cloud_workspace_request_invalid");
                 assert_eq!(service.share_put(None, invalid, "user-2", ShareRole::Viewer, false).unwrap_err().code, "cloud_workspace_request_invalid");
                 assert_eq!(service.share_revoke(Some(invalid), "workspace-1", "user-2").unwrap_err().code, "cloud_workspace_request_invalid");
             }
@@ -7896,13 +10699,13 @@ mod tests {
             account.set_context_for_test(Some(current));
             account.set_memberships_for_test(&["org-2"], false);
             if active_org.is_empty() {
-                let error = service.shares(None, "workspace-1").unwrap_err();
+                let error = service.shares(None, "workspace-1", None).unwrap_err();
                 assert_eq!(error.code, "account_organization_unavailable");
                 assert!(error.status.is_none());
                 assert_eq!(service.share_put(None, "workspace-1", "user-2", ShareRole::Viewer, false).unwrap_err().code, "account_organization_unavailable");
                 assert_eq!(service.share_revoke(None, "workspace-1", "user-2").unwrap_err().code, "account_organization_unavailable");
             }
-            service.shares(Some("org-2"), "workspace-1").unwrap();
+            service.shares(Some("org-2"), "workspace-1", None).unwrap();
             service.share_put(Some("org-2"), "workspace-1", "user-2", ShareRole::Viewer, false).unwrap();
             service.share_revoke(Some("org-2"), "workspace-1", "user-2").unwrap();
             for (request, method) in requests.join().unwrap().iter().zip(["GET", "PUT", "DELETE"]) {
@@ -7918,7 +10721,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let (_, service) = test_service(&format!("http://{}", listener.local_addr().unwrap()));
-        assert_eq!(service.shares(Some("org-2"), "workspace-1").unwrap_err().code, "cloud_organization_unavailable");
+        assert_eq!(service.shares(Some("org-2"), "workspace-1", None).unwrap_err().code, "cloud_organization_unavailable");
         assert_eq!(service.share_put(Some("org-2"), "workspace-1", "user-2", ShareRole::Viewer, false).unwrap_err().code, "cloud_organization_unavailable");
         assert_eq!(service.share_revoke(Some("org-2"), "workspace-1", "user-2").unwrap_err().code, "cloud_organization_unavailable");
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -7927,7 +10730,7 @@ mod tests {
             let (account, service) = test_service(&base);
             account.set_memberships_for_test(&["org-1", "org-2"], false);
             let error = match method {
-                "GET" => service.shares(Some("org-2"), "private-workspace").unwrap_err(),
+                "GET" => service.shares(Some("org-2"), "private-workspace", None).unwrap_err(),
                 "PUT" => service.share_put(Some("org-2"), "private-workspace", "user-2", ShareRole::Viewer, false).unwrap_err(),
                 _ => service.share_revoke(Some("org-2"), "private-workspace", "user-2").unwrap_err(),
             };
@@ -7948,7 +10751,7 @@ mod tests {
                     let (account, service) = phase2_service(&base);
                     account.set_memberships_for_test(&["org-1", "org-2"], false);
                     let pending = thread::spawn(move || match method {
-                        "GET" => service.shares(Some("org-2"), "workspace-1").map(|_| ()),
+                        "GET" => service.shares(Some("org-2"), "workspace-1", None).map(|_| ()),
                         "PUT" => service.share_put(Some("org-2"), "workspace-1", "user-2", ShareRole::Manager, true).map(|_| ()),
                         _ => service.share_revoke(Some("org-2"), "workspace-1", "user-2").map(|_| ()),
                     });
@@ -7998,7 +10801,7 @@ mod tests {
                 let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
                 let (_, service) = phase2_service(&base);
                 let error = match method {
-                    "GET" => service.shares(None, "workspace-1").unwrap_err(),
+                    "GET" => service.shares(None, "workspace-1", None).unwrap_err(),
                     "PUT" => service.share_put(None, "workspace-1", "user-2", ShareRole::Manager, true).unwrap_err(),
                     _ => service.share_revoke(None, "workspace-1", "user-2").unwrap_err(),
                 };
@@ -8008,7 +10811,7 @@ mod tests {
         }
         let (base, _, request) = serve_once(response("200 OK", &json!({"shares": [], "you": {"role": "owner", "canApprove": true, "canManageShares": true}}).to_string(), ""), Duration::ZERO);
         let (_, service) = test_service(&base);
-        assert_eq!(service.shares(None, "workspace-1").unwrap_err().code, "cloud_workspace_invalid_response");
+        assert_eq!(service.shares(None, "workspace-1", None).unwrap_err().code, "cloud_workspace_invalid_response");
         assert!(!request.join().unwrap().extra_request);
     }
 
@@ -8035,7 +10838,7 @@ mod tests {
                 let (base, _, request) = serve_once(response(status, &json!({"error": code, "message": "private diagnostic must not cross"}).to_string(), "Retry-After: 17\r\n"), Duration::ZERO);
                 let (_, service) = phase2_service(&base);
                 let error = match method {
-                    "GET" => service.shares(None, "workspace-1").unwrap_err(),
+                    "GET" => service.shares(None, "workspace-1", None).unwrap_err(),
                     "PUT" => service.share_put(None, "workspace-1", "user-2", ShareRole::Manager, true).unwrap_err(),
                     _ => service.share_revoke(None, "workspace-1", "user-2").unwrap_err(),
                 };
@@ -8065,10 +10868,10 @@ mod tests {
                 let (base, _, request) = serve_once(response(status, &body, ""), if failure == "timeout" { Duration::from_millis(200) } else { Duration::ZERO });
                 let (account, _) = test_service(&base);
                 let mut service = CloudWorkspaceService::for_test(account, &base, if failure == "timeout" { Duration::from_millis(50) } else { Duration::from_secs(2) });
-                service.phase2_enabled = true;
+                service.force_phase2_for_test = true;
                 let started = Instant::now();
                 let error = match method {
-                    "GET" => service.shares(None, "workspace-1").unwrap_err(),
+                    "GET" => service.shares(None, "workspace-1", None).unwrap_err(),
                     "PUT" => service.share_put(None, "workspace-1", "user-2", ShareRole::Manager, true).unwrap_err(),
                     _ => service.share_revoke(None, "workspace-1", "user-2").unwrap_err(),
                 };
@@ -8091,7 +10894,7 @@ mod tests {
         });
         let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
         let (_, service) = test_service(&base);
-        let listed = service.shares(None, "workspace-1").unwrap();
+        let listed = service.shares(None, "workspace-1", None).unwrap();
         let captured = request.join().unwrap();
         assert!(captured.text.starts_with("GET /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/shares HTTP/1.1"));
         assert_eq!(listed.shares.len(), 1);
@@ -8154,6 +10957,122 @@ mod tests {
         }
     }
 
+    #[test]
+    fn catalog_creator_accepts_the_name_without_a_presence_photo() {
+        let mut workspace: Value = serde_json::from_str::<Value>(&snapshot_body(None)).unwrap()["workspace"].clone();
+        workspace["createdBy"] = json!("creator-1");
+        workspace["creator"] = json!({ "userId": "creator-1", "displayName": "Aisha" });
+        let parsed: CloudWorkspace = serde_json::from_value(workspace).unwrap();
+        let creator = parsed.creator.unwrap();
+        assert_eq!(creator.user_id, "creator-1");
+        assert_eq!(creator.display_name.as_deref(), Some("Aisha"));
+        assert!(creator.photo_url.is_none());
+    }
+
+    #[test]
+    fn general_access_contract_projects_the_two_editors_independently() {
+        let body = json!({
+            "shares": [],
+            "you": { "role": "manager", "canApprove": true, "canManageShares": true },
+            "groupShares": [],
+            "accessRevision": "9007199254740993",
+            "generalAccess": { "mode": "organisation", "role": "read" },
+            "capabilities": { "canChangeGeneralAccess": true, "canGrantAdmin": false, "canUseOrganisationWrite": false }
+        });
+        for (groups, general) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+            let (account, service) = test_service(&base);
+            account.set_memberships_for_test(&["org-1"], true);
+            account.apply_phase2_readiness_for_test(json!({ "version": 1, "organizations": {
+                "org-1": { (PHASE2_GENERAL_ACCESS): general, (PHASE2_WORKSPACE_GROUPS): groups }
+            } }));
+            let revision = AccountManager::context_revision(&context());
+            let result = service.shares(None, "workspace-1", groups.then_some(revision.as_str())).unwrap();
+            assert_eq!(result.group_shares.is_some(), groups);
+            assert_eq!(result.access_revision.is_some(), groups || general, "groups={groups}, general={general}");
+            assert_eq!(result.general_access.is_some(), general);
+            assert_eq!(result.capabilities.is_some(), general);
+            assert!(request.join().unwrap().text.starts_with("GET /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/shares HTTP/"));
+        }
+    }
+
+    #[test]
+    fn general_access_contract_uses_member_route_and_preserves_revision_errors() {
+        let access = GeneralAccess::Organisation { role: GeneralAccessRole::Read };
+        let revision = "9007199254740993";
+        for (status, code, expected) in [
+            ("200 OK", "", None),
+            ("409 Conflict", "cloud_workspace_access_revision_conflict", Some(409)),
+            ("403 Forbidden", "cloud_workspace_share_forbidden", Some(403)),
+            ("503 Service Unavailable", "cloud_workspace_general_access_unavailable", Some(503)),
+        ] {
+            let body = if code.is_empty() {
+                json!({"accessRevision": "9007199254740994", "generalAccess": access })
+            } else {
+                json!({"error": code })
+            };
+            let (base, _, request) = serve_once(response(status, &body.to_string(), ""), Duration::ZERO);
+            let (account, service) = test_service(&base);
+            account.set_memberships_for_test(&["org-1", "org-2"], false);
+            account.apply_phase2_readiness_for_test(json!({
+                "version": 1, "organizations": { "org-2": { (PHASE2_GENERAL_ACCESS): true } }
+            }));
+            let context_revision = AccountManager::context_revision(&context());
+            let reply = service.general_access_put(Some("org-2"), "workspace-1", revision, access, &context_revision);
+            if let Some(expected) = expected {
+                let error = reply.unwrap_err();
+                assert_eq!(error.status, Some(expected));
+                assert_eq!(error.code, code);
+            } else {
+                assert_eq!(reply.unwrap(), GeneralAccessChange {
+                    general_access: access, access_revision: "9007199254740994".into(),
+                });
+            }
+            let captured = request.join().unwrap();
+            assert!(captured.text.starts_with("PUT /v1/desktop/orgs/org-2/cloud-workspaces/workspace-1/general-access HTTP/"));
+            phase2_headers(&captured.text);
+            let body: Value = serde_json::from_str(captured.text.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body, json!({"accessRevision": revision, "generalAccess": {"mode": "organisation", "role": "read"}}));
+            assert!(!captured.extra_request);
+        }
+    }
+
+    #[test]
+    fn general_access_contract_refuses_write_stale_account_and_invalid_revision_before_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (_, service) = test_service(&format!("http://{}", listener.local_addr().unwrap()));
+        let current = AccountManager::context_revision(&context());
+        let invited = GeneralAccess::InvitedOnly;
+        for (token, policy, scope, code) in [
+            ("1", invited, current.as_str(), "cloud_workspace_general_access_unavailable"),
+            ("1", invited, "stale", "account_context_changed"),
+            ("1", GeneralAccess::Organisation { role: GeneralAccessRole::Write }, current.as_str(), "cloud_workspace_runtime_unsupported"),
+            ("9223372036854775808", invited, current.as_str(), "cloud_workspace_request_invalid"),
+            ("01", invited, current.as_str(), "cloud_workspace_request_invalid"),
+        ] {
+            assert_eq!(service.general_access_put(None, "workspace-1", token, policy, scope).unwrap_err().code, code);
+        }
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn general_access_contract_fences_late_receipts_after_signout() {
+        let access = GeneralAccess::InvitedOnly;
+        let body = json!({"accessRevision": "2", "generalAccess": access });
+        let (base, accepted, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::from_millis(150));
+        let (account, service) = phase2_service(&base);
+        let pending = thread::spawn(move || service.general_access_put(
+            Some("org-1"), "workspace-1", "1", access, &AccountManager::context_revision(&context()),
+        ));
+        accepted.recv_timeout(Duration::from_secs(2)).unwrap();
+        account.set_context_for_test(None);
+        let error = pending.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "account_context_changed");
+        assert!(error.requires_original_account_context);
+        assert!(!request.join().unwrap().extra_request);
+    }
+
     fn list_items_carry_the_callers_role_and_share_count_leniently() {
         let mut workspace: Value = serde_json::from_str::<Value>(&snapshot_body(None)).unwrap()["workspace"].clone();
         workspace["you"] = json!({ "role": "driver", "canApprove": true });
@@ -8185,7 +11104,7 @@ mod tests {
         workspace["accessMode"] = json!("organization");
         let (base, _, request) = serve_once(response("200 OK", &workspace.to_string(), ""), Duration::ZERO);
         let (_, service) = test_service(&base);
-        let changed = service.set_access(None, "workspace-1", WorkspaceAccessMode::Organization).unwrap();
+        let changed = service.set_access(None, "workspace-1", WorkspaceAccessMode::Organization, None).unwrap();
         let captured = request.join().unwrap();
         assert!(captured.text.starts_with("POST /v1/desktop/orgs/org-1/cloud-workspaces/workspace-1/access HTTP/1.1"));
         let sent: Value = serde_json::from_str(captured.text.split("\r\n\r\n").nth(1).unwrap()).unwrap();
@@ -8196,7 +11115,7 @@ mod tests {
         workspace["accessMode"] = json!("private");
         let (base, _, request) = serve_once(response("200 OK", &workspace.to_string(), ""), Duration::ZERO);
         let (_, service) = test_service(&base);
-        let changed = service.set_access(None, "workspace-1", WorkspaceAccessMode::Private).unwrap();
+        let changed = service.set_access(None, "workspace-1", WorkspaceAccessMode::Private, None).unwrap();
         let captured = request.join().unwrap();
         let sent: Value = serde_json::from_str(captured.text.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert_eq!(sent, json!({ "accessMode": "private" }));
@@ -8206,7 +11125,7 @@ mod tests {
         workspace["id"] = json!("workspace-9");
         let (base, _, request) = serve_once(response("200 OK", &workspace.to_string(), ""), Duration::ZERO);
         let (_, service) = test_service(&base);
-        let error = service.set_access(None, "workspace-1", WorkspaceAccessMode::Private).unwrap_err();
+        let error = service.set_access(None, "workspace-1", WorkspaceAccessMode::Private, None).unwrap_err();
         request.join().unwrap();
         assert_eq!(error.code, "cloud_workspace_request_outcome_unknown");
     }
@@ -8214,11 +11133,11 @@ mod tests {
     fn set_access_keeps_the_refusal_of_a_member_and_checks_the_id_first() {
         let (base, _, request) = serve_once(response("403 Forbidden", r#"{"error":"organization_admin_required"}"#, ""), Duration::ZERO);
         let (_, service) = test_service(&base);
-        let error = service.set_access(None, "workspace-1", WorkspaceAccessMode::Organization).unwrap_err();
+        let error = service.set_access(None, "workspace-1", WorkspaceAccessMode::Organization, None).unwrap_err();
         request.join().unwrap();
         assert_eq!((error.code.as_str(), error.status), ("organization_admin_required", Some(403)));
         let (_, service) = test_service("http://127.0.0.1:9");
-        assert_eq!(service.set_access(None, "../x", WorkspaceAccessMode::Private).unwrap_err().code, "cloud_workspace_request_invalid");
+        assert_eq!(service.set_access(None, "../x", WorkspaceAccessMode::Private, None).unwrap_err().code, "cloud_workspace_request_invalid");
     }
 
     fn set_idle_suspend_posts_the_window_and_checks_the_answer_names_it() {
@@ -8280,7 +11199,7 @@ mod tests {
         let (_, service) = test_service("http://127.0.0.1:9");
         assert_eq!(service.share_put(None, "workspace-1", "../x", ShareRole::Viewer, false).unwrap_err().code, "cloud_workspace_request_invalid");
         assert_eq!(service.share_revoke(None, "", "user-2").unwrap_err().code, "cloud_workspace_request_invalid");
-        assert_eq!(service.shares(None, "a/b").unwrap_err().code, "cloud_workspace_request_invalid");
+        assert_eq!(service.shares(None, "a/b", None).unwrap_err().code, "cloud_workspace_request_invalid");
     }
 
     fn a_hidden_provider_refuses_setup_and_create_definitely() {
@@ -8346,6 +11265,142 @@ mod tests {
         view
     }
 
+    fn webhook_estimate_body() -> Value {
+        json!({
+            "workspaceId": "workspace-1", "webhookTrigger": {},
+            "completionPolicy": "suspend", "maxRunMinutes": 45
+        })
+    }
+
+    const WEBHOOK_ID: &str = "whk_abcdefghijklmnopqrstuvwxyz234567";
+    const WEBHOOK_PATH: &str = "/v1/automation-webhooks/whk_abcdefghijklmnopqrstuvwxyz234567";
+
+    fn webhook_schedule_view() -> Value {
+        let mut view = schedule_json(SCHEDULE, "workspace-1");
+        view["schedule"] = json!({
+            "preset": "hourly", "hour": 0, "minute": 0, "weekdays": [], "timezone": "UTC"
+        });
+        view.as_object_mut().unwrap().remove("nextRunAt");
+        view["lastRun"]["trigger"] = json!("webhook");
+        view["webhookTrigger"] = json!({
+            "webhookId": WEBHOOK_ID, "path": WEBHOOK_PATH
+        });
+        view
+    }
+
+    #[test]
+    fn cloud_schedule_webhook_estimate_posts_only_the_webhook_trigger() {
+        let view = webhook_schedule_view();
+        let quote = json!({"estimate": view["estimate"], "nextRunAt": null, "supported": true});
+        let (base, _, request) = serve_once(response("200 OK", &quote.to_string(), ""), Duration::ZERO);
+        let (_, service) = phase2_service(&base);
+        let input = serde_json::from_value(webhook_estimate_body()).unwrap();
+        let result = service.schedule_estimate(Some("org-1"), &input).unwrap();
+        assert!(result.supported && result.next_run_at.is_none());
+        assert_eq!(result.estimate.max_runs_per_day, 24);
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with("POST /v1/desktop/orgs/org-1/cloud-schedules/estimate HTTP/1.1"));
+        assert_eq!(sent_body(&captured), webhook_estimate_body());
+        assert!(!captured.extra_request);
+    }
+
+    #[test]
+    fn cloud_schedule_webhook_create_and_rotate_return_a_flattened_one_time_secret() {
+        let mut input = schedule_input();
+        input.schedule = None;
+        input.webhook_trigger = Some(CloudScheduleWebhookInput);
+        for (rotate, secret) in [(false, "created-test-secret"), (true, "rotated-test-secret")] {
+            let mut view = webhook_schedule_view();
+            view["webhookTrigger"]["secret"] = json!(secret);
+            let answer = json!({"schedule": view});
+            let (base, _, request) = serve_once(response("200 OK", &answer.to_string(), ""), Duration::ZERO);
+            let (_, service) = phase2_service(&base);
+            let (result, path, body) = if rotate {
+                (service.schedule_webhook_rotate(Some("org-1"), SCHEDULE).unwrap(),
+                    format!("/v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/webhook/rotate"),
+                    json!({}))
+            } else {
+                (service.schedule_create(Some("org-1"), &input).unwrap(),
+                    "/v1/desktop/orgs/org-1/cloud-schedules".to_owned(),
+                    json!({
+                        "workspaceId": "workspace-1", "name": "Nightly triage", "agent": "claude",
+                        "model": "sonnet", "mode": "acceptEdits", "prompt": "Triage the new issues.",
+                        "webhookTrigger": {}, "missedRunPolicy": "skip", "completionPolicy": "suspend",
+                        "maxRunMinutes": 45, "confirmProviderSpend": true
+                    }))
+            };
+            let captured = request.join().unwrap();
+            assert!(captured.text.starts_with(&format!("POST {path} HTTP/1.1")));
+            assert_eq!(sent_body(&captured), body);
+            assert!(!captured.extra_request && !captured.text.contains(secret));
+            assert!(!format!("{result:?}").contains(secret));
+            let wire = serde_json::to_value(&result).unwrap();
+            assert_eq!(wire["id"], SCHEDULE);
+            assert_eq!(wire["schedule"], Value::Null);
+            assert_eq!(wire["webhookTrigger"], json!({
+                "url": format!("{base}{WEBHOOK_PATH}"), "secretUpdatedAt": null
+            }));
+            assert_eq!(wire["lastRun"]["trigger"], "webhook");
+            assert_eq!(wire["webhookSecret"], secret);
+        }
+    }
+
+    #[test]
+    fn cloud_schedule_webhook_secrets_do_not_escape_read_views_or_errors() {
+        let secret = "discard-test-secret";
+        let mut view = webhook_schedule_view();
+        view["webhookTrigger"]["secret"] = json!(secret);
+        let detail = json!({"schedule": view,
+            "runs": [view["lastRun"], {
+                "id": "manual-run", "scheduledFor": 1792713600000i64, "trigger": "manual", "state": "completed"
+            }]});
+        let answer = json!({"schedule": view});
+        let mut malformed = answer.clone();
+        malformed["schedule"]["webhookTrigger"]["secret"] = json!([secret]);
+        let (base, requests) = serve_each(vec![
+            response("200 OK", &answer.to_string(), ""),
+            response("200 OK", &detail.to_string(), ""),
+            response("200 OK", &json!({"schedules": [view]}).to_string(), ""),
+            response("403 Forbidden", &json!({"error": "organization_admin_required", "webhookSecret": secret}).to_string(), ""),
+            response("200 OK", &malformed.to_string(), ""),
+        ]);
+        let (_, service) = phase2_service(&base);
+        let rotated = service.schedule_webhook_rotate(Some("org-1"), SCHEDULE).unwrap();
+        assert_eq!(serde_json::to_value(rotated).unwrap()["webhookSecret"], secret);
+        let detail = service.schedule(Some("org-1"), SCHEDULE).unwrap();
+        assert_eq!(detail.runs[1].trigger, "manual");
+        let list = service.schedules(Some("org-1"), None).unwrap();
+        assert_eq!(list.schedules[0].webhook_trigger, detail.schedule.webhook_trigger);
+        assert!(!serde_json::to_string(&detail).unwrap().contains(secret));
+        assert!(!serde_json::to_string(&list).unwrap().contains(secret));
+        for code in ["organization_admin_required", "cloud_workspace_request_outcome_unknown"] {
+            let error = service.schedule_webhook_rotate(Some("org-1"), SCHEDULE).unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(!error.retryable);
+            assert!(!format!("{error:?}").contains(secret));
+            assert!(!serde_json::to_string(&error).unwrap().contains(secret));
+        }
+        assert_eq!(requests.join().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn cloud_schedule_webhook_requires_an_empty_object_a_single_trigger_and_phase2() {
+        let mut estimate = webhook_estimate_body();
+        for invalid_trigger in [Value::Null, json!([]), json!({"secret": "unaccepted"})] {
+            estimate["webhookTrigger"] = invalid_trigger;
+            assert!(serde_json::from_value::<CloudScheduleEstimateInput>(estimate.clone()).is_err());
+        }
+        let (_, service) = test_service("http://127.0.0.1:1");
+        let mut input = schedule_input();
+        input.webhook_trigger = Some(CloudScheduleWebhookInput);
+        assert_eq!(service.schedule_create(None, &input).unwrap_err().code, "cloud_workspace_request_invalid");
+        input.schedule = None;
+        assert_eq!(service.schedule_create(None, &input).unwrap_err().code, "cloud_workspace_runtime_not_ready");
+        let estimate = serde_json::from_value(webhook_estimate_body()).unwrap();
+        assert_eq!(service.schedule_estimate(None, &estimate).unwrap_err().code, "cloud_workspace_runtime_not_ready");
+        assert_eq!(service.schedule_webhook_rotate(Some("org-1"), SCHEDULE).unwrap_err().code, "cloud_workspace_runtime_not_ready");
+    }
+
     fn phase2_automation_contract_held_paths_never_reach_an_old_server() {
         let (_, service) = test_service("http://127.0.0.1:1");
         assert!(!service.phase2_contracts_available());
@@ -8363,7 +11418,7 @@ mod tests {
                 assert!(error.status.is_none() && !error.retryable);
                 let estimate = CloudScheduleEstimateInput {
                     workspace_id: input.workspace_id, schedule: input.schedule, github_trigger: input.github_trigger,
-                    workspace_mode: input.workspace_mode, completion_policy: input.completion_policy, max_run_minutes: input.max_run_minutes,
+                    webhook_trigger: None, workspace_mode: input.workspace_mode, completion_policy: input.completion_policy, max_run_minutes: input.max_run_minutes,
                 };
                 assert_eq!(service.schedule_estimate(None, &estimate).unwrap_err().code, "cloud_schedule_runtime_unsupported");
             }
@@ -8382,7 +11437,7 @@ mod tests {
             view["archiveOnPrMerge"] = json!(true);
             let (base, _, request) = serve_once(response("200 OK", &json!({"schedule": view}).to_string(), ""), Duration::ZERO);
             let (_, service) = phase2_service(&base);
-            let created = service.schedule_create(None, &input).unwrap();
+            let created = service.schedule_create(None, &input).unwrap().view;
             assert_eq!(created.workspace_mode, "fresh");
             assert_eq!(created.archive_after_days, Some(days));
             assert!(created.archive_on_pr_merge);
@@ -8400,7 +11455,7 @@ mod tests {
             view["githubTrigger"]["allowForkPullRequests"] = json!(fork.unwrap_or(false));
             let (base, _, request) = serve_once(response("200 OK", &json!({"schedule": view}).to_string(), ""), Duration::ZERO);
             let (_, service) = phase2_service(&base);
-            let created = service.schedule_create(None, &automation_input(fork)).unwrap();
+            let created = service.schedule_create(None, &automation_input(fork)).unwrap().view;
             assert!(created.schedule.is_none() && created.next_run_at.is_none());
             assert_eq!(created.github_trigger.unwrap().allow_fork_pull_requests, fork.unwrap_or(false));
             let captured = request.join().unwrap();
@@ -8435,7 +11490,7 @@ mod tests {
         let (_, service) = test_service(&base);
         let listed = service.schedules(None, Some("workspace-1")).unwrap();
         let detail = service.schedule(None, SCHEDULE).unwrap();
-        let created = service.schedule_create(None, &schedule_input()).unwrap();
+        let created = service.schedule_create(None, &schedule_input()).unwrap().view;
         let paused = service.schedule_set_active(None, SCHEDULE, false).unwrap();
         // The held resume preflight must also accept compatible null defaults.
         let resumed = service.schedule_set_active(None, SCHEDULE, true).unwrap();
@@ -8576,6 +11631,7 @@ mod tests {
         let (base, requests) = serve_each(vec![
             response("200 OK", &json!({"schedules": [view.clone()]}).to_string(), ""),
             response("200 OK", &json!({"schedule": view.clone()}).to_string(), ""),
+            response("200 OK", &json!({"schedule": view.clone()}).to_string(), ""),
             response("200 OK", &json!({"schedule": view}).to_string(), ""),
         ]);
         let (_, service) = phase2_service(&base);
@@ -8589,9 +11645,10 @@ mod tests {
         let requests = requests.join().unwrap();
         assert!(requests[0].starts_with("GET /v1/desktop/orgs/org-1/cloud-schedules?workspaceId=workspace-1 HTTP/1.1"));
         assert!(requests[1].starts_with(&format!("POST /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/pause HTTP/1.1")));
-        assert!(requests[2].starts_with(&format!("POST /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/resume HTTP/1.1")));
+        assert!(requests[2].starts_with(&format!("GET /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE} HTTP/1.1")));
+        assert!(requests[3].starts_with(&format!("POST /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/resume HTTP/1.1")));
         assert_eq!(requests[1].split_once("\r\n\r\n").unwrap().1, "{}");
-        assert_eq!(serde_json::from_str::<Value>(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap(), json!({"confirmProviderSpend": true}));
+        assert_eq!(serde_json::from_str::<Value>(requests[3].split_once("\r\n\r\n").unwrap().1).unwrap(), json!({"confirmProviderSpend": true}));
     }
 
     fn phase2_automation_contract_held_fresh_or_github_resume_never_posts() {
@@ -8753,6 +11810,97 @@ mod tests {
         serde_json::from_str(captured.text.split("\r\n\r\n").nth(1).unwrap()).unwrap()
     }
 
+    #[test]
+    fn phase2_organization_automations_run_now_requires_readiness_and_spend_confirmation() {
+        let (_, held) = test_service("http://127.0.0.1:1");
+        assert_eq!(held.schedule_run_now("org-1", SCHEDULE, true, "run-1").unwrap_err().code, "cloud_workspace_runtime_not_ready");
+        assert_eq!(held.schedule_run_now("org-1", SCHEDULE, false, "run-1").unwrap_err().code, "cloud_workspace_request_invalid");
+        let body = json!({ "run": { "id": "run-1", "scheduledFor": 10, "state": "queued" }, "duplicate": false });
+        let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+        let (_, ready) = phase2_service(&base);
+        let result = ready.schedule_run_now("org-1", SCHEDULE, true, "run-1").unwrap();
+        assert_eq!(result.run.id, "run-1");
+        assert!(!result.duplicate);
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with(&format!("POST /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/run-now HTTP/1.1")));
+        assert!(captured.text.to_ascii_lowercase().contains("idempotency-key: run-1"));
+        assert_eq!(sent_body(&captured), json!({ "confirmProviderSpend": true }));
+    }
+
+    #[test]
+    fn phase2_organization_automations_edit_and_patch_use_the_exact_revision_and_routes() {
+        let (_, held) = test_service("http://127.0.0.1:1");
+        assert_eq!(held.schedule_edit("org-1", SCHEDULE).err().unwrap().code, "cloud_workspace_runtime_not_ready");
+        assert_eq!(held.schedule_patch("org-1", SCHEDULE, 10, false, &schedule_input()).unwrap_err().code, "cloud_workspace_request_invalid");
+        let mut input = schedule_input();
+        let timing = input.schedule.as_mut().unwrap();
+        timing.preset = "hourly".into();
+        timing.hour = 0;
+        timing.weekdays.clear();
+        let configuration = CloudWorkspaceService::schedule_configuration(&input).unwrap();
+        let mut schedule = schedule_json(SCHEDULE, &input.workspace_id);
+        schedule["updatedAt"] = json!(1_785_000_000_123u64);
+        schedule["consoleUrl"] = json!(format!("https://console.terminalx.ai/organizations/org-1/automations/{SCHEDULE}"));
+        schedule["webhookSecret"] = json!("must not reach the UI");
+        let mut projected_configuration = configuration.clone();
+        projected_configuration["schedule"] = json!(input.schedule);
+        let body = json!({ "schedule": schedule, "configuration": projected_configuration });
+        let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+        let (_, reader) = phase2_service(&base);
+        let editable = reader.schedule_edit("org-1", SCHEDULE).unwrap();
+        assert!(request.join().unwrap().text.starts_with(&format!("GET /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/edit HTTP/1.1")));
+        let projected = serde_json::to_value(&editable).unwrap();
+        assert_eq!(projected["configuration"], projected_configuration);
+        assert_eq!(projected["schedule"]["consoleUrl"], schedule["consoleUrl"]);
+        assert!(projected["schedule"].get("webhookSecret").is_none());
+
+        let revision = editable.schedule.updated_at.unwrap();
+        schedule["updatedAt"] = json!(revision + 1);
+        let body = json!({ "schedule": schedule });
+        let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+        let (_, writer) = phase2_service(&base);
+        let updated = writer.schedule_patch("org-1", SCHEDULE, revision, true, &input).unwrap();
+        assert_eq!(updated.updated_at, Some(revision + 1));
+        let request = request.join().unwrap();
+        assert!(request.text.starts_with(&format!("PATCH /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE} HTTP/1.1")));
+        let mut expected = configuration;
+        assert!(expected["schedule"].get("hour").is_none());
+        assert!(expected["schedule"].get("weekdays").is_none());
+        expected["expectedUpdatedAt"] = json!(revision);
+        expected["confirmProviderSpend"] = json!(true);
+        assert_eq!(sent_body(&request), expected);
+    }
+
+    #[test]
+    fn phase2_organization_automations_patch_preserves_active_run_refusal() {
+        let (base, _, request) = serve_once(
+            response("409 Conflict", r#"{"error":"cloud_schedule_run_active"}"#, ""),
+            Duration::ZERO,
+        );
+        let (_, service) = phase2_service(&base);
+        let error = service.schedule_patch("org-1", SCHEDULE, 10, true, &schedule_input()).unwrap_err();
+        assert_eq!(error.code, "cloud_schedule_run_active");
+        assert!(request.join().unwrap().text.starts_with("PATCH "));
+    }
+
+    #[test]
+    fn phase2_organization_automations_project_creator_without_prompt_or_webhook_secret() {
+        let mut schedule = schedule_json(SCHEDULE, "workspace-1");
+        schedule["creator"] = json!({ "userId": "user-1", "displayName": "Sam" });
+        schedule["prompt"] = json!("not part of the list view");
+        schedule["webhookSecret"] = json!("not part of the list view");
+        let body = json!({ "schedules": [schedule] });
+        let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+        let (_, service) = test_service(&base);
+        let listed = service.schedules(Some("org-1"), None).unwrap();
+        assert!(request.join().unwrap().text.starts_with("GET /v1/desktop/orgs/org-1/cloud-schedules HTTP/1.1"));
+        let value = serde_json::to_value(&listed).unwrap();
+        let row = &value["schedules"][0];
+        assert_eq!(row["creator"], schedule["creator"]);
+        assert!(row.get("prompt").is_none());
+        assert!(row.get("webhookSecret").is_none());
+    }
+
     fn phase2_automation_contract_schedules_are_listed_for_one_workspace_and_an_answer_about_another_is_refused() {
         let body = json!({ "schedules": [schedule_json(SCHEDULE, "workspace-1")] });
         let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
@@ -8789,6 +11937,10 @@ mod tests {
         let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
         let (_, service) = test_service(&base);
         let created = service.schedule_create(None, &schedule_input()).unwrap();
+        let wire = serde_json::to_value(&created).unwrap();
+        assert_eq!(wire["webhookTrigger"], Value::Null);
+        assert!(wire.get("webhookSecret").is_none());
+        let created = created.view;
         let captured = request.join().unwrap();
         assert!(captured.text.starts_with("POST /v1/desktop/orgs/org-1/cloud-schedules HTTP/1.1"));
         assert_eq!(
@@ -8939,7 +12091,7 @@ mod tests {
     }
 
     fn phase2_automation_contract_a_refused_schedule_keeps_the_servers_reason() {
-        for code in ["cloud_schedule_runtime_unsupported", "cloud_schedule_cleanup_pending", "cloud_schedule_prompt_shell_command", "cloud_schedule_prompt_slash_command", "cloud_schedule_prompt_file_mention"] {
+        for code in ["cloud_schedule_revision_conflict", "cloud_schedule_runtime_unsupported", "cloud_schedule_cleanup_pending", "cloud_schedule_prompt_shell_command", "cloud_schedule_prompt_slash_command", "cloud_schedule_prompt_file_mention"] {
             let (base, _, request) = serve_once(response("409 Conflict", &json!({ "error": code }).to_string(), ""), Duration::ZERO);
             let (_, service) = test_service(&base);
             let error = service.schedule_create(None, &schedule_input()).unwrap_err();

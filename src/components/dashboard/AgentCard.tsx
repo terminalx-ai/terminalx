@@ -112,11 +112,11 @@ export function AgentCard({
               open();
             }}
             onFocus={onFocus}
-            className="min-w-0 flex-1 truncate text-left text-[13px] font-medium outline-none after:absolute after:inset-0"
+            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
           >
             {session.title}
           </button>
-          <span className="shrink-0 text-[11px] tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
+          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
             {relativeTime(session.modified)}
           </span>
           <DropdownMenuTrigger asChild>
@@ -127,7 +127,7 @@ export function AgentCard({
               className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
               onClick={(e) => e.stopPropagation()}
             >
-              <span className="text-[13px] leading-none">…</span>
+              <span className="text-xs leading-none">…</span>
             </Button>
           </DropdownMenuTrigger>
         </div>
@@ -135,12 +135,12 @@ export function AgentCard({
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {quick ? (
             // No branch or worktree to name: where it runs instead.
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground" title={session.cwd}>
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd}>
               <FolderOpen className="size-2.5 shrink-0" />
               <span className="truncate">{quickChatPlace(session)}</span>
             </span>
           ) : (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
               <GitBranch className="size-2.5 shrink-0" />
               <span className="truncate font-mono">{workspaceName(session)}</span>
             </span>
@@ -153,7 +153,7 @@ export function AgentCard({
                 void openExternalWebUrl(session.issue!.url);
               }}
               title={session.issue.title}
-              className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <CircleDot className="size-2.5" />
               <span className="font-mono">{session.issue.identifier}</span>
@@ -170,7 +170,7 @@ export function AgentCard({
           <Snippet who={agentName} text={summary?.lastReply} />
         )}
 
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           {project ? <ProjectGlyph project={project} size={12} /> : quick ? <MessageCircle className="size-3" /> : <FolderOpen className="size-3" />}
           <span className="min-w-0 truncate">{sessionProjectName(session, project)}</span>
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
@@ -276,11 +276,11 @@ export function CloudAgentCard({
               onOpen();
             }}
             onFocus={onFocus}
-            className="min-w-0 flex-1 truncate text-left text-[13px] font-medium outline-none after:absolute after:inset-0"
+            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
           >
             {session.title}
           </button>
-          <span className="shrink-0 text-[11px] tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
+          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
             {relativeTime(session.modified)}
           </span>
           <DropdownMenuTrigger asChild>
@@ -291,19 +291,19 @@ export function CloudAgentCard({
               className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
               onClick={(e) => e.stopPropagation()}
             >
-              <span className="text-[13px] leading-none">…</span>
+              <span className="text-xs leading-none">…</span>
             </Button>
           </DropdownMenuTrigger>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {(session.worktreeName || session.branch) && (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
               <GitBranch className="size-2.5 shrink-0" />
               <span className="truncate font-mono">{workspaceName(session)}</span>
             </span>
           )}
-          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground" title={`Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer`}>
+          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer`}>
             <Cloud className="size-2.5 shrink-0" />
             <span className="truncate">{session.workspaceName}</span>
           </span>
@@ -313,7 +313,7 @@ export function CloudAgentCard({
         {column === "needs" && <Snippet who={agentName} text={state} tone="warning" />}
         {session.stopped && <Snippet who={agentName} text="Workspace stopped" />}
 
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           <FolderGit2 className="size-3 shrink-0" />
           <span className="min-w-0 truncate">{session.projectName}</span>
           <span className="shrink-0">· {session.orgName}</span>
@@ -408,11 +408,11 @@ export function MachineAgentCard({
               onOpen();
             }}
             onFocus={onFocus}
-            className="min-w-0 flex-1 truncate text-left text-[13px] font-medium outline-none after:absolute after:inset-0"
+            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
           >
             {session.title}
           </button>
-          <span className="shrink-0 text-[11px] tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
+          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
             {relativeTime(session.modified)}
           </span>
           <DropdownMenuTrigger asChild>
@@ -423,19 +423,19 @@ export function MachineAgentCard({
               className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
               onClick={(e) => e.stopPropagation()}
             >
-              <span className="text-[13px] leading-none">…</span>
+              <span className="text-xs leading-none">…</span>
             </Button>
           </DropdownMenuTrigger>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {(session.worktreeName || session.branch) && (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
               <GitBranch className="size-2.5 shrink-0" />
               <span className="truncate font-mono">{workspaceName(session)}</span>
             </span>
           )}
-          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground" title={`Runs on ${session.machineName}, not on ${thisComputer}`}>
+          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs on ${session.machineName}, not on ${thisComputer}`}>
             <MachineIcon machine={machine} className="size-2.5 shrink-0" />
             <span className="truncate">{session.machineName}</span>
           </span>
@@ -445,7 +445,7 @@ export function MachineAgentCard({
         {state && <Snippet who={agentName} text={state} tone="warning" />}
         {!session.connected && <Snippet who={session.machineName} text="Not connected · last known state" />}
 
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           <FolderGit2 className="size-3 shrink-0" />
           <span className="min-w-0 truncate">{session.projectName}</span>
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
@@ -464,8 +464,8 @@ export function MachineAgentCard({
 /** One line of what was said: who said it, then as much as fits. */
 function Snippet({ who, text, tone, icon }: { who: string; text?: string | null; tone?: "warning"; icon?: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-baseline gap-1.5 text-[12px] leading-snug">
-      <span className="flex shrink-0 items-center gap-1 text-[11px] text-faint">
+    <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-snug">
+      <span className="flex shrink-0 items-center gap-1 text-2xs text-faint">
         {icon}
         {who}
       </span>

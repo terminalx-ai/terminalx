@@ -16,6 +16,7 @@ import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
+import { requestUncommittedScope } from "@/lib/onDemandReview";
 import { openFile } from "@/lib/editors";
 import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -24,6 +25,11 @@ import type { WorkStatus } from "@/types/session";
 import { onPanelTab, rememberPanelTab, rememberedPanelTab, takePanelTab, type PanelTab } from "@/lib/panelTab";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
+import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
+import { LocalArtifactsTab } from "@/components/artifacts/LocalArtifactsTab";
+import { useAccount } from "@/lib/account";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
+import { teamArtifactOrg } from "@/lib/teamArtifacts";
 
 export type { PanelTab };
 export const PANEL_MIN = 300;
@@ -58,6 +64,8 @@ export function clampPanelWidth(width: number, viewportWidth?: number, sidebarWi
 }
 
 const TABS: { id: PanelTab; label: string; shortcut?: ShortcutId }[] = [
+  // A session's team templates (PRO-158, 06.04), while the organization has team artifacts.
+  { id: "artifacts", label: "Artifacts" },
   // Changes (committing and history) and Checks (the pull request, its checks and the branch's next step) are tabs
   // of their own (PRO-394, design 05.02). Checks keeps the "branch" id, so every link and shortcut to it still lands.
   { id: "changes", label: "Changes", shortcut: "panel.changes" },
@@ -186,8 +194,17 @@ export const RightPanel = memo(function RightPanel({
   // The branch picture reads this computer's checkout; a cloud workspace's Branch tab is its pull request alone, and its panel opens on Changes.
   const branchPicture = !gitSource?.cloud;
   const selectedTab: PanelTab = picked ?? (branchPicture ? "branch" : "changes");
+  const { status: account } = useAccount();
+  const privacy = useDataPrivacy();
+  const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
+  const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
+  const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
   const tab: PanelTab =
-    selectedTab === "ports"
+    selectedTab === "artifacts"
+      ? hasArtifactsTab
+        ? "artifacts"
+        : fallback
+      : selectedTab === "ports"
       ? ports
         ? "ports"
         : fallback
@@ -246,6 +263,11 @@ export const RightPanel = memo(function RightPanel({
     setFocusPr((n) => n + 1);
   });
   useShortcut("panel.files", () => setTab("files"));
+  useShortcut("git.uncommittedChanges", () => {
+    if (!isGit) return;
+    setTab("changes");
+    requestUncommittedScope();
+  });
 
   const [viewportTick, setViewportTick] = useState(0);
   const bounds = panelBounds();
@@ -325,7 +347,7 @@ export const RightPanel = memo(function RightPanel({
       />
       <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline px-2">
         <div role="tablist" aria-label="Panel views" className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none">
-          {TABS.filter((t) => (t.id === "ports" ? !!ports : t.id === "computer" ? computer : t.id === "browser" ? browser && !!sessionId : isGit || t.id === "files")).map((t) => (
+          {TABS.filter((t) => (t.id === "artifacts" ? hasArtifactsTab : t.id === "ports" ? !!ports : t.id === "computer" ? computer : t.id === "browser" ? browser && !!sessionId : isGit || t.id === "files")).map((t) => (
             <WithTooltip key={t.id} label={t.id === "branch" && checksMark === "failed" ? "Checks · failing" : t.label} shortcut={t.shortcut}>
               <button
                 type="button"
@@ -333,7 +355,7 @@ export const RightPanel = memo(function RightPanel({
                 aria-pressed={tab === t.id}
                 className={cn(
                   // Tabs as the design's pills (05.02): the open one filled.
-                  "flex h-7 shrink-0 items-center rounded-md px-2 text-[12.5px] whitespace-nowrap transition-colors",
+                  "flex h-7 shrink-0 items-center rounded-md px-2 text-xs whitespace-nowrap transition-colors",
                   tab === t.id ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -351,7 +373,7 @@ export const RightPanel = memo(function RightPanel({
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {targetLabel && (
-            <span className="max-w-28 truncate px-1 font-mono text-[10px] text-faint" title={targetLabel}>
+            <span className="max-w-28 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}
@@ -369,7 +391,7 @@ export const RightPanel = memo(function RightPanel({
             aria-label="Repository"
             value={repositories.selected ?? ""}
             onChange={(event) => repositories.onSelect(event.target.value || null)}
-            className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-[11px] outline-none focus:border-ring"
+            className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-2xs outline-none focus:border-ring"
           >
             {!repositories.selected && <option value="">Choose a repository…</option>}
             {repositories.list.map((repo) => (
@@ -381,12 +403,12 @@ export const RightPanel = memo(function RightPanel({
         </div>
       )}
       {!isGit && gitNote && (
-        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-[11px] text-muted-foreground" role="note" data-testid="panel-no-repository">
+        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" role="note" data-testid="panel-no-repository">
           {gitNote}
         </p>
       )}
       {readOnlyReason && (
-        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-[11px] text-muted-foreground" data-testid="panel-read-only">
+        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" data-testid="panel-read-only">
           {readOnlyReason}
         </p>
       )}
@@ -442,6 +464,11 @@ export const RightPanel = memo(function RightPanel({
             </div>
           </>
         )}
+        {/* Local session artifacts (PRO-245) or organization templates when no local session. */}
+        {tab === "artifacts" && hasLocalArtifacts && sessionId && (
+          <LocalArtifactsTab key={`${sessionId}:${refreshTick}`} sessionId={sessionId} cwd={cwd} tabId={mentionTabId ?? null} active />
+        )}
+        {tab === "artifacts" && !hasLocalArtifacts && artifactsOrg && <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />}
         {/* Only while shown: it reads the workspace's ports on a timer. */}
         {ports && tab === "ports" && (
           <div className="flex h-full flex-col" data-testid="panel-ports">

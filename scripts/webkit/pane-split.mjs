@@ -103,7 +103,7 @@ try {
     await panel(page, "b1").getByText("Streaming b1 update 3").waitFor();
     await panel(page, "a2").getByText("Streaming a2 update 4").waitFor();
     const mod = await page.evaluate(() => /Mac/.test(navigator.platform) ? "Meta" : "Control");
-    await page.keyboard.press(`${mod}+Alt+o`);
+    await page.keyboard.press(`${mod}+Alt+]`);
     await page.waitForFunction(() => document.activeElement?.closest('[role="tabpanel"]')?.id === "session-agent-panel-a2");
 
     // A browser restart re-reads the backend's persisted layout and active tabs.

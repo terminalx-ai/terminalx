@@ -194,14 +194,14 @@ export function MachineUpdateConfirm({
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       <DialogContent width="max-w-[480px]" data-testid="machine-update-confirm">
-        <DialogTitle className="text-[15px] font-semibold leading-6">Update {name} to TerminalX {version}?</DialogTitle>
-        <DialogDescription className="mt-1 text-[12.5px] leading-[19px] text-muted-foreground">
+        <DialogTitle className="text-sm font-semibold leading-6">Update {name} to TerminalX {version}?</DialogTitle>
+        <DialogDescription className="mt-1 text-xs leading-[19px] text-muted-foreground">
           Running sessions and terminals carry over to the new version. {name} is back in under a minute.
         </DialogDescription>
         {status.blockers.length > 0 && (
           <section className="mt-4 grid gap-1.5" aria-label="These stop">
             <div className={sectionLabel}>These stop</div>
-            <ul className="grid gap-1 text-[13px]" data-testid="machine-update-blockers">
+            <ul className="grid gap-1 text-xs" data-testid="machine-update-blockers">
               {status.blockers.map((blocker) => (
                 <li key={blocker.id}>{blocker.title}</li>
               ))}
@@ -211,12 +211,12 @@ export function MachineUpdateConfirm({
         {status.otherComputers.length > 0 && (
           <section className="mt-4 grid gap-1.5" aria-label="Also connected">
             <div className={sectionLabel}>Also connected</div>
-            <ul className="grid gap-1 text-[13px]" data-testid="machine-update-others">
+            <ul className="grid gap-1 text-xs" data-testid="machine-update-others">
               {status.otherComputers.map((computer) => (
                 <li key={computer.id}>{computer.label}</li>
               ))}
             </ul>
-            <p className="text-[12.5px] text-muted-foreground">They lose {name} while it updates, and reconnect by themselves.</p>
+            <p className="text-xs text-muted-foreground">They lose {name} while it updates, and reconnect by themselves.</p>
           </section>
         )}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
@@ -258,8 +258,8 @@ export function MachineVersionBanner({ machineId, view }: { machineId: string; v
       <div className="flex items-center gap-3">
         <Package className="size-4 shrink-0 text-warning" aria-hidden />
         <div className="min-w-0 flex-1 leading-5">
-          <div className="text-[13px] font-medium">{versionsText(view)}</div>
-          <p className="text-[12.5px] leading-[19px] text-muted-foreground">{bannerText(view)}</p>
+          <div className="text-xs font-medium">{versionsText(view)}</div>
+          <p className="text-xs leading-[19px] text-muted-foreground">{bannerText(view)}</p>
           {view.gap && view.gap.hidden.length > 0 && (
             <ul className="sr-only" aria-label="Hidden until updated" data-testid="machine-hidden-features">
               {view.gap.hidden.map((feature) => (
@@ -271,7 +271,7 @@ export function MachineVersionBanner({ machineId, view }: { machineId: string; v
         <UpdateButton action={action} />
       </div>
       {action.note && (
-        <p role="status" className="mt-2 pl-7 text-[12.5px] text-muted-foreground" data-testid="machine-update-note">
+        <p role="status" className="mt-2 pl-7 text-xs text-muted-foreground" data-testid="machine-update-note">
           {action.note}
         </p>
       )}

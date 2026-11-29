@@ -42,25 +42,25 @@ export function ViewOptionsMenu({ copyKeys, onCopy, onDownload, onReveal, disabl
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[262px]" data-testid="view-options-menu">
         <DropdownMenuLabel className="px-2.5 pt-2 pb-1">View options</DropdownMenuLabel>
-        <DropdownMenuCheckboxItem checked={editorWrap} onCheckedChange={(on) => setPrefs({ editorWrap: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-[12.5px]">
+        <DropdownMenuCheckboxItem checked={editorWrap} onCheckedChange={(on) => setPrefs({ editorWrap: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-xs">
           Wrap lines
         </DropdownMenuCheckboxItem>
-        <DropdownMenuCheckboxItem checked={editorShowWhitespace} onCheckedChange={(on) => setPrefs({ editorShowWhitespace: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-[12.5px]">
+        <DropdownMenuCheckboxItem checked={editorShowWhitespace} onCheckedChange={(on) => setPrefs({ editorShowWhitespace: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-xs">
           Show whitespace
         </DropdownMenuCheckboxItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={disabled} onSelect={onCopy} className="h-8 gap-2.5 px-2.5 text-[12.5px] [&_svg]:size-3.5">
+        <DropdownMenuItem disabled={disabled} onSelect={onCopy} className="h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5">
           <Copy />
           Copy file contents
           {copyKeys.length > 0 && <MenuShortcut keys={copyKeys} />}
         </DropdownMenuItem>
-        <DropdownMenuItem disabled={disabled} onSelect={onDownload} className="h-8 gap-2.5 px-2.5 text-[12.5px] [&_svg]:size-3.5">
+        <DropdownMenuItem disabled={disabled} onSelect={onDownload} className="h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5">
           <Download />
           Download
         </DropdownMenuItem>
         {onReveal && <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={onReveal} className="h-8 gap-2.5 px-2.5 text-[12.5px] [&_svg]:size-3.5">
+          <DropdownMenuItem onSelect={onReveal} className="h-8 gap-2.5 px-2.5 text-xs [&_svg]:size-3.5">
             <FolderOpen />
             {revealInFileManager}
           </DropdownMenuItem>
@@ -149,7 +149,7 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
           <Button variant="ghost" size="xs" onClick={onSave} disabled={saveDisabled} aria-label="Save" title={`Save ${joinKeycaps(saveKeys)}`}>
             <Save className="size-3.5" />
             <span className="hidden @min-[440px]/editor-toolbar:inline">Save</span>
-            <kbd className="ml-1 hidden text-[10px] text-faint @min-[520px]/editor-toolbar:inline">{joinKeycaps(saveKeys)}</kbd>
+            <kbd className="ml-1 hidden text-2xs text-faint @min-[520px]/editor-toolbar:inline">{joinKeycaps(saveKeys)}</kbd>
           </Button>
         </span>
       </div>

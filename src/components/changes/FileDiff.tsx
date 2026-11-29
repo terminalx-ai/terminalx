@@ -10,6 +10,9 @@ import type { GitSource } from "@/lib/gitSource";
 import mediaTypes from "@/lib/mediaTypes.json";
 import { fileName } from "@/lib/paths";
 import { DiffModeToggle, DiffViewOptionsMenu } from "./DiffOptions";
+import { OpenInSplitButton } from "@/components/external/OpenInButton";
+import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
+import { bindingText } from "@/lib/shortcuts";
 import { DiffPane } from "./DiffPane";
 import { EmptyState } from "./EmptyState";
 
@@ -26,7 +29,7 @@ export function formatSize(bytes: number): string {
 /** The diff header's file: icon and path in a chip, the path cut from the start of its folders last. */
 export function PathChip({ path, size }: { path: string; size?: number | null }) {
   return <>
-    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border border-hairline px-2 font-mono text-[12.5px]" title={path}>
+    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border border-hairline px-2 font-mono text-xs" title={path}>
       <FileTypeIcon name={fileName(path)} isDir={false} size={13} />
       <span className="min-w-0 truncate">{path}</span>
     </span>
@@ -114,6 +117,24 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
   }, [source, path, oldPath, base, head, kind, retry, text]);
 
   const textView = pair?.kind === "text" && (kind !== "svg" || raw);
+  const localRoot = !source.cloud && source.key.startsWith("local:") ? source.key.slice(6) : null;
+  const externalPath = localRoot ? `${localRoot}/${path}` : null;
+  const { defaultApp: defaultExternalApp } = useExternalApps(Boolean(externalPath));
+  const firstChangedLine = (() => {
+    if (pair?.kind !== "text") return 1;
+    const beforeLines = pair.before.split("\n");
+    const afterLines = pair.after.split("\n");
+    const limit = Math.max(beforeLines.length, afterLines.length);
+    for (let i = 0; i < limit; i++) {
+      if (beforeLines[i] !== afterLines[i]) return Math.min(i + 1, Math.max(1, afterLines.length));
+    }
+    return 1;
+  })();
+  const openExternal = externalPath ? {
+    label: defaultExternalApp ? `Open in ${defaultExternalApp.name} at line ${firstChangedLine}` : `Open at line ${firstChangedLine}`,
+    shortcut: bindingText("mod+o"),
+    onSelect: () => { void openInDefaultExternalApp({ path: externalPath, line: firstChangedLine }); },
+  } : undefined;
   const [copied, setCopied] = useState(false);
   const copy = pair?.kind === "text" ? () => {
     setCopyStatus(null);
@@ -129,7 +150,8 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
         {kind === "svg" && pair?.kind === "text" && <Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button>}
         {copy && <Button size="icon-xs" variant="ghost" aria-label="Copy file contents" title="Copy file contents" onClick={copy}>{copied ? <Check /> : <Copy />}</Button>}
         {textView && <DiffModeToggle />}
-        <DiffViewOptionsMenu fileKey={fileKey} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />
+        {externalPath && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={path} />}
+        <DiffViewOptionsMenu fileKey={fileKey} openExternal={openExternal} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />
       </div>
     </div>}
     {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}

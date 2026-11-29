@@ -214,7 +214,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
           {!embedded && <p className="px-3 pb-2 text-xs text-muted-foreground">Commit uncommitted changes here. Changes reviews all workspace work against your target branch.</p>}
           {writable && <div className={cn("px-3 pb-2", embedded && "pt-2")}>
             {author !== undefined && (
-              <div className="mb-1 truncate px-1 text-[11px] text-faint" data-testid="commit-author">
+              <div className="mb-1 truncate px-1 text-2xs text-faint" data-testid="commit-author">
                 {author ? `Committing as ${author}` : "No Git identity on this computer: set user.name and user.email to commit."}
               </div>
             )}
@@ -234,10 +234,10 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                 }}
                 rows={2}
                 placeholder={`Commit message (${bindingText("mod+enter")} to commit)`}
-                className="w-full resize-none bg-transparent px-1 text-[13px] outline-none placeholder:text-faint"
+                className="w-full resize-none bg-transparent px-1 text-xs outline-none placeholder:text-faint"
               />
               {previousMessage !== null && (
-                <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground" role="status">
+                <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-2xs text-muted-foreground" role="status">
                   <span>Replaced your previous commit message.</span>
                   <Button
                     type="button"
@@ -252,8 +252,8 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                   </Button>
                 </div>
               )}
-              {source.generateCommitMessage && <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px]">
-                <Checkbox className="text-[11px] text-foreground" label="Write commit messages with the agent" checked={prefs.writeCommitMessagesWithAgent} onChange={(on) => setPrefs({ writeCommitMessagesWithAgent: on })}>Write commit messages with the agent</Checkbox>
+              {source.generateCommitMessage && <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-2xs">
+                <Checkbox className="text-2xs text-foreground" label="Write commit messages with the agent" checked={prefs.writeCommitMessagesWithAgent} onChange={(on) => setPrefs({ writeCommitMessagesWithAgent: on })}>Write commit messages with the agent</Checkbox>
                 <span className="text-faint">Uses your own quota.</span>
                 {prefs.writeCommitMessagesWithAgent && <><select aria-label="Commit message agent" value={commitAgent} onChange={(event) => setCommitAgent(event.target.value as "claude" | "codex")} className="rounded bg-background px-1 py-0.5"><option value="claude">Claude</option><option value="codex">Codex</option></select><Button size="xs" variant="secondary" disabled={!staged.length || !!busy} onClick={generateMessage}>{busy === "generate message" ? <Loader2 className="animate-spin" /> : null}Generate message</Button></>}
               </div>}
@@ -379,8 +379,8 @@ function CommitRow({ source, commit, open, onToggle, onReview }: { source: GitSo
       >
         <ChevronRight className={cn("mt-0.5 size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[12.5px]">{commit.subject}</div>
-          <div className="truncate text-[11px] text-faint">
+          <div className="truncate text-xs">{commit.subject}</div>
+          <div className="truncate text-2xs text-faint">
             <span className="font-mono">{commit.shortSha}</span> · {commit.author} · {relativeTime(commit.date)}
           </div>
         </div>

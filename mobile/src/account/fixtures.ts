@@ -20,4 +20,3 @@ export const plainRead = (): AccountDeletionRead => accountDeletionReadSchema.pa
   deletion: null,
   notice: null,
 });
-

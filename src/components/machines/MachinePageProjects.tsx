@@ -73,9 +73,9 @@ export function MachinePageProjects({
   };
 
   let body;
-  if (!connected) body = <p className="px-3.5 py-3 text-[12.5px] text-muted-foreground">Its projects show once {machine.name} is connected.</p>;
-  else if (!ready) body = <p className="px-3.5 py-3 text-[12.5px] text-muted-foreground">Reading its projects…</p>;
-  else if (!projects.length) body = <p className="px-3.5 py-3 text-[12.5px] text-muted-foreground">{machine.name} has no projects yet.</p>;
+  if (!connected) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">Its projects show once {machine.name} is connected.</p>;
+  else if (!ready) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">Reading its projects…</p>;
+  else if (!projects.length) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{machine.name} has no projects yet.</p>;
   else
     body = (
       <ul aria-label={`Projects on ${machine.name}`} className="divide-y divide-hairline">
@@ -97,7 +97,7 @@ export function MachinePageProjects({
       </div>
       <div className={pageCard}>{body}</div>
       {error && (
-        <p role="alert" className="text-[12.5px] text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           {error}
         </p>
       )}
@@ -114,12 +114,12 @@ function ProjectRow({ node, machine, canManage, removing, onRemove }: { node: Ma
     <li className="flex min-h-12 items-center gap-3 px-3.5 py-2" data-testid="machine-page-project" data-project={project.projectId} {...(canManage ? menu.surface : {})}>
       <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] font-medium">{project.name}</div>
-        <div className="truncate font-mono text-[12px] text-faint" title={project.path} data-testid="machine-project-path">
+        <div className="truncate text-xs font-medium">{project.name}</div>
+        <div className="truncate font-mono text-xs text-faint" title={project.path} data-testid="machine-project-path">
           {project.path}
         </div>
       </div>
-      <span className="shrink-0 text-[12px] text-faint" data-testid="machine-project-sessions">
+      <span className="shrink-0 text-xs text-faint" data-testid="machine-project-sessions">
         {sessionCountText(node.sessions.length)}
       </span>
       {canManage &&
@@ -181,11 +181,11 @@ function RemoveMachineProjectDialog({ machine, client, node, onClose }: { machin
             {project.name} leaves {machine.name}’s projects, here and on every computer that operates it. It has {count === 1 ? "1 session" : `${count} sessions`}.
           </span>
           <span>
-            Its folder <span className="break-all font-mono text-[12px]">{project.path}</span>, its worktrees and its sessions stay on {machine.name}. Nothing is deleted; add the folder again to bring it back.
+            Its folder <span className="break-all font-mono text-xs">{project.path}</span>, its worktrees and its sessions stay on {machine.name}. Nothing is deleted; add the folder again to bring it back.
           </span>
         </DialogDescription>
         {error && (
-          <p role="alert" className="text-[12.5px] text-destructive">
+          <p role="alert" className="text-xs text-destructive">
             {error}
           </p>
         )}

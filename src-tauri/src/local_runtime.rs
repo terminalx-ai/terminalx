@@ -538,7 +538,7 @@ mod tests {
         use crate::events::Payload;
         let asked = |reason: Option<&str>| Payload::PermissionRequested {
             request_id: "r".into(), tool_use_id: String::new(), tool_name: "Bash".into(), input: json!({"command": "ls"}),
-            cwd: None, title: None, description: Some("List files".into()), reason: reason.map(String::from), options: vec![],
+            cwd: None, title: None, description: Some("List files".into()), reason: reason.map(String::from), agent_id: None, agent_type: None, options: vec![],
         };
         let reason = crate::harness::claude::mapper::safety_check_reason("Bash");
         assert_eq!(background_notice(&asked(Some(reason))), Some(("Agent needs you", Some(reason.to_string()))));

@@ -20,6 +20,7 @@ import {
 } from "@terminalx/portable/workspace";
 import type {
   BranchInfo,
+  DetectedFavicon,
   IssueRef,
   ChangedFile,
   CommitInfo,
@@ -414,13 +415,25 @@ export const api = {
    */
   accountRefreshRoles: (force: boolean) => invoke<{ status: AccountStatus; fresh: boolean }>("account_refresh_roles", { force }),
   accountSignIn: () => invoke<AccountStatus>("account_sign_in"),
+  accountSignInSso: (organizationId: string, connectionId?: string | null) =>
+    invoke<AccountStatus>("account_sign_in_sso", { organizationId, connectionId: connectionId ?? null }),
+  accountCancelSignIn: () => invoke<AccountStatus>("account_cancel_sign_in"),
   accountPasteCallback: (link: string) => invoke<void>("account_paste_callback", { link }),
   /** Opens the organization's page in the web console, in the system browser. */
   organizationConsoleOpen: (organizationId: string) => invoke<void>("organization_console_open", { organizationId }),
   accountSignOut: () => invoke<AccountStatus>("account_sign_out"),
   /** `selected: false`: created, but selecting it failed. Select it by id; never create again. */
-  organizationCreate: (name: string, idempotencyKey: string) =>
-    invoke<OrganizationSummary & { selected?: boolean }>("organization_create", { name, idempotencyKey }),
+  organizationCreate: (name: string, idempotencyKey: string, slug?: string) =>
+    invoke<OrganizationSummary & { selected?: boolean }>("organization_create", {
+      name,
+      idempotencyKey,
+      ...(slug ? { slug } : {}),
+    }),
+  organizationSlugAvailability: (slug: string, organizationId?: string) =>
+    invoke<OrganizationSlugAvailability>("organization_slug_availability", {
+      slug,
+      organizationId: organizationId ?? null,
+    }),
   organizationSelect: (organizationId: string, contextRevision: string) =>
     invoke<AccountStatus>("organization_select", { organizationId, contextRevision }),
   organizationDelete: (organizationId: string, contextRevision: string, confirmationName: string) =>
@@ -460,8 +473,15 @@ export const api = {
   // Each organization has its own (PRO-107): `orgId` (and a consent's `organizationId`) names any member
   // organization, whatever the active one is; null is the active one.
   cloudAgentLogins: (orgId?: string | null) => invoke<{ credentials: AgentLogin[] }>("cloud_agent_logins", { orgId: orgId ?? null }),
+  cloudAgentLoginAffectedWorkspaces: (provider: AgentLoginProvider, contextRevision: string, orgId?: string | null) =>
+    invoke<AgentLoginAffectedWorkspaces>("cloud_agent_login_affected_workspaces", { provider, contextRevision, orgId: orgId ?? null }),
   cloudAgentLoginConnect: (provider: AgentLoginProvider, source: AgentLoginSource, consent: AgentLoginConsent) =>
     invoke<AgentLogin>("cloud_agent_login_connect", { provider, source, consent }),
+  // Amazon Bedrock as Claude Code's organization login (PRO-200). The page sends the region, test model and the
+  // access key ID; the secret access key or Bedrock API key is asked for in a native secure dialog, never here.
+  // The account service tests it with Bedrock before storing it; a refusal carries Bedrock's own error.
+  cloudAgentBedrockConnect: (settings: BedrockSettings, consent: AgentLoginConsent) =>
+    invoke<AgentLogin>("cloud_agent_bedrock_connect", { settings, consent }),
   cloudAgentLoginRemove: (provider: AgentLoginProvider, contextRevision: string, orgId?: string | null) =>
     invoke<void>("cloud_agent_login_remove", { provider, contextRevision, orgId: orgId ?? null }),
   // A member's own model routes (PRO-18): how agents in the cloud workspaces they create reach their model
@@ -471,6 +491,11 @@ export const api = {
   cloudAgentRouteSave: (save: AgentRouteSave) => invoke<AgentRouteSaved>("cloud_agent_route_save", { save }),
   cloudAgentRouteRemove: (agent: AgentRouteAgent, contextRevision: string, orgId?: string | null) =>
     invoke<AgentRoutes>("cloud_agent_route_remove", { agent, contextRevision, orgId: orgId ?? null }),
+  // Organization routes (PRO-310): set by owners and admins for everyone, per agent and repository.
+  cloudOrganizationRoutes: (orgId?: string | null) => invoke<OrganizationRoutes>("cloud_organization_routes", { orgId: orgId ?? null }),
+  cloudOrganizationRouteAdd: (add: OrganizationRouteAdd) => invoke<OrganizationRouteAdded>("cloud_organization_route_add", { add }),
+  cloudOrganizationRouteRemove: (routeId: string, contextRevision: string, orgId?: string | null) =>
+    invoke<OrganizationRoutes>("cloud_organization_route_remove", { routeId, contextRevision, orgId: orgId ?? null }),
   // "Log in with Claude" (PRO-82): the account service runs the sign-in and keeps a login it can renew.
   // The page opens in the browser; the code it shows is entered in a native dialog, never here.
   cloudAgentClaudeLoginStart: (consent: AgentLoginConsent) => invoke<ClaudeLoginStarted>("cloud_agent_claude_login_start", { consent }),
@@ -511,6 +536,14 @@ export const api = {
   cloudWorkspaceFollow: (orgId: string, workspaceId: string) => invoke<WorkspaceFollowingResponse>("cloud_workspace_follow_put", { orgId, workspaceId, input: {} }),
   cloudWorkspaceUnfollow: (orgId: string, workspaceId: string) => invoke<WorkspaceFollowingResponse>("cloud_workspace_follow_delete", { orgId, workspaceId, input: {} }),
   cloudWorkspaceReassign: (orgId: string, workspaceId: string, input: WorkspaceReassignInput) => invoke<WorkspaceReassignResponse>("cloud_workspace_reassign", { orgId, workspaceId, input }),
+  /** PRO-141: who could be mentioned (`check`), or record a sent message's mentions. Ids only. */
+  /** PRO-241: the organization's current announcement for this build; the runtime sends the app's version. */
+  announcementsCurrent: (orgId: string) => invoke<{ announcement: DesktopAnnouncement | null }>("announcements_current", { orgId }),
+  nudgePreference: (orgId: string) => invoke<{ enabled: boolean }>("nudge_preference", { orgId }),
+  nudgePreferenceSet: (orgId: string, enabled: boolean) => invoke<{ enabled: boolean }>("nudge_preference_set", { orgId, enabled }),
+  nudgeSend: (orgId: string, input: { targetUserId: string; workspaceId: string; sessionId: string; text: string }) =>
+    invoke<{ delivered: boolean }>("nudge_send", { orgId, input }),
+  cloudWorkspaceMentions: (orgId: string, workspaceId: string, input: WorkspaceMentionsInput) => invoke<WorkspaceMentionsResponse>("cloud_workspace_mentions", { orgId, workspaceId, input }),
   desktopPresencePut: (orgId: string, input: PresencePutInput) => invoke<PresencePutResponse>("desktop_presence_put", { orgId, input }),
   desktopPresenceRead: (orgId: string, input: PresenceReadInput) => invoke<PresenceReadResponse>("desktop_presence_read", { orgId, input }),
   desktopInbox: (after = "0", waitMs = 25000) => invoke<DesktopInboxPage>("desktop_inbox", { after, waitMs }),
@@ -521,8 +554,20 @@ export const api = {
     invoke<DesktopReadMarker>("cloud_workspace_read_marker", { orgId, workspaceId, readAt, sessionId: sessionId ?? null }),
   cloudWorkspaceRestart: (workspaceId: string, orgId?: string | null) =>
     invoke<CloudWorkspaceSnapshotDto>("cloud_workspace_restart", { workspaceId, orgId: orgId ?? null }),
+  /** PRO-596: an organization's plan, seats and next charge; errors when its billing readiness is off. */
+  organizationBilling: (orgId: string) => invoke<OrganizationBilling>("organization_billing", { orgId }),
+  /** A fresh Polar customer portal URL for the payer, checked native-side. */
+  organizationBillingPortal: (orgId: string, view: OrganizationBilling["billedTo"]) =>
+    invoke<string>("organization_billing_portal", { orgId, view }),
+  cloudWorkspacePrecreateUsage: (orgId: string) =>
+    invoke<CloudWorkspacePrecreateUsage>("cloud_workspace_precreate_usage", { orgId }),
+  cloudWorkspaceStartProgress: (orgId: string, workspaceId: string, operationId: string) =>
+    invoke<CloudWorkspaceStartProgress>("cloud_workspace_start_progress", { orgId, workspaceId, operationId }),
   cloudWorkspaceDetails: (workspaceId: string, orgId?: string | null) =>
     invoke<CloudWorkspaceDetailsResponse>("cloud_workspace_details", { workspaceId, orgId: orgId ?? null }),
+  /** The workspace's "Cloud browser for agents" switch (PRO-209); `enabled` sets it. */
+  cloudWorkspaceAgentBrowser: (workspaceId: string, orgId: string, enabled?: boolean) =>
+    invoke<CloudWorkspaceAgentBrowser>("cloud_workspace_agent_browser", { workspaceId, orgId, enabled: enabled ?? null }),
   cloudWorkspaceSuspend: (workspaceId: string, orgId?: string | null) =>
     invoke<CloudWorkspaceSnapshotDto>("cloud_workspace_suspend", { workspaceId, orgId: orgId ?? null }).then(projectCloudWorkspaceSnapshot),
   cloudWorkspaceResume: (workspaceId: string, orgId?: string | null) =>
@@ -565,28 +610,51 @@ export const api = {
   cloudAutomationEstimate: (input: CloudAutomationEstimateInput, orgId?: string | null) =>
     invoke<CloudScheduleQuote>("cloud_schedule_estimate", { input, orgId: orgId ?? null }),
   cloudAutomationCreate: (input: CloudAutomationCreateInput, orgId?: string | null) =>
-    invoke<CloudAutomationDto>("cloud_schedule_create", { input, orgId: orgId ?? null }),
+    invoke<CloudAutomationMutationDto>("cloud_schedule_create", { input, orgId: orgId ?? null }),
+  cloudAutomationRotateWebhookSecret: (scheduleId: string, orgId: string) =>
+    invoke<CloudAutomationMutationDto>("cloud_schedule_webhook_rotate", { scheduleId, orgId }),
   cloudAutomationSetActive: (scheduleId: string, active: boolean, orgId?: string | null) =>
     invoke<CloudAutomationDto>("cloud_schedule_set_active", { scheduleId, active, orgId: orgId ?? null }),
+  cloudAutomationEdit: (orgId: string, scheduleId: string) =>
+    invoke<{ schedule: CloudAutomationDto & { updatedAt: number }; configuration: CloudAutomationCreateInput }>("cloud_schedule_edit", { orgId, scheduleId }),
+  cloudAutomationPatch: (orgId: string, scheduleId: string, input: CloudAutomationCreateInput, expectedUpdatedAt: number) =>
+    invoke<CloudAutomationDto>("cloud_schedule_patch", { orgId, scheduleId, input, expectedUpdatedAt, confirmProviderSpend: true }),
+  cloudAutomationRunNow: (orgId: string, scheduleId: string, idempotencyKey: string, confirmProviderSpend: boolean) =>
+    invoke<{ run: CloudScheduleRun; duplicate: boolean }>("cloud_schedule_run_now", { orgId, scheduleId, idempotencyKey, confirmProviderSpend }),
   cloudScheduleDelete: (scheduleId: string, orgId?: string | null) => invoke<void>("cloud_schedule_delete", { scheduleId, orgId: orgId ?? null }),
   /** Pause every active scheduled task of the organization. */
   cloudSchedulesPauseAll: (orgId?: string | null) => invoke<{ paused: number }>("cloud_schedules_pause_all", { orgId: orgId ?? null }),
   /** Who the workspace is shared with, and what the caller may do (PRO-30, docs/CLOUD-SHARING.md). */
-  cloudWorkspaceShares: (workspaceId: string, orgId?: string | null) =>
-    invoke<CloudWorkspaceShares>("cloud_workspace_shares", { workspaceId, orgId: orgId ?? null }),
+  cloudWorkspaceShares: (workspaceId: string, orgId?: string | null, contextRevision?: string) =>
+    invoke<CloudWorkspaceShares>("cloud_workspace_shares", { workspaceId, orgId: orgId ?? null, ...(contextRevision === undefined ? {} : { contextRevision }) }),
+  cloudWorkspaceGroups: (orgId: string, query: string, cursor: string | null, contextRevision: string) =>
+    invoke<CloudGroupPage>("cloud_workspace_groups", { orgId, query, cursor, contextRevision }),
+  cloudWorkspaceSharesApply: (workspaceId: string, orgId: string, request: CloudAccessApply, contextRevision: string) =>
+    invoke<CloudAccessApplied>("cloud_workspace_shares_apply", { workspaceId, orgId, request, contextRevision }),
+  cloudWorkspaceGeneralAccessPut: (workspaceId: string, orgId: string, change: CloudWorkspaceGeneralAccessChange, contextRevision: string) =>
+    invoke<CloudWorkspaceGeneralAccessChange>("cloud_workspace_general_access_put", { workspaceId, orgId, ...change, contextRevision }),
   /** Grant or change a member's share; only managers and the workspace's creator may. */
-  cloudWorkspaceSharePut: (workspaceId: string, userId: string, role: CloudShareRole, canApprove: boolean, orgId?: string | null) =>
-    invoke<{ share: CloudWorkspaceShare; created?: boolean }>("cloud_workspace_share_put", { workspaceId, userId, role, canApprove, orgId: orgId ?? null }),
+  cloudWorkspaceSharePut: (workspaceId: string, userId: string, role: CloudShareRole, canApprove: boolean, orgId?: string | null, contextRevision?: string) =>
+    invoke<{ share: CloudWorkspaceShare; created?: boolean }>("cloud_workspace_share_put", { workspaceId, userId, role, canApprove, orgId: orgId ?? null, ...(contextRevision === undefined ? {} : { contextRevision }) }),
   /** Revoke a member's share; their connections to the workspace close. */
   cloudWorkspaceShareRevoke: (workspaceId: string, userId: string, orgId?: string | null) =>
     invoke<{ share: CloudWorkspaceShare }>("cloud_workspace_share_revoke", { workspaceId, userId, orgId: orgId ?? null }),
+  /** Active signed-in preview links for a cloud workspace (PRO-135). */
+  cloudWorkspacePreviewLinks: (workspaceId: string, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLinks>("cloud_workspace_preview_links", { workspaceId, orgId: orgId ?? null }),
+  /** Create or enable a signed-in preview link for a workspace port (PRO-135). */
+  cloudWorkspacePreviewLinkCreate: (workspaceId: string, port: number, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLink>("cloud_workspace_preview_link_create", { workspaceId, port, orgId: orgId ?? null }),
+  /** Turn off / revoke a signed-in preview link for a workspace port (PRO-135). */
+  cloudWorkspacePreviewLinkRevoke: (workspaceId: string, port: number, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLinkRevoked>("cloud_workspace_preview_link_revoke", { workspaceId, port, orgId: orgId ?? null }),
   /**
    * Who may see the workspace: `organization` so it can be shared, `private` to
    * hide it from everyone but its creator (the server revokes every share with
    * it). Only an organization owner or admin may (`organization_admin_required`).
    */
-  cloudWorkspaceSetAccess: (workspaceId: string, accessMode: "private" | "organization", orgId?: string | null) =>
-    invoke<CloudWorkspace>("cloud_workspace_set_access", { workspaceId, accessMode, orgId: orgId ?? null }),
+  cloudWorkspaceSetAccess: (workspaceId: string, accessMode: "private" | "organization", orgId?: string | null, contextRevision?: string) =>
+    invoke<CloudWorkspace>("cloud_workspace_set_access", { workspaceId, accessMode, orgId: orgId ?? null, ...(contextRevision === undefined ? {} : { contextRevision }) }),
   /** The workspace's idle window and its choices (PRO-410), for whoever may manage it. */
   cloudWorkspaceIdleSuspend: (workspaceId: string, orgId?: string | null) =>
     invoke<CloudWorkspaceIdleSuspend>("cloud_workspace_idle_suspend", { workspaceId, orgId: orgId ?? null }),
@@ -624,10 +692,21 @@ export const api = {
    * refuses instead (`cloud_port_in_use`). The forward closes when the workspace
    * stops, access goes or the active organization changes.
    */
-  cloudPortForward: (connectionId: string, port: number, options: { localPort?: number; exact?: boolean } = {}) =>
-    invoke<CloudPortForward>("cloud_port_forward", { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false }),
+  cloudPortForward: (connectionId: string, port: number, options: { localPort?: number; exact?: boolean; replaceOtherWorkspaces?: boolean } = {}) =>
+    invoke<CloudPortForward>(
+      "cloud_port_forward",
+      options.replaceOtherWorkspaces
+        ? { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false, replaceOtherWorkspaces: true }
+        : { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false },
+    ),
   cloudPortUnforward: (connectionId: string, port: number) => invoke<boolean>("cloud_port_unforward", { connectionId, port }),
   cloudPortForwards: (connectionId: string) => invoke<CloudPortForward[]>("cloud_port_forwards", { connectionId }),
+  cloudPortActiveWorkspaces: (excludeConnectionId?: string | null) =>
+    invoke<ActiveForwardWorkspace[]>("cloud_port_active_workspaces", { excludeConnectionId: excludeConnectionId ?? null }),
+  cloudPortStopWorkspace: (connectionId: string) => invoke<void>("cloud_port_stop_workspace", { connectionId }),
+  portForwardingSettingsGet: () => invoke<PortForwardingSettings>("port_forwarding_settings_get"),
+  portForwardingSettingsSet: (settings: PortForwardingSettings) => invoke<PortForwardingSettings>("port_forwarding_settings_set", { settings }),
+  portForwardingCheckLocalPort: (port: number) => invoke<boolean>("port_forwarding_check_local_port", { port }),
   /** The connection's forwarding switches (PRO-355). */
   cloudPortSettings: (connectionId: string) => invoke<CloudPortSettings>("cloud_port_settings", { connectionId }),
   /** Change either switch; answers the switches as they now are. */
@@ -657,8 +736,12 @@ export const api = {
   pairingDecline: (requestId: string) => invoke<PairingStatus>("pairing_decline", { requestId }),
   /** End a device's live connections and keep its pairing; the phone stops reconnecting. */
   pairingDisconnect: (deviceId: string) => invoke<PairingStatus>("pairing_disconnect", { deviceId }),
+  /** Allow paired phones to control this Mac (PRO-303). */
+  pairingSetRemoteControl: (enabled: boolean) => invoke<PairingStatus>("pairing_set_remote_control", { enabled }),
   /** Keep this Mac awake while a phone is connected. */
   pairingSetKeepAwake: (enabled: boolean) => invoke<PairingStatus>("pairing_set_keep_awake", { enabled }),
+  /** Default for "Guests may approve permissions" when sharing a session (PRO-303). */
+  pairingSetGuestsMayApprove: (enabled: boolean) => invoke<PairingStatus>("pairing_set_guests_may_approve", { enabled }),
   /** This Mac's name as the user's other devices show it (#686). */
   machineName: () => invoke<MachineName>("machine_name"),
   /** Name this Mac; null lets it follow the computer's own name again. */
@@ -675,6 +758,7 @@ export const api = {
   selectProject: (path: string) => invoke<void>("select_project", { path }),
   updateProject: (path: string, patch: ProjectPatch) => invoke<Project>("update_project", { path, patch }),
   setProjectLogo: (path: string, source: string | null) => invoke<Project>("set_project_logo", { path, source }),
+  detectProjectFavicons: (path: string) => invoke<DetectedFavicon[]>("detect_project_favicons", { path }),
   listWorkspaces: (projectPath: string) => invoke<Workspace[]>("list_workspaces", { projectPath }),
   repoMirrorStatus: (sessionId: string) => invoke<RepoMirrorStatus>("repo_mirror_status", { sessionId }),
   repoMirrorStart: (sessionId: string, confirmed: boolean) => invoke<RepoMirrorStatus>("repo_mirror_start", { sessionId, confirmed }),
@@ -785,9 +869,12 @@ export const api = {
   /** Keep the worktree on disk but run the session in the project itself from now on. */
   relocateSession: (sessionId: string) => invoke<SessionEntry>("relocate_session", { sessionId }),
   forkSession: (sessionId: string, tabId: string) => invoke<SessionEntry>("fork_session", { sessionId, tabId }),
-  /** Fork the conversation as it stood at the end of the turn `endSeq` (PRO-379), into a tab beside it or a session of its own. */
+  /** Fork a tab into a new tab in the same workspace from its latest state, even mid-turn (PRO-236). */
+  forkTab: (sessionId: string, tabId: string) =>
+    invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_tab", { sessionId, tabId }),
+  /** Fork the conversation as it stood at the end of the turn `endSeq` (PRO-236, PRO-379), into a tab beside it or a session of its own. */
   forkTurn: (sessionId: string, tabId: string, endSeq: number, into: "tab" | "session") =>
-    invoke<{ session: SessionEntry; tabId: string; note: string | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
+    invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
 
   // harnesses
   listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
@@ -843,9 +930,87 @@ export const api = {
     invoke<CloudMirrorPublished>("cloud_mirror_publish", { organizationId, workspaceId, manifest, etags }),
   cloudMirrorResolve: (organizationId: string, workspaceId: string, manifest: CloudMirrorManifestInput, resolution: "discard" | "export") =>
     invoke<{ paths: number; exportedTo: string | null }>("cloud_mirror_resolve", { organizationId, workspaceId, manifest, resolution }),
+  // Two-way sync local watcher & persistent upload queue (PRO-139).
+  cloudSyncWatchStart: (organizationId: string, workspaceId: string) =>
+    invoke<void>("cloud_sync_watch_start", { organizationId, workspaceId }),
+  cloudSyncWatchStop: (organizationId: string, workspaceId: string) =>
+    invoke<void>("cloud_sync_watch_stop", { organizationId, workspaceId }),
+  cloudSyncScan: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncOp[]>("cloud_sync_scan", { organizationId, workspaceId }),
+  cloudSyncQueue: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncOp[]>("cloud_sync_queue", { organizationId, workspaceId }),
+  cloudSyncReadUpload: (organizationId: string, workspaceId: string, relative: string) =>
+    invoke<CloudSyncUploadPayload>("cloud_sync_read_upload", { organizationId, workspaceId, relative }),
+  cloudSyncAck: (
+    organizationId: string,
+    workspaceId: string,
+    op: CloudSyncOp,
+    result?: { etag?: string | null; version?: string | null; size?: number | null },
+  ) =>
+    invoke<number>("cloud_sync_ack", {
+      organizationId,
+      workspaceId,
+      op,
+      etag: result?.etag ?? null,
+      version: result?.version ?? null,
+      size: result?.size ?? null,
+    }),
+  cloudMirrorSetWritable: (organizationId: string, workspaceId: string, writable: boolean) =>
+    invoke<CloudMirrorStatus>("cloud_mirror_set_writable", { organizationId, workspaceId, writable }),
+  cloudSyncConflicts: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncConflict[]>("cloud_sync_conflicts", { organizationId, workspaceId }),
+  cloudSyncRecordConflict: (
+    organizationId: string,
+    workspaceId: string,
+    relative: string,
+    kind: CloudSyncConflictKind,
+    cloudEtag: string | null,
+    cloudVersion: string | null,
+  ) =>
+    invoke<CloudSyncConflict[]>("cloud_sync_record_conflict", {
+      organizationId,
+      workspaceId,
+      relative,
+      kind,
+      cloudEtag,
+      cloudVersion,
+    }),
+  cloudSyncReadConflictLocal: (organizationId: string, workspaceId: string, relative: string) =>
+    invoke<CloudSyncLocalConflictFile>("cloud_sync_read_conflict_local", { organizationId, workspaceId, relative }),
+  cloudSyncResolveConflict: (
+    organizationId: string,
+    workspaceId: string,
+    relative: string,
+    choice: CloudSyncConflictChoice,
+    options: {
+      cloudDataB64?: string | null;
+      cloudEtag?: string | null;
+      cloudVersion?: string | null;
+      uploadedEtag?: string | null;
+      uploadedVersion?: string | null;
+      size?: number | null;
+      deleted?: boolean;
+      executable?: boolean;
+    } = {},
+  ) =>
+    invoke<CloudSyncConflictResolved>("cloud_sync_resolve_conflict", {
+      organizationId,
+      workspaceId,
+      relative,
+      choice,
+      cloudDataB64: options.cloudDataB64 ?? null,
+      cloudEtag: options.cloudEtag ?? null,
+      cloudVersion: options.cloudVersion ?? null,
+      uploadedEtag: options.uploadedEtag ?? null,
+      uploadedVersion: options.uploadedVersion ?? null,
+      size: options.size ?? null,
+      deleted: options.deleted === true,
+      executable: options.executable === true,
+    }),
   /** The person's global Git identity; it authors their commits in cloud workspaces. */
   gitIdentity: () => invoke<{ name: string; email: string } | null>("git_identity"),
   listBranches: (cwd: string) => invoke<BranchInfo[]>("list_branches", { cwd }),
+  listRemotes: (cwd: string) => invoke<string[]>("list_remotes", { cwd }),
   turnCheckpoint: (sessionId: string, tabId: string, seq: number) => invoke<TurnCheckpoint | null>("turn_checkpoint", { sessionId, tabId, seq }),
   keepTurn: (sessionId: string, tabId: string, seq: number) => invoke<void>("keep_turn", { sessionId, tabId, seq }),
   restoreUndo: (sessionId: string, tabId: string, seq: number, confirmed: string | null = null) => invoke<TurnUndoResult>("restore_undo", { sessionId, tabId, seq, confirmed }),
@@ -864,10 +1029,71 @@ export const api = {
     invoke<CommitInfo[]>("log_commits", { cwd, range: range ?? null, limit: limit ?? 100 }),
 };
 
+export interface OrganizationPlanPrice {
+  currency: "USD";
+  unitAmountMinor: number;
+  interval: "month";
+}
+
+export interface OrganizationPlan {
+  plan: "free" | "pro" | "teams";
+  seatsUsed: number;
+  memberLimit: number | null;
+  catalog: {
+    teams: OrganizationPlanPrice & { memberLimit: number };
+    pro?: OrganizationPlanPrice;
+  };
+  links?: { upgrade?: string; manage?: string };
+  upgradeTarget: "plans";
+}
+
+/** The desktop Organization > Billing page (PRO-596); every value comes from the server. */
+export interface ManagedComputeUsageSummary {
+  provider: "terminalx_managed";
+  plan: "free" | "pro" | "teams";
+  seats: number;
+  periodStart: number;
+  periodEnd: number;
+  runningHoursUsed: number;
+  runningHoursIncluded: number;
+  runningHoursRemaining: number;
+  stoppedDiskGiBHoursUsed: number;
+  stoppedDiskGiBHoursIncluded: number;
+  stoppedDiskGiBHoursRemaining: number;
+  activeWorkspaces: number;
+  concurrentLimit: number;
+  quotaExceeded: boolean;
+  computeSuspendedReason: string | null;
+}
+
+export interface OrganizationBilling {
+  plan: "free" | "pro" | "teams";
+  /** "organization" for a paid Teams plan, or a lapsed one its owner still manages; otherwise the person pays for themselves. */
+  billedTo: "personal" | "organization";
+  seats: { used: number; limit: number } | null;
+  seatPrice: { currency: string; unitAmountMinor: number; interval: "month" } | null;
+  nextCharge: { date: string; amountMinor: number; currency: string } | null;
+  /** Shown to the paying owner only. */
+  payer: string | null;
+  canManageBilling: boolean;
+  managedCompute?: ManagedComputeUsageSummary | null;
+}
+
+export interface OrganizationSso {
+  enabled: boolean;
+  required: boolean;
+  providerName: string;
+  connectionId: string;
+  protocol: "saml" | "oidc" | string;
+  canBypass?: boolean;
+}
+
 export interface OrganizationSummary {
   id: string;
   name: string;
   role: string;
+  slug?: string;
+  avatarUrl?: string | null;
   /** The user's personal organization (PRO-69); absent from older servers. */
   isPersonal?: boolean;
   /** What the cloud offers in this organization (PRO-69); absent from older servers. */
@@ -875,6 +1101,14 @@ export interface OrganizationSummary {
   /** The organization's cloud computer name and colour (PRO-370); null or absent when not chosen. */
   computerName?: string | null;
   computerColor?: string | null;
+  plan?: OrganizationPlan;
+  sso?: OrganizationSso | null;
+}
+
+export interface OrganizationSlugAvailability {
+  slug: string;
+  available: boolean;
+  reason: "available" | "invalid" | "taken" | "current";
 }
 
 export interface AccountIdentity {
@@ -885,6 +1119,18 @@ export interface AccountIdentity {
   organizationId?: string | null;
   /** The person's picture from the sign-in service, an https: URL; absent when it sends none. */
   picture?: string | null;
+  /** Authentication method used for the active session ("sso" or "firebase"). */
+  authMethod?: string | null;
+}
+
+/** PRO-241: the sidebar card's announcement. `link` is https or absent. */
+export interface DesktopAnnouncement {
+  id: string;
+  title: string;
+  body: string;
+  link: string | null;
+  isNew: boolean;
+  publishedAt: string;
 }
 
 export interface AccountStatus {
@@ -892,6 +1138,8 @@ export interface AccountStatus {
   identity: AccountIdentity | null;
   expiresAt: number | null;
   lastError: string | null;
+  /** Set when the server revoked the session after organization access ended (PRO-126 / PRO-129). */
+  accessRevokedOrg?: string | null;
   /** The saved session could not be read: signed-out because nothing loaded, not because anyone signed out. */
   sessionUnreadable?: boolean;
   /**
@@ -911,6 +1159,7 @@ export interface AccountStatus {
   agentCommandWake?: boolean;
   /** True only when the account service reports account.work-claims.v1. */
   workClaims?: boolean;
+  phase2Readiness?: Record<string, string[]>;
 }
 
 /** One organization of the catalog feed: its list, or why it was not listed (the others are unaffected). */
@@ -956,15 +1205,45 @@ export interface CloudMirrorRevision {
 
 export interface CloudMirrorStatus {
   enabled: boolean;
+  writable?: boolean;
   /** Where the mirrored files are on this computer. For display and "show in folder" only. */
   root: string;
   revision: CloudMirrorRevision | null;
   files: number;
+  conflicts?: CloudSyncConflict[];
 }
 
 export interface CloudMirrorDivergence {
   path: string;
   reason: "modified" | "deleted" | "replaced" | "in-the-way";
+}
+
+export type CloudSyncConflictKind = "modified-both" | "deleted-in-cloud-edited-here" | "edited-in-cloud-deleted-here" | "in-the-way";
+
+export type CloudSyncConflictChoice = "keep-local" | "keep-cloud" | "keep-both";
+
+export interface CloudSyncConflict {
+  path: string;
+  kind: CloudSyncConflictKind;
+  baseEtag: string | null;
+  localEtag: string | null;
+  cloudEtag: string | null;
+  cloudVersion: string | null;
+  detectedAtMs: number;
+}
+
+export interface CloudSyncLocalConflictFile {
+  path: string;
+  exists: boolean;
+  binary: boolean;
+  text: string | null;
+  size: number;
+  etag: string | null;
+}
+
+export interface CloudSyncConflictResolved {
+  conflicts: CloudSyncConflict[];
+  cloudCopyPath: string | null;
 }
 
 export interface CloudMirrorManifestInput {
@@ -981,6 +1260,7 @@ export interface CloudMirrorPlan {
   unchanged: number;
   diverged: CloudMirrorDivergence[];
   divergedTotal: number;
+  conflicts?: CloudSyncConflict[];
   /** Listed by the workspace and left out on this computer, by reason. */
   refused: { secret: number; toolConfig: number; gitDirectory: number; collision: number; tooLong: number; invalid: number; onDisk: number };
   upToDate: boolean;
@@ -990,10 +1270,31 @@ export interface CloudMirrorPublished {
   status: CloudMirrorStatus;
   diverged: CloudMirrorDivergence[];
   divergedTotal: number;
+  conflicts?: CloudSyncConflict[];
   written: number;
   removed: number;
   /** Written, then removed again: on the disk they turned out to be something a mirror never holds. */
   takenBack: number;
+}
+
+export type CloudSyncOp =
+  | { kind: "write"; path: string; expectedEtag: string | null; localEtag: string; size: number; queuedAtMs: number }
+  | { kind: "rename"; from: string; to: string; expectedEtag: string | null; queuedAtMs: number }
+  | { kind: "delete"; path: string; expectedEtag: string | null; queuedAtMs: number }
+  | { kind: "mkdir"; path: string; queuedAtMs: number };
+
+export interface CloudSyncUploadPayload {
+  path: string;
+  dataB64: string;
+  size: number;
+  etag: string;
+  expectedEtag: string | null;
+}
+
+export interface CloudSyncQueueChangedEvent {
+  organizationId: string;
+  workspaceId: string;
+  pending: number;
 }
 
 /**
@@ -1174,6 +1475,44 @@ export interface AgentRouteSave {
   saveUnchecked: boolean;
 }
 
+/** An organization route (PRO-310): a custom provider for everyone's workspaces on one repository. */
+export interface OrganizationRoute {
+  id: string;
+  provider: AgentRouteAgent;
+  /** `owner/name`, lowercase. */
+  repository: string;
+  templateId: string;
+  templateVersion: number;
+  templateCurrent: boolean;
+  settings: AgentRouteSettings;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OrganizationRoutes {
+  /** Owners and admins add and remove routes; everyone else reads them. */
+  canManage: boolean;
+  templates: AgentRouteTemplate[];
+  routes: OrganizationRoute[];
+}
+
+export interface OrganizationRouteAdd {
+  organizationId: string | null;
+  contextRevision: string;
+  agent: AgentRouteAgent;
+  repository: string;
+  templateId: string;
+  settings: AgentRouteSettings;
+  saveUnchecked: boolean;
+}
+
+export interface OrganizationRouteAdded {
+  saved: boolean;
+  check: AgentRouteCheckResult | null;
+  routes: OrganizationRoutes | null;
+}
+
 export interface AgentRouteSaved {
   saved: boolean;
   /** This Mac's check of the endpoint, when a credential was entered. */
@@ -1183,10 +1522,26 @@ export interface AgentRouteSaved {
 /** `api-key`: typed into a native secure dialog. `local-login`: the agent's own login on this computer. */
 export type AgentLoginSource = "api-key" | "local-login";
 
+/** How Claude Code reaches Amazon Bedrock (PRO-200). Never a secret. */
+export interface BedrockSettings {
+  auth: "aws-keys" | "api-key";
+  region: string;
+  model: string;
+  /** AWS access keys only. */
+  accessKeyId?: string;
+}
+
+/** What Bedrock answered when it refused the test call (`cloud_agent_bedrock_test_failed`). */
+export interface BedrockTestFailure {
+  status?: number;
+  type: string;
+  message: string;
+}
+
 /** What the service says about a stored agent login; never the login. */
 export interface AgentLogin {
   provider: AgentLoginProvider;
-  authKind: "api-key" | "oauth-credentials-json" | (string & {});
+  authKind: "api-key" | "oauth-credentials-json" | "bedrock" | (string & {});
   fingerprint: string;
   displayIdentity?: string;
   version: number;
@@ -1195,6 +1550,13 @@ export interface AgentLogin {
   sharedUse?: "organization" | "managers" | (string & {});
   /** In the list only: the person who connected this subscription login no longer owns or administers the organization. */
   configurerLeft?: boolean;
+}
+
+export interface AgentLoginAffectedWorkspaces {
+  workspaces: { id: string; name: string }[];
+  count: number;
+  hasMore: boolean;
+  hasHidden: boolean;
 }
 
 export interface ClaudeLoginStarted {
@@ -1369,6 +1731,9 @@ export interface CloudWorkspaceQuote {
 }
 
 export interface CloudWorkspace {
+  number?: number;
+  ownerName?: string | null;
+  webUrl?: string;
   id: string;
   orgId: string;
   name: string;
@@ -1610,15 +1975,29 @@ export interface CloudScheduleGithubTrigger {
   allowForkPullRequests?: boolean;
 }
 
-/** Raw native response. GitHub timers are absent/null, never fabricated. */
+export interface CloudScheduleWebhookTrigger {
+  url: string;
+  secretUpdatedAt: number | null;
+}
+
+/** Raw native response. Event-based automations have no timer. */
 export interface CloudAutomationDto extends Omit<CloudSchedule, "schedule" | "nextRunAt" | "lastRun"> {
+  creator?: { userId: string; displayName: string | null };
+  updatedAt?: number;
+  consoleUrl?: string;
   schedule?: CloudScheduleTiming | null;
   githubTrigger?: CloudScheduleGithubTrigger | null;
+  webhookTrigger?: CloudScheduleWebhookTrigger | null;
   workspaceMode?: "existing" | "fresh" | null;
   archiveAfterDays?: number | null;
   archiveOnPrMerge?: boolean | null;
   nextRunAt?: number | null;
   lastRun?: CloudScheduleRun | null;
+}
+
+export interface CloudAutomationMutationDto extends CloudAutomationDto {
+  /** Only returned at creation or rotation. */
+  webhookSecret?: string;
 }
 
 export interface CloudAutomationDetailDto {
@@ -1627,8 +2006,9 @@ export interface CloudAutomationDetailDto {
 }
 
 export type CloudAutomationTriggerInput =
-  | { schedule: CloudScheduleTiming; githubTrigger?: never }
-  | { schedule?: never; githubTrigger: CloudScheduleGithubTrigger };
+  | { schedule: CloudScheduleTiming; githubTrigger?: never; webhookTrigger?: never }
+  | { schedule?: never; githubTrigger: CloudScheduleGithubTrigger; webhookTrigger?: never }
+  | { schedule?: never; githubTrigger?: never; webhookTrigger: Record<string, never> };
 
 export type CloudAutomationWorkspaceInput =
   | { workspaceMode?: "existing"; archiveAfterDays?: never; archiveOnPrMerge?: false }
@@ -1641,7 +2021,7 @@ export type CloudAutomationCreateInput = Omit<CloudScheduleCreateInput, "schedul
 
 /** Existing timer UI only. No fabricated timer or fresh workspace identity. */
 function projectLegacyCloudSchedule(value: CloudAutomationDto): CloudSchedule | null {
-  if (value.schedule == null || value.githubTrigger != null || (value.workspaceMode != null && value.workspaceMode !== "existing")) return null;
+  if (value.schedule == null || value.githubTrigger != null || value.webhookTrigger != null || (value.workspaceMode != null && value.workspaceMode !== "existing")) return null;
   return { ...value, schedule: value.schedule, nextRunAt: value.nextRunAt ?? undefined, lastRun: value.lastRun ?? undefined };
 }
 
@@ -1651,9 +2031,61 @@ function requireLegacyCloudSchedule(value: CloudAutomationDto): CloudSchedule {
   return schedule;
 }
 
-export interface CloudWorkspaceShares {
+export type CloudWorkspaceGeneralAccess =
+  | { mode: "invited_only" }
+  | { mode: "organisation"; role: "read" };
+
+export interface CloudWorkspaceGeneralAccessChange {
+  generalAccess: CloudWorkspaceGeneralAccess;
+  accessRevision: string;
+}
+
+export interface CloudWorkspaceShares extends Partial<CloudWorkspaceGeneralAccessChange> {
   shares: CloudWorkspaceShare[];
   you: { role: CloudCollaborationRole; canApprove: boolean; canManageShares: boolean };
+  capabilities?: {
+    canChangeGeneralAccess: boolean;
+    canGrantAdmin: boolean;
+    canUseOrganisationWrite: boolean;
+  };
+  groupShares?: CloudGroupShare[];
+}
+
+export interface CloudGroup {
+  id: string;
+  name: string;
+  memberCount: number;
+}
+
+export interface CloudGroupPage {
+  groups: CloudGroup[];
+  nextCursor: string | null;
+}
+
+export interface CloudGroupShare {
+  groupId: string;
+  group: CloudGroup;
+  role: CloudShareRole;
+  canApprove: boolean;
+}
+
+export type CloudShareSubject = { type: "user" | "group"; id: string };
+export type CloudAccessChange = { id: string; subject: CloudShareSubject } & (
+  | { op: "put"; role: CloudShareRole; canApprove: boolean }
+  | { op: "remove" }
+);
+
+export interface CloudAccessApply {
+  accessRevision: string;
+  requestId: string;
+  changes: CloudAccessChange[];
+}
+
+export interface CloudAccessApplied {
+  accessRevision: string;
+  shares: CloudWorkspaceShare[];
+  groupShares: CloudGroupShare[];
+  results: ({ id: string; status: "applied" } | { id: string; status: "failed"; code: string; message: string })[];
 }
 
 export type CloudWorkspaceLaunchPhase =
@@ -1689,6 +2121,14 @@ export interface CloudWorkspaceLaunch {
     runningAt: number | null;
     failedAt: number | null;
   };
+}
+
+export interface CloudWorkspaceStartProgress {
+  organizationId: string;
+  workspaceId: string;
+  operation: { id: string };
+  steps: { key: string; startedAt: number | null; finishedAt: number | null; durationMs: number | null }[];
+  events: { id: string; state: string; stage: string; milestone: string | null; occurredAt: number }[];
 }
 
 export interface CloudWorkspaceOperation {
@@ -1732,11 +2172,25 @@ export type DesktopInboxEvent =
   | { id: string; type: "workspace.share-removed"; workspaceId: string; createdAt: string }
   | { id: string; type: "workspace.share-added" | "workspace.presence-changed"; workspaceId: string; organizationId: string; payload: Record<string, never>; createdAt: string }
   | { id: string; type: "workspace.reassigned"; workspaceId: string; organizationId: string; payload: WorkspaceReassignedPayload; createdAt: string }
-  | { id: string; type: "workspace.read-marker-changed"; workspaceId: string; organizationId: string; payload: DesktopReadMarker; createdAt: string };
+  | { id: string; type: "workspace.read-marker-changed"; workspaceId: string; organizationId: string; payload: DesktopReadMarker; createdAt: string }
+  | { id: string; type: "workspace.mentioned"; workspaceId: string; organizationId: string; payload: WorkspaceMentionedPayload; createdAt: string }
+  | { id: string; type: "workspace.nudged"; workspaceId: string; organizationId: string; payload: { actorId: string; sessionId: string; text?: string }; createdAt: string };
 export interface WorkspaceReassignedPayload { actorId: string; previousOwnerId: string; note?: string }
+/** PRO-141: ids only. The quoted text is read from this device's own transcript. */
+export interface WorkspaceMentionedPayload { actorId: string; sessionId: string; tabId: string; messageId: string }
+/** Without `messageId` (and with `check`), the server only answers who could be mentioned. */
+export interface WorkspaceMentionsInput { sessionId: string; tabId: string; messageId?: string; userIds: string[]; check?: boolean }
+export interface WorkspaceMentionsResponse { workspaceId: string; mentioned: string[]; noAccess: string[] }
 export interface DesktopInboxPage { v: 1; cursor: string; hasMore: boolean; events: DesktopInboxEvent[] }
 export interface DesktopInboxStreamPage { cursor: string; events: DesktopInboxEvent[] }
 
+export interface CloudWorkspaceAgentBrowser {
+  enabled: boolean;
+  /** The workspace owner and Organization owners and admins. */
+  canChange: boolean;
+  enabledAt?: string;
+  enabledBy?: { userId: string; name?: string | null };
+}
 export interface CloudWorkspaceDetailsResponse { workspace: CloudWorkspace; details: CloudWorkspaceDetails }
 /** Original pinned setup. Timestamps here and on workspace are epoch milliseconds. */
 export interface CloudWorkspaceDetails {
@@ -1830,6 +2284,12 @@ export interface CloudLimitUsage {
 }
 
 /** The organization's workspace slots (§20.1); `used`/`limit` mirror `running` since PRO-76. */
+export interface CloudWorkspacePrecreateUsage {
+  callerOwnedRunning: number;
+  callerOwnedRunningLimit: number | null;
+  quota: CloudWorkspaceQuota;
+}
+
 export interface CloudWorkspaceQuota extends CloudLimitUsage {
   running?: CloudLimitUsage;
   total?: CloudLimitUsage;
@@ -1973,7 +2433,9 @@ export type CloudWorkspaceSafeErrorCode =
   | "workspace_reassign_runtime_unsupported"
   | "workspace_reassign_idempotency_conflict"
   | "cloud_workspace_last_admin"
+  | "cloud_workspace_group_manager_unsupported"
   | "workspace_following_unavailable"
+  | "workspace_mentions_unavailable"
   | "presence_rate_limited"
   | "presence_device_limit"
   | "presence_capacity_exceeded"
@@ -2657,8 +3119,10 @@ export const agent = {
   changeHeldQueue: (sessionId: string, tabId: string, change: import("@/lib/heldQueue").HeldQueueChange) =>
     invoke<SendOutcome>("change_held_queue", { sessionId, tabId, change }),
   listQueued: (sessionId: string, tabId: string) => invoke<QueuedMessage[]>("list_queued", { sessionId, tabId }),
-  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string) =>
-    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId }),
+  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string, message?: string) =>
+    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId, ...(message !== undefined ? { message } : {}) }),
+  subagentTranscript: (sessionId: string, tabId: string, callId: string, promptHint?: string) =>
+    invoke<SidechainTranscript>("read_subagent_transcript", { sessionId, tabId, callId, promptHint: promptHint ?? null }),
   answerQuestions: (sessionId: string, tabId: string, requestId: string, answers: Record<string, string>) =>
     invoke<void>("answer_questions", { sessionId, tabId, requestId, answers }),
   /** A question the agent's CLI drew in its own terminal (PRO-460): an option's index, or null for its Escape. */
@@ -2667,8 +3131,14 @@ export const agent = {
   setModel: (sessionId: string, tabId: string, model: string) => invoke<void>("set_tab_model", { sessionId, tabId, model }),
   setPermissionMode: (sessionId: string, tabId: string, mode: string) =>
     invoke<void>("set_tab_permission_mode", { sessionId, tabId, mode }),
+  cyclePermissionMode: (sessionId: string, tabId: string) =>
+    invoke<void>("cycle_tab_permission_mode", { sessionId, tabId }),
   setEffort: (sessionId: string, tabId: string, effort: string | null) =>
     invoke<void>("set_tab_effort", { sessionId, tabId, effort }),
+  setFastMode: (sessionId: string, tabId: string, enabled: boolean) =>
+    invoke<void>("set_tab_fast_mode", { sessionId, tabId, enabled }),
+  dismissFastModeNotice: (sessionId: string, tabId: string) =>
+    invoke<void>("dismiss_tab_fast_mode_notice", { sessionId, tabId }),
   setUnread: (sessionId: string, tabId: string, unread: boolean) => invoke<void>("set_tab_unread", { sessionId, tabId, unread }),
   markRead: (sessionId: string, tabId: string) => invoke<void>("mark_tab_read", { sessionId, tabId }),
   listModels: (refresh?: boolean) => invoke<ModelInfo[]>("list_models", { refresh: refresh ?? false }),
@@ -2685,7 +3155,20 @@ export interface SlashCommand {
   name: string;
   description: string;
   argumentHint?: string;
-  source: "builtin" | "plugin" | "user";
+  source: "builtin" | "plugin" | "user" | "skill";
+}
+
+export interface ClaudeSubagent {
+  name: string;
+  description: string;
+  source: "project" | "user";
+  path: string;
+}
+
+export interface TerminalOutputDump {
+  path: string | null;
+  lineCount: number;
+  empty: boolean;
 }
 
 /** Every file the All files tree shows (hidden ones too, `.gitignore`d ones not), cut at `limit`. */
@@ -2713,7 +3196,68 @@ export const files = {
   /** How a path dropped on a terminal is quoted: as the shell its terminals run reads it. */
   terminalQuoteStyle: () => invoke<"posix" | "powershell" | "cmd">("terminal_quote_style"),
   slashCommands: (cwd: string, harness: string) => invoke<SlashCommand[]>("list_slash_commands", { cwd, harness }),
+  claudeSubagents: (cwd: string) => invoke<ClaudeSubagent[]>("list_claude_subagents", { cwd }),
+  dumpTerminalOutput: (sessionId: string, tabId: string, paneId: string, maxLines = 400) =>
+    invoke<TerminalOutputDump>("dump_terminal_output", { sessionId, tabId, paneId, maxLines }),
+  addTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("add_tab_directory", { sessionId, tabId, path }),
+  removeTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("remove_tab_directory", { sessionId, tabId, path }),
 };
+
+export type McpServerState = "connected" | "error" | "needs_auth" | "pending" | "disabled";
+
+export interface McpServerInfo {
+  name: string;
+  state: McpServerState;
+  toolCount?: number;
+  target?: string;
+  transport?: string;
+  error?: string;
+  builtIn?: boolean;
+}
+
+export interface McpStatusSnapshot {
+  harness: string;
+  cwd: string;
+  servers: McpServerInfo[];
+  checkedAt: string;
+  source: string;
+  probeError?: string;
+}
+
+export const mcp = {
+  status: (cwd: string, harness: string, refresh = false) =>
+    invoke<McpStatusSnapshot>("mcp_status", { cwd, harness, refresh }),
+};
+
+export type SidechainStep =
+  | {
+      kind: "tool_call";
+      callId: string;
+      name: string;
+      toolType: string;
+      title: string;
+      input: unknown;
+      output?: string;
+      isError: boolean;
+      ts?: string;
+    }
+  | { kind: "text"; text: string; ts?: string }
+  | { kind: "reasoning"; text: string; ts?: string };
+
+export interface SidechainTranscript {
+  available: boolean;
+  callId: string;
+  agentId?: string;
+  model?: string;
+  durationMs?: number;
+  toolCount: number;
+  steps: SidechainStep[];
+  finalAnswer?: string;
+  rawLines: string[];
+  unavailableReason?: string;
+}
 
 export const skills = {
   list: (projectPath?: string | null, refresh = false) =>
@@ -2816,6 +3360,8 @@ export interface PullRequest {
   author: string;
   /** `owner/name` of the fork its head is on; only a pull request search reads it. */
   headRepository?: string | null;
+  /** The repository's allowed merge methods and default (PRO-255). */
+  mergeMethods?: import("@terminalx/portable/workspaceGit").PrMergeMethods | null;
 }
 
 export const git = {
@@ -2824,6 +3370,8 @@ export const git = {
   commit: (cwd: string, message: string, paths?: string[]) => invoke<string>("git_commit", { cwd, message, paths: paths ?? null }),
   push: (cwd: string) => invoke<string>("git_push", { cwd }),
   pull: (cwd: string) => invoke<string>("git_pull", { cwd }),
+  remoteUrl: (cwd: string) => invoke<string | null>("git_remote_url", { cwd }),
+  pullRebase: (cwd: string) => invoke<boolean>("git_pull_rebase", { cwd }),
   discard: (cwd: string, path: string, base: string | null = null, oldPath: string | null = null) => invoke<void>("git_discard", { cwd, path, base, oldPath }),
   checkout: (cwd: string, name: string, create: boolean) => invoke<void>("git_checkout", { cwd, name, create }),
   /** On a detached HEAD, make a branch at the commit it is on, named from `name`, and check it out (PRO-295); returns the branch. */
@@ -2892,11 +3440,55 @@ export interface GitHubConnectionStatus {
   hostname?: string;
 }
 
+export interface AccountGithubIdentity {
+  login?: string | null;
+  source?: "pat" | "gh" | string | null;
+  scopes: string[];
+  patConfigured: boolean;
+  patKind?: string | null;
+  ghInstalled: boolean;
+  ghLogin?: string | null;
+  hostname: string;
+}
+
+export interface GitHubPatStatus {
+  configured: boolean;
+  login?: string | null;
+  scopes: string[];
+  tokenKind?: string | null;
+}
+
+export interface FixedPortMapping {
+  remotePort: number;
+  localPort: number;
+  note?: string;
+}
+
+export type PortForwardingStrategy = "same" | "range";
+
+export interface PortForwardingSettings {
+  strategy: PortForwardingStrategy;
+  rangeFrom: number;
+  rangeTo: number;
+  oneWorkspaceAtATime: boolean;
+  fixedMappings: FixedPortMapping[];
+}
+
+export interface ActiveForwardWorkspace {
+  connectionId: string;
+  workspaceId?: string | null;
+  forwardCount: number;
+}
+
 export const gh = {
   checkAuthority: () => invoke<CheckAuthority>("pr_check_authority"),
   search: (cwd: string, query: string) => invoke<PullRequest[]>("pr_search", { cwd, query }),
   attach: (cwd: string, number: number) => invoke<string>("pr_attach", { cwd, number }),
   connectionStatus: (cwd?: string) => invoke<GitHubConnectionStatus>("gh_connection_status", { cwd: cwd ?? null }),
+  accountIdentity: (refresh = false) => invoke<AccountGithubIdentity>("github_account_identity", { refresh }),
+  patStatus: () => invoke<GitHubPatStatus>("github_pat_status"),
+  patSet: (token: string) => invoke<GitHubPatStatus>("github_pat_set", { token }),
+  patRemove: () => invoke<GitHubPatStatus>("github_pat_remove"),
   loginStart: (id: string, hostname: string) => invoke<void>("gh_login_start", { id, hostname }),
   createRepository: (cwd: string, name: string, privateRepo: boolean) => invoke<void>("gh_create_repository", { cwd, name, private: privateRepo }),
   conversation: (url: string): PrConversationAccess => ({
@@ -2922,10 +3514,90 @@ export const gh = {
   details: (cwd: string, number: number, url?: string, authority?: CheckAuthority) => invoke<PullRequest>("pr_details", { cwd, number, ...(url ? { url } : {}), ...(authority ? { authority } : {}) }),
   create: (cwd: string, title: string, body: string, base: string | null, draft: boolean, sessionId?: string) =>
     invoke<string>("pr_create", { cwd, title, body, base, draft, ...(sessionId ? { sessionId } : {}) }),
-  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string) => invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}) }),
+  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string, headSha?: string) =>
+    invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}), ...(headSha ? { headSha } : {}) }),
+  setAutoMerge: (cwd: string, number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string) =>
+    invoke<void>("pr_set_auto_merge", { cwd, number, enable, ...(method ? { method } : {}), ...(url ? { url } : {}) }),
+  stack: (cwd: string, number: number) => invoke<PrStack | null>("pr_stack", { cwd, number }),
+  mergeStack: (cwd: string, entries: StackMergeEntry[], rootBase: string, method: "merge" | "squash" | "rebase") =>
+    invoke<MergeStackResult>("pr_merge_stack", { cwd, entries, rootBase, method }),
   /** After a merge: the head branch on GitHub, only when merged, in this repository and still at the merged head. */
   deleteBranch: (cwd: string, number: number, url?: string) => invoke<void>("pr_delete_branch", { cwd, number, ...(url ? { url } : {}) }),
   ready: (cwd: string, number: number, url?: string) => invoke<void>("pr_ready", { cwd, number, ...(url ? { url } : {}) }),
+};
+
+export interface StackItem {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  isDraft: boolean;
+  base: string;
+  head: string;
+  headSha: string;
+  isCurrent: boolean;
+  blockedBy?: number | null;
+  needsRebase: boolean;
+  retargetedTo?: string | null;
+  position: number;
+}
+
+export interface PrStack {
+  rootBase: string;
+  items: StackItem[];
+  openCount: number;
+  currentNumber: number;
+  nextOpenNumber?: number | null;
+  source: "github" | "graphite";
+  stackUrl?: string | null;
+}
+
+export interface StackMergeEntry {
+  number: number;
+  headSha: string;
+}
+
+export interface StackMergeFailure {
+  number: number;
+  reason: string;
+}
+
+export interface MergeStackResult {
+  merged: number[];
+  retargeted: number[];
+  failed?: StackMergeFailure | null;
+}
+
+export interface GraphiteBranch {
+  name: string;
+  parent: string;
+  needsRestack: boolean;
+  isCurrent: boolean;
+  prNumber?: number | null;
+}
+
+export interface GraphiteStackInfo {
+  rootBase: string;
+  currentBranch: string;
+  currentParent: string;
+  branches: GraphiteBranch[];
+  stackUrl?: string | null;
+}
+
+export type GraphiteState =
+  | { status: "disabled" }
+  | { status: "missing_cli"; installCommand: string; instructions: string }
+  | { status: "not_stacked" }
+  | { status: "ready"; stack: GraphiteStackInfo };
+
+export interface GraphiteSyncResult {
+  ok: boolean;
+  output: string;
+}
+
+export const graphite = {
+  state: (cwd: string) => invoke<GraphiteState>("graphite_state", { cwd }),
+  sync: (cwd: string) => invoke<GraphiteSyncResult>("graphite_sync", { cwd }),
 };
 
 // ---- built-in browser pages
@@ -3231,15 +3903,28 @@ export interface IssueFilter {
   /** `updated` (the default), `created` (newest), `created_asc` (oldest), `priority` (Linear). */
   sort?: string | null;
 }
+export const LINEAR_STATUS_EVENT = "linear_status";
+
 export interface LinearStatus {
   connected: boolean;
+  method?: "oauth" | "api_key" | string | null;
   viewer?: string | null;
+  workspace?: string | null;
+  scopes?: string[];
+  hasApiKey?: boolean;
+  connecting?: boolean;
+  lastError?: string | null;
 }
 export const issues = {
   list: (projectPath: string, provider: string, filter: IssueFilter) => invoke<Issue[]>("issues_list", { projectPath, provider, filter }),
   details: (projectPath: string, provider: string, id: string) => invoke<Issue>("issue_details", { projectPath, provider, id }),
   linearStatus: () => invoke<LinearStatus>("linear_status"),
   linearSetApiKey: (key: string) => invoke<LinearStatus>("linear_set_api_key", { key }),
+  linearOAuthStart: () => invoke<LinearStatus>("linear_oauth_start"),
+  linearOAuthPasteCallback: (link: string) => invoke<LinearStatus>("linear_oauth_paste_callback", { link }),
+  linearOAuthDisconnect: (clearApiKey = true) => invoke<LinearStatus>("linear_oauth_disconnect", { clearApiKey }),
+  linearOAuthRefresh: () => invoke<LinearStatus>("linear_oauth_refresh"),
+  linearOAuthCancel: () => invoke<LinearStatus>("linear_oauth_cancel"),
   linearTeams: () => invoke<IssueTeam[]>("linear_teams"),
   githubRepo: (projectPath: string) => invoke<string | null>("github_repo", { projectPath }),
   /** The GitHub account a project is connected to: the one its pushes land as, else the CLI's. */
@@ -3295,11 +3980,15 @@ export interface WorkCloudSession {
   modified: string;
 }
 
-/** When an agent nobody is using is stopped (#696). */
+/** When an agent nobody is using is stopped (#696) and default model styles (PRO-219). */
 export interface AgentSettings {
   readOnlyCommands: boolean;
   /** Minutes an agent may sit idle before it is stopped; 0 is never. */
   idleStopMinutes: number;
+  /** Output style passed to new Claude Code chats via `--settings` `outputStyle` (PRO-219). */
+  claudeOutputStyle?: string;
+  /** Personality passed to Codex chats via `-c personality=...` (PRO-219). */
+  codexPersonality?: string;
 }
 
 /** The idle limits Settings → Agents offers, as the Rust side accepts them; 0 is never. */
@@ -3309,6 +3998,8 @@ export const agentSettings = {
   get: () => invoke<AgentSettings>("agent_settings"),
   setReadOnlyCommands: (enabled: boolean) => invoke<AgentSettings>("set_read_only_commands", { enabled }),
   setIdleStopMinutes: (minutes: number) => invoke<AgentSettings>("set_agent_idle_stop_minutes", { minutes }),
+  setClaudeOutputStyle: (style: string) => invoke<AgentSettings>("set_claude_output_style", { style }),
+  setCodexPersonality: (personality: string) => invoke<AgentSettings>("set_codex_personality", { personality }),
 };
 
 /** The program an agent runs as (PRO-157): the one chosen in Settings, else the PATH's. */
@@ -3448,6 +4139,12 @@ export interface ExperimentalSettings {
   opencode?: boolean;
   /** Bots, AI employees with standing roles (PRO-459). Off, the app shows nothing of them and `terminalx bots` says so. */
   bots?: boolean;
+  /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
+  matrixWorkingIndicator?: boolean;
+  /** Expose TerminalX's built-in workspace tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
+  agentToolsMcp?: boolean;
+  /** Detect gt stacks in the active local workspace and run gt stack sync (PRO-259). */
+  graphiteStacks?: boolean;
 }
 
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
@@ -3461,6 +4158,9 @@ export const experimental = {
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
+  setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
+  setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
+  setGraphiteStacks: (graphiteStacks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { graphiteStacks }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
@@ -3843,6 +4543,16 @@ export async function workspaceConnection(target: WorkspaceTarget, activation: A
   return pending;
 }
 
+/** A short-lived SSH attach uses a separate installation identity so
+ * waiting for a fresh SSH grant does not reconnect the workspace's tabs. */
+export async function workspaceSshConnection(target: CloudWorkspaceTarget): Promise<CloudWorkspaceConnection> {
+  const key = `ssh:${crypto.randomUUID()}`;
+  return adopt(key, target, (transport) => invoke<string>("cloud_remote_attach", {
+    target: { organizationId: target.organizationId, workspaceId: target.workspaceId, ssh: true },
+    activation: "connect",
+  }).then((id) => (transport.bind(id), id)));
+}
+
 async function adopt(
   key: string,
   target: WorkspaceTarget,
@@ -3947,3 +4657,25 @@ export const actions = {
   /** The session's runs, oldest first: one per action tab still open, running or exited. */
   states: (sessionId: string) => invoke<ActionRun[]>("action_states", { sessionId }),
 };
+
+/** One signed-in hosted preview link for a workspace port (PRO-135). */
+export interface CloudWorkspacePreviewLink {
+  id: string;
+  workspaceId: string;
+  organizationId: string;
+  port: number;
+  hostname: string;
+  url: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface CloudWorkspacePreviewLinks {
+  links: CloudWorkspacePreviewLink[];
+  canManage: boolean;
+}
+
+export interface CloudWorkspacePreviewLinkRevoked {
+  revoked: boolean;
+  port: number;
+}

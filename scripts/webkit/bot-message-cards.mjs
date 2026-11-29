@@ -246,7 +246,7 @@ async function sweep(page, view, { narrow, shoot }) {
 const STATES = ["Waiting to start", "Waiting · Argus with a rather long name is paused", "Working · 5m", "Answered", "Could not do it", "Stopped by you", "Failed · not started", "Failed · its bot was deleted"];
 const cases = shots
   ? [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }].flatMap((viewport) => ["dark", "light"].map((colorScheme) => ({ viewport, colorScheme })))
-  : [{ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "light" }];
+  : [{ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "light" }];
 
 try {
   for (const { viewport, colorScheme } of cases) {
@@ -265,6 +265,31 @@ try {
       if (tag) await page.screenshot({ path: `${tag}-sender-chat.png` });
       const strip = view.getByTestId("bot-handoff-cards");
       const stripLines = await strip.getByTestId("bot-handoff-line").evaluateAll((lines) => lines.map((line) => line.getBoundingClientRect().height));
+      // PRO-573: in the smallest window (760×520), with open hand-offs and an undelivered row in the strip, the
+      // transcript above the composer keeps room for at least a full card header and the start of its body, while
+      // Stop and Resend stay reachable inside the scrollable strip.
+      const chatRoom = await page.evaluate(() => {
+        const stripEl = document.querySelector("[data-testid=bot-handoff-cards]");
+        const scroller = document.querySelector("[data-chat-scroller]");
+        const composerWrap = document.querySelector("[data-find-scope=chat] textarea")?.closest(".pointer-events-none");
+        if (!stripEl || !scroller || !composerWrap) return null;
+        const scrollerRect = scroller.getBoundingClientRect();
+        const composerTop = composerWrap.getBoundingClientRect().top;
+        const visibleHeight = composerTop - scrollerRect.top;
+        const before = stripEl.scrollTop;
+        stripEl.scrollTop = 0;
+        const clip = stripEl.getBoundingClientRect();
+        const firstStop = stripEl.querySelector("[data-testid=bot-handoff-stop]")?.getBoundingClientRect();
+        const stopReachable = !!firstStop && firstStop.top >= clip.top - 0.5 && firstStop.bottom <= clip.bottom + 0.5;
+        stripEl.scrollTop = stripEl.scrollHeight;
+        const lastResend = [...stripEl.querySelectorAll("[data-testid=bot-handoff-resend]")].at(-1)?.getBoundingClientRect();
+        const resendReachable = !!lastResend && lastResend.top >= clip.top - 0.5 && lastResend.bottom <= clip.bottom + 0.5;
+        stripEl.scrollTop = before;
+        const sampleCard = [...scroller.querySelectorAll("[data-testid=bot-handed-card]")].find((card) => card.textContent?.includes("Handed to Sentry"));
+        const headerH = sampleCard?.querySelector("header")?.getBoundingClientRect().height ?? 0;
+        const titleH = sampleCard?.querySelector("[data-testid=bot-card-title]")?.getBoundingClientRect().height ?? 0;
+        return { visibleHeight, stopReachable, resendReachable, headerH, titleH };
+      });
       const sender = await sweep(page, view, { narrow, shoot: tag ? `${tag}-sender` : null });
       const handed = sender.cards.filter((card) => card.kind.startsWith("bot-handed-card"));
       const states = handed.map((card) => card.stateText);
@@ -286,8 +311,9 @@ try {
         "a bot's card starts at the chat's left edge; the owner's bubble does not": incoming.every((card) => card.left - column <= 40) && bubbles.length === 1 && bubbles[0].left - column > 20,
         "in the smallest window the state and Stop drop under Handed to; nothing is shortened": !narrow || handed.every((card) => card.stacked.state !== false && card.stacked.stop !== false),
         "the strip above keeps one line a hand-off (PRO-520)": stripLines.length > 0 && stripLines.every((height) => height > 0 && height <= 40),
+        "in a short window the transcript above the composer holds a card header and start of its body, with Stop and Resend reachable (PRO-573)": !!chatRoom && chatRoom.visibleHeight >= 120 && (chatRoom.headerH === 0 || chatRoom.visibleHeight >= chatRoom.headerH + chatRoom.titleH + 10) && chatRoom.stopReachable && chatRoom.resendReachable,
         "no page errors": errors.length === 0,
-      }, { problems: sender.problems, states, column, handed: handed.map((card) => `${card.stateText} stop=${card.stop} left=${card.left} width=${card.width} stacked=${card.stacked.state}/${card.stacked.stop}`), incoming: incoming.map((card) => card.left), bubbles: bubbles.map((card) => card.left), stripLines, errors });
+      }, { problems: sender.problems, states, column, handed: handed.map((card) => `${card.stateText} stop=${card.stop} left=${card.left} width=${card.width} stacked=${card.stacked.state}/${card.stacked.stop}`), incoming: incoming.map((card) => card.left), bubbles: bubbles.map((card) => card.left), stripLines, chatRoom, errors });
 
       // The receiving bot's chat: the hand-off's card, the edge cases, and the mentions.
       view = await openSession(page, "sentry-work", "Sentry, Security auditor");

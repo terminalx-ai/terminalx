@@ -146,7 +146,7 @@ try {
     const at = (s) => { const i = order.indexOf(s); assert.ok(i >= 0, `${s} in the fold`); return i; };
     assert.ok(at("I'll read the card list") < at('Read') && at('Read') < at('Searched') && at('Searched') < at('Thought for 9s') && at('Thought for 9s') < at('Edited') && at('Edited') < at('Ran'), order);
     assert.match(order, /AskCards\.tsx\s*· 301 lines/);
-    assert.match(order, /Searched\s*"tool_use_id"\s*in src-tauri\/src\s*· 6 matches in 3 files/);
+    assert.match(order, /Searched\s*\/tool_use_id\/\s*in src-tauri\/src\s*6 matches in 3 files/);
     assert.ok(!order.includes('Done. Permission cards'), 'the answer stays after the fold');
     for (const row of await body.getByTestId('tool-row').all()) {
       const r = await row.boundingBox();

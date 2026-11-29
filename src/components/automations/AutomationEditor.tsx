@@ -18,9 +18,9 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 import { useSessionStore } from "@/lib/sessions";
 import type { Automation, AutomationInput, AutomationIssueReport, AutomationIssueTrigger, AutomationSchedule, AutomationWorkspace, ScheduleKind, SchedulePreset } from "@/types/automations";
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-[13px] outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
+const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
 const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-const WARNING_NOTE = "col-span-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground";
+const WARNING_NOTE = "col-span-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-2xs leading-relaxed text-muted-foreground";
 
 function localTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -379,7 +379,7 @@ export function AutomationEditor({
               value={input.prompt}
               onChange={(event) => patch({ prompt: event.target.value })}
               rows={5}
-              className="w-full resize-y rounded-lg bg-well px-3 py-2 text-[13px] leading-relaxed outline-none focus:ring-2 focus:ring-ring/30"
+              className="w-full resize-y rounded-lg bg-well px-3 py-2 text-xs leading-relaxed outline-none focus:ring-2 focus:ring-ring/30"
               placeholder="Describe the recurring task exactly as you would in a new session."
             />
           </label>
@@ -435,7 +435,7 @@ export function AutomationEditor({
                 Issue titles and descriptions can be untrusted. Descriptions are quoted as context, not followed as instructions, and each run uses the Permissions mode chosen above.
               </div>
               <div className="col-span-2 rounded-lg bg-well p-2">
-                <div className="flex items-center justify-between px-1 pb-1.5 text-[11px] text-muted-foreground">
+                <div className="flex items-center justify-between px-1 pb-1.5 text-2xs text-muted-foreground">
                   <span>{previewing ? "Checking matches…" : `${preview.length} matching issue${preview.length === 1 ? "" : "s"}`}</span>
                   {previewError && <span className="text-destructive">{previewError}</span>}
                 </div>
@@ -579,7 +579,7 @@ export function AutomationEditor({
           </div>
 
           {input.harness && (
-            <div className="mt-3 flex items-center gap-1.5 text-[11px] text-faint">
+            <div className="mt-3 flex items-center gap-1.5 text-2xs text-faint">
               <AgentMark id={input.harness} className="size-3.5" decorative /> Runs use a real {store.harnesses.find((harness) => harness.id === input.harness)?.name ?? "agent"} session.
             </div>
           )}

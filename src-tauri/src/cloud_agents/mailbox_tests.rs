@@ -22,6 +22,8 @@ struct FakeOps {
     images: Mutex<Vec<Vec<SentImage>>>,
     /// The files of each sent message (PRO-407), as stored for its session.
     files: Mutex<Vec<Vec<crate::events::FileRef>>>,
+    /// Who each sent message is recorded as from (PRO-141).
+    actors: Mutex<Vec<String>>,
     stops: Mutex<u32>,
     /// Escapes sent to a running turn (#427).
     interrupts: Mutex<u32>,
@@ -55,6 +57,7 @@ impl AgentOps for FakeOps {
             follow_ups: Vec::new(),
             lease: None,
             sign_in: None,
+            login: None,
             last_seq: 0,
             created: String::new(),
             modified: String::new(),
@@ -88,6 +91,10 @@ impl AgentOps for FakeOps {
     fn send_attached(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>) -> anyhow::Result<()> {
         self.files.lock().unwrap().push(files);
         self.send_with_images(session_id, tab_id, text, images)
+    }
+    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str) -> anyhow::Result<()> {
+        self.actors.lock().unwrap().push(actor_id.into());
+        self.send_attached(session_id, tab_id, text, images, files)
     }
     fn stop(&self, _: &str, _: &str) -> anyhow::Result<()> {
         *self.stops.lock().unwrap() += 1;
@@ -239,7 +246,7 @@ fn open_receipt(agents: &CloudAgents, lease: &Lease, receipt: &Receipt) -> Value
 
 fn v2_snapshot(revision: &str, role: &str, can_approve: bool, source: Value) -> crate::remote::collab::v2::Snapshot {
     serde_json::from_value(json!({"v": 2, "revision": revision, "members": [
-        {"userId": "u1", "role": role, "canApprove": can_approve, "writeSource": source}
+        crate::remote::collab::v2::member_fixture(json!({"userId": "u1", "role": role, "canApprove": can_approve, "writeSource": source}))
     ]})).unwrap()
 }
 
@@ -288,7 +295,9 @@ fn phase2_collaboration_v2_everyone_drive_is_per_tab_and_explicit_approval_is_in
     h.ops.v2_witnesses.lock().unwrap().insert("tab-1".into(), v2_safe_witness());
     h.ops.v2_witnesses.lock().unwrap().insert("tab-2".into(), unsafe_tab);
     let unsafe_send = lease_for(&h.agents, "unsafe", "tab-2", "send", json!({"v": 1, "text": "unsafe"}));
-    assert_eq!(stamped_lease_fixture(&h.agents, &unsafe_send).outcome, "rejected");
+    let receipt = stamped_lease_fixture(&h.agents, &unsafe_send);
+    assert_eq!(receipt.outcome, "rejected");
+    assert_eq!(receipt.category.as_deref(), Some("everyone-tab-read-only"));
     let safe_send = lease(&h.agents, "safe", "send", json!({"v": 1, "text": "safe", "mode": "bypassPermissions"}));
     let receipt = stamped_lease_fixture(&h.agents, &safe_send);
     assert_eq!(receipt.outcome, "applied", "another unsafe tab cannot prohibit safe-tab prose");
@@ -305,10 +314,36 @@ fn phase2_collaboration_v2_everyone_drive_is_per_tab_and_explicit_approval_is_in
     assert_eq!(stamped_lease_fixture(&h.agents, &lease(&h.agents, "raw-command", "steer", json!({"v": 1, "text": "/permissions"}))).outcome, "rejected");
 }
 
+#[test]
+fn phase2_collaboration_v2_org_only_driver_cannot_approve_or_steer_after_bypass_switch() {
+    let h = harness();
+    v2_collaboration(&h, v2_snapshot("1", "driver", false, json!("everyone")));
+    h.ops.pending.lock().unwrap().push("r1".into());
+    h.ops.v2_witnesses.lock().unwrap().insert("tab-1".into(), v2_safe_witness());
+    let decision = lease(&h.agents, "approval", "permission-decision",
+        json!({"v": 1, "requestId": "r1", "optionId": "allow"}));
+    assert_eq!(stamped_lease_fixture(&h.agents, &decision).outcome, "rejected");
+    assert!(h.ops.decisions.lock().unwrap().is_empty());
+
+    let send = lease(&h.agents, "initial", "send", json!({"v": 1, "text": "inspect"}));
+    assert_eq!(stamped_lease_fixture(&h.agents, &send).outcome, "applied");
+    *h.ops.busy.lock().unwrap() = true;
+    h.ops.v2_witnesses.lock().unwrap().get_mut("tab-1").unwrap().pending_mode = Some("bypassPermissions".into());
+    let steer = lease(&h.agents, "after-switch", "steer", json!({"v": 1, "text": "continue"}));
+    let receipt = stamped_lease_fixture(&h.agents, &steer);
+    assert_eq!(receipt.category.as_deref(), Some("everyone-tab-read-only"));
+}
+
 fn phase2_collaboration_v2_encrypted_mailbox_requires_stored_pending_and_raw_actual_mode_witness() {
     use crate::harness::settings::Stance;
     let mut cases = vec![("safe Claude", v2_safe_witness(), true)];
-    for mode in ["", "bypassPermissions", "dontAsk", "future-mode", "never, workspace-write"] {
+    for (saved, actual) in [("plan", "plan"), ("manual", "default"), ("acceptEdits", "acceptEdits")] {
+        let mut witness = v2_safe_witness();
+        witness.stored_mode = saved.into();
+        witness.actual = Some(Stance::Mode { mode: actual.into() });
+        cases.push(("supported asking mode", witness, true));
+    }
+    for mode in ["", "auto", "bypassPermissions", "dontAsk", "future-mode", "never, workspace-write"] {
         let mut witness = v2_safe_witness();
         witness.stored_mode = mode.into();
         cases.push(("stored unsafe or unknown", witness, false));
@@ -513,6 +548,21 @@ fn a_send_while_busy_is_queued_durably_and_goes_out_when_the_turn_ends() {
     agents.nudge_follow_ups("tab-1");
     assert_eq!(agents.dispatch_follow_ups(), 1);
     assert_eq!(*h.ops.sent.lock().unwrap(), vec!["next", "after"]);
+}
+
+#[test]
+fn a_message_is_recorded_as_its_leased_senders_sent_now_or_queued() {
+    let h = harness();
+    handle(&h.agents, &lease(&h.agents, "c1", "send", json!({ "v": 1, "text": "now" })));
+    // Busy: queued, then typed once the turn ends, still as its sender's.
+    let other = Lease { actor: Actor { user_id: "u2".into(), ..lease(&h.agents, "c2", "send", json!({})).actor }, ..lease(&h.agents, "c2", "send", json!({ "v": 1, "text": "later" })) };
+    assert_eq!(handle(&h.agents, &other).outcome, "applied");
+    assert_eq!(h.agents.tab("tab-1").unwrap().follow_ups[0].text, "later");
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["now", "later"]);
+    assert_eq!(*h.ops.actors.lock().unwrap(), vec!["u1", "u2"], "the lease's verified sender, never the message's words");
 }
 
 fn steer_goes_into_the_running_turn_now() {

@@ -264,7 +264,7 @@ export function BranchPanel({
         <header className="flex min-h-6 min-w-0 items-center gap-2">
           {/* The glyph's drawing starts 3px into its box: pulled left by that, its ink lines up with the text and dots below. */}
           <GitBranch className="-ml-[3px] size-4 shrink-0 text-accent" aria-hidden />
-          <h3 className="truncate font-mono text-[13px] text-foreground" title={branch ?? "Detached HEAD"} data-testid="branch-name">
+          <h3 className="truncate font-mono text-xs text-foreground" title={branch ?? "Detached HEAD"} data-testid="branch-name">
             {branch ?? "Detached HEAD"}
           </h3>
           {localOnly && (
@@ -527,7 +527,7 @@ function Face({ name, label = name, email, github, size = 20 }: { name: string; 
   return (
     <WithTooltip label={label} side="left">
       <span
-        className={cn("flex shrink-0 items-center justify-center overflow-hidden rounded-full text-[8.5px] font-semibold text-white")}
+        className={cn("flex shrink-0 items-center justify-center overflow-hidden rounded-full text-3xs font-semibold text-white")}
         style={{ width: size, height: size, background: `hsl(${hue} 45% 45%)` }}
         role="img"
         aria-label={label}

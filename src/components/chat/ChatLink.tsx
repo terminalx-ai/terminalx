@@ -21,6 +21,7 @@ import { openFile } from "@/lib/editors";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import type { LocalPathInfo } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/menu";
 import { copyText } from "@/lib/clipboard";
 import { fileManager, isMac, revealInFileManager } from "@/lib/platform";
@@ -174,7 +175,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       target={undefined}
       rel={undefined}
       className={file
-        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-[12.5px] font-medium text-foreground ring-1 ring-hairline-strong transition-colors hover:bg-veil-raised ${className ?? ""}`
+        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-xs font-medium text-foreground ring-1 ring-hairline-strong transition-colors hover:bg-veil-raised ${className ?? ""}`
         : `wrap-anywhere font-medium text-primary underline ${className ?? ""}`}
       data-streamdown="link"
       data-file-chip={file || undefined}
@@ -234,7 +235,10 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
                   <ContextMenuItem onSelect={() => openFile(context.sessionId, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined, context.cwd)}>Open internally</ContextMenuItem>
                 )}
                 {!isBlockedExternalPath(info.path) && (
-                  <ContextMenuItem onSelect={() => requestExternalOpen(info)}>Open with default application</ContextMenuItem>
+                  <>
+                    <OpenInContextSubmenu path={info.path} line={destination.line} col={destination.col} label="Open in" />
+                    <ContextMenuItem onSelect={() => requestExternalOpen(info)}>Open with default application</ContextMenuItem>
+                  </>
                 )}
                 <ContextMenuItem onSelect={() => run(() => revealChatLink(destination, context, info))}>{revealInFileManager}</ContextMenuItem>
               </>}
@@ -260,7 +264,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               <p className="text-xs font-medium text-foreground">
                 {confirmOpen.kind === "directory" ? `Open this folder in ${fileManager}?` : "Open this file with its default application?"}
               </p>
-              <code className="break-all rounded bg-well px-2 py-1 font-mono text-[11px] text-muted-foreground" data-testid="confirm-external-path">
+              <code className="break-all rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground" data-testid="confirm-external-path">
                 {confirmOpen.path}
               </code>
               <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
