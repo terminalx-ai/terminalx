@@ -64,6 +64,8 @@ export interface PaletteProjectItem extends PaletteEntityBase {
   project?: Project;
   /** A cloud project's key (`cloud:<orgId>:<identity>`); opening it focuses it and never wakes anything. */
   cloudKey?: string;
+  /** A specific numbered cloud workspace's key (`cloud:<orgId>:<workspaceId>`). */
+  cloudWorkspaceKey?: string;
 }
 
 export type PaletteEntityItem = PaletteSessionItem | PaletteSessionTabItem | PaletteWorkspaceItem | PaletteProjectItem;
@@ -385,16 +387,17 @@ export interface CloudPaletteProject {
   identity: string;
   blank: boolean;
   orgName: string;
-  workspaces: { name: string; lastActivity: number }[];
+  workspaces: { name: string; lastActivity: number; key?: string; number?: number; ownerName?: string | null }[];
 }
 
 /**
  * Cloud projects as palette documents, each labelled with its organization so
  * two projects of the same name in two organizations read apart. Found by
- * name, repository, organization and workspace name.
+ * name, repository, organization and workspace name, plus numbered workspaces
+ * indexed directly by `#<number>` and owner.
  */
 export function buildCloudPaletteProjects(projects: readonly CloudPaletteProject[]): PaletteProjectItem[] {
-  return projects.map((project): PaletteProjectItem => {
+  const entries = projects.map((project): PaletteProjectItem => {
     const where = project.blank ? "no repository" : project.identity;
     const secondary = `${project.orgName} cloud · ${where}`;
     return {
@@ -407,6 +410,25 @@ export function buildCloudPaletteProjects(projects: readonly CloudPaletteProject
       searchFields: searchFields(project.fullName, secondary, [project.orgName, ...project.workspaces.map((workspace) => workspace.name)]),
     };
   });
+  const seen = new Set<string>();
+  for (const project of projects) {
+    for (const workspace of project.workspaces) {
+      if (!workspace.number || !workspace.key || seen.has(workspace.key)) continue;
+      seen.add(workspace.key);
+      const primary = `#${workspace.number} · ${workspace.name}`;
+      const secondary = [project.orgName, workspace.ownerName, project.fullName].filter(Boolean).join(" · ");
+      entries.push({
+        id: `cloud-workspace:${workspace.key}`,
+        group: "projects",
+        cloudWorkspaceKey: workspace.key,
+        primary,
+        secondary,
+        recentAt: workspace.lastActivity,
+        searchFields: searchFields(primary, secondary, [project.orgName, `#${workspace.number}`, String(workspace.number), workspace.ownerName ?? ""]),
+      });
+    }
+  }
+  return entries;
 }
 
 /**

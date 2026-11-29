@@ -165,11 +165,25 @@ pub async fn organization_create(
     window: tauri::WebviewWindow,
     name: String,
     idempotency_key: String,
+    slug: Option<String>,
     state: tauri::State<'_, crate::AppState>,
 ) -> CmdResult<crate::account::OrganizationCreated> {
     require_main_window(&window)?;
     let account = state.account.clone();
-    tauri::async_runtime::spawn_blocking(move || account.create_organization(&name, &idempotency_key))
+    tauri::async_runtime::spawn_blocking(move || account.create_organization(&name, &idempotency_key, slug.as_deref()))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn organization_slug_availability(
+    slug: String,
+    organization_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::account::OrganizationSlugAvailability> {
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || account.check_organization_slug_availability(&slug, organization_id.as_deref()))
         .await
         .map_err(err)?
         .map_err(err)
@@ -1754,6 +1768,24 @@ pub async fn cloud_workspace_repositories(
     org_id: Option<String>,
 ) -> Result<crate::cloud_workspaces::SelectedRepositories, crate::cloud_workspaces::CloudWorkspaceClientError> {
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.selected_repositories(org_id.as_deref()))
+}
+
+#[tauri::command]
+pub fn cloud_workspace_link_pending(state: tauri::State<'_, crate::AppState>) -> Option<crate::desktop_links::WorkspaceLink> {
+    state.cloud_workspaces.pending_link()
+}
+
+#[tauri::command]
+pub fn cloud_workspace_link_clear(link: crate::desktop_links::WorkspaceLink, state: tauri::State<'_, crate::AppState>) {
+    state.cloud_workspaces.clear_pending_link(&link);
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_link_resolve(
+    link: crate::desktop_links::WorkspaceLink,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::ResolvedWorkspaceLink, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Read, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.resolve_link(&link))
 }
 
 #[tauri::command]

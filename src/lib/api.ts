@@ -423,8 +423,17 @@ export const api = {
   organizationConsoleOpen: (organizationId: string) => invoke<void>("organization_console_open", { organizationId }),
   accountSignOut: () => invoke<AccountStatus>("account_sign_out"),
   /** `selected: false`: created, but selecting it failed. Select it by id; never create again. */
-  organizationCreate: (name: string, idempotencyKey: string) =>
-    invoke<OrganizationSummary & { selected?: boolean }>("organization_create", { name, idempotencyKey }),
+  organizationCreate: (name: string, idempotencyKey: string, slug?: string) =>
+    invoke<OrganizationSummary & { selected?: boolean }>("organization_create", {
+      name,
+      idempotencyKey,
+      ...(slug ? { slug } : {}),
+    }),
+  organizationSlugAvailability: (slug: string, organizationId?: string) =>
+    invoke<OrganizationSlugAvailability>("organization_slug_availability", {
+      slug,
+      organizationId: organizationId ?? null,
+    }),
   organizationSelect: (organizationId: string, contextRevision: string) =>
     invoke<AccountStatus>("organization_select", { organizationId, contextRevision }),
   organizationDelete: (organizationId: string, contextRevision: string, confirmationName: string) =>
@@ -1083,6 +1092,8 @@ export interface OrganizationSummary {
   id: string;
   name: string;
   role: string;
+  slug?: string;
+  avatarUrl?: string | null;
   /** The user's personal organization (PRO-69); absent from older servers. */
   isPersonal?: boolean;
   /** What the cloud offers in this organization (PRO-69); absent from older servers. */
@@ -1092,6 +1103,12 @@ export interface OrganizationSummary {
   computerColor?: string | null;
   plan?: OrganizationPlan;
   sso?: OrganizationSso | null;
+}
+
+export interface OrganizationSlugAvailability {
+  slug: string;
+  available: boolean;
+  reason: "available" | "invalid" | "taken" | "current";
 }
 
 export interface AccountIdentity {
@@ -1714,6 +1731,9 @@ export interface CloudWorkspaceQuote {
 }
 
 export interface CloudWorkspace {
+  number?: number;
+  ownerName?: string | null;
+  webUrl?: string;
   id: string;
   orgId: string;
   name: string;

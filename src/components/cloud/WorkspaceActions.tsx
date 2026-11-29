@@ -8,7 +8,9 @@ import { mayReassign, useWorkspacePreferencesAvailable, WorkspaceReassignDialog 
 import { useAccount } from "@/lib/account";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useState } from "react";
-import { Archive, ArchiveRestore, CalendarClock, Clock, Loader2, Copy, Info, Lock, RotateCcw, Pause, Play, Trash2, Users } from "@/icons";
+import { Archive, ArchiveRestore, CalendarClock, Clock, Link, Loader2, Copy, Info, Lock, RotateCcw, Pause, Play, Trash2, Users } from "@/icons";
+import { copyWorkspaceLink, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
+import { useShortcutKeys } from "@/lib/hotkeys";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { CloudWorkspaceDetailsCard } from "./CloudWorkspaceDetails";
 import { WorkspaceRestartDialog } from "./WorkspaceActionsRestart";
@@ -66,7 +68,9 @@ export function WorkspaceActionItems({
 }) {
   const detailsAvailable = useWorkspaceDetailsAvailable(item.workspace.orgId);
   const preferencesAvailable = useWorkspacePreferencesAvailable(item.workspace.orgId);
+  const copyKeys = useShortcutKeys("workspace.copyLink");
   const { status } = useAccount();
+  const orgSlug = status.organizations?.find((candidate) => candidate.id === item.workspace.orgId)?.slug;
   const catalog = useCloudCatalog();
   const org = catalog.orgs[item.workspace.orgId];
   const current = org?.source === "live" && !org.error ? org.workspaces.find((row) => row.workspace.id === item.workspace.id) : undefined;
@@ -121,6 +125,11 @@ export function WorkspaceActionItems({
         <DropdownMenuSeparator />
       </>}
       {present && reassign && current && <DropdownMenuItem onSelect={() => onLifecycle({ item: current, action: "reassign" })}><Users /> Reassign to…</DropdownMenuItem>}
+      {present && workspaceWebUrl(workspace, orgSlug) && (
+        <DropdownMenuItem onSelect={() => void run(async () => { await copyWorkspaceLink(workspace, orgSlug); })}>
+          <Link /> Copy link <span className="ml-auto text-[10px] text-faint">{copyKeys.join("")}</span>
+        </DropdownMenuItem>
+      )}
       {shareable && shareBlocked && (
         <DropdownMenuItem disabled title={VISIBILITY_ADMIN_REASON} data-testid="cloud-share-locked">
           <Users />
@@ -137,6 +146,7 @@ export function WorkspaceActionItems({
               orgId: workspace.orgId,
               workspaceId: workspace.id,
               name: workspace.name,
+              webUrl: workspaceWebUrl(workspace, orgSlug),
               accessMode: workspace.accessMode,
               createdBy: workspace.createdBy ?? null,
               canManage: authority.manageShares,

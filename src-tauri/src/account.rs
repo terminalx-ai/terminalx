@@ -259,6 +259,10 @@ pub struct OrganizationSummary {
     pub id: String,
     pub name: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
     /// The user's personal organization (PRO-69); absent from older servers.
     #[serde(default)]
     pub is_personal: bool,
@@ -285,6 +289,14 @@ pub struct OrganizationCreated {
     #[serde(flatten)]
     pub organization: OrganizationSummary,
     pub selected: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationSlugAvailability {
+    pub slug: String,
+    pub available: bool,
+    pub reason: String,
 }
 
 /// Per-organization cloud capabilities, as the desktop session reports them.
@@ -420,6 +432,10 @@ struct Organization {
     org_id: String,
     name: String,
     role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    avatar_url: Option<String>,
     #[serde(default)]
     is_personal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -702,7 +718,7 @@ impl AccountManager {
         let session = inner.session.as_mut().expect("signed in");
         session.organizations = organizations
             .iter()
-            .map(|id| Organization { org_id: (*id).into(), name: (*id).into(), role: "member".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None })
+            .map(|id| Organization { org_id: (*id).into(), name: (*id).into(), role: "member".into(), slug: None, avatar_url: None, is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None })
             .collect();
         session.capabilities.flags.insert(MULTI_ORG_CAPABILITY.into(), multi_org);
     }
@@ -1112,6 +1128,7 @@ impl AccountManager {
         &self,
         name: &str,
         idempotency_key: &str,
+        slug: Option<&str>,
     ) -> Result<OrganizationCreated> {
         let context = self
             .context()
@@ -1120,9 +1137,13 @@ impl AccountManager {
         if name.is_empty() || idempotency_key.trim().is_empty() {
             return Err(anyhow!("organization name and idempotency key are required"));
         }
+        let body = match slug.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(slug) => json!({ "name": name, "slug": slug }),
+            None => json!({ "name": name }),
+        };
         let organization: OrganizationSummary = post_authenticated(
             ORGANIZATIONS_PATH,
-            json!({ "name": name }),
+            body,
             Some(&context.access_token),
             Some(idempotency_key),
         )?;
@@ -1135,6 +1156,29 @@ impl AccountManager {
             }
         };
         Ok(OrganizationCreated { organization, selected })
+    }
+
+    pub(crate) fn check_organization_slug_availability(
+        &self,
+        slug: &str,
+        organization_id: Option<&str>,
+    ) -> Result<OrganizationSlugAvailability> {
+        let context = self
+            .context()
+            .ok_or_else(|| anyhow!("account is signed out"))?;
+        let mut request = cloud_agent()
+            .get(&endpoint(&format!("{ORGANIZATIONS_PATH}/slug-availability")))
+            .query("slug", slug.trim())
+            .set("authorization", &format!("Bearer {}", context.access_token));
+        if let Some(org_id) = organization_id.map(str::trim).filter(|v| !v.is_empty()) {
+            request = request.query("organizationId", org_id);
+        }
+        let response = request
+            .call()
+            .map_err(|error| anyhow!("account service request failed: {error}"))?;
+        response
+            .into_json::<OrganizationSlugAvailability>()
+            .map_err(|error| anyhow!("account service returned invalid JSON: {error}"))
     }
 
     fn select_organization(&self, organization_id: &str, context: &AccountContext) -> Result<()> {
@@ -2037,7 +2081,7 @@ fn snapshot(inner: &Inner) -> AccountStatus {
             let account = account_key(&session.cloud.user_id, &session.cloud.cloud_profile_id);
             OnboardingContext { revision: format!("{scope}:{}", inner.generation), scope, account }
         }),
-        organizations: inner.session.as_ref().map(|session| session.organizations.iter().map(|org| OrganizationSummary { id: org.org_id.clone(), name: org.name.clone(), role: org.role.clone(), is_personal: org.is_personal, cloud: org.cloud.clone(), computer_name: org.computer_name.clone(), computer_color: org.computer_color.clone(),
+        organizations: inner.session.as_ref().map(|session| session.organizations.iter().map(|org| OrganizationSummary { id: org.org_id.clone(), name: org.name.clone(), role: org.role.clone(), slug: org.slug.clone(), avatar_url: org.avatar_url.clone(), is_personal: org.is_personal, cloud: org.cloud.clone(), computer_name: org.computer_name.clone(), computer_color: org.computer_color.clone(),
             plan: if phase2_enabled(session, PHASE2_TEAMS_PLAN, Some(&org.org_id)) {
                 org.plan.clone().and_then(|plan| serde_json::from_value::<OrganizationPlan>(plan).ok())
                     .filter(|plan| plan.catalog.teams.currency == "USD" && plan.catalog.teams.member_limit > 0)
@@ -2519,7 +2563,7 @@ mod tests {
 
     #[test]
     fn a_created_organization_says_whether_it_was_selected() {
-        let organization = OrganizationSummary { id: "org-1".into(), name: "Team".into(), role: "owner".into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None };
+        let organization = OrganizationSummary { id: "org-1".into(), name: "Team".into(), role: "owner".into(), slug: None, avatar_url: None, is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None };
         let unselected = OrganizationCreated { organization: organization.clone(), selected: false };
         assert_eq!(
             serde_json::to_value(&unselected).unwrap(),
@@ -3210,7 +3254,7 @@ mod tests {
         let mut session = from.clone();
         session.access_token = "rotated-access".into();
         session.refresh_token = "rotated-refresh".into();
-        session.organizations = vec![Organization { org_id: "org-a".into(), name: "Acme".into(), role: role.into(), is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None }];
+        session.organizations = vec![Organization { org_id: "org-a".into(), name: "Acme".into(), role: role.into(), slug: None, avatar_url: None, is_personal: false, cloud: None, computer_name: None, computer_color: None, plan: None, sso: None }];
         session
     }
 

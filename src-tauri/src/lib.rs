@@ -605,6 +605,7 @@ pub fn run() {
                 let account = account.clone();
                 let linear_oauth = linear_oauth::global();
                 let joining = pairing.clone();
+                let workspace_links = app.state::<AppState>().cloud_workspaces.clone();
                 // Preload Keychain-backed integration credentials on a blocking thread (PRO-161, PRO-260).
                 {
                     let linear_boot = linear_oauth.clone();
@@ -616,6 +617,7 @@ pub fn run() {
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
                     for url in urls {
                         if links.is_join_link(&url) { let _ = joining.set_pending_join(url.to_string()); }
+                        else if let Some(link) = links.workspace_link(&url) { workspace_links.set_pending_link(link); }
                         else if linear_oauth.handle_deep_link(&app_handle, &url) { log::info!("received TerminalX Linear callback"); }
                         else if let Some(link) = links.route(&url) { offer_desktop_link(&app_handle, link); }
                     }
@@ -626,6 +628,10 @@ pub fn run() {
                             account::focus_main_window(&app_handle);
                             if links.is_join_link(&url) {
                                 if joining.set_pending_join(url.to_string()).is_err() { log::warn!("ignored invalid session link"); }
+                            } else if let Some(link) = links.workspace_link(&url) {
+                                log::info!("received TerminalX cloud workspace link");
+                                workspace_links.set_pending_link(link);
+                                let _ = app_handle.emit("cloud_workspace_link_requested", ());
                             } else if let Some(link) = links.route(&url) {
                                 log::info!("received TerminalX link");
                                 offer_desktop_link(&app_handle, link);
@@ -851,6 +857,10 @@ pub fn run() {
             commands::cloud_workspace_preflight,
             commands::cloud_workspace_repositories,
             commands::cloud_workspaces,
+            commands::cloud_workspace_link_pending,
+            commands::cloud_workspace_link_clear,
+            commands::cloud_workspace_link_resolve,
+            commands::organization_slug_availability,
             commands::cloud_catalog_feed,
             commands::cloud_workspace_suspend,
             commands::cloud_workspace_resume,

@@ -1,3 +1,4 @@
+import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { PresenceFaces } from "@/components/dashboard/TeamOverview";
 import { useMentionMarked } from "@/lib/mentionMarks";
 import { MemberProfile, memberName } from "@/components/people/MemberProfile";
@@ -229,6 +230,12 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           {/* The project's picture stays (PRO-373); its fold is the chevron at the row's end. A project with no repository says so in its tooltip. */}
           <span aria-hidden className="flex shrink-0">{project.blank ? <Folder className="size-3.5 text-muted-foreground" /> : <FolderGit2 className="size-3.5 text-muted-foreground" />}</span>
           <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{project.fullName}</span>
+          {only?.item.workspace.number && (
+            <Chip data-testid="cloud-workspace-identity">
+              #{only.item.workspace.number}
+              {workspaceOwner(only.item.workspace) ? ` · ${workspaceOwner(only.item.workspace)}` : ""}
+            </Chip>
+          )}
           {project.pinned && <Pin className="size-3 shrink-0 text-faint" />}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
           {!project.selected && <Chip>not accessible</Chip>}
@@ -492,7 +499,8 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <GitBranch className="size-3.5 shrink-0 text-faint" />
-          <span className="min-w-0 flex-1 truncate text-xs">{workspace.name}</span>
+          <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
+          {workspaceOwner(workspace) && <span className="max-w-28 truncate text-2xs text-faint">{workspaceOwner(workspace)}</span>}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
           <span className={cn("flex shrink-0 items-center gap-1 text-2xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
             <span aria-hidden className={cn("size-1.5 rounded-full", DOT[activity.tone])} />
@@ -779,7 +787,8 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
         >
           <span className="flex min-w-0 items-center gap-2">
             <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[state.tone])} />
-            <span className="min-w-0 flex-1 truncate text-xs">{workspace.name}</span>
+            <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
+            {workspaceOwner(workspace) && <span className="max-w-28 truncate text-2xs text-faint">{workspaceOwner(workspace)}</span>}
             <span className={cn("shrink-0 text-2xs text-faint", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
               {state.label}
             </span>
