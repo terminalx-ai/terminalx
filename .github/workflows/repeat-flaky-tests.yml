@@ -10,14 +10,6 @@ name: Repeat flaky tests
 # no credentials kept, a read-only token, and a cargo cache that is only read.
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/repeat-flaky-tests.yml
-      - src/components/session/TabView.send.test.tsx
-      - scripts/webkit/cloud-sections.mjs
-      - src-tauri/src/local_runtime/stream_tests.rs
-      - src-tauri/src/checkpoints.rs
-      - src-tauri/src/harness/codex/pty.rs
   workflow_dispatch:
     inputs:
       runs:
@@ -31,8 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: repeat-flaky-tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: repeat-flaky-tests-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always

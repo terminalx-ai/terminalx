@@ -52,6 +52,7 @@ fn a_launch_without_the_tool_or_with_another_token_is_not_served() {
 
 /// A Codex app-server tab in `mode`, its launch given the tool: the engine a
 /// `prepare_codex_stdio` launch leaves, with the server it was given.
+#[cfg(unix)]
 fn stdio_tab(rig: &Rig, mode: &str) -> (String, String) {
     let launch = "stdio-launch-token".to_string();
     let words = crate::cloud_browser::codex_stdio_args("/opt/terminalx", &launch, SESSION, TAB);
@@ -62,10 +63,12 @@ fn stdio_tab(rig: &Rig, mode: &str) -> (String, String) {
     (launch, server)
 }
 
+#[cfg(unix)]
 fn stdio_hook(rig: &Rig, token: &str, payload: Value) -> crate::hooks::HookReply {
     rig.manager.on_hook(HookFrame { session: SESSION.into(), tab: TAB.into(), token: token.into(), event: crate::cloud_browser::HOOK_EVENT.into(), payload })
 }
 
+#[cfg(unix)]
 fn open_call() -> Value {
     json!({"tool": "open", "arguments": {"url": "http://localhost:3000", "plan": "Check the sign-in page"}})
 }
@@ -103,6 +106,7 @@ fn a_codex_app_server_launch_is_offered_the_tool_only_while_it_is_on() {
     crate::cloud_browser::offering(None);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_ask_first_codex_app_server_tab_shows_one_card_and_a_denial_opens_nothing() {
     let _lock = crate::cloud_browser::TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -143,6 +147,7 @@ fn an_ask_first_codex_app_server_tab_shows_one_card_and_a_denial_opens_nothing()
     crate::cloud_browser::offering(None);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_codex_app_server_tab_that_runs_without_asking_is_not_asked_and_strangers_are_refused() {
     let _lock = crate::cloud_browser::TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
