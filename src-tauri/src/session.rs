@@ -1052,6 +1052,8 @@ pub struct CliTab {
     /// Whether this launch's status line has named its model. Until it has,
     /// the model an assistant record names is the next best word.
     status_names_model: bool,
+    /// Claude reports the window size in its status line and occupancy in its transcript.
+    status_context_max: Option<u64>,
     /// Whether the last `/model` or `/effort` the transcript recorded was
     /// one the app typed. "Set model to …" names no id, so it only settles
     /// the app's request when it is the answer to the app's own command.
@@ -3117,6 +3119,9 @@ impl SessionManager {
         }
         let mut reserved_seq: Option<u64> = None;
         if subagent.is_none() {
+            if let (Engine::Cli(cli), Payload::UsageUpdate(usage)) = (&rt.engine, &mut payload) {
+                usage.context_max = usage.context_max.or(cli.status_context_max);
+            }
             rt.turn_usage.apply(&mut payload);
             match observed {
                 Some(ObservedCheckpoint::Started { reserved_seq: seq }) => {
@@ -7377,6 +7382,7 @@ impl SessionManager {
             settings_asked_at: None,
             launched_for,
             status_names_model: false,
+            status_context_max: None,
             settings_command_is_ours: false,
             // Claude Code runs its SessionStart hook the moment it is up;
             // Codex has no session, and so no hook, until a prompt makes one.
@@ -9300,17 +9306,22 @@ impl SessionManager {
             }
         }
         if frame.event == "StatusLine" {
-            if kind == CliKind::Claude && self.status.usage.ingest_claude(usage_account.as_deref(), &frame.payload) {
+            if kind != CliKind::Claude { return HookReply::default(); }
+            if self.status.usage.ingest_claude(usage_account.as_deref(), &frame.payload) {
                 self.emit_usage();
+            }
+            let mut rt = rt_arc.lock().unwrap();
+            if !mine(&rt) { return HookReply::default(); }
+            let Engine::Cli(cli) = &mut rt.engine else { return HookReply::default() };
+            let signal = claude::transcript::status_settings(&frame.payload);
+            cli.status_names_model |= matches!(&signal, Some(Signal::Current { model: Some(_), .. }));
+            if let Some(max) = claude::transcript::status_context_max(&frame.payload).filter(|max| Some(*max) != cli.status_context_max) {
+                cli.status_context_max = Some(max);
+                self.publish(&mut rt, Payload::ContextWindowChanged { context_max: max }, None);
             }
             // The same frame names the model and effort in force, and the
             // CLI sends it again whenever either changes, from either side.
-            if let Some(signal) = (kind == CliKind::Claude).then(|| claude::transcript::status_settings(&frame.payload)).flatten() {
-                let mut rt = rt_arc.lock().unwrap();
-                if !mine(&rt) { return HookReply::default(); }
-                if let Engine::Cli(p) = &mut rt.engine {
-                    p.status_names_model |= matches!(&signal, Signal::Current { model: Some(_), .. });
-                }
+            if let Some(signal) = signal {
                 self.provider_settings(&mut rt, signal);
             }
             return HookReply::default();

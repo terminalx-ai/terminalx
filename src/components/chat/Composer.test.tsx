@@ -1828,7 +1828,7 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(order).toEqual(["model-picker", "permission-mode", "Context 31% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "Send"]);
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
     expect(screen.getByTestId("permission-mode-label").textContent).toBe("Auto");
-    expect(screen.getByTestId("context-percent").textContent).toBe("31%");
+    expect(screen.getByText("31%").closest("button")?.getAttribute("aria-label")).toBe("Context 31% used");
     expect(screen.queryByRole("button", { name: "More options" })).toBeNull();
   });
 

@@ -112,6 +112,12 @@ describe("P-73: agentEvents LRU eviction and usage_update coalescing", () => {
       contextMax: 200_000,
       model: "claude-opus-4-6",
     });
+    applyEvent(mkEvent(sid, tid, 5, { type: "usage_update", model: "claude-haiku-4-5", contextUsed: 150_000 }));
+    expect(getTabLog(sid, tid).events.at(-1)?.payload).toMatchObject({ model: "claude-haiku-4-5", contextMax: undefined });
+
+    applyEvent(mkEvent(sid, tid, 6, { type: "context_window_changed", contextMax: 200_000 }));
+    applyEvent(mkEvent(sid, tid, 7, { type: "usage_update", outputTokens: 80 }));
+    expect(getTabLog(sid, tid).events.slice(-3).map((event) => event.seq)).toEqual([5, 6, 7]);
     dropTabLog(sid, tid);
   });
 

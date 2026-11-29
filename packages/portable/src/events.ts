@@ -87,6 +87,14 @@ export interface Usage {
   fast?: boolean;
 }
 
+/** A Claude transcript reading names the answering model and its occupancy. The harness attaches
+ * the current launch's window when known. A shell resume can therefore supersede an exact window
+ * with an unknown one. Partial updates can still inherit the previous window. */
+export function contextMaxForUsage(harness: string, usage: Usage, previous?: number): number | undefined {
+  if (harness === "claude" && usage.model && usage.contextUsed != null) return usage.contextMax;
+  return usage.contextMax ?? previous;
+}
+
 export type TurnStatus = "ok" | "error" | "aborted";
 export type EditKind = "update" | "create" | "delete" | "rename";
 
@@ -268,6 +276,7 @@ export type Payload =
   | { type: "permission_denied"; toolName: string; toolUseId?: string; message: string }
   | { type: "model_request_started" }
   | ({ type: "usage_update" } & Usage)
+  | { type: "context_window_changed"; contextMax: number }
   | { type: "context_compaction_started" }
   /** Additive scoped evidence. Only an admitted after-gates start is confirmed.
    * persisted=false reports append uncertainty, never restart-recoverable success. */

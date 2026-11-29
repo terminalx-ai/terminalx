@@ -5,7 +5,7 @@ import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
 import { onAppResume } from "@/lib/appResume";
-import type { AgentEvent, BlockRef } from "@/types/events";
+import { contextMaxForUsage, type AgentEvent, type BlockRef } from "@/types/events";
 import type { SessionEntry, TabStatus } from "@/types/session";
 
 /**
@@ -311,7 +311,7 @@ export function applyEvent(ev: AgentEvent) {
     for (let i = log.events.length - 1; i >= 0; i--) {
       const prev = log.events[i];
       const prevType = prev.payload.type;
-      if (prevType === "turn_completed" || prevType === "turn_started" || (prevType === "user_message" && !prev.payload.queued)) {
+      if (prevType === "turn_completed" || prevType === "turn_started" || prevType === "context_window_changed" || (prevType === "user_message" && !prev.payload.queued)) {
         break;
       }
       if (prevType === "usage_update" && prev.subagent === ev.subagent) {
@@ -324,7 +324,7 @@ export function applyEvent(ev: AgentEvent) {
       const merged: Extract<AgentEvent["payload"], { type: "usage_update" }> = {
         ...prevPayload,
         ...p,
-        contextMax: p.contextMax ?? prevPayload.contextMax,
+        contextMax: contextMaxForUsage(ev.harness, p, prevPayload.contextMax),
         model: p.model ?? prevPayload.model,
       };
       log.events.splice(priorIndex, 1);
