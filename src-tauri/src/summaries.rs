@@ -328,7 +328,7 @@ pub fn generated_tab_titles(session: &SessionEntry) -> BTreeMap<String, String> 
     let mut out = BTreeMap::new();
     if let [tab] = session.tabs.as_slice() {
         let title = session.title.trim();
-        if !tab.follow.title_pinned && !title.is_empty() && title != "New session" && title != crate::session_ops::QUICK_CHAT_TITLE {
+        if !tab.follow.title_pinned && !crate::session_ops::is_placeholder_title(session) {
             out.insert(tab.id.clone(), title.to_string());
         }
         return out;
@@ -755,6 +755,18 @@ mod tests {
         session.title = "New session".into();
         assert!(generated_tab_titles(&session).is_empty(), "a placeholder is no title");
 
+        session.unknown.insert("bot".into(), serde_json::json!({"id": "b1", "home": false}));
+        session.title = "Chat with Tony Stark".into();
+        assert!(generated_tab_titles(&session).is_empty(), "a bot chat placeholder is no title");
+
+        session.title = "Hand-off from Tony Stark: Check the runner".into();
+        assert_eq!(generated_tab_titles(&session).get("only").map(String::as_str), Some("Hand-off from Tony Stark: Check the runner"));
+
+        session.unknown.insert("bot".into(), serde_json::json!({"id": "b1", "home": true}));
+        session.title = "Home chat".into();
+        assert_eq!(generated_tab_titles(&session).get("only").map(String::as_str), Some("Home chat"));
+
+        session.unknown.clear();
         session.title = "Tabs show the generated title".into();
         session.tabs[0].follow.title_pinned = true;
         session.tabs[0].title = Some("Mine".into());

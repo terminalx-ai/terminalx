@@ -17,11 +17,11 @@ import { heldLine, pausedBySentence, pausedStatus, usePauseHeld } from "@/lib/bo
 import { showBotsTeam } from "@/lib/botsPage";
 import { needsYouCount, needsYouTrouble, tookOpening, useNeedsYou, useNeedsYouError, useOpeningItem } from "@/lib/botItems";
 import { cn } from "@/lib/cn";
-import { conversationTitle, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
+import { selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import { effectiveAccess, type Bot, type PauseHeld } from "@/types/bots";
 import type { SessionEntry } from "@/types/session";
-import { ChatRow } from "./BotChatRow";
+import { botChatTitle, ChatRow } from "./BotChatRow";
 import { RunsOnIcon } from "./BotAvatar";
 import { usePlaceName } from "./useBotPlace";
 import { BotHome } from "./BotHome";
@@ -183,7 +183,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
               setTab(id);
               if (id === "home") setItem(null);
             }}
-            className={cn("-mb-px flex h-9 items-center gap-1.5 border-b-2 px-2 text-xs", tab === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
+            className={cn("-mb-px flex h-9 items-center gap-1.5 border-b-2 px-2 text-xs [@media(max-height:600px)]:h-8", tab === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
           >
             <Icon className="size-3.5" /> {label}
             {id === "home" && trouble && <span className="text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-home-count-error">!</span>}
@@ -206,7 +206,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
                 <ErrorBoundary key={open.id} label="the chat">
                   <HandoffStrip bot={bot} chatId={open.id} />
                   <RunPlanCards bot={bot} chatId={open.id} chats={chats} />
-                  <SessionView session={open} sidebarOpen onToggleSidebar={onToggleSidebar} chrome={{ compact: true, noNewTab: true, leading: <span className="truncate px-1 text-sm text-foreground">{conversationTitle(open)}</span> }} />
+                  <SessionView session={open} sidebarOpen onToggleSidebar={onToggleSidebar} chrome={{ compact: true, noNewTab: true, leading: <span className="truncate px-1 text-sm text-foreground">{botChatTitle(open, !!open.bot?.home)}</span> }} />
                 </ErrorBoundary>
               ) : (
                 homeFailed ? (
@@ -273,8 +273,8 @@ function BotHeader({ bot, working, asking, spent, busy, harnessName, onPause, on
   const held = usePauseHeld();
   const placeName = usePlaceName(bot.runsOn);
   return (
-    <div data-tauri-drag-region="deep" className="flex shrink-0 flex-wrap items-center gap-3 px-5 pt-4 pb-3">
-      <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-well text-primary hairline"><BotIcon className="size-5" /></span>
+    <div data-tauri-drag-region="deep" className="flex shrink-0 flex-wrap items-center gap-3 px-5 pt-4 pb-3 [@media(max-height:600px)]:gap-y-1.5 [@media(max-height:600px)]:py-1.5">
+      <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-well text-primary hairline [@media(max-height:600px)]:size-9"><BotIcon className="size-5 [@media(max-height:600px)]:size-4" /></span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
           <h1 className="truncate text-lg font-semibold text-foreground">{bot.name}</h1>
