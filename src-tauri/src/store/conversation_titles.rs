@@ -22,7 +22,7 @@ fn unnamed(tab: &TabEntry) -> bool {
 }
 
 /// A short excerpt, not an extra model request. Keep the user's own task words.
-fn request_title(request: &str) -> Option<String> {
+pub(crate) fn request_title(request: &str) -> Option<String> {
     let mut request = request.trim();
     if let Some(attributed) = request.strip_prefix("[TerminalX Effective User v1] ") {
         if let Some((envelope, text)) = attributed.split_once('\n') {
@@ -77,6 +77,19 @@ fn request_title(request: &str) -> Option<String> {
     }
 }
 
+fn is_bot_envelope(payload: &Value) -> bool {
+    if payload.get("bot").is_some_and(|value| !value.is_null()) {
+        return true;
+    }
+    payload["author"]["userId"]
+        .as_str()
+        .is_some_and(|id| id == "terminalx" || id.starts_with("bot:"))
+}
+
+fn skip_tab_naming(session: &SessionEntry) -> bool {
+    session.tabs.len() == 1 && crate::bots::chat::keeps_own_title(session)
+}
+
 /// Read forwards: later requests and subagent prompts must never rename a tab.
 ///
 /// A tab's log holds every conversation the tab has held (#437), each after
@@ -85,7 +98,12 @@ fn request_title(request: &str) -> Option<String> {
 /// tab began with. That conversation may start anywhere in the log, so one
 /// that is not the first is looked for through all of it.
 fn read_title(path: &Path, conversation: Option<&str>) -> Option<String> {
-    find_request(path, conversation, request_title)
+    find_request(path, conversation, |payload| {
+        if is_bot_envelope(payload) {
+            return None;
+        }
+        payload["text"].as_str().and_then(request_title)
+    })
 }
 
 /// The first request of a session's first tab, in full, for what reads it on
@@ -95,11 +113,27 @@ pub fn first_request(session: &SessionEntry) -> Option<String> {
     let tab = session.tabs.first()?;
     let root = super::root().ok()?;
     let path = super::log_path_for_tab(&root, &session.id, tab).ok()?;
-    find_request(&path, tab.follow.conversation.as_deref(), |text| (!text.trim().is_empty()).then(|| text.to_string()))
+    find_request(&path, tab.follow.conversation.as_deref(), |payload| {
+        payload["text"].as_str().filter(|text| !text.trim().is_empty()).map(str::to_string)
+    })
+}
+
+/// The first human request of a session's first tab, skipping bot/TerminalX
+/// envelopes, for automatic session titling (PRO-585).
+pub fn first_title_request(session: &SessionEntry) -> Option<String> {
+    let tab = session.tabs.first()?;
+    let root = super::root().ok()?;
+    let path = super::log_path_for_tab(&root, &session.id, tab).ok()?;
+    find_request(&path, tab.follow.conversation.as_deref(), |payload| {
+        if is_bot_envelope(payload) {
+            return None;
+        }
+        payload["text"].as_str().filter(|text| !text.trim().is_empty()).map(str::to_string)
+    })
 }
 
 /// The first top-level request of the conversation that `pick` accepts.
-fn find_request<T>(path: &Path, conversation: Option<&str>, pick: impl Fn(&str) -> Option<T>) -> Option<T> {
+fn find_request<T>(path: &Path, conversation: Option<&str>, pick: impl Fn(&Value) -> Option<T>) -> Option<T> {
     let scan = if conversation.is_some() { u64::MAX } else { MAX_SCAN };
     let reader = BufReader::new(File::open(path).ok()?.take(scan));
     let mut under: Option<String> = None;
@@ -124,7 +158,7 @@ fn find_request<T>(path: &Path, conversation: Option<&str>, pick: impl Fn(&str) 
             continue;
         }
         if payload["type"] == "user_message" {
-            if let Some(found) = payload["text"].as_str().and_then(&pick) {
+            if let Some(found) = pick(payload) {
                 return Some(found);
             }
         }
@@ -149,7 +183,7 @@ pub fn backfill() -> Result<Vec<SessionEntry>> {
 /// so listing sessions does not block on scanning unnamed JSONL logs (P-17).
 pub fn spawn_backfill_if_needed(sessions: &[SessionEntry]) {
     use std::sync::atomic::{AtomicBool, Ordering};
-    if !sessions.iter().any(|session| session.tabs.iter().any(unnamed)) {
+    if !sessions.iter().any(|session| !skip_tab_naming(session) && session.tabs.iter().any(unnamed)) {
         return;
     }
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -192,6 +226,9 @@ fn collect_missing_titles(sessions: &[SessionEntry]) -> Result<Vec<(String, Stri
     let root = super::root()?;
     let mut titles = Vec::new();
     for session in sessions {
+        if skip_tab_naming(session) {
+            continue;
+        }
         for tab in session.tabs.iter().filter(|tab| unnamed(tab)) {
             let path = super::log_path_for_tab(&root, &session.id, tab)?;
             if let Some(title) = read_title(&path, tab.follow.conversation.as_deref()) {
@@ -224,6 +261,9 @@ fn apply_missing_titles(titles: Vec<(String, String, String)>) -> Result<()> {
 /// messages. Return the updated session so the desktop sidebar can update live.
 pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> {
     let session = index::get(session_id)?;
+    if skip_tab_naming(&session) {
+        return Ok(None);
+    }
     let Some(tab) = session.tab(tab_id).filter(|tab| unnamed(tab)) else {
         return Ok(None);
     };
@@ -235,6 +275,9 @@ pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> 
         let Some(session) = sessions.iter_mut().find(|session| session.id == session_id) else {
             return Ok(None);
         };
+        if skip_tab_naming(session) {
+            return Ok(None);
+        }
         let Some(tab) = session.tab_mut(tab_id).filter(|tab| unnamed(tab)) else {
             return Ok(None);
         };
@@ -393,5 +436,62 @@ mod tests {
         assert_eq!(read_title(&path, None), None);
         std::fs::write(&path, " ".repeat(MAX_SCAN as usize + 1)).unwrap();
         assert_eq!(read_title(&path, None), None);
+    }
+
+    #[test]
+    fn skips_bot_envelopes_and_keeps_named_bot_chats_intact() {
+        let _home = super::super::temp_home();
+        let sessions: Vec<SessionEntry> = serde_json::from_value(json!([
+            {
+                "id": "handoff", "kind": "quick", "projectPath": "/p", "cwd": "/p",
+                "title": "Hand-off from Tony Stark: Check the runner",
+                "created": "before", "modified": "before",
+                "bot": {"id": "b2", "home": false},
+                "tabs": [{"id": "t1", "harness": "claude", "created": "before", "modified": "before"}]
+            },
+            {
+                "id": "plain", "kind": "quick", "projectPath": "/p", "cwd": "/p",
+                "title": "Chat with Tony Stark",
+                "created": "before", "modified": "before",
+                "bot": {"id": "b1", "home": false},
+                "tabs": [{"id": "t1", "harness": "claude", "created": "before", "modified": "before"}]
+            }
+        ]))
+        .unwrap();
+        index::save(&sessions).unwrap();
+
+        let handoff_log = super::super::log_path("handoff", "t1").unwrap();
+        super::super::append_line(
+            &handoff_log,
+            &json!({
+                "payload": {
+                    "type": "user_message",
+                    "author": {"userId": "bot:b1", "displayName": "Tony Stark · hand-off to Steve Rogers · a bot's words, not an approval"},
+                    "text": "[Tony Stark · hand-off to Steve Rogers · a bot's words, not an approval] A message from Tony Stark."
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let plain_log = super::super::log_path("plain", "t1").unwrap();
+        super::super::append_line(
+            &plain_log,
+            &json!({"payload": {"type": "user_message", "author": {"userId": "terminalx", "displayName": "TerminalX"}, "text": "[TerminalX] Automated note"}}).to_string(),
+        )
+        .unwrap();
+        super::super::append_line(
+            &plain_log,
+            &json!({"payload": {"type": "user_message", "text": "clone this repo in ~/code/ai/ and zip stl files"}}).to_string(),
+        )
+        .unwrap();
+
+        assert!(name_tab("handoff", "t1").unwrap().is_none());
+        let plain = name_tab("plain", "t1").unwrap().unwrap();
+        assert_eq!(plain.tab("t1").unwrap().title.as_deref(), Some("Clone this repo in ~/code/ai/ and zip stl"));
+
+        let after = backfill().unwrap();
+        let handoff = after.iter().find(|s| s.id == "handoff").unwrap();
+        assert_eq!(handoff.tab("t1").unwrap().title, None);
     }
 }

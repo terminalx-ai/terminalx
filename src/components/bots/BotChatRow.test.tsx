@@ -275,4 +275,17 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     act(() => store.removeSessions(["check"]));
     expect(screen.getByTestId("not-a-bot-view").textContent).toBe("welcome");
   });
+
+  it("shows Home chat in both the chat list and header even if its tab had a prompt title (PRO-585)", async () => {
+    sessions = [
+      { ...chat("home", "Home chat", { bot: { id: "b1", home: true } }), tabs: [{ id: "home-tab", title: "Old prompt title", harness: "claude", model: "", permissionMode: "auto", status: "idle", created: "", modified: "" }] },
+      chat("check", "Clone this repo in ~/code/ai/ and zip", { bot: { id: "b1" } }),
+    ];
+    await act(async () => { await store.refreshEverything(); });
+    render(<Window />);
+    expect(titles("Chats with Atlas")).toEqual(["Home chat", "Clone this repo in ~/code/ai/ and zip"]);
+    expect(screen.getByTestId("session-view").textContent).toBe("Home chat");
+    act(() => store.selectSession("check"));
+    expect(screen.getByTestId("session-view").textContent).toBe("Clone this repo in ~/code/ai/ and zip");
+  });
 });
