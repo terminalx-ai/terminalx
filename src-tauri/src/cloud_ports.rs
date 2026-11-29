@@ -1977,7 +1977,7 @@ mod tests {
         let mut forwards = Vec::new();
         for _ in 0..100 {
             forwards = forwarder.forwards();
-            if !forwards.is_empty() {
+            if forwards.len() >= MAX_AUTO_FORWARDS {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

@@ -60,7 +60,9 @@ export const ORGANIZATION_SHORTCUTS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((position)
 }));
 
 const STANDARD_ACTIONS = [
-  { id: "workspace.copyLink", label: "Copy workspace link", group: "Session", keys: ["mod+shift+c"] },
+  // No default keys: ⇧⌘C belongs to git.createPr, ⌥⌘C to session.copyConciseTranscript,
+  // and ⌥⇧⌘C to files.copyContents (same policy as session.copyLink).
+  { id: "workspace.copyLink", label: "Copy workspace link", group: "Session", keys: [] },
   { id: "app.about", label: "About TerminalX", group: "App", keys: [], menu: { section: "app", order: 0, label: "About TerminalX" } },
   { id: "app.checkUpdates", label: "Check for updates", group: "App", keys: [], menu: { section: "app", order: 2, label: "Check for Updates…" } },
   { id: "app.newWindow", label: "New chat window", group: "App", keys: [], menu: { section: "file", order: 1, label: "New Window" } },

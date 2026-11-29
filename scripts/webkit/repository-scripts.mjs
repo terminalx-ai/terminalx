@@ -226,7 +226,7 @@ try {
       "28px icon tiles": rows.tiles.every((w) => w === 28),
       "keycap only on the first visible action": JSON.stringify(rows.kbd) === JSON.stringify([true, false, false, false]),
       "Hidden is amber": rows.hiddenColour !== (await page.getByText("runs after setup").evaluate((node) => getComputedStyle(node).color)),
-      "Edit button on each row": (await page.getByRole("button", { name: /^Edit / }).count()) === 4,
+      "Edit button on each row": (await list.getByRole("button", { name: /^Edit / }).count()) === 4,
       "no overflow": !rows.overflow,
     }, rows);
     if (shots) {

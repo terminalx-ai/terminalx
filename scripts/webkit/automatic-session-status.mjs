@@ -107,7 +107,7 @@ try {
       assert.equal(await tr.locator("td").nth(4).locator("[data-session-status]").count(), 1, `table: ${row.title} status sits in the Status column`);
     }
     if (width === 1440) {
-      // PRO-385 (02.01, 02.05): every default column in view, uppercase tracked headers, 13px cells, 44px rows.
+      // PRO-385 (02.01, 02.05): every default column in view, uppercase tracked headers, 12px cells (PRO-176 --type-xs), 44px rows.
       const layout = await table.evaluate((element) => {
         const scroller = element.parentElement;
         const headers = [...element.querySelectorAll("thead th")];
@@ -129,7 +129,7 @@ try {
       assert.ok(layout.tracking > 0, "table: headers are tracked");
       assert.ok(layout.scrollWidth <= layout.clientWidth && layout.lastRight <= layout.scrollerRight + 0.5 && layout.docWidth <= width, `table: every column fits at 1440 without horizontal scroll ${JSON.stringify(layout)}`);
       assert.deepEqual(layout.rowHeights, [44], "table: 44px rows");
-      assert.equal(layout.fontSize, "13px", "table: 13px cells");
+      assert.equal(layout.fontSize, "12px", "table: 12px cells");
       // The toolbar row: search first, the chips after it, New session last, nothing overlapping or wrapped.
       const toolbar = await page.evaluate(() => {
         const header = document.querySelector('input[aria-label="Search sessions"]').closest("header");

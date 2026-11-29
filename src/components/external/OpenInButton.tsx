@@ -154,7 +154,9 @@ export function OpenInSplitButton({
             data-testid="open-in-menu-trigger"
             className={cn(partClass, "border-l border-hairline px-1.5")}
           >
-            <ChevronDown aria-hidden className="size-3.5" />
+            <span className="inline-flex items-center">
+              <ChevronDown aria-hidden className="size-3.5" />
+            </span>
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent

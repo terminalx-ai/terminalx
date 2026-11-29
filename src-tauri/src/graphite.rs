@@ -52,11 +52,10 @@ pub struct GraphiteStackInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(tag = "status", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum GraphiteState {
     Disabled,
     MissingCli {
-        #[serde(rename = "installCommand")]
         install_command: String,
         instructions: String,
     },

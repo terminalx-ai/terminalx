@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // PRO-384: the sidebar as 02.01, 02.04, 02.13, 02.14, 02.18 and 02.19 draw it, at 1440 wide in dark and light.
-// Grouped by project and by status: rows named by their session's title in the UI font at 13px, one line on a
+// Grouped by project and by status: rows named by their session's title in the UI font at 12px (PRO-176 --type-xs), one line on a
 // 30px pitch, every session of a project listed, pinned ones in a Pinned group, sections headed by their icon,
 // name and count under SECTIONS with PROJECTS below, the designed destinations with their shortcuts, an inset
 // rounded selection, uppercase list headings, 12px row meta, status headers chevron first with a +, a "View" text
@@ -164,7 +164,7 @@ try {
     const titles = ["Show the diff inside edit approvals", "Fix duplicate permission cards", "Per-project setup and run scripts", "Session overview table"];
     failed += report(name, {
       "rows are named by their session's title, not a branch": titles.every((title) => facts.titles.includes(title)) && !facts.branchText,
-      "titles are in the UI font at 13px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "13px") && !facts.monoInRows,
+      "titles are in the UI font at 12px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "12px") && !facts.monoInRows,
       "rows are one line, with no bot faces or second lines": facts.oneLine && facts.faces === 0,
       ...(layout === "simple" ? {
         "a section's titles take their row, with no project · branch label": facts.sectionTitlesWhole && facts.sectionLocation === false,

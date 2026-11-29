@@ -49,7 +49,15 @@ try {
       const repositories = nav.getByRole("group", { name: "Projects", exact: true });
       const first = repositories.getByRole("button", { name: "A repository with a very long name that should be truncated", exact: true });
       // Before a project is opened: an open project adds its own pages (PRO-387) under its row.
-      const listScrolls = await nav.evaluate((element) => element.scrollHeight > element.clientHeight);
+      const beforeOpen = await nav.evaluate((element) => {
+        const navRect = element.getBoundingClientRect();
+        const headings = [...element.querySelectorAll('[id^="settings-group-"]')];
+        return {
+          scrolls: element.scrollHeight > element.clientHeight,
+          overflow: Math.max(0, element.scrollHeight - element.clientHeight),
+          allGroupsVisible: headings.length === 4 && headings.every((heading) => heading.getBoundingClientRect().bottom <= navRect.bottom + 1),
+        };
+      });
       await first.click();
       const cleanup = settings.getByRole("radiogroup", { name: "Delete merged workspaces of A repository with a very long name that should be truncated" });
       await cleanup.getByRole("radio", { name: "Off", exact: true }).click();
@@ -72,9 +80,9 @@ try {
           outside: outside.length, nameTruncates: longName.scrollWidth > longName.clientWidth,
         };
       });
-      checks[projectCount > 2 ? "long project lists scroll inside navigation" : "short project lists leave all four groups visible"] = projectCount > 2 ? listScrolls && layout.navScrolls : !listScrolls;
+      checks[projectCount > 2 ? "long project lists scroll inside navigation" : "short project lists leave all four groups visible"] = projectCount > 2 ? beforeOpen.scrolls && layout.navScrolls : beforeOpen.allGroupsVisible;
       // Opened, the navigation is taller by that project's pages and by nothing else.
-      if (projectCount <= 2) checks["an open project's pages are all the navigation can scroll by"] = layout.openPages > 0 && layout.navOverflow <= layout.openPages;
+      if (projectCount <= 2) checks["an open project's pages are all the navigation can scroll by"] = layout.openPages > 0 && layout.navOverflow - beforeOpen.overflow <= layout.openPages + 1;
       checks["navigation and content stay in separate columns"] = layout.separateColumns;
       checks["nothing scrolls horizontally"] = !layout.pageOverflow && !layout.contentOverflow && layout.outside === 0;
       checks["long repository names truncate"] = layout.nameTruncates;

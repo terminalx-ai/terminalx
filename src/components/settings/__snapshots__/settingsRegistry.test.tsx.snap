@@ -233,6 +233,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "account.signOut",
   "account.organizationSettings",
   "organizations.overview",
+  "shortcuts.workspace.copyLink",
   "shortcuts.app.about",
   "shortcuts.app.checkUpdates",
   "shortcuts.app.newWindow",

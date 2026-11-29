@@ -15,7 +15,7 @@ pub enum ProjectKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ProjectIcon {
     /// A shared Lucide icon id (e.g. `rocket`, `terminal`).
     Icon { id: String },

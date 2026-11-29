@@ -733,18 +733,53 @@ mod tests {
         let handle = std::thread::spawn(move || {
             listener.set_nonblocking(false).unwrap();
             while let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_length: usize = 0;
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            if header_end.is_none() {
+                                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    let end = pos + 4;
+                                    header_end = Some(end);
+                                    let headers = String::from_utf8_lossy(&raw[..pos]);
+                                    for line in headers.lines().skip(1) {
+                                        if let Some((name, val)) = line.split_once(':') {
+                                            if name.trim().eq_ignore_ascii_case("content-length") {
+                                                content_length = val.trim().parse().unwrap_or(0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end {
+                                if raw.len() >= end + content_length {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw).into_owned();
                 let first_line = req.lines().next().unwrap_or("");
                 let path = first_line.split_whitespace().nth(1).unwrap_or("/");
                 if path == "/__shutdown" {
                     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
                     break;
                 }
-                let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let body = header_end
+                    .and_then(|end| raw.get(end..))
+                    .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                    .unwrap_or_default();
                 counter.fetch_add(1, Ordering::SeqCst);
-                let (status, resp_body) = handler(path, body);
+                let (status, resp_body) = handler(path, &body);
                 let status_text = match status {
                     200 => "200 OK",
                     400 => "400 Bad Request",

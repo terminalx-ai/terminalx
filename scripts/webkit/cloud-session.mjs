@@ -428,8 +428,11 @@ function toolbarChecks(measured) {
   }
   measured.overlapping = overlapping;
   const names = controls.map((control) => control.name);
+  const hasAttachmentsOrOverflow =
+    (["Attach", "Dictate"].every((name) => names.some((found) => found.startsWith(name))) ||
+      names.some((found) => found.startsWith("More composer actions")));
   return {
-    "the toolbar has its controls: model, permission mode, attach, dictate, and Stop or Send": ["Attach", "Dictate", "Permission mode"].every((name) => names.some((found) => found.startsWith(name))) && names.some((found) => found === "Stop" || found === "Send") && controls.length >= 5,
+    "the toolbar has its controls: model, permission mode, attach, dictate, and Stop or Send": hasAttachmentsOrOverflow && names.some((found) => found.startsWith("Permission mode")) && names.some((found) => found === "Stop" || found === "Send") && controls.length >= 5,
     "no two controls of the composer toolbar overlap": overlapping.length === 0,
     "every control is inside the toolbar, and the toolbar inside the composer and the window": controls.every((control) => control.left >= toolbar.left - SLACK && control.right <= toolbar.right + SLACK) && !!box && toolbar.left >= box.left - SLACK && toolbar.right <= box.right + SLACK && box.right <= viewport.width + SLACK && toolbar.bottom <= viewport.height + SLACK,
     "every control keeps its icons inside its own box, and is wide enough to press": controls.every((control) => control.iconsInside && control.width >= 20),

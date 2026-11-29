@@ -5,7 +5,7 @@
 // it shows a live code, a phone waiting for approval, an expired code, and Relay
 // down with Only this network chosen. In each: the dialog stays inside the
 // window and its two columns, nothing overlaps or is cut, no text is under
-// 11 px, the fingerprints are mono and device rows are 56 px. The Device tab
+// 10.5 px (PRO-176 --type-2xs), the fingerprints are mono and device rows are 56 px. The Device tab
 // sits beside Terminal and offers access to live connections from the folded
 // dock or the lower-right Device button when the right panel is hidden.
 //
@@ -88,7 +88,7 @@ function measure(page) {
       out.columns = left && right ? { left: box(left), right: box(right) } : null;
       // Every element that holds text of its own, with the smallest size used.
       const texts = [...dialog.querySelectorAll("*")].filter((el) => shown(el) && !el.classList.contains("sr-only") && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
-      out.smallText = texts.filter((el) => parseFloat(getComputedStyle(el).fontSize) < 11).map((el) => `${el.tagName}:${el.textContent.trim().slice(0, 30)}:${getComputedStyle(el).fontSize}`);
+      out.smallText = texts.filter((el) => parseFloat(getComputedStyle(el).fontSize) < 10.5).map((el) => `${el.tagName}:${el.textContent.trim().slice(0, 30)}:${getComputedStyle(el).fontSize}`);
       // Text cut short inside its own box (truncate is fine only for names).
       out.clipped = texts
         .filter((el) => !el.classList.contains("truncate") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== "visible")
@@ -147,7 +147,7 @@ function commonChecks(m) {
     "a 250 px left column beside the right one": !!m.columns && Math.abs(m.columns.left.width - 250) < 1 && m.columns.right.left >= m.columns.left.right - 0.5,
     "everything stays inside its column": m.outside.length === 0,
     "no control overlaps another": m.overlaps.length === 0,
-    "no text is under 11 px": m.smallText.length === 0,
+    "no text is under 10.5 px": m.smallText.length === 0,
     "no text is cut short": m.clipped.length === 0,
     "paired device rows are 56 px": m.rows.length === 2 && m.rows.every((h) => h === 56),
     "fingerprints are mono": m.fingerprints.length >= 2 && m.fingerprints.every((f) => f.mono),

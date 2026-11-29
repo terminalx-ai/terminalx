@@ -6,7 +6,7 @@
  * Only strips when substantive text remains afterwards so a reply consisting
  * solely of that sentence is never erased to blank.
  */
-const SYCOPHANTIC_OPENER = /^(?:\s*(?:You['’]re|You are)\s+absolutely\s+right\b(?:[ \t]*[!.,:—–-]+)*(?:\s+|$))+/i;
+const SYCOPHANTIC_OPENER = /^(?:\s*(?:You['’]re|You are)\s+absolutely\s+right\b[ \t!.,:—–-]*(?:\s+|$))+/i;
 
 export function stripSycophanticOpener(text: string): string {
   if (!text) return text;

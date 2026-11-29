@@ -747,13 +747,11 @@ pub fn create_pr(cwd: &Path, title: &str, body: &str, base: Option<&str>, draft:
 }
 
 /// The account used by API writes, which may differ from the checkout's SSH key.
-#[cfg(feature = "desktop")]
 pub fn authenticated_login(cwd: &Path, destination: &str) -> Result<String> {
     let _request = crate::github_process::scope();
     authenticated_login_with(cwd, destination, run)
 }
 
-#[cfg(feature = "desktop")]
 fn authenticated_login_with(cwd: &Path, destination: &str, run: impl FnOnce(&Path, &[&str]) -> Result<String>) -> Result<String> {
     let url = url::Url::parse(destination)?;
     let host = url.host_str().context("The GitHub destination has no host.")?;
@@ -2484,7 +2482,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "desktop")]
     #[test]
     fn publishing_account_is_read_from_the_destination_host() {
         for (destination, host) in [

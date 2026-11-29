@@ -1,6 +1,8 @@
 //! macOS Full Disk Access probe and System Settings helper (PRO-151).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 
 use serde::Serialize;
 

@@ -134,8 +134,18 @@ try {
       assert.equal(await card.count(), 0, `"Not now" holds for the run ${where}`);
       console.log(`ok ${where}: "Not now" holds for the run`);
 
-      // The microphone row above the composer.
-      await page.getByRole("button", { name: "Dictate" }).filter({ visible: true }).first().click();
+      // The microphone row above the composer. In narrow composers (PRO-208), Dictate folds into More composer actions;
+      // under CSS documentElement.style.zoom > 1 WebKit's Radix Popper coords shift off-viewport, so trigger via ⇧⌘D there.
+      const dictateButton = page.getByRole("button", { name: "Dictate" }).filter({ visible: true }).first();
+      if (await dictateButton.count()) {
+        await dictateButton.click();
+      } else if (zoom === 1) {
+        await page.getByTestId("composer-options-menu").filter({ visible: true }).first().click();
+        await page.getByTestId("composer-overflow-dictate").click();
+      } else {
+        await page.locator("[data-composer]:visible").first().click();
+        await page.keyboard.press("Meta+Shift+D");
+      }
       const mic = page.locator("[data-dictation-error]").filter({ visible: true });
       await mic.waitFor();
       await painted(page);

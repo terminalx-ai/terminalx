@@ -144,7 +144,7 @@ try {
     const warning = await page.evaluate(() => { const probe = document.createElement("span"); probe.className = "text-warning"; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
     const failingLayout = await panel.evaluate((root, small) => ({ small: eval(small)(root), scroll: [...root.querySelectorAll("*")].some((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === "visible" && node.clientWidth > 0) }), smallText.toString());
     failed += report(`${colorScheme}: failing checks (05.02)`, {
-      "panel tabs are Changes N | Checks | Files | Browser | Computer": tabs[0] === "Changes14" && tabs[1] === "Checks" && tabs.slice(2, 5).join(",") === "Files,Browser,Computer",
+      "panel tabs are Artifacts | Changes N | Checks | Files | Browser | Computer": tabs[0] === "Artifacts" && tabs[1] === "Changes14" && tabs[2] === "Checks" && tabs.slice(3, 6).join(",") === "Files,Browser,Computer",
       "header next step says how many checks fail": true,
       "PR header has its pill, number, branch line and reviewers": (await panel.getByTestId("pr-state").textContent()) === "Open"
         && (await panel.getByTestId("pr-branch-line").textContent()).includes("raccoon/project-scripts → main · 6 commits · +612 −88")

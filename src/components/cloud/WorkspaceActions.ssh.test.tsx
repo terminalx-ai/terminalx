@@ -13,9 +13,13 @@ const m = vi.hoisted(() => ({
   openEditor: vi.fn(),
   editorState: null as null | { phase: string },
 }));
-vi.mock("@/lib/account", () => ({ useAccount: () => ({ status: {
-  state: "signed-in", phase2Readiness: { org: m.ready ? ["cloud.workspaces.ssh.v1"] : [] },
-} }) }));
+vi.mock("@/lib/account", async (original) => {
+  const actual = await original<typeof import("@/lib/account")>();
+  const value = () => ({ status: {
+    state: "signed-in", phase2Readiness: { org: m.ready ? ["cloud.workspaces.ssh.v1"] : [] },
+  } });
+  return { ...actual, useAccount: value, getAccount: value };
+});
 vi.mock("@/lib/dataPrivacy", async (original) => ({
   ...(await original<typeof import("@/lib/dataPrivacy")>()),
   useDataPrivacy: () => ({ enabled: m.privateMode }),

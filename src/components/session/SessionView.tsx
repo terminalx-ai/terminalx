@@ -1070,7 +1070,7 @@ export const SessionView = memo(function SessionView({
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
             {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal. */}
             {local && !cloud && !compact && !session.worktreeRemoved && (
-              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant="header" enableMenuShortcut={!runOffered} />
+              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant="header" enableMenuShortcut={!runOffered} className="@max-[600px]/session-header:hidden" />
             )}
             {/* The project's saved actions and preview URLs (PRO-363); a cloud session's are its runtime's, so it has none here. */}
             {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}

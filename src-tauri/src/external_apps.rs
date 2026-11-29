@@ -1,11 +1,13 @@
 //! Detect installed external editors, IDEs, terminals and Git clients, cache
 //! their icons, and open workspaces or files at a specific line (PRO-247).
 
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(target_os = "macos")]
 use base64::Engine as _;
 use serde::Serialize;
 
@@ -325,12 +327,14 @@ struct DetectedInstall {
 }
 
 static CACHE: OnceLock<Mutex<Option<Vec<DetectedInstall>>>> = OnceLock::new();
+#[cfg(target_os = "macos")]
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
 
 fn cache_slot() -> &'static Mutex<Option<Vec<DetectedInstall>>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(target_os = "macos")]
 fn icon_cache_slot() -> &'static Mutex<HashMap<String, Option<String>>> {
     ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }

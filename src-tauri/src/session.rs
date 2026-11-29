@@ -4535,6 +4535,7 @@ impl SessionManager {
         self.forget_baseline(session_id, tab_id);
         if let Ok(outcome) = &outcome {
             self.note_received(session_id, tab_id, outcome, &received, admitted);
+            #[cfg(feature = "desktop")]
             if !outcome.queued {
                 if let Some(prompt_text) = outcome.events.iter().find_map(|e| match &e.payload {
                     Payload::UserMessage { text, .. } => Some((e.harness.clone(), text.clone())),

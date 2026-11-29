@@ -117,11 +117,11 @@ try {
   assert.equal(await box.evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "12px");
   assert.equal(await box.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
   assert.match(await page.locator("[data-dialog-overlay]").evaluate((el) => getComputedStyle(el).backgroundColor), /0\.55\)|\/ 0\.55|55%/, "the scrim is black at 55%");
-  assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "13px");
+  assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "12px");
   assert.equal(await page.getByTestId("base-branch-chip").textContent(), "from main");
   assert.equal(await page.getByRole("button", { name: "Session options", exact: true }).textContent(), "New worktree");
   assert.equal(await page.getByTestId("issue-chip").textContent(), "Issue");
-  assert.equal(await page.getByTestId("issue-chip").evaluate((el) => getComputedStyle(el).fontSize), "12.5px");
+  assert.equal(await page.getByTestId("issue-chip").evaluate((el) => getComputedStyle(el).fontSize), "12px");
   for (const chip of ["project-chip", "base-branch-chip", "worktree-chip", "issue-chip"]) assert.ok(within(await rect(page.getByTestId(chip)), await rect(header)), `${chip} sits in the header`);
   assert.equal(await page.getByTestId("agent-mode").evaluate((el) => el.tagName), "BUTTON", "the permission mode is a chip of its own");
   assert.equal(await page.getByTestId("agent-menu").locator("[data-testid=agent-mode]").count(), 0);

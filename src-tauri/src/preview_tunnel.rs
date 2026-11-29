@@ -46,25 +46,22 @@ const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
 const MAX_TUNNEL_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 enum ServerMessage {
     HttpRequest {
-        #[serde(rename = "streamId")]
         stream_id: String,
         port: u16,
         method: String,
         path: String,
         #[serde(default)]
         headers: Vec<(String, String)>,
-        #[serde(default, rename = "hasBody")]
+        #[serde(default)]
         has_body: bool,
     },
     HttpBodyEnd {
-        #[serde(rename = "streamId")]
         stream_id: String,
     },
     WsOpen {
-        #[serde(rename = "streamId")]
         stream_id: String,
         port: u16,
         path: String,
@@ -74,13 +71,11 @@ enum ServerMessage {
         protocols: Vec<String>,
     },
     WsClose {
-        #[serde(rename = "streamId")]
         stream_id: String,
         code: Option<u16>,
         reason: Option<String>,
     },
     StreamAbort {
-        #[serde(rename = "streamId")]
         stream_id: String,
         #[allow(dead_code)]
         reason: Option<String>,
@@ -89,32 +84,27 @@ enum ServerMessage {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 enum RuntimeMessage {
     HttpResponse {
-        #[serde(rename = "streamId")]
         stream_id: String,
         status: u16,
         headers: Vec<(String, String)>,
     },
     HttpEnd {
-        #[serde(rename = "streamId")]
         stream_id: String,
     },
     HttpError {
-        #[serde(rename = "streamId")]
         stream_id: String,
         code: String,
         message: String,
     },
     WsOpened {
-        #[serde(rename = "streamId")]
         stream_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         protocol: Option<String>,
     },
     WsClose {
-        #[serde(rename = "streamId")]
         stream_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         code: Option<u16>,
@@ -122,7 +112,6 @@ enum RuntimeMessage {
         reason: Option<String>,
     },
     WsError {
-        #[serde(rename = "streamId")]
         stream_id: String,
         code: String,
         message: String,

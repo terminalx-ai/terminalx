@@ -149,7 +149,7 @@ try {
     });
     const ok = facts.oneLine && facts.header.startsWith("ApprovalEdit 2 files+25") && facts.meta?.includes(" · ") && facts.inline
       && Math.abs(facts.width[0] - facts.column[0]) <= 1 && Math.abs(facts.width[1] - facts.column[1]) <= 1
-      && facts.buttons.map(b => b.text).join("|") === "DenyEsc|Allow for this session|Allow⏎" && facts.buttons.every((b, i, all) => i === 0 || all[i - 1].x < b.x)
+      && facts.buttons.map(b => b.text).join("|") === "Deny⌫|Allow for this session⌘⏎|Allow⏎" && facts.buttons.every((b, i, all) => i === 0 || all[i - 1].x < b.x)
       && facts.paths.every(size => size >= 12) && facts.numbers.join(",") === "1,2,3,4,5" && facts.folded.join() === "Show 20 lines"
       && !facts.directory;
     assert.ok(ok, JSON.stringify({ colorScheme, ...facts }));
