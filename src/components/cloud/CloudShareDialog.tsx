@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Loader2, Lock, UserPlus, X } from "@/icons";
+import { Check, Link, Loader2, Lock, UserPlus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getAccount, useAccount } from "@/lib/account";
 import { api, type AccountStatus, type CloudShareRole, type CloudWorkspaceGeneralAccess, type CloudWorkspaceShare, type CloudWorkspaceShares } from "@/lib/api";
+import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { copyText } from "@/lib/clipboard";
+import { workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { VISIBILITY_ADMIN_REASON, notifyAccessChanged } from "@/lib/cloudCollab";
 import { loadRoster, loadRosterIn, rememberPeople } from "@/lib/cloudPeople";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
@@ -31,11 +34,31 @@ export type ShareDialogProps = {
   orgId?: string | null;
   workspaceId: string;
   name: string;
+  webUrl?: string | null;
   accessMode?: AccessMode;
   createdBy?: string | null;
   canManage?: boolean;
   onClose: () => void;
 };
+
+export function CopyShareLinkButton({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const copy = () => {
+    void copyText(url).then(() => {
+      setCopied(true);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1800);
+    }).catch(() => undefined);
+  };
+  return (
+    <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={copy} data-testid="cloud-share-copy-link">
+      {copied ? <Check className="size-3.5" /> : <Link className="size-3.5" />}
+      {copied ? "Copied" : "Copy link"}
+    </Button>
+  );
+}
 
 function editorScope(status: AccountStatus, orgId: string | undefined | null): string | null {
   if (status.state !== "signed-in" || !status.context?.revision || !orgId) return null;
@@ -75,11 +98,14 @@ export function CloudShareDialog(props: ShareDialogProps) {
     !privacyEnabled() && !!orgId && isCurrentScope() && phase2Ready(getAccount().status, orgId, "workspaceGroups"),
   [orgId, isCurrentScope]);
   if (closed) return null;
-  const fallback = <LegacyCloudShareDialog {...props} status={status} generalReady={generalReady} adminReady={adminReady} />;
+  const catalogItem = orgId ? findCloudWorkspace(getCloudCatalog(), orgId, props.workspaceId) : null;
+  const orgSlug = status.organizations?.find((item) => item.id === orgId)?.slug;
+  const resolvedWebUrl = props.webUrl ?? (catalogItem ? workspaceWebUrl(catalogItem.workspace, orgSlug) : null);
+  const fallback = <LegacyCloudShareDialog {...props} webUrl={resolvedWebUrl} status={status} generalReady={generalReady} adminReady={adminReady} />;
   if (scope && orgId && contextRevision) {
     const organization = status.organizations?.find((item) => item.id === orgId);
     const organizationName = organization?.name ?? (orgId === status.identity?.organizationId ? status.identity?.organization : undefined);
-    return <CloudShareEditor key={JSON.stringify([scope, props.workspaceId])} {...props}
+    return <CloudShareEditor key={JSON.stringify([scope, props.workspaceId])} {...props} webUrl={resolvedWebUrl}
       orgId={orgId} organization={organizationName || "this organization"} orgRole={organization?.role ?? null} contextRevision={contextRevision}
       ready={phase2Ready(status, orgId, "workspaceGroups")} privacy={privacy.enabled}
       isCurrentScope={isCurrentScope} canRequest={canRequest} generalReady={generalReady} fallback={fallback} />;
@@ -105,6 +131,7 @@ function LegacyCloudShareDialog({
   orgId = null,
   workspaceId,
   name,
+  webUrl = null,
   accessMode: initialAccess = "organization",
   createdBy = null,
   canManage: manageHint,
@@ -408,7 +435,10 @@ function LegacyCloudShareDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent width="max-w-[36rem]" data-testid="cloud-share-dialog">
         <DialogHeader>
-          <DialogTitle>{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
+          <div className="flex items-start justify-between gap-2 pr-6">
+            <DialogTitle className="min-w-0 break-words">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
+            {webUrl && <CopyShareLinkButton url={webUrl} />}
+          </div>
           <DialogDescription>
             {manages
               ? "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."
@@ -669,6 +699,7 @@ export interface ShareTarget {
   orgId: string;
   workspaceId: string;
   name: string;
+  webUrl?: string | null;
   /** From the workspace list: whether it is still private, who created it, and whether this person manages its shares. */
   accessMode?: "private" | "organization";
   createdBy?: string | null;
@@ -698,6 +729,7 @@ export function CloudShareDialogHost() {
       orgId={target.orgId}
       workspaceId={target.workspaceId}
       name={target.name}
+      webUrl={target.webUrl}
       accessMode={target.accessMode}
       createdBy={target.createdBy}
       canManage={target.canManage}

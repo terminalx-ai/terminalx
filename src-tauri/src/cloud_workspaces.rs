@@ -915,6 +915,12 @@ pub enum WorkspaceAccessMode {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudWorkspace {
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
     pub id: String,
     pub org_id: String,
     pub name: String,
@@ -3226,7 +3232,27 @@ fn valid_cursor(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedWorkspaceLink {
+    pub org_id: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirected_from_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
+}
+
 pub struct CloudWorkspaceService {
+    pending_link: crate::desktop_links::PendingWorkspaceLink,
     account: Arc<AccountManager>,
     client: Client,
     #[cfg(test)]
@@ -3277,6 +3303,7 @@ impl SharedSetupsOp {
 impl CloudWorkspaceService {
     pub fn new(account: Arc<AccountManager>) -> Self {
         Self {
+            pending_link: crate::desktop_links::PendingWorkspaceLink::default(),
             account,
             client: Client::production(),
             #[cfg(test)]
@@ -3287,6 +3314,7 @@ impl CloudWorkspaceService {
     #[cfg(test)]
     fn for_test(account: Arc<AccountManager>, base: &str, timeout: Duration) -> Self {
         Self {
+            pending_link: crate::desktop_links::PendingWorkspaceLink::default(),
             account,
             client: Client::for_test(base, timeout),
             force_phase2_for_test: false,
@@ -4549,6 +4577,42 @@ impl CloudWorkspaceService {
                 result => result?,
             };
             ensure_snapshot(result, &context.organization_id, None, RequestRisk::Create)
+        })
+    }
+
+    pub fn set_pending_link(&self, link: crate::desktop_links::WorkspaceLink) {
+        self.pending_link.set(link);
+    }
+
+    pub fn pending_link(&self) -> Option<crate::desktop_links::WorkspaceLink> {
+        self.pending_link.peek()
+    }
+
+    pub fn clear_pending_link(&self, link: &crate::desktop_links::WorkspaceLink) {
+        self.pending_link.clear_if(link);
+    }
+
+    pub fn resolve_link(&self, link: &crate::desktop_links::WorkspaceLink) -> Result<ResolvedWorkspaceLink, CloudWorkspaceClientError> {
+        if !link.valid() {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
+        // Uses the authenticated, bounded HTTP path. The server checks target
+        // organization membership and collaboration access before answering;
+        // the active organization in the URL path grants nothing.
+        self.run(RequestRisk::Read, |client, context| {
+            let result: ResolvedWorkspaceLink = client.request(
+                context,
+                &["workspace-links", &link.org, &link.number.to_string()],
+                None,
+                None,
+                None,
+                RequestRisk::Read,
+            )?;
+            if !valid_resource_id(&result.org_id) || !valid_resource_id(&result.workspace_id) {
+                return Err(invalid_response());
+            }
+            self.account.context_in(&result.org_id).map_err(|code| CloudWorkspaceClientError::local(code, false))?;
+            Ok(result)
         })
     }
 
@@ -9515,6 +9579,9 @@ mod tests {
         let list = CloudWorkspaceList {
             workspaces: vec![CloudWorkspaceListItem {
                 workspace: CloudWorkspace {
+                    number: None,
+                    owner_name: None,
+                    web_url: None,
                     id: "workspace-1".into(),
                     org_id: "another-org".into(),
                     name: "one".into(),

@@ -142,6 +142,7 @@ const ShareSessionDialogHost = lazy(() => import("@/components/session/ShareSess
 const GuestSessionHost = lazy(() => import("@/components/session/GuestSession").then((module) => ({ default: module.GuestSessionHost })));
 const CloudSchedulesDialogHost = lazy(() => import("@/components/cloud/CloudSchedulesDialog").then((module) => ({ default: module.CloudSchedulesDialogHost })));
 const CloudShareDialogHost = lazy(() => import("@/components/cloud/CloudShareDialog").then((module) => ({ default: module.CloudShareDialogHost })));
+const CloudWorkspaceLinkHost = lazy(() => import("@/components/cloud/CloudWorkspaceLinkHost").then((module) => ({ default: module.CloudWorkspaceLinkHost })));
 const NewCloudWorkspaceDialogHost = lazy(() => import("@/components/cloud/NewCloudWorkspaceDialog").then((module) => ({ default: module.NewCloudWorkspaceDialogHost })));
 const WorkspaceRestoreDialog = lazy(() => import("@/components/session/WorkspaceRestoreDialog").then((module) => ({ default: module.WorkspaceRestoreDialog })));
 const WorkspaceRemoveDialog = lazy(() => import("@/components/session/WorkspaceRemoveDialog").then((module) => ({ default: module.WorkspaceRemoveDialog })));
@@ -515,6 +516,7 @@ export function AppShell() {
         <LinkSessionDialog />
         <ImageViewerHost />
         <CloudShareDialogHost />
+        <CloudWorkspaceLinkHost />
         <CloudEditorOpenHost />
         <CloudSchedulesDialogHost />
         <ShareSessionDialogHost />

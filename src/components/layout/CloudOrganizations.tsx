@@ -404,7 +404,7 @@ function OrganizationSection({
     <ListSection
       id={`org:${org.id}`}
       label={name}
-      mark={<OrgMark name={name} />}
+      mark={<OrgMark name={name} avatarUrl={org.avatarUrl} />}
       note={note}
       description={usage?.card.replace(/\n/g, " · ")}
       title={temporary ? "Shown while selected; your sidebar preference is unchanged" : org.isPersonal ? `${org.name} (personal)` : org.name}

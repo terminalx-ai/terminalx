@@ -1,4 +1,5 @@
 import { WorkspaceFollowButton } from "./WorkspaceFollowing";
+import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Cloud, Loader2, PanelLeft, Play, RotateCcw } from "@/icons";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
@@ -252,7 +253,12 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
             <span className="shrink-0 text-xs text-faint" aria-hidden>›</span>
           </>
         )}
-        <span className="min-w-0 truncate text-sm font-medium">{item?.workspace.name ?? "Cloud workspace"}</span>
+        <span className="min-w-0 truncate text-sm font-medium">{item ? workspaceLabel(item.workspace) : "Cloud workspace"}</span>
+        {item && workspaceOwner(item.workspace) && (
+          <span className="truncate text-xs text-faint" data-testid="cloud-workspace-owner">
+            {workspaceOwner(item.workspace)}
+          </span>
+        )}
         {item && !locked && <CloudWorkspaceDetails item={item} />}
         {item && !locked && <WorkspaceFollowButton key={`${item.workspace.orgId}:${item.workspace.id}`} item={item} />}
         {item && <ExecutionLocation provider={item.workspace.provider} name={item.workspace.name} />}

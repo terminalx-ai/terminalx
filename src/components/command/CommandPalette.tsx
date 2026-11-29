@@ -3,7 +3,7 @@ import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessi
 import { thisComputer } from "@/lib/platform";
 import { ManualStatusIcon } from "@/components/session/ManualStatus";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { archiveSession, conversationTitle, deleteSession, renameConversation, setActiveTab, setShowArchived } from "@/lib/sessions";
+import { archiveSession, conversationTitle, deleteSession, renameConversation, selectCloudWorkspace, setActiveTab, setShowArchived } from "@/lib/sessions";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { branchStep, type BranchSnapshot } from "@/lib/branchStep";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -1214,7 +1214,17 @@ export function CommandPalette({
     if (!open) return basePaletteIndex;
     const projects = cloudProjects
       .filter((org) => deferredQuery.trim() || visibleIds.has(org.orgId))
-      .flatMap((org) => org.projects.map((project) => ({ ...project, orgName: org.orgName, workspaces: project.workspaces.map((node) => ({ name: node.item.workspace.name, lastActivity: lastActivity(node.item.workspace) })) })));
+      .flatMap((org) => org.projects.map((project) => ({
+        ...project,
+        orgName: org.orgName,
+        workspaces: project.workspaces.map((node) => ({
+          key: node.key,
+          name: node.item.workspace.name,
+          number: node.item.workspace.number,
+          ownerName: node.item.workspace.ownerName ?? node.item.workspace.creator?.displayName ?? node.item.workspace.createdBy,
+          lastActivity: lastActivity(node.item.workspace),
+        })),
+      })));
     const visibleCloud = visiblePaletteSessions(cloudSessions, visibleIds, deferredQuery);
     return withCloudProjects(
       withCloudSessions(
@@ -1626,7 +1636,8 @@ export function CommandPalette({
 
     const workspaceRows = entityMatches.workspaces.map((match) => entityRow(match, "workspace", () => void openWorkspace(match.item.projectPath, match.item.workspace.path)));
     const projectRows = entityMatches.projects.map((match) => {
-      const { project, cloudKey } = match.item;
+      const { project, cloudKey, cloudWorkspaceKey } = match.item;
+      if (cloudWorkspaceKey) return entityRow(match, "workspace", () => selectCloudWorkspace(cloudWorkspaceKey), { icon: Cloud });
       // A cloud project opens its new-session form like a local one (a member's only focuses it); nothing is woken.
       if (cloudKey) return entityRow(match, "project", () => startCloudSessionIn(cloudKey), { icon: Cloud });
       return entityRow(match, "project", () => {

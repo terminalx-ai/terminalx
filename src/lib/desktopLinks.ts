@@ -20,6 +20,7 @@ import { confirmInApp } from "@/lib/confirm";
 import { showError } from "@/lib/errorToasts";
 import { askToStartFromLink } from "@/lib/linkSessionStart";
 import { openSlotsLink } from "@/components/people/EquipSlotsDialog";
+import { requestWorkspaceLink } from "@/components/cloud/CloudWorkspaceLinkHost";
 import { SLOTS_LINK_PREFIX } from "@/lib/favouriteSlots";
 import { getSessionStore, selectSession } from "@/lib/sessions";
 import { followSettingDeepLink, type OpenSettingsAt, type SettingDeepLink } from "@/lib/settingsDeepLink";
@@ -54,6 +55,7 @@ export type DesktopLink =
   | NewSessionLink
   | { kind: "browser"; url: string }
   | { kind: "slots"; data: string }
+  | { kind: "workspace"; org: string; number: number }
   | { kind: "invalid"; link: string; problem: LinkProblem };
 
 /** What a link may open that only the app shell can: Settings, at a row. */
@@ -136,6 +138,10 @@ export function asDesktopLink(value: unknown): DesktopLink | null {
       return exactly(fields, ["kind", "url"]) && isString(fields.url) && /^https?:\/\//i.test(fields.url) ? { kind: "browser", url: fields.url } : null;
     case "slots":
       return exactly(fields, ["kind", "data"]) && isString(fields.data) && /^[A-Za-z0-9_=-]{0,4096}$/.test(fields.data) ? { kind: "slots", data: fields.data } : null;
+    case "workspace":
+      return exactly(fields, ["kind", "org", "number"]) && isString(fields.org) && typeof fields.number === "number" && Number.isInteger(fields.number) && fields.number > 0
+        ? { kind: "workspace", org: fields.org, number: fields.number }
+        : null;
     case "invalid": {
       const problem = asProblem(fields.problem);
       return exactly(fields, ["kind", "link", "problem"]) && isString(fields.link) && problem ? { kind: "invalid", link: fields.link, problem } : null;
@@ -167,6 +173,8 @@ export async function followDesktopLink(link: DesktopLink, routes: DesktopLinkRo
       return openBrowserLink(link.url);
     case "slots":
       return openSlotsLink(link.data, `${SLOTS_LINK_PREFIX}${link.data}`);
+    case "workspace":
+      return requestWorkspaceLink({ org: link.org, number: link.number });
     case "invalid":
       showInvalidLink(link.link, link.problem);
   }

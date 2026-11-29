@@ -42,6 +42,7 @@ const pingSettingsLink = () => { for (const handler of native.listeners.get("des
 vi.mock("@/lib/lastView", () => ({ bootLastView: vi.fn(), savedPanelTab: () => null, savePanelTab: vi.fn(), resetLastView: vi.fn() }));
 
 vi.mock("@/components/session/LocalSectionDialogs", () => ({ LocalSectionDialogs: () => null }));
+vi.mock("@/components/cloud/CloudWorkspaceLinkHost", () => ({ CloudWorkspaceLinkHost: () => null }));
 vi.mock("@/components/session/GuestSession", () => ({ GuestSessionHost: () => null }));
 vi.mock("@/components/session/ShareSessionDialog", () => ({ ShareSessionDialogHost: () => null }));
 
