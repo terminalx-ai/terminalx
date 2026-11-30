@@ -161,10 +161,10 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
       [{ connectionStage: "unreachable", connectionAttempt: 9 }, "Connecting…"],
       [{ connectionStage: "unreachable", connectionWaiting: true }, "Waiting for Mac…"],
       [{ connectionStage: "reconnecting", online: false }, "No internet"],
-      [{ connectionStage: "connected", updating: true }, "Updating…"],
+      [{ connectionStage: "connected", loadingSessions: true }, "Connected"],
     ];
     for (const [facts, words] of states) {
-      mocks.app = { ...mocks.app, connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, online: true, updating: false, ...facts };
+      mocks.app = { ...mocks.app, connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, online: true, loadingSessions: false, ...facts };
       await show(screen());
       await click(options("Paresh’s Mac mini"));
       const menu = container.querySelector("[data-modal]")!.textContent!;

@@ -63,13 +63,11 @@ interface AppContextValue {
   online: boolean;
   /** Ask the OS for its network reading again: on Try again, say. Coming back to the front does it by itself. */
   refreshNetwork(): void;
-  /** Connected, and reading what changed meanwhile: the session list after a connect, a transcript catching up. */
-  updating: boolean;
-  /** Mark a catch-up read under way; the returned function ends it. */
-  beginUpdate(): () => void;
   /** Try to connect now rather than after the reconnect delay, and count the wait afresh. */
   retryConnection(): void;
   sessions: SessionSummary[];
+  /** The selected host has no saved list and its first read has not finished. */
+  loadingSessions: boolean;
   /** A pairing or discovery is under way. Never drawn as a spinner: only a pull to refresh shows one (#983). */
   loadingMachines: boolean;
   error: string | null;
@@ -136,14 +134,12 @@ export interface AppConnectionState {
   connectionSince: number | null;
   connectionWaiting: boolean;
   online: boolean;
-  updating: boolean;
 }
 
 export interface AppActions {
   connection: HostConnection;
   api: HostApi;
   refreshNetwork(): void;
-  beginUpdate(): () => void;
   retryConnection(): void;
   signIn(): Promise<void>;
   redeemAccessCode(code: string): Promise<AccessCodeAnswer>;
@@ -201,8 +197,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   // NetInfo hands the fresh reading to its listener (below). Any failure (no native module, say) leaves the last one.
   // On iOS it gives back the last reachability callback's reading, not a new one, so it cannot mend a stale reading there.
   const refreshNetwork = useCallback(() => { void Promise.resolve().then(() => NetInfo.refresh()).catch(() => undefined); }, []);
-  const updates = useRef(0);
-  const [updating, setUpdating] = useState(false);
+  const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessions, setSessionsState] = useState<SessionSummary[]>([]);
   const sessionsRef = useRef<SessionSummary[]>([]);
   const setSessions = useCallback((next: SessionSummary[]) => {
@@ -240,17 +235,6 @@ export function AppProvider({ children }: PropsWithChildren) {
       activeHostRef.current = active;
       setActiveHost(active);
     }
-  }, []);
-
-  const beginUpdate = useCallback(() => {
-    updates.current++;
-    setUpdating(true);
-    let ended = false;
-    return () => {
-      if (ended) return;
-      ended = true;
-      if (--updates.current === 0) setUpdating(false);
-    };
   }, []);
 
   /**
@@ -343,6 +327,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     }
   }, [loadHosts, refreshCloudSession, session]);
 
+  const restoringSessions = useRef<Promise<void> | null>(null);
   const summariesRun = useRef<Promise<void> | null>(null);
   const summariesDirty = useRef(false);
   const refreshSessions = useCallback((): Promise<void> => {
@@ -358,6 +343,11 @@ export function AppProvider({ children }: PropsWithChildren) {
           const generation = selectionGeneration.current;
           const epoch = cacheEpoch(host);
           try {
+            // The first conditional read needs the saved version even if the socket won the race with storage.
+            if (restoringSessions.current) {
+              await restoringSessions.current;
+              if (selectionGeneration.current !== generation || activeHostRef.current?.id !== host) continue;
+            }
             if (typeof api.summariesWithStatus === "function") {
               const result = await api.summariesWithStatus();
               if (selectionGeneration.current === generation && activeHostRef.current?.id === host) {
@@ -373,6 +363,8 @@ export function AppProvider({ children }: PropsWithChildren) {
             if (isTransportError(cause)) connection.reportError("Session list refresh failed", cause);
             // A reconnect may have queued another read while this one was failing.
             else if (!summariesDirty.current && selectionGeneration.current === generation && activeHostRef.current?.id === host) setError(readableError(cause));
+          } finally {
+            if (selectionGeneration.current === generation && activeHostRef.current?.id === host) setLoadingSessions(false);
           }
         }
       } finally {
@@ -393,29 +385,42 @@ export function AppProvider({ children }: PropsWithChildren) {
       return true;
     }
     try {
+      const list = readSaved(host.id, "summaries", isSummaryList);
+      const version = readSaved(host.id, "summariesVersion", isSavedVersion);
       const credential = await readHostCredential(host.id);
       if (signal?.aborted || generation !== selectionGeneration.current) return false;
       if (!credential) {
         setError("The device credential is unavailable. Pair this computer again.");
         return false;
       }
-      // What this Mac's list held last time shows at once, until the Mac answers (#983).
-      const saved = await readSaved(host.id, "summaries", isSummaryList);
-      const savedVersion = await readSaved(host.id, "summariesVersion", isSavedVersion);
-      if (signal?.aborted || generation !== selectionGeneration.current) return false;
       api.resetConnection(true);
-      // Only the list it was read with: a version saved beside another list would keep that list.
-      if (saved && savedVersion && savedVersion.count === saved.length) api.rememberList("sessions.summaries", {}, savedVersion.version, { sessions: saved });
       activeHostRef.current = host;
       setActiveHost(host);
-      setSessions(saved ?? []);
+      setSessions([]);
+      setLoadingSessions(true);
+      const current = (): boolean => !signal?.aborted && activeHostRef.current?.id === host.id && restoringSessions.current === restore;
+      const shown = list.then((saved) => {
+        if (saved && current()) {
+          setSessions(saved);
+          setLoadingSessions(false);
+        }
+        return saved;
+      });
+      const restore: Promise<void> = Promise.all([shown, version]).then(([saved, revision]) => {
+        if (current() && saved && revision && revision.count === saved.length) {
+          api.rememberList("sessions.summaries", {}, revision.version, { sessions: saved });
+        }
+        if (restoringSessions.current === restore) restoringSessions.current = null;
+      });
+      restoringSessions.current = restore;
       connection.start(host, credential);
-      return true;
+      await shown;
+      return !signal?.aborted && generation === selectionGeneration.current;
     } catch (cause) {
       if (!signal?.aborted && generation === selectionGeneration.current && !isTransportError(cause)) setError(readableError(cause));
       return false;
     }
-  }, [api, connection, refreshSessions]);
+  }, [api, connection, refreshSessions, setSessions]);
 
   useEffect(() => {
     const startup = new AbortController();
@@ -475,10 +480,21 @@ export function AppProvider({ children }: PropsWithChildren) {
       setSigningIn(true);
       void finishSignIn(url).then(land).catch((cause: unknown) => setError(readableError(cause))).finally(() => setSigningIn(false));
     });
-    return () => { startup.abort(); selectionGeneration.current++; linking.remove(); };
+    return () => { startup.abort(); selectionGeneration.current++; restoringSessions.current = null; linking.remove(); };
   }, [api, connectHost, device, land, loadHosts]);
 
   useEffect(() => {
+    const catchUp = () => {
+      setConnectionEpoch((epoch) => epoch + 1);
+      setError((current) => current === UNREACHABLE ? null : current);
+      const started = performance.now();
+      const generation = selectionGeneration.current;
+      void refreshSessions().then(() => {
+        if (generation === selectionGeneration.current && activeHostRef.current) {
+          connection.note("info", "Session list refresh", `${Math.round(performance.now() - started)} ms`);
+        }
+      });
+    };
     const stage = connection.onStage((next, attempt) => {
       connectionStageRef.current = next;
       setConnectionStage(next);
@@ -488,6 +504,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       else setConnectionSince((since) => since ?? Date.now());
       if (next === "connected") {
         api.resetConnection();
+        catchUp();
         void refreshHostName();
         if (activeHostRef.current) void restoreLocalNotifications(connection, activeHostRef.current.id);
       }
@@ -502,17 +519,14 @@ export function AppProvider({ children }: PropsWithChildren) {
         summariesTimer ??= setTimeout(() => { summariesTimer = undefined; void refreshSessions(); }, 200);
       }
     });
-    const resumed = connection.onConnected(() => {
-      setConnectionEpoch((epoch) => epoch + 1);
-      // Connected again: a failure that was only the connection's is over.
-      setError((current) => current === UNREACHABLE ? null : current);
+    const resumed = connection.onConnected((kind) => {
+      // A retained socket has no new connected stage on return from the background.
+      if (kind === "resumed") catchUp();
       // The transport has saved lastConnectedAt and any learned endpoints.
       void loadHosts().catch((cause: unknown) => setError(readableError(cause)));
-      // Catching up on what changed is "Updating…"; the list's later refreshes are quiet.
-      void refreshSessions().finally(beginUpdate());
     });
     return () => { clearTimeout(summariesTimer); stage(); log(); event(); resumed(); void connectionLogStore.flush(); connection.stop(); };
-  }, [api, beginUpdate, connection, loadHosts, refreshHostName, refreshSessions]);
+  }, [api, connection, loadHosts, refreshHostName, refreshSessions]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -811,21 +825,21 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, [accountHosts, hosts]);
 
   const connectionState = useMemo<AppConnectionState>(() => ({
-    connectionStage, connectionAttempt, connectionEpoch, connectionSince, connectionWaiting, online, updating,
-  }), [connectionStage, connectionAttempt, connectionEpoch, connectionSince, connectionWaiting, online, updating]);
+    connectionStage, connectionAttempt, connectionEpoch, connectionSince, connectionWaiting, online,
+  }), [connectionStage, connectionAttempt, connectionEpoch, connectionSince, connectionWaiting, online]);
 
   const actions = useMemo<AppActions>(() => ({
-    connection, api, refreshNetwork, beginUpdate, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
-  }), [connection, api, refreshNetwork, beginUpdate, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
+    connection, api, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
+  }), [connection, api, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
 
   const value = useMemo<AppContextValue>(() => ({
     ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost,
     ...connectionState,
-    sessions, loadingMachines, error,
+    sessions, loadingSessions, loadingMachines, error,
     get logs() { return connectionLogStore.getSnapshot(); },
     ...actions,
     signingIn, accessCode, pairingProgress,
-  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, connectionState, sessions, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
+  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, connectionState, sessions, loadingSessions, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
 
   return (
     <AppActionsContext.Provider value={actions}>

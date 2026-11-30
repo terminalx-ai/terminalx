@@ -255,6 +255,7 @@ class FixtureConnection {
   reassemblesFragments() { return Promise.resolve(true); }
   restart() {}
   retryNow() {}
+  note() {}
   reportError() {}
 }
 
@@ -332,14 +333,6 @@ export function AppProvider({ children }: PropsWithChildren) {
   // states keep no start, so a capture that takes more than 15 s still shows them.
   const [since] = useState(() => scenario === "waiting" ? Date.now() - WAITING_AFTER_MS - 1_000 : null);
   const connectionWaiting = useWaited(since);
-  const updates = useRef(0);
-  const [updating, setUpdating] = useState(false);
-  const beginUpdate = useCallback(() => {
-    updates.current++;
-    setUpdating(true);
-    let ended = false;
-    return () => { if (ended) return; ended = true; if (--updates.current === 0) setUpdating(false); };
-  }, []);
   // What the phone saved from earlier visits: shown at once while it connects.
   useEffect(() => {
     void Promise.all([
@@ -366,7 +359,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     hosts, accountHosts: ACCOUNT, availableHosts: ACCOUNT.filter((host) => !hosts.some((stored) => stored.publicKeyB64 === host.hostPublicKeyB64)), accountMachinePrefs: prefs,
     installationState: "ready", activeHost: hosts.find((host) => host.id === studio.id) ?? null,
     connectionStage: STAGE[scenario], connectionAttempt: trying ? 1 : 0, connectionEpoch: 1, connectionSince: since, connectionWaiting,
-    online: scenario !== "offline", updating, beginUpdate, retryConnection: () => undefined,
+    online: scenario !== "offline", loadingSessions: false, retryConnection: () => undefined,
     sessions: SESSIONS, loadingMachines: false, error: null, logs: [], pairingProgress: null,
     connection, api,
     signIn, signingIn, accessCode, redeemAccessCode: redeem,

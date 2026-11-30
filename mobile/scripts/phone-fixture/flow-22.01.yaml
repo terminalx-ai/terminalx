@@ -19,7 +19,8 @@ name: Connection state (22.01)
 - launchApp:
     arguments: { fixtureScenario: updating }
 - runFlow: steps/open-chat.yaml
-- assertVisible: ".*Updating….*"
+- assertVisible: ".*latest status.*"
+- assertNotVisible: ".*Updating….*"
 - takeScreenshot: 22.01-2-updating
 - launchApp:
     arguments: { fixtureScenario: connected }
