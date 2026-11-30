@@ -26,6 +26,7 @@ import { showChoices } from "@mobile/ui/choices";
 import { Glass } from "@mobile/ui/glass";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
 import { useDictation } from "@mobile/ui/useDictation";
+import { clipboardImage, pasteFromMenu } from "@mobile/ui/clipboard-image";
 import { Waveform } from "@mobile/ui/Waveform";
 import { conversationKey, providerName } from "@mobile/data/conversations";
 import { agentConversations } from "@mobile/data/session-navigation";
@@ -683,12 +684,24 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   // Once the wait is a real one, the box says a message waits for the connection.
   const placeholder = !available ? "This conversation is no longer available" : state === "waiting" || state === "offline" ? "Message sends when connected" : harness ? `Message ${providerName(harness)}` : "Message this session";
 
+  /** The image on the clipboard, as if pasted into the message field (Android, where the keyboard cannot). */
+  const pasteClipboardImage = async () => {
+    try {
+      const data = await clipboardImage();
+      if (data) onPastedImage.current({ data, width: 0, height: 0 });
+      else setAttachmentError("There is no image on the clipboard to paste.");
+    } catch {
+      setAttachmentError("The image on the clipboard could not be pasted.");
+    }
+  };
+
   /** The + button: photos or files, from the system's own chooser. */
   const chooseAttachment = () => {
     // A note takes no attachments: offered only while there are none.
-    showChoices("Add attachment", ["Photo Library", "Choose File", ...(attachments.length ? [] : ["Worktree note"])], (choice) => {
+    showChoices("Add attachment", ["Photo Library", "Choose File", ...(pasteFromMenu() ? ["Paste Image"] : []), ...(attachments.length ? [] : ["Worktree note"])], (choice) => {
       if (choice === "Photo Library") void pickPhotos();
       else if (choice === "Choose File") void pickAttachments();
+      else if (choice === "Paste Image") void pasteClipboardImage();
       else if (choice === "Worktree note") { setSendToAgent(false); setSendFailure(null); }
     });
   };
@@ -742,7 +755,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
               </Pressable>
             </> : null}
           </ScrollView>
-          <IconButton label="Dictate" icon={<Mic size={20} color={palette.muted} />} disabled={!available || sending} onPress={() => void beginDictation()} />
+          {dictation.available ? <IconButton label="Dictate" icon={<Mic size={20} color={palette.muted} />} disabled={!available || sending} onPress={() => void beginDictation()} /> : null}
           {action}
         </View>}
       </Glass>

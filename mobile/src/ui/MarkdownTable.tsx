@@ -106,7 +106,7 @@ export function ExpandedTable({ visible, table, renderCell, palette, onClose }: 
   const insets = useSafeAreaInsets();
   const copy = () => { void Clipboard.setStringAsync(tableText(table)).catch((cause: unknown) => Alert.alert("Could not copy the table", cause instanceof Error ? cause.message : "Try again.")); };
   return <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
-    <View style={[styles.full, { backgroundColor: palette.page, paddingTop: insets.top + 4 }]}>
+    <View style={[styles.full, { backgroundColor: palette.page, paddingTop: insets.top + 4, paddingBottom: insets.bottom }]}>
       <View style={styles.fullBar}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close table" hitSlop={4} onPress={onClose}
           style={[styles.round, { backgroundColor: palette.raised, borderColor: palette.border }]}>

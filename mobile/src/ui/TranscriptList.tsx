@@ -1,6 +1,7 @@
 import { createContext, createElement, isValidElement, useCallback, useContext, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactElement } from "react";
 import { FlatList, StyleSheet, View, type FlatListProps } from "react-native";
 import { ArrowDown } from "lucide-react-native";
+import { keyboardDismissMode } from "./keyboard";
 import { GlassIconButton } from "./glass";
 import { useTheme } from "./theme";
 
@@ -86,7 +87,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
       contentInsetAdjustmentBehavior="never"
       contentContainerStyle={[styles.content, contentContainerStyle, inset ? { paddingTop: 28 + inset } : null]}
       scrollIndicatorInsets={inset ? { top: inset } : undefined}
-      keyboardDismissMode="interactive"
+      keyboardDismissMode={keyboardDismissMode()}
       keyboardShouldPersistTaps="handled"
       scrollEventThrottle={16}
       onScroll={(event) => {

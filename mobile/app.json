@@ -67,7 +67,7 @@
           }
         }
       ],
-      "expo-notifications",
+      ["expo-notifications", { "icon": "./assets/notification-icon.png", "color": "#e7806d" }],
       "expo-status-bar",
       "expo-web-browser"
     ],
