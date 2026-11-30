@@ -832,7 +832,9 @@ fn build_id_map(sessions: &[SessionEntry]) -> std::collections::HashMap<String, 
     sessions.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect()
 }
 
-fn load_cached() -> Result<(std::sync::Arc<IndexFile>, std::sync::Arc<std::collections::HashMap<String, usize>>)> {
+type IndexLookup = (std::sync::Arc<IndexFile>, std::sync::Arc<std::collections::HashMap<String, usize>>);
+
+fn load_cached() -> Result<IndexLookup> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
     let path = file_path()?;

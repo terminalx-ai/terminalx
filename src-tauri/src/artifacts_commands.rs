@@ -86,6 +86,7 @@ pub async fn local_artifact_publish_file(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn local_artifact_publish_bytes(
     window: WebviewWindow,
     app: AppHandle,

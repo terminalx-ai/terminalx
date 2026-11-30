@@ -93,15 +93,25 @@ fn handle(stream: TcpStream, state: &Mutex<State>) {
     let bearer = headers.get("authorization").and_then(|value| value.strip_prefix("Bearer ")).unwrap_or_default().to_string();
     let answer = {
         let mut state = state.lock().unwrap();
-        if let Some(version) = headers.get("x-terminalx-cloud-workspace-runtime-version") {
-            state.versions.push(version.clone());
-        }
-        if let Some(capabilities) = headers.get("x-terminalx-cloud-workspace-runtime-capabilities") {
-            state.capabilities.push(capabilities.clone());
-        }
         match path.as_str() {
-            "/v1/cloud-workspace-bootstrap/redeem" => redeem(&mut state, &bearer, &body),
-            "/v1/cloud-workspace-bootstrap/refresh" => refresh(&state, &bearer, &body),
+            "/v1/cloud-workspace-bootstrap/redeem" => {
+                if let Some(version) = headers.get("x-terminalx-cloud-workspace-runtime-version") {
+                    state.versions.push(version.clone());
+                }
+                if let Some(capabilities) = headers.get("x-terminalx-cloud-workspace-runtime-capabilities") {
+                    state.capabilities.push(capabilities.clone());
+                }
+                redeem(&mut state, &bearer, &body)
+            }
+            "/v1/cloud-workspace-bootstrap/refresh" => {
+                if let Some(version) = headers.get("x-terminalx-cloud-workspace-runtime-version") {
+                    state.versions.push(version.clone());
+                }
+                if let Some(capabilities) = headers.get("x-terminalx-cloud-workspace-runtime-capabilities") {
+                    state.capabilities.push(capabilities.clone());
+                }
+                refresh(&state, &bearer, &body)
+            }
             _ => None,
         }
     };

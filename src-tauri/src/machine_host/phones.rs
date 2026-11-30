@@ -850,21 +850,28 @@ impl Phones {
             biased;
             _ = stopped.changed() => Ok(()),
             result = async {
+                #[allow(clippy::result_large_err)]
+                fn reject_browser_origin(
+                    req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                    resp: tokio_tungstenite::tungstenite::handshake::server::Response,
+                ) -> std::result::Result<
+                    tokio_tungstenite::tungstenite::handshake::server::Response,
+                    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+                > {
+                    if req.headers().contains_key("origin") {
+                        let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                            "Forbidden browser origin".into(),
+                        ));
+                        *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                        return Err(err);
+                    }
+                    Ok(resp)
+                }
                 let socket = tokio::time::timeout(
                     Duration::from_secs(15),
                     tokio_tungstenite::accept_hdr_async_with_config(
                         stream,
-                        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                            if req.headers().contains_key("origin") {
-                                let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
-                                    "Forbidden browser origin".into(),
-                                ));
-                                *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
-                                return Err(err);
-                            }
-                            Ok(resp)
-                        },
+                        reject_browser_origin,
                         Some(phone::pairing_websocket_config()),
                     ),
                 )
