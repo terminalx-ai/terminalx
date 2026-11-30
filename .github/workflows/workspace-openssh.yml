@@ -30,9 +30,9 @@ jobs:
           test "$(uname -m)" = x86_64
           scratch=$(mktemp -d)
           trap 'find "$scratch" -depth -delete' EXIT
-          version=9.6p1
+          version=10.2p1
           source_file="$scratch/openssh-$version.tar.gz"
-          sha256=910211c07255a8c5ad654391b40ee59800710dd8119dd5362de09385aa7a777c
+          sha256=ccc42c0419937959263fa1dbd16dafc18c56b984c03562d2937ce56a60f798b2
           curl --fail --silent --show-error --proto '=https' \
             "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$version.tar.gz" \
             --output "$source_file"

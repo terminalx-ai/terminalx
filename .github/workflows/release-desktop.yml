@@ -241,6 +241,52 @@ jobs:
           [ -n "$runtime" ] || { echo "::error::No runtime in the AppImage"; exit 1; }
           "$runtime" --help > "$RUNNER_TEMP/runtime-help.txt"
           head -3 "$RUNNER_TEMP/runtime-help.txt"
+      - name: Stage NSIS inputs for isolated Windows signing
+        if: runner.os == 'Windows' && needs.plan.outputs.sign_windows == 'true' && needs.plan.outputs.tag != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'nsis-stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $dirs = @(
+            'src-tauri\target\release\nsis',
+            'src-tauri\target\local-runtime',
+            'src-tauri\binaries',
+            'src-tauri\icons',
+            'src-tauri\windows',
+            'native\computer-use-windows',
+            'resources\windows',
+            'schemas'
+          )
+          foreach ($rel in $dirs) {
+            if (Test-Path $rel) {
+              $dest = Join-Path $stage $rel
+              New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
+              Copy-Item -Recurse -Force $rel $dest
+            }
+          }
+          $exeDest = Join-Path $stage 'src-tauri\target\release'
+          New-Item -ItemType Directory -Force -Path $exeDest | Out-Null
+          Get-ChildItem 'src-tauri\target\release\*.exe' | ForEach-Object {
+            Copy-Item -Force $_.FullName $exeDest
+          }
+          $nsisTools = Join-Path $env:LOCALAPPDATA 'tauri\NSIS'
+          if (-not (Test-Path (Join-Path $nsisTools 'makensis.exe'))) {
+            throw "Tauri NSIS tools not found at $nsisTools"
+          }
+          Copy-Item -Recurse -Force $nsisTools (Join-Path $stage 'nsis-tools')
+          $installer = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          if (-not $installer) { throw 'No Windows setup installer found in dist/' }
+          [IO.File]::WriteAllText((Join-Path $stage 'build-workspace.txt'), $env:GITHUB_WORKSPACE)
+          [IO.File]::WriteAllText((Join-Path $stage 'build-local-appdata.txt'), $env:LOCALAPPDATA)
+          [IO.File]::WriteAllText((Join-Path $stage 'installer-name.txt'), $installer.Name)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Windows' && needs.plan.outputs.sign_windows == 'true' && needs.plan.outputs.tag != ''
+        with:
+          name: desktop-windows-nsis-stage
+          path: ${{ runner.temp }}/nsis-stage/
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-${{ matrix.system }}
@@ -251,6 +297,8 @@ jobs:
   # Windows Authenticode signing runs in its own isolated post-build job gated
   # strictly on release tags. Zero npm/Vite/Cargo build scripts execute here,
   # and the certificate is always purged from Cert:\CurrentUser\My afterwards.
+  # Every inner executable (TerminalX.exe, agent-browser.exe, terminalx-serve.exe)
+  # is signed before repackaging the NSIS setup installer, which is then signed too.
   sign-windows:
     needs: [plan, build]
     if: needs.plan.outputs.sign_windows == 'true' && needs.plan.outputs.tag != ''
@@ -259,8 +307,36 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: desktop-windows
-          path: dist
+          name: desktop-windows-nsis-stage
+          path: .
+      - name: Prepare NSIS stage and verify script safety
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsisDest = Join-Path $env:LOCALAPPDATA 'tauri\NSIS'
+          New-Item -ItemType Directory -Force -Path (Split-Path $nsisDest -Parent) | Out-Null
+          if (Test-Path $nsisDest) { Remove-Item -Recurse -Force $nsisDest }
+          Copy-Item -Recurse -Force 'nsis-tools' $nsisDest
+          $buildWorkspace = (Get-Content -Raw 'build-workspace.txt').Trim()
+          $buildLocalAppData = (Get-Content -Raw 'build-local-appdata.txt').Trim()
+          Get-ChildItem 'src-tauri\target\release\nsis' -Recurse -Include '*.nsi','*.nsh' | ForEach-Object {
+            $text = [IO.File]::ReadAllText($_.FullName)
+            if ($text -match '(?im)^\s*!(?:system|execute|delfile)\b') {
+              throw "Refusing NSIS script with unsafe build-time directive: $($_.FullName)"
+            }
+            $updated = $text
+            if ($buildWorkspace -and $buildWorkspace -ne $env:GITHUB_WORKSPACE) {
+              $updated = $updated.Replace($buildWorkspace, $env:GITHUB_WORKSPACE)
+            }
+            if ($buildLocalAppData -and $buildLocalAppData -ne $env:LOCALAPPDATA) {
+              $updated = $updated.Replace($buildLocalAppData, $env:LOCALAPPDATA)
+            }
+            if ($updated -ne $text) {
+              [IO.File]::WriteAllText($_.FullName, $updated)
+            }
+          }
+          New-Item -ItemType Directory -Force -Path 'src-tauri\target\release\bundle\nsis' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
       - id: import-cert
         name: Import Windows signing certificate
         shell: pwsh
@@ -278,7 +354,7 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
           }
-      - name: Sign and verify Windows installers
+      - name: Sign inner binaries, rebuild NSIS installer, and sign setup.exe
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE_THUMBPRINT: ${{ steps.import-cert.outputs.thumbprint }}
@@ -287,14 +363,37 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw 'signtool.exe not found in Windows Kits' }
-          $installers = Get-ChildItem dist\*-setup.exe
-          if (-not $installers) { throw 'No Windows setup installer found to sign' }
-          foreach ($installer in $installers) {
-            & $signtool.FullName sign /sha1 $env:WINDOWS_CERTIFICATE_THUMBPRINT /fd sha256 /tr $env:WINDOWS_TIMESTAMP_URL /td sha256 $installer.FullName
-            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $($installer.Name) ($LASTEXITCODE)" }
-            & $signtool.FullName verify /pa $installer.FullName
-            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $($installer.Name) ($LASTEXITCODE)" }
+          function Sign-AndVerify([string]$Path) {
+            & $signtool.FullName sign /sha1 $env:WINDOWS_CERTIFICATE_THUMBPRINT /fd sha256 /tr $env:WINDOWS_TIMESTAMP_URL /td sha256 $Path
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $Path ($LASTEXITCODE)" }
+            & $signtool.FullName verify /pa $Path
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $Path ($LASTEXITCODE)" }
           }
+          $innerBinaries = @()
+          $innerBinaries += Get-ChildItem 'src-tauri\target\release\*.exe' -ErrorAction SilentlyContinue
+          $innerBinaries += Get-ChildItem 'src-tauri\target\local-runtime\*.exe' -ErrorAction SilentlyContinue
+          $innerBinaries += Get-ChildItem 'src-tauri\binaries\*.exe' -ErrorAction SilentlyContinue
+          if (-not $innerBinaries) { throw 'No inner Windows binaries found to sign' }
+          foreach ($bin in $innerBinaries) {
+            "Signing inner binary: $($bin.FullName)"
+            Sign-AndVerify $bin.FullName
+          }
+          $makensis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'
+          $nsisScript = Get-ChildItem 'src-tauri\target\release\nsis' -Recurse -Filter 'installer.nsi' | Select-Object -First 1
+          if (-not $nsisScript) { throw 'Tauri installer.nsi not found in stage' }
+          Push-Location $nsisScript.DirectoryName
+          try {
+            & $makensis /V2 $nsisScript.Name
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+          $expectedName = (Get-Content -Raw 'installer-name.txt').Trim()
+          $built = Get-ChildItem 'src-tauri\target\release\bundle\nsis\*-setup.exe' | Select-Object -First 1
+          if (-not $built) { throw 'Rebuilt Windows setup installer not found' }
+          $targetInstaller = Join-Path 'dist' $expectedName
+          Copy-Item -Force $built.FullName $targetInstaller
+          Sign-AndVerify $targetInstaller
       - name: Purge Windows signing certificate
         if: always()
         shell: pwsh
@@ -305,6 +404,31 @@ jobs:
           Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
           if ($env:WINDOWS_CERTIFICATE_THUMBPRINT) {
             Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Thumbprint -eq $env:WINDOWS_CERTIFICATE_THUMBPRINT } | Remove-Item -Force -ErrorAction SilentlyContinue
+          }
+      - name: Verify signed installed binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe not found in Windows Kits' }
+          $installer = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'TerminalX'
+          $app = @('TerminalX.exe', 'raccoon.exe') | Where-Object { Test-Path (Join-Path $dir $_) } | Select-Object -First 1
+          if (-not $app) { throw "No installed app executable in $dir" }
+          try {
+            foreach ($file in @($app, 'agent-browser.exe', 'local-runtime\terminalx-serve.exe')) {
+              $full = Join-Path $dir $file
+              if (-not (Test-Path $full)) { throw "Missing signed binary after install: $file" }
+              & $signtool.FullName verify /pa $full
+              if ($LASTEXITCODE -ne 0) { throw "Installed binary failed Authenticode verification: $file ($LASTEXITCODE)" }
+            }
+          } finally {
+            $uninstaller = Join-Path $dir 'uninstall.exe'
+            if (Test-Path $uninstaller) {
+              Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait
+              foreach ($i in 1..60) { if (-not (Test-Path (Join-Path $dir $app))) { break }; Start-Sleep 1 }
+            }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
-import { openPath } from "@tauri-apps/plugin-opener";
 import { FolderSync, RotateCcw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/menu";
-import type { CloudMirrorDivergence } from "@/lib/api";
+import { fs, type CloudMirrorDivergence } from "@/lib/api";
 import {
   loadCloudMirror,
   resolveCloudMirror,
@@ -315,7 +314,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
 
         <DialogFooter className="flex-wrap">
           {on && state.root && revision && (
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => run(() => openPath(state.root!))}>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => run(() => fs.openPath(state.root!))}>
               Show folder
             </Button>
           )}

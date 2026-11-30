@@ -655,6 +655,35 @@ pub fn detail(dir: &Path) -> Result<SkillDetail> {
     detail_authorized(dir, &roots, &cached_dirs)
 }
 
+/// Whether `canonical` is a `SKILL.md` file inside an authorized skill directory.
+/// Used by `files::validate_open_local_path` so the Skills UI can open a skill's
+/// `SKILL.md` via the confined `open_local_path` IPC instead of wildcard opener ACLs.
+pub(crate) fn is_authorized_skill_file(canonical: &Path) -> bool {
+    if !canonical.is_file()
+        || canonical.file_name().and_then(|name| name.to_str()) != Some("SKILL.md")
+    {
+        return false;
+    }
+    let Some(parent) = canonical.parent() else {
+        return false;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let cached_dirs: Vec<PathBuf> = {
+        let guard = cache().lock().unwrap_or_else(|error| error.into_inner());
+        guard
+            .roots
+            .values()
+            .flat_map(|entry| entry.skills.iter().map(|skill| skill.canonical_dir.clone()))
+            .collect()
+    };
+    let roots = authorized_skill_roots(&home);
+    is_authorized_skill_dir(parent, &roots, &cached_dirs)
+        && canonical_within(&parent.join("SKILL.md"), parent)
+            .is_ok_and(|resolved| resolved == canonical)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
