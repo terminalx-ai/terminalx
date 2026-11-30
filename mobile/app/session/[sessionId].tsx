@@ -897,7 +897,7 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
     void write(text);
   };
 
-  const offline = connectionWords(state === "connected" ? "connecting" : state) ?? "Connecting…";
+  const offline = connectionWords(state === "connected" ? "connecting" : state, words) ?? "Connecting…";
   const status = !connected ? offline : opening ? "Opening…" : problem ? "Unavailable" : refusal ? "Refused" : "Live";
   const statusDetail = !connected ? `${offline} · what you type is kept` : opening ? "Opening the terminal…" : problem ? "The terminal isn't available" : refusal ? "Input refused" : `Live · typing here pauses typing on ${words.the}`;
   // Enter is the key most pressed: the big button at the thumb. Writing first, it sends the text and then Enter.

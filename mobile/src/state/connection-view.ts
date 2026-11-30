@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ConnectionStage } from "../transport/connection";
+import type { HostWords } from "./host-wording";
 
 /**
  * The connection to the Mac as every screen shows it (#983): one state, in
@@ -39,18 +40,23 @@ export function connectionState(facts: ConnectionFacts): ConnectionState {
   return facts.waited ? "waiting" : "connecting";
 }
 
-const WORDS: Record<ConnectionState, string | null> = {
+const WORDS: Record<Exclude<ConnectionState, "waiting">, string | null> = {
   none: null,
   connecting: "Connecting…",
   connected: "Connected",
-  waiting: "Waiting for Mac…",
   offline: "No internet",
   held: "Disconnected on your computer",
 };
 
-/** The words for a state; the only ones any screen uses for the connection. */
-export function connectionWords(state: ConnectionState): string | null {
-  return WORDS[state];
+/** A computer whose system is not known: before it has answered, or when no screen says which one. */
+const ANY_COMPUTER: Pick<HostWords, "your"> = { your: "your computer" };
+
+/**
+ * The words for a state; the only ones any screen uses for the connection. The wait names the computer
+ * as its own system does (`hostWords`): "Waiting for your Mac…", "Waiting for your PC…".
+ */
+export function connectionWords(state: ConnectionState, words: Pick<HostWords, "your"> = ANY_COMPUTER): string | null {
+  return state === "waiting" ? `Waiting for ${words.your}…` : WORDS[state];
 }
 
 /** Whether the state is something under way, drawn with a small spinner. */
@@ -66,7 +72,7 @@ export function connectionUsable(state: ConnectionState): boolean {
 /**
  * The one clock (#983): whether `WAITING_AFTER_MS` have passed since `since`,
  * the moment the phone began trying this time (null while it is not trying).
- * The app keeps it, once, so every screen turns to "Waiting for Mac…" together.
+ * The app keeps it, once, so every screen turns to "Waiting for your Mac…" together.
  */
 export function useWaited(since: number | null): boolean {
   const [waitedFor, setWaitedFor] = useState<number | null>(null);

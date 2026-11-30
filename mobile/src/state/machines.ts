@@ -5,6 +5,7 @@ import type { AccountMachinePrefs } from "../store/account-machines";
 import { cleanHostName, hostDisplayNames, isFallbackLabel } from "../store/host-name";
 import type { StoredHost } from "../store/hosts";
 import { connectionWords, type ConnectionState } from "./connection-view";
+import { hostWords } from "./host-wording";
 
 /**
  * The one list of machines on the phone (#987): every machine paired here,
@@ -127,7 +128,7 @@ export function machineList(input: MachineInput): { paired: PairedMachine[]; ava
     if (active) {
       const { connection } = input;
       const connected = connection === "connected";
-      const state = connection === "held" ? HELD_LINE : connectionWords(connection) ?? connectionWords("connecting")!;
+      const state = connection === "held" ? HELD_LINE : connectionWords(connection, hostWords(host.platform)) ?? connectionWords("connecting")!;
       return { ...common, kind: "paired", host, account, active, connectBlocked: null, state, tone: connected ? "connected" : connection === "held" || connection === "waiting" ? "attention" : "unknown" };
     }
     if (offline) return { ...common, kind: "paired", host, account, active, connectBlocked: OFFLINE_REASON, state: offlineLine(lastSeen, input.now), tone: "offline" };

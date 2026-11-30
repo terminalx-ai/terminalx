@@ -1,6 +1,6 @@
 # TerminalX mobile
 
-The phone companion, for iPhone and Android, is an Expo development build. It connects to one paired Mac at a time and keeps sessions on that Mac as the source of truth.
+The phone companion, for iPhone and Android, is an Expo development build. It connects to one paired computer at a time and keeps sessions on that computer as the source of truth.
 
 ## Development
 
