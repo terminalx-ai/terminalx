@@ -854,11 +854,11 @@ describe("mobile conversation navigation", () => {
     mocks.app = { ...mocks.app, connectionStage: "unreachable", connectionAttempt: 12 };
     await render();
     expect(() => button("Try again")).toThrow();
-    expect(container.textContent).not.toContain("Waiting for Mac…");
+    expect(container.textContent).not.toContain("Waiting for your computer…");
     // 15 s on (the app's one clock), the phone says it waits for the Mac, and Try again tries now and counts afresh.
     mocks.app = { ...mocks.app, connectionWaiting: true };
     await render();
-    expect(container.textContent).toContain("Waiting for Mac…");
+    expect(container.textContent).toContain("Waiting for your computer…");
     expect(container.textContent).toContain("Can’t reach Mac. Messages show once it connects.");
     expect(input().placeholder).toBe("Message sends when connected");
     await click("Try again");
@@ -867,7 +867,7 @@ describe("mobile conversation navigation", () => {
     mocks.app = { ...mocks.app, connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, connectionEpoch: 2 };
     await render();
     expect(container.textContent).toContain("claude transcript");
-    expect(container.textContent).not.toContain("Waiting for Mac…");
+    expect(container.textContent).not.toContain("Waiting for your computer…");
     expect(() => button("Try again")).toThrow();
   });
 

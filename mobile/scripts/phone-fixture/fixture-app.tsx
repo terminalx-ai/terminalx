@@ -30,7 +30,7 @@ import { markSignedInAgain } from "./setup/account-deletion";
  * Each state the 22.01–22.05 boards draw.
  * - connected: the Mac answers at once.
  * - connecting: the phone has just begun trying (saved messages show).
- * - waiting: it has been trying for longer than the wait (the real clock turns it to "Waiting for Mac…").
+ * - waiting: it has been trying for longer than the wait (the real clock turns it to "Waiting for your Mac…", or PC or computer).
  * - offline: the phone has no network.
  * - held: the Mac disconnected this phone.
  * - updating: connected, and the transcript read is still under way.

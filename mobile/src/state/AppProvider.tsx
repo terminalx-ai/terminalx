@@ -54,7 +54,7 @@ interface AppContextValue {
   connectionEpoch: number;
   /** When the phone began trying to connect this time; null while connected or not trying. */
   connectionSince: number | null;
-  /** 15 s have passed since `connectionSince` without a connection: kept here once, so every screen says "Waiting for Mac…" together (#983). */
+  /** 15 s have passed since `connectionSince` without a connection: kept here once, so every screen says it is waiting together (#983). */
   connectionWaiting: boolean;
   /**
    * False while the phone's last network reading (NetInfo) says it has no network. Only ever a hint for what to
@@ -552,7 +552,7 @@ export function AppProvider({ children }: PropsWithChildren) {
           .catch((cause: unknown) => setError(readableError(cause)));
       }
       if (!activeHostRef.current) return;
-      // Back on screen: the 15 s before "Waiting for Mac…" count from now, not from when the phone was put away.
+      // Back on screen: the 15 s before the phone says it is waiting count from now, not from when the phone was put away.
       if (connectionStageRef.current !== "connected" && connectionStageRef.current !== "disconnected-on-mac") setConnectionSince(Date.now());
       // Not a return from the background it knew of (the first activation): as before, connect if not connected.
       if (!connection.foreground() && connectionStage !== "connected") connection.restart("the app became active");
