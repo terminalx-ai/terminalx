@@ -862,16 +862,36 @@ pub fn is_blocked_open_path(path: &Path) -> bool {
     false
 }
 
+/// Cloud mirror workspace file folder (`$TERMINALX_HOME/cloud-mirrors/<org>/<ws>/files`).
+fn is_allowed_cloud_mirror_dir(canonical: &Path) -> bool {
+    if !canonical.is_dir()
+        || canonical.file_name().and_then(|n| n.to_str()) != Some("files")
+    {
+        return false;
+    }
+    let Some(mirrors_root) = crate::store::root()
+        .ok()
+        .and_then(|r| r.join("cloud-mirrors").canonical().ok())
+    else {
+        return false;
+    };
+    canonical.starts_with(&mirrors_root) && canonical != mirrors_root
+}
+
 /// Validate a target for `open_local_path`: must be a canonical existing file
-/// or directory inside `allowed_roots` (or an allowlisted bot markdown file),
+/// or directory inside `allowed_roots` (or an allowlisted bot markdown file,
+/// authorized `SKILL.md`, or cloud-mirror `files` folder when enabled),
 /// must not be an executable/script/bundle/HTML/SVG, and regular files are
 /// verified against symlink swaps via `workspace_file::open`.
 pub fn validate_open_local_path_in(candidate: &Path, allowed_roots: &[PathBuf], allow_bot_md: bool) -> Result<PathBuf> {
     let path = existing_local_path(candidate)?;
     let containing_root = find_containing_root(&path, allowed_roots).cloned();
-    let bot_md = allow_bot_md && is_allowed_bot_markdown(&path);
+    let app_owned = allow_bot_md
+        && (is_allowed_bot_markdown(&path)
+            || is_allowed_cloud_mirror_dir(&path)
+            || crate::skills::is_authorized_skill_file(&path));
     anyhow::ensure!(
-        containing_root.is_some() || bot_md,
+        containing_root.is_some() || app_owned,
         "Destination {} is outside registered workspaces and attachments",
         path.display()
     );

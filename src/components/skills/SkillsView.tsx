@@ -2,14 +2,14 @@ import { EmptyView } from "@/components/start/EmptyView";
 import { thisComputer, revealInFileManager } from "@/lib/platform";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, FileCode2, FolderOpen, Loader2, RefreshCw, Search } from "@/icons";
-import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AgentMark } from "@/components/AgentMark";
 import { Markdown } from "@/components/chat/Markdown";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { errorMessage, skills } from "@/lib/api";
+import { errorMessage, fs, skills } from "@/lib/api";
 import type { DiscoveredSkill, SkillDetail, SkillSource } from "@/types/skills";
 
 type AgentFilter = "claude" | "codex" | "both" | null;
@@ -239,7 +239,7 @@ function SkillReader({ skill, onRefresh }: { skill: DiscoveredSkill | null; onRe
             <Button variant="ghost" size="sm" onClick={() => void revealItemInDir(skill.dirPath).catch(() => {})}>
               <FolderOpen /> {revealInFileManager}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void openPath(skill.skillFilePath).catch(() => {})}>
+            <Button variant="outline" size="sm" onClick={() => void fs.openPath(skill.skillFilePath).catch(() => {})}>
               <FileCode2 /> Open in editor
             </Button>
           </div>

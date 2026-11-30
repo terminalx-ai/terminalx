@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { AtSign, ExternalLink, FolderOpen, ShieldCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/chat/Markdown";
@@ -16,6 +16,8 @@ import {
   type LocalArtifactContent,
   type LocalArtifactRecord,
 } from "@/lib/localArtifacts";
+
+const PdfSurface = lazy(() => import("@/components/editor/PdfSurface"));
 
 /**
  * Full-size local artifact viewer opened in a centre tab (PRO-245).
@@ -211,15 +213,12 @@ export function LocalArtifactViewer({
               className="max-h-full max-w-full rounded-lg border border-hairline object-contain shadow-sm"
             />
           </div>
-        ) : content.kind === "pdf" && dataUrl ? (
-          <iframe
-            title={title}
-            sandbox={ARTIFACT_SANDBOX}
-            referrerPolicy="no-referrer"
-            src={dataUrl}
-            data-testid="local-artifact-pdf"
-            className="h-full w-full border-0 bg-white"
-          />
+        ) : content.kind === "pdf" && content.dataBase64 ? (
+          <div data-testid="local-artifact-pdf" className="flex h-full w-full flex-col">
+            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading PDF…</div>}>
+              <PdfSurface data={content.dataBase64} name={title} />
+            </Suspense>
+          </div>
         ) : content.kind === "markdown" && content.text != null ? (
           <div className="h-full overflow-y-auto scrollbar-thin px-8 py-6">
             <Markdown text={content.text} className="mx-auto max-w-2xl text-sm" remoteImages={false} webLinksOnly rawHtml={false} />

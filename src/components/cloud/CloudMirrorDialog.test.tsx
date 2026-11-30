@@ -20,7 +20,10 @@ vi.mock("@/lib/cloudMirror", () => ({
   syncCloudMirrorNow: mocks.syncCloudMirrorNow,
   restartCloudMirrorSync: mocks.restartCloudMirrorSync,
 }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: mocks.openPath }));
+vi.mock("@/lib/api", async (original) => ({
+  ...(await original<typeof import("@/lib/api")>()),
+  fs: { openPath: mocks.openPath },
+}));
 
 const { CloudMirrorChip, CloudMirrorDialog } = await import("./CloudMirrorDialog");
 
