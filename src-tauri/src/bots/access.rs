@@ -548,7 +548,12 @@ fn gh_api_writes_comment(args: &[&str]) -> bool {
             _ => (arg, None),
         };
         // `-XPOST`, `-fbody=x`: a short option with its value joined on.
-        let (name, inline) = match (name.len() > 2 && !name.starts_with("--") && name.starts_with('-'), inline) {
+        // Require an ASCII flag character so multi-byte UTF-8 after `-` (e.g. `-é`)
+        // cannot panic on a non-char-boundary slice and bypass the hook gate.
+        let (name, inline) = match (
+            name.len() > 2 && !name.starts_with("--") && name.starts_with('-') && name.as_bytes()[1].is_ascii(),
+            inline,
+        ) {
             (true, None) => (&name[..2], Some(&name[2..])),
             _ => (name, inline),
         };

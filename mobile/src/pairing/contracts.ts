@@ -70,14 +70,21 @@ export const hostIdForPublicKey = (value: string): string | null => {
   return base64Url(sha256(decoded)).slice(0, 16);
 };
 
-export const DirectEndpointsSchema = z.array(z.string().max(2_048).refine((value) => {
+export const DirectEndpointUrlSchema = z.string().min(1).max(2_048).refine((value) => {
   try {
     const url = new URL(value);
     if (!url.hostname || url.username || url.password || url.hash) return false;
     if (url.protocol === "wss:") return true;
     return url.protocol === "ws:" && isLanOrPrivateHost(url.hostname);
   } catch { return false; }
-})).max(64);
+});
+
+export const DirectEndpointsSchema = z.array(DirectEndpointUrlSchema).max(64);
+
+export const PairingEndpointSchema = z.string().min(1).max(2_048).refine((value) => {
+  if (/^relay:[A-Za-z0-9_-]{16}$/.test(value)) return true;
+  return DirectEndpointUrlSchema.safeParse(value).success;
+});
 
 export function createPairingOfferSchema(now: () => number = Date.now) {
   const relay = z
@@ -100,7 +107,7 @@ export function createPairingOfferSchema(now: () => number = Date.now) {
     .object({
       v: z.literal(PAIRING_OFFER_VERSION),
       directEndpoints: DirectEndpointsSchema.optional(),
-      endpoint: z.string().min(1).max(16 * 1_024),
+      endpoint: PairingEndpointSchema,
       deviceToken: z.string().min(1).max(64 * 1_024),
       publicKeyB64: z.string().min(1).max(4 * 1_024),
       pairedDeviceId: z.string().min(1).max(128).optional(),

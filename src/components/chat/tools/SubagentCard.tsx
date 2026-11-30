@@ -57,8 +57,12 @@ export function SubagentCard({
   useEffect(() => {
     if (!open || !sessionId || !tabId) return;
     let alive = true;
+    let inFlight = false;
+    let initial = true;
     const poll = async () => {
-      setLoading(true);
+      if (inFlight || (typeof document !== "undefined" && document.hidden && !initial)) return;
+      inFlight = true;
+      if (initial) setLoading(true);
       try {
         const next = await loadSubagentTranscript(sessionId, tabId, call.callId, promptHint);
         if (alive) setTranscript(next);
@@ -74,15 +78,22 @@ export function SubagentCard({
           });
         }
       } finally {
-        if (alive) setLoading(false);
+        inFlight = false;
+        if (initial) {
+          initial = false;
+          if (alive) setLoading(false);
+        }
       }
     };
     void poll();
     if (done) return () => { alive = false; };
     const id = window.setInterval(() => { void poll(); }, 2000);
+    const onVisibility = () => { if (!document.hidden) void poll(); };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [open, sessionId, tabId, call.callId, promptHint, done, loadSubagentTranscript]);
 

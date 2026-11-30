@@ -1435,6 +1435,8 @@ impl PairingManager {
 
     /// Take phones on one of the window's listeners until it is closed.
     async fn accept_direct(self: Arc<Self>, listener: tokio::net::TcpListener) {
+        const MAX_DIRECT_CONNECTIONS: usize = 128;
+        let permits = Arc::new(tokio::sync::Semaphore::new(MAX_DIRECT_CONNECTIONS));
         let manager = self;
         {
             loop {
@@ -1447,8 +1449,14 @@ impl PairingManager {
                     drop(stream);
                     continue;
                 }
+                let Ok(permit) = permits.clone().try_acquire_owned() else {
+                    log::warn!("direct phone listener connection cap ({MAX_DIRECT_CONNECTIONS}) reached; dropping {peer}");
+                    drop(stream);
+                    continue;
+                };
                 let manager = manager.clone();
                 tauri::async_runtime::spawn(async move {
+                    let _permit = permit;
                     manager.serve_direct_caller(&mut stream, peer).await;
                     if manager.is_stopped() || manager.runtime_owns_direct() {
                         // Let the runtime bind this same port when the window
@@ -1467,6 +1475,7 @@ impl PairingManager {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        const DIRECT_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
         if !self.remote_control_enabled() {
             return;
         }
@@ -1474,11 +1483,28 @@ impl PairingManager {
         // the listener admitted it.
         let Some((_open, mut closed)) = self.direct_callers.open(peer.ip()) else { return };
         let served = async {
-            let socket = tokio_tungstenite::accept_async_with_config(
-                crate::data_privacy::NetworkIo::new(&mut *stream),
-                Some(pairing_websocket_config()),
+            let socket = tokio::time::timeout(
+                DIRECT_HANDSHAKE_TIMEOUT,
+                tokio_tungstenite::accept_hdr_async_with_config(
+                    crate::data_privacy::NetworkIo::new(&mut *stream),
+                    |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                     resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        // Native mobile/desktop clients do not send browser Origin headers;
+                        // reject browser pages attempting cross-origin localhost WS floods.
+                        if req.headers().contains_key("origin") {
+                            let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                                "Forbidden browser origin".into(),
+                            ));
+                            *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                            return Err(err);
+                        }
+                        Ok(resp)
+                    },
+                    Some(pairing_websocket_config()),
+                ),
             )
-            .await?;
+            .await
+            .context("direct WebSocket handshake timed out")??;
             self.handle_e2ee_socket(
                 socket,
                 PairingConnectionContext::Direct {
@@ -1552,12 +1578,13 @@ impl PairingManager {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        const E2EE_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
         if !self.remote_control_enabled() {
             bail!("Remote control is turned off.");
         }
-        let hello = socket
-            .next()
+        let hello = tokio::time::timeout(E2EE_HANDSHAKE_TIMEOUT, socket.next())
             .await
+            .context("timed out waiting for E2EE hello")?
             .ok_or_else(|| anyhow!("device closed before E2EE handshake"))??;
         let Message::Text(hello) = hello else {
             bail!("E2EE hello was not text");
@@ -1571,12 +1598,15 @@ impl PairingManager {
             }
         };
         let (ready, mut session) = begin_e2ee_session(&keypair, hello, transport, relay_host_id)?;
-        socket
-            .send(Message::Text(serde_json::to_string(&ready)?.into()))
-            .await?;
-        let auth_frame = socket
-            .next()
+        tokio::time::timeout(
+            E2EE_HANDSHAKE_TIMEOUT,
+            socket.send(Message::Text(serde_json::to_string(&ready)?.into())),
+        )
+        .await
+        .context("timed out sending E2EE ready")??;
+        let auth_frame = tokio::time::timeout(E2EE_HANDSHAKE_TIMEOUT, socket.next())
             .await
+            .context("timed out waiting for E2EE authentication")?
             .ok_or_else(|| anyhow!("device closed before E2EE authentication"))??;
         let auth = E2eeAuth::open(auth_frame, &mut session)?;
         let generation = registry::load_account_mirror()

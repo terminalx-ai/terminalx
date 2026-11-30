@@ -27,12 +27,14 @@ import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { Sidebar } from "@/components/layout/Sidebar";
-import { NewSessionView } from "@/components/session/NewSessionView";
 import { WelcomeTabActions } from "@/components/start/WelcomeTabActions";
 import { WelcomeScreen } from "@/components/start/WelcomeScreen";
 import { StartScreen } from "@/components/start/StartScreen";
-import { IntroScreen } from "@/components/start/IntroScreen";
 import { introDue, showIntro, useIntroOpen } from "@/lib/intro";
+
+const NewSessionView = lazy(() => import("@/components/session/NewSessionView").then((m) => ({ default: m.NewSessionView })));
+const IntroScreen = lazy(() => import("@/components/start/IntroScreen").then((m) => ({ default: m.IntroScreen })));
+const PlansView = lazy(() => import("@/components/account/PlansView").then((m) => ({ default: m.PlansView })));
 import { cn } from "@/lib/cn";
 import { isCloudKey, isLocalKey, isMachineKey, machineKeyKind } from "@/types/target";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -76,7 +78,6 @@ import { CleanupIndicator } from "@/components/cleanup/CleanupIndicator";
 import { bootStatus, useStatusSelector } from "@/lib/status";
 import { scheduleIdle } from "@/lib/idle";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
-import { PlansView } from "@/components/account/PlansView";
 import { bootAutomations } from "@/lib/automations";
 import { bootBots, pauseAllBots, shutBots, useBotStore } from "@/lib/bots";
 import { bootBotPause, noteBotsForPause, noteSessionsForPause, shutBotPause } from "@/lib/botPause";
@@ -534,54 +535,64 @@ export function AppShell() {
       {welcomeInvite && !intro && <InviteWelcome key={welcomeInvite.id} invite={welcomeInvite} onClose={() => openInvite(null)} />}
       <div className="flex min-h-0 flex-1">
         {intro ? (
-          <IntroScreen />
+          <ErrorBoundary label="the welcome intro">
+            <Suspense fallback={viewFallback}>
+              <IntroScreen />
+            </Suspense>
+          </ErrorBoundary>
         ) : settingsOpen && cloudSetup ? (
-          <Suspense fallback={viewFallback}>
-            <CloudSetupFlow
-              key={`${account.status.identity?.email ?? ""}:${cloudSetup.kind === "resume" ? cloudSetup.organizationId : "create"}`}
-              target={cloudSetup}
-              onExit={() => setCloudSetup(null)}
-              onDone={() => {
-                if (!canLeave()) return;
-                setCloudSetup(null);
-                setSettingsOpen(false);
-              }}
-            />
-          </Suspense>
+          <ErrorBoundary label="cloud setup">
+            <Suspense fallback={viewFallback}>
+              <CloudSetupFlow
+                key={`${account.status.identity?.email ?? ""}:${cloudSetup.kind === "resume" ? cloudSetup.organizationId : "create"}`}
+                target={cloudSetup}
+                onExit={() => setCloudSetup(null)}
+                onDone={() => {
+                  if (!canLeave()) return;
+                  setCloudSetup(null);
+                  setSettingsOpen(false);
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : settingsOpen ? (
-          <Suspense fallback={viewFallback}>
-            <SettingsPage
-              initialTab={settingsTab}
-              initialProjectPath={settingsProjectPath}
-              openRequest={settingsRequest}
-              onBack={() => {
-                if (!canLeave()) return;
-                setSettingsOpen(false);
-                recordSettingsClosed();
-              }}
-              onOpenSkills={() => {
-                if (!canLeave()) return;
-                setSettingsOpen(false);
-                showSkills();
-              }}
-            />
-          </Suspense>
+          <ErrorBoundary label="settings">
+            <Suspense fallback={viewFallback}>
+              <SettingsPage
+                initialTab={settingsTab}
+                initialProjectPath={settingsProjectPath}
+                openRequest={settingsRequest}
+                onBack={() => {
+                  if (!canLeave()) return;
+                  setSettingsOpen(false);
+                  recordSettingsClosed();
+                }}
+                onOpenSkills={() => {
+                  if (!canLeave()) return;
+                  setSettingsOpen(false);
+                  showSkills();
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : (
           <>
             <PanelPresence side="left" open={sidebarOpen}>
             {sidebarOpen && (
-              <Sidebar
-                onToggle={toggleSidebar}
-                onOpenSettings={openSettings}
-                onOpenAccount={openAccountSettings}
-                onOpenHome={showHome}
-                onNewSession={newSession}
-                onOpenIssues={showIssues}
-                onOpenAgents={showAgents}
-                onOpenAutomations={showAutomations}
-                onOpenSkills={showSkills}
-                onSearch={openPalette}
-              />
+              <ErrorBoundary label="the sidebar">
+                <Sidebar
+                  onToggle={toggleSidebar}
+                  onOpenSettings={openSettings}
+                  onOpenAccount={openAccountSettings}
+                  onOpenHome={showHome}
+                  onNewSession={newSession}
+                  onOpenIssues={showIssues}
+                  onOpenAgents={showAgents}
+                  onOpenAutomations={showAutomations}
+                  onOpenSkills={showSkills}
+                  onSearch={openPalette}
+                />
+              </ErrorBoundary>
             )}
             </PanelPresence>
 
@@ -638,16 +649,18 @@ export function AppShell() {
                 </Suspense>
               </ErrorBoundary>
             ) : (
-              <UnselectedWorkspace
-                automationOrgId={automationOrgId}
-                key={opening ? `${opening.view}:new` : store.view}
-                underDialog={opening && !behind ? opening.view : undefined}
-                sidebarOpen={sidebarOpen}
-                onToggleSidebar={toggleSidebar}
-                onTogglePanel={togglePanel}
-                onOpenSettings={openSettings}
-                onCreated={onCreated}
-              />
+              <ErrorBoundary label="the workspace">
+                <UnselectedWorkspace
+                  automationOrgId={automationOrgId}
+                  key={opening ? `${opening.view}:new` : store.view}
+                  underDialog={opening && !behind ? opening.view : undefined}
+                  sidebarOpen={sidebarOpen}
+                  onToggleSidebar={toggleSidebar}
+                  onTogglePanel={togglePanel}
+                  onOpenSettings={openSettings}
+                  onCreated={onCreated}
+                />
+              </ErrorBoundary>
             )}
           </>
         )}
@@ -667,9 +680,11 @@ export function AppShell() {
       </div>
 
       {paletteOpen ? (
-        <Suspense fallback={null}>
-          <CommandPalette open onOpenChange={setPaletteOpen} onOpenSettings={openSettings} onCreated={onCreated} />
-        </Suspense>
+        <ErrorBoundary label="the command palette" fallback={null}>
+          <Suspense fallback={null}>
+            <CommandPalette open onOpenChange={setPaletteOpen} onOpenSettings={openSettings} onCreated={onCreated} />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
       {cheatSheetOpen ? (
         <Suspense fallback={null}>
@@ -798,7 +813,9 @@ function UnselectedWorkspace({
               // Nothing until the switch is read on: off, AppShell sends the view back to the welcome screen.
               botsOn ? <Suspense fallback={viewFallback}><BotsView /></Suspense> : null
             ) : view === "plans" ? (
-              <PlansView />
+              <Suspense fallback={viewFallback}>
+                <PlansView />
+              </Suspense>
             ) : view === "automations" ? (
               <Suspense fallback={viewFallback}>
                 <AutomationsView initialAutomationId={store.selectedAutomationId} organizationId={automationOrgId} />
@@ -816,7 +833,9 @@ function UnselectedWorkspace({
             ) : view === "welcome" ? (
               <WelcomeScreen />
             ) : (
-              <NewSessionView onCreated={onCreated} useWorktree={useWorktree} onUseWorktreeChange={setUseWorktree} />
+              <Suspense fallback={viewFallback}>
+                <NewSessionView onCreated={onCreated} useWorktree={useWorktree} onUseWorktreeChange={setUseWorktree} />
+              </Suspense>
             )}
           </div>
           {checkoutEditorId && hasCheckoutEditors ? <Suspense fallback={null}><EditorSplit sessionId={checkoutEditorId} active /></Suspense> : null}

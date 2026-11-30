@@ -35,7 +35,9 @@ export async function getLocalStorageKey(): Promise<Uint8Array> {
   if (cachedKey) return cachedKey;
   if (keyInFlight) return keyInFlight;
   const run = (async () => {
-    const existing = await SecureStore.getItemAsync(LOCAL_STORAGE_KEY, SECURE_OPTIONS).catch(() => null);
+    // Do not swallow transient Keychain errors (e.g. device locked during background wake)
+    // as "key missing", which would rotate and overwrite the key and break local caches.
+    const existing = await SecureStore.getItemAsync(LOCAL_STORAGE_KEY, SECURE_OPTIONS);
     if (existing) {
       try {
         const decoded = unb64(existing);
@@ -48,7 +50,7 @@ export async function getLocalStorageKey(): Promise<Uint8Array> {
       }
     }
     const created = secureRandom.bytes(KEY_LEN);
-    await SecureStore.setItemAsync(LOCAL_STORAGE_KEY, b64(created), SECURE_OPTIONS).catch(() => undefined);
+    await SecureStore.setItemAsync(LOCAL_STORAGE_KEY, b64(created), SECURE_OPTIONS);
     cachedKey = created;
     return created;
   })();

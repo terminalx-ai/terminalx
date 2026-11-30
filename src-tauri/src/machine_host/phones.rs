@@ -850,7 +850,26 @@ impl Phones {
             biased;
             _ = stopped.changed() => Ok(()),
             result = async {
-                let socket = tokio_tungstenite::accept_async_with_config(stream, Some(phone::pairing_websocket_config())).await?;
+                let socket = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    tokio_tungstenite::accept_hdr_async_with_config(
+                        stream,
+                        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                            if req.headers().contains_key("origin") {
+                                let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                                    "Forbidden browser origin".into(),
+                                ));
+                                *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                                return Err(err);
+                            }
+                            Ok(resp)
+                        },
+                        Some(phone::pairing_websocket_config()),
+                    ),
+                )
+                .await
+                .context("phone WebSocket handshake timed out")??;
                 self.serve_socket(keypair, socket, Some(port), PhoneConnection::Direct { auth_id: uuid::Uuid::new_v4().to_string() }, epoch).await
             } => result,
         }

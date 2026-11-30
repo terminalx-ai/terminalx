@@ -1592,38 +1592,117 @@ pub fn search_text_under(
     replacement: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(TextSearch, bool)> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
     if query.is_empty() {
         return Ok((TextSearch { hits: vec![], files: 0, capped: false }, false));
     }
     let rw = Rewriter::new(query, replacement, regex, case_sensitive, whole_word)?;
-    let mut hits = Vec::new();
+    let preview = replacement.is_some();
+    let hit_count = AtomicUsize::new(0);
+    let capped = AtomicBool::new(false);
+    let cancelled = AtomicBool::new(false);
+    let results: Mutex<Vec<(String, Vec<TextHit>)>> = Mutex::new(Vec::new());
+
+    let mut builder = ignore::WalkBuilder::new(base);
+    builder
+        .hidden(true)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .require_git(false)
+        .follow_links(false)
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !(name == ".git" || name == "node_modules" || name == "target" || name == ".raccoon")
+        });
+    let threads = std::thread::available_parallelism().map(|n| n.get().clamp(2, 8)).unwrap_or(4);
+    builder.threads(threads);
+
+    builder.build_parallel().run(|| {
+        let rw = &rw;
+        let results = &results;
+        let hit_count = &hit_count;
+        let capped = &capped;
+        let cancelled = &cancelled;
+        Box::new(move |entry| {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled.store(true, Ordering::Relaxed);
+                return ignore::WalkState::Quit;
+            }
+            if capped.load(Ordering::Relaxed) {
+                return ignore::WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                return ignore::WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                return ignore::WalkState::Continue;
+            }
+            let Some(bytes) = searchable_bytes(entry.path()) else {
+                return ignore::WalkState::Continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            // Whole-file SIMD/literal prefilter skips non-matching files without
+            // splitting lines or running per-line capture allocations.
+            if !rw.re.is_match(&text) {
+                return ignore::WalkState::Continue;
+            }
+            let rel = rel_of(root, entry.path());
+            let mut file_hits = Vec::new();
+            for (i, line) in text.lines().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled.store(true, Ordering::Relaxed);
+                    return ignore::WalkState::Quit;
+                }
+                let Some(hit) = line_hit(rw, &rel, i as u32 + 1, line, preview) else {
+                    continue;
+                };
+                let prev = hit_count.fetch_add(1, Ordering::Relaxed);
+                if prev >= limit {
+                    capped.store(true, Ordering::Relaxed);
+                    break;
+                }
+                file_hits.push(hit);
+                if prev + 1 >= limit {
+                    capped.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            if !file_hits.is_empty() {
+                results.lock().unwrap_or_else(|e| e.into_inner()).push((rel, file_hits));
+            }
+            if capped.load(Ordering::Relaxed) {
+                ignore::WalkState::Quit
+            } else {
+                ignore::WalkState::Continue
+            }
+        })
+    });
+
+    let mut per_file = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    per_file.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hits = Vec::with_capacity(limit.min(per_file.iter().map(|(_, v)| v.len()).sum()));
     let mut files = 0usize;
-    let mut capped = false;
-    let mut cancelled = false;
-    'files: for entry in text_files(base) {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            cancelled = true;
+    for (_, file_hits) in per_file {
+        if hits.len() >= limit {
             break;
         }
-        let Some(bytes) = searchable_bytes(entry.path()) else { continue };
-        let text = String::from_utf8_lossy(&bytes);
-        let rel = rel_of(root, entry.path());
-        let mut any = false;
-        for (i, line) in text.lines().enumerate() {
-            let Some(hit) = line_hit(&rw, &rel, i as u32 + 1, line, replacement.is_some()) else { continue };
-            any = true;
-            hits.push(hit);
-            if hits.len() >= limit {
-                capped = true;
-                files += 1;
-                break 'files;
-            }
-        }
-        if any {
+        let take = (limit - hits.len()).min(file_hits.len());
+        if take > 0 {
             files += 1;
+            hits.extend(file_hits.into_iter().take(take));
         }
     }
-    Ok((TextSearch { hits, files, capped }, cancelled))
+    Ok((
+        TextSearch {
+            hits,
+            files,
+            capped: capped.load(Ordering::Relaxed),
+        },
+        cancelled.load(Ordering::Relaxed),
+    ))
 }
 
 /// One line's matches as character offsets (the editor addresses columns in
@@ -1639,13 +1718,26 @@ fn line_hit(rw: &Rewriter, rel: &str, number: u32, line: &str, preview: bool) ->
         byte_at = to;
         chars_at
     };
-    for caps in rw.captures(line) {
-        let m = caps.get(0).expect("group 0");
-        let start = advance(m.start());
-        let end = advance(m.end());
-        matches.push((start, end));
-        if preview {
+    if preview && rw.regex {
+        for caps in rw.captures(line) {
+            let m = caps.get(0).expect("group 0");
+            let start = advance(m.start());
+            let end = advance(m.end());
+            matches.push((start, end));
             replacements.push(rw.expand(&caps));
+        }
+    } else {
+        let literal_replacement = preview.then(|| rw.template.as_deref().unwrap_or_default());
+        for m in rw.re.find_iter(line) {
+            if rw.word_filter && (m.is_empty() || !whole_word_at(line, m.start(), m.end())) {
+                continue;
+            }
+            let start = advance(m.start());
+            let end = advance(m.end());
+            matches.push((start, end));
+            if let Some(rep) = literal_replacement {
+                replacements.push(rep.to_string());
+            }
         }
     }
     if matches.is_empty() {

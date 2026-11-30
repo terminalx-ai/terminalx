@@ -183,6 +183,11 @@ pub trait RuntimeLink: Send + Sync + 'static {
     /// that keeps its token until it nears expiry asks the API again now, so
     /// it learns whether it was superseded (PRO-368).
     fn fenced(&self, _runtime_generation: u64) {}
+    /// Optional signal fired whenever the underlying session cache changes,
+    /// letting `refresh_loop` wake immediately instead of waiting out `SESSION_POLL_INTERVAL`.
+    fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
 }
 
 /// A link read from a JSON file, for local development and tests. It is
@@ -912,6 +917,12 @@ impl RelayHost {
                 Ok(()) => {
                     attempt = 0;
                     refusals = 0;
+                    self.close_all_connections();
+                    if self.is_stopped() {
+                        return;
+                    }
+                    // Clean reregister (e.g. rotated runtime generation): reconnect immediately without 250 ms backoff.
+                    continue;
                 }
                 Err(error) if error.downcast_ref::<Revoked>().is_some() => {
                     self.revoked().await;
@@ -1012,7 +1023,7 @@ impl RelayHost {
         request.headers_mut().insert("authorization", HeaderValue::from_str(&format!("Bearer {relay_token}"))?);
         let (mut socket, _) = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            crate::data_privacy::connect(request, Some(websocket_config()), false),
+            crate::data_privacy::connect(request, Some(websocket_config()), true),
         )
         .await
         .context("relay control connect timed out")??;
@@ -1084,9 +1095,43 @@ impl RelayHost {
         let mut invites = HashMap::<String, oneshot::Sender<Result<(String, i64)>>>::new();
         let mut installs = HashMap::<String, oneshot::Sender<Result<Value>>>::new();
         let mut forwarded = Forwarded::new();
+        // Detect VM freeze/snapshot thaw via wall-clock vs monotonic-clock jump:
+        // on a thawed VM, the relay TCP socket may be half-open; probe with Ping
+        // and reconnect in <= 3 s instead of hanging for 90 s SILENCE_TIMEOUT.
+        const THAW_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+        const THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
+        const THAW_PONG_TIMEOUT: Duration = Duration::from_secs(3);
+        let mut thaw_tick = tokio::time::interval(THAW_CHECK_INTERVAL);
+        thaw_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        thaw_tick.tick().await;
+        let mut last_wall = std::time::SystemTime::now();
+        let mut last_mono = Instant::now();
+        let mut thaw_probe_deadline: Option<Instant> = None;
         loop {
             forget_unanswered(&mut forwarded, Instant::now());
+            if let Some(deadline) = thaw_probe_deadline {
+                if Instant::now() >= deadline {
+                    bail!("relay control socket unresponsive after VM thaw");
+                }
+            }
             tokio::select! {
+                _ = thaw_tick.tick() => {
+                    let now_wall = std::time::SystemTime::now();
+                    let now_mono = Instant::now();
+                    let wall_delta = now_wall.duration_since(last_wall).unwrap_or_default();
+                    let mono_delta = now_mono.saturating_duration_since(last_mono);
+                    last_wall = now_wall;
+                    last_mono = now_mono;
+                    if let Some(deadline) = thaw_probe_deadline {
+                        if now_mono >= deadline {
+                            bail!("relay control socket unresponsive after VM thaw");
+                        }
+                    } else if wall_delta > mono_delta.saturating_add(THAW_JUMP_THRESHOLD) {
+                        log::info!("relay host: detected VM clock jump ({}ms wall vs {}ms mono); probing control socket", wall_delta.as_millis(), mono_delta.as_millis());
+                        socket.send(Message::Ping(b"thaw".to_vec().into())).await?;
+                        thaw_probe_deadline = Some(now_mono + THAW_PONG_TIMEOUT);
+                    }
+                }
                 command = commands.recv() => {
                     let Some(command) = command else { return Ok(()) };
                     match command {
@@ -1125,8 +1170,14 @@ impl RelayHost {
                         }
                     }
                 }
-                incoming = tokio::time::timeout(SILENCE_TIMEOUT, socket.next()) => {
+                incoming = tokio::time::timeout(
+                    thaw_probe_deadline
+                        .map(|d| d.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
+                        .unwrap_or(SILENCE_TIMEOUT),
+                    socket.next(),
+                ) => {
                     let incoming = incoming.context("relay control went silent")?.ok_or_else(|| anyhow!("relay control closed"))??;
+                    thaw_probe_deadline = None;
                     let text = match incoming {
                         Message::Text(text) => text,
                         Message::Close(frame) => return Err(closed(frame.as_ref())),
@@ -1134,6 +1185,7 @@ impl RelayHost {
                             socket.send(Message::Pong(bytes)).await?;
                             continue;
                         }
+                        Message::Pong(_) => continue,
                         _ => bail!("relay sent a non-text control message"),
                     };
                     let message: Value = serde_json::from_str(&text)?;
@@ -1214,7 +1266,11 @@ impl RelayHost {
 
     /// Answer new attachments with pairing codes and apply revocations.
     async fn refresh_loop(self: Arc<Self>, live: Live, director_url: String, runtime_generation: u64) {
+        let notify = self.link.session_notify();
         loop {
+            // Register notification waiter BEFORE fetching so updates arriving
+            // mid-fetch are never missed.
+            let notified = notify.as_ref().map(|n| n.notified());
             match self.fetch_session().await {
                 Ok(session) => {
                     // A rotated token with a newer generation needs a fresh
@@ -1241,7 +1297,14 @@ impl RelayHost {
                 }
                 Err(error) => log::warn!("relay host: refresh failed: {error:#}"),
             }
-            tokio::time::sleep(SESSION_POLL_INTERVAL).await;
+            if let Some(notified) = notified {
+                tokio::select! {
+                    _ = notified => {}
+                    _ = tokio::time::sleep(SESSION_POLL_INTERVAL) => {}
+                }
+            } else {
+                tokio::time::sleep(SESSION_POLL_INTERVAL).await;
+            }
         }
     }
 
@@ -1440,7 +1503,7 @@ impl RelayHost {
         let deadline = Duration::from_millis(connection.attach_deadline_ms.clamp(1, 60_000));
         let (mut socket, _) = tokio::time::timeout(
             deadline,
-            crate::data_privacy::connect(request, Some(websocket_config()), false),
+            crate::data_privacy::connect(request, Some(websocket_config()), true),
         )
         .await
         .context("relay data connect timed out")??;

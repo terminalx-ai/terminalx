@@ -30,7 +30,7 @@ fn locked<T>(session: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     workspace_locked(&index::get(session)?.cwd, f)
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
     repository: Option<String>,
@@ -159,10 +159,34 @@ fn load(session: &str, tab: &str) -> Result<State> {
         Err(e) => Err(e.into()),
     }
 }
+struct CachedCheckpoint {
+    stamp: store::FileStamp,
+    cwds: std::collections::HashSet<String>,
+    state: std::sync::Arc<State>,
+}
+
+static CHECKPOINT_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, CachedCheckpoint>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn cache_put_checkpoint(path: PathBuf, state: State) {
+    let Ok(Some(stamp)) = store::file_stamp(&path) else {
+        CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+        return;
+    };
+    let cwds = state.turns.iter().map(|t| t.cwd.clone()).collect();
+    let mut cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 1024 && !cache.contains_key(&path) {
+        cache.clear();
+    }
+    cache.insert(path, CachedCheckpoint { stamp, cwds, state: std::sync::Arc::new(state) });
+}
+
 fn save(session: &str, tab: &str, state: &State) -> Result<()> {
     let path = file(session, tab)?;
     store::ensure_dir(path.parent().unwrap().to_path_buf())?;
-    store::write_json(&path, state)
+    store::write_json(&path, state)?;
+    cache_put_checkpoint(path, state.clone());
+    Ok(())
 }
 fn root(cwd: &str) -> Result<String> {
     Ok(crate::git::path_line(&git::run(Path::new(cwd), &["rev-parse", "--show-toplevel"])?).into())
@@ -208,17 +232,42 @@ fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Ve
             let Some(tab) = name.strip_prefix("checkpoints-").and_then(|n| n.strip_suffix(".json")) else {
                 continue;
             };
-            let bytes = match std::fs::read(file(&session.id, tab)?) {
+            let path = file(&session.id, tab)?;
+            let stamp = store::file_stamp(&path).ok().flatten();
+            if let Some(stamp) = stamp {
+                let hit = {
+                    let cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    cache.get(&path).filter(|c| c.stamp == stamp).map(|c| {
+                        if c.cwds.contains(cwd) {
+                            Some(std::sync::Arc::clone(&c.state))
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some(matched) = hit {
+                    if let Some(state) = matched {
+                        states.push((session.id.clone(), tab.to_string(), (*state).clone()));
+                    }
+                    continue;
+                }
+            }
+            let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            // Every turn start and end reads every session's files, and most
-            // are of other workspaces: those are not parsed at all.
-            if !may_name(&bytes, &wanted) {
+            let state: State = if !may_name(&bytes, &wanted) {
+                // Fast-path skip without full JSON parse on first read; populate cache if valid.
+                if let Ok(parsed) = serde_json::from_slice::<State>(&bytes) {
+                    cache_put_checkpoint(path, parsed);
+                }
                 continue;
-            }
-            let state: State = serde_json::from_slice(&bytes)?;
+            } else {
+                let parsed: State = serde_json::from_slice(&bytes)?;
+                cache_put_checkpoint(path, parsed.clone());
+                parsed
+            };
             if state.turns.iter().any(|turn| turn.cwd == cwd) {
                 states.push((session.id.clone(), tab.to_string(), state));
             }

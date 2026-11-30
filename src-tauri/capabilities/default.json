@@ -32,6 +32,9 @@
         },
         {
           "url": "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.terminalx.*"
+        },
+        {
+          "url": "ms-settings:notifications"
         }
       ]
     },

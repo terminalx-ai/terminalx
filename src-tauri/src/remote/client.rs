@@ -291,7 +291,7 @@ pub(super) struct RelayRoute<'a> {
 pub(super) async fn relay_connect(route: &RelayRoute<'_>, credential: &Credential, ticket: Option<&AttachTicket>, deadline: tokio::time::Instant) -> Result<Connection, Closed> {
     let url = websocket_url(route.cell_url, &format!("/v1/connect/{}", route.relay_host_id)).map_err(Closed::other)?;
     let request = url.into_client_request().map_err(Closed::other)?;
-    let (mut socket, _) = tokio::time::timeout_at(deadline, crate::data_privacy::connect(request, Some(websocket_config()), false))
+    let (mut socket, _) = tokio::time::timeout_at(deadline, crate::data_privacy::connect(request, Some(websocket_config()), true))
         .await
         .map_err(|_| Closed::other("relay connect timed out"))?
         .map_err(Closed::other)?;
@@ -460,10 +460,13 @@ impl Dial for RelayDial {
                 Ok(connection) => connection,
                 Err(closed) => return unmade(closed),
             };
-            match establish(&mut connection, attached, was_invite).await {
-                Ok((state, installed)) => {
+            match establish(&mut connection, attached).await {
+                Ok(state) => {
+                    // Emit Connected immediately after `rpc.hello` + generation check,
+                    // then provision the future-reconnect resume credential in-band so
+                    // it never blocks initial terminal/session attachment by 1-2 RTTs.
                     let _ = link.events.send(ClientEvent::State(state));
-                    let closed = pump(connection, link.shared, link.events, link.stopped).await;
+                    let (closed, installed) = pump(connection, was_invite, link.shared, link.events, link.stopped).await;
                     Lived { closed, established: true, installed }
                 }
                 Err(closed) => unmade(closed),
@@ -529,7 +532,7 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
                 Ok(OpenOutcome::WaitingForRuntime) => {
                     emit(ClientState::WaitingForRuntime { close_code: None });
                     attempt += 1;
-                    if sleep_or_stop(&mut stopped, protocol::backoff(attempt, jitter()).max(Duration::from_secs(1))).await {
+                    if sleep_or_stop(&mut stopped, wait_for_runtime_delay(attempt)).await {
                         break;
                     }
                     continue;
@@ -646,17 +649,34 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
             emit(ClientState::Reconnecting { attempt, reason, retry_in_ms: delay.as_millis() as u64, close_code: closed.code });
             delay
         } else {
-            // Never up yet: the runtime is still on its way. Waited for at
-            // the pace of the API's own waiting-for-runtime answers.
+            // Never up yet: the runtime is still on its way. Poll quickly on
+            // initial boot/resume so sub-second VMs attach without multi-second overshoot.
             log::info!("cloud workspace: runtime not reachable yet (attempt {attempt}): {reason}");
             emit(ClientState::WaitingForRuntime { close_code: closed.code });
-            protocol::backoff(attempt, jitter()).max(Duration::from_secs(1))
+            wait_for_runtime_delay(attempt)
         };
         if sleep_or_stop(&mut stopped, delay).await {
             break;
         }
     }
     emit(ClientState::Stopped);
+}
+
+/// Fast initial backoff while waiting for a booting/resuming CloudVM runtime:
+/// starts at ~200–350 ms so sub-second boots attach immediately, then tapers smoothly.
+fn wait_for_runtime_delay(attempt: u32) -> Duration {
+    let base_ms: u64 = match attempt {
+        0 | 1 => 200,
+        2 => 300,
+        3 => 450,
+        4 => 650,
+        5 => 1_000,
+        6 => 1_500,
+        7 => 2_500,
+        _ => 4_000,
+    };
+    let jitter_ms = (jitter() * (base_ms as f64 * 0.25)) as u64;
+    Duration::from_millis(base_ms + jitter_ms)
 }
 
 /// Whether the next `open` must still ask for a fresh pairing. The API
@@ -667,24 +687,8 @@ fn still_refreshing(requested: bool, outcome: &OpenOutcome) -> bool {
     requested && !matches!(outcome, OpenOutcome::Ready(_) | OpenOutcome::WaitingForRuntime)
 }
 
-/// Install a resume credential on an invite connection, then negotiate
-/// `rpc.hello` and check the generation against the ticket.
-async fn establish(connection: &mut Connection, attached: &Attached, was_invite: bool) -> Result<(ClientState, Option<String>), Closed> {
-    let installed = if was_invite {
-        let token = random_token();
-        let hash = general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()));
-        let req_id = format!("resume-{}", uuid::Uuid::new_v4().simple());
-        match connection.call("pairing.provisionRelay", json!({ "reqId": req_id, "newResumeTokenHash": hash })).await {
-            Ok(_) => Some(token),
-            Err(closed) => {
-                // Still usable now; the next reconnect asks for a new pairing.
-                log::warn!("cloud workspace: no resume credential: {}", closed.reason);
-                None
-            }
-        }
-    } else {
-        None
-    };
+/// Negotiate `rpc.hello` and check the runtime generation against the ticket.
+async fn establish(connection: &mut Connection, attached: &Attached) -> Result<ClientState, Closed> {
     let hello = connection
         .call(
             "rpc.hello",
@@ -698,32 +702,57 @@ async fn establish(connection: &mut Connection, attached: &Attached, was_invite:
             return Err(Closed { code: Some(4101), reason: "runtime generation differs from the ticket".into() });
         }
     }
-    Ok((
-        ClientState::Connected {
-            runtime_generation: generation,
-            runtime_epoch: hello["runtime"]["epoch"].as_str().unwrap_or_default().to_string(),
-            runtime_version: hello["runtime"]["version"].as_str().unwrap_or_default().to_string(),
-            capabilities: serde_json::from_value(hello["capabilities"].clone()).unwrap_or_default(),
-            authority: hello["authority"].as_str().unwrap_or_default().to_string(),
-            you: hello.get("you").filter(|you| you.is_object()).cloned(),
-            link: None,
-        },
-        installed,
-    ))
+    Ok(ClientState::Connected {
+        runtime_generation: generation,
+        runtime_epoch: hello["runtime"]["epoch"].as_str().unwrap_or_default().to_string(),
+        runtime_version: hello["runtime"]["version"].as_str().unwrap_or_default().to_string(),
+        capabilities: serde_json::from_value(hello["capabilities"].clone()).unwrap_or_default(),
+        authority: hello["authority"].as_str().unwrap_or_default().to_string(),
+        you: hello.get("you").filter(|you| you.is_object()).cloned(),
+        link: None,
+    })
 }
 
 async fn pump(
     connection: Connection,
+    was_invite: bool,
     shared: &Shared,
     events: &mpsc::UnboundedSender<ClientEvent>,
     stopped: &mut watch::Receiver<bool>,
-) -> Closed {
+) -> (Closed, Option<String>) {
     let (outbound, mut frames) = mpsc::unbounded_channel();
+    let mut pending_provision: Option<(String, String)> = None;
+    if was_invite {
+        let token = random_token();
+        let hash = general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()));
+        let req_id = format!("resume-{}", uuid::Uuid::new_v4().simple());
+        let rpc_id = format!("tx-provision-{}", uuid::Uuid::new_v4().simple());
+        let _ = outbound.send(json!({
+            "id": rpc_id,
+            "method": "pairing.provisionRelay",
+            "params": { "reqId": req_id, "newResumeTokenHash": hash },
+        }));
+        pending_provision = Some((rpc_id, token));
+    }
     *shared.outbound.lock().unwrap() = Some(outbound);
-    pump_frames(connection, &mut frames, |value| {
+    let mut installed: Option<String> = None;
+    let closed = pump_frames(connection, &mut frames, |value| {
+        if let Some((rpc_id, _)) = &pending_provision {
+            if value.get("id").and_then(Value::as_str) == Some(rpc_id.as_str()) {
+                let (_, token) = pending_provision.take().unwrap();
+                if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                    installed = Some(token);
+                } else {
+                    let msg = value["error"]["message"].as_str().unwrap_or("refused");
+                    log::warn!("cloud workspace: no resume credential: {msg}");
+                }
+                return;
+            }
+        }
         let _ = events.send(ClientEvent::Message(value));
     }, stopped)
-    .await
+    .await;
+    (closed, installed)
 }
 
 /// Frames both ways on an established connection until it ends: `frames`

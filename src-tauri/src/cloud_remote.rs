@@ -514,47 +514,72 @@ struct ApiSource {
     identity: Identity,
     workspace_id: String,
     installation_id: String,
+    /// When `workspaces()` recently confirmed this workspace is `Ready`, skip
+    /// re-fetching the entire org workspace list during short `WaitingForRuntime`
+    /// attach polls (halves HTTP RTTs on boot/resume without skipping org validation).
+    ready_confirmed_at: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl AttachSource for ApiSource {
     fn open(&self, refresh_pairing: bool, activation: Activation) -> anyhow::Result<OpenOutcome> {
+        const READY_POLL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
         let error = |code: String| anyhow::anyhow!(code);
         let organization = Some(self.identity.organization_id.as_str());
-        let list = self.service.workspaces(organization).map_err(|e| error(e.code))?;
-        let workspace = list
-            .workspaces
-            .iter()
-            .find(|item| item.workspace.id == self.workspace_id)
-            .ok_or_else(|| anyhow::anyhow!("cloud_workspace_not_found"))?;
-        if workspace.workspace.org_id != self.identity.organization_id {
-            anyhow::bail!("cloud_remote_identity_changed");
-        }
-        let resuming = workspace.latest_operation.as_ref().is_some_and(|operation| {
-            matches!(operation.action, Some(crate::cloud_workspaces::OperationAction::Resume))
-                && matches!(
-                    operation.state,
-                    crate::cloud_workspaces::OperationState::Queued
-                        | crate::cloud_workspaces::OperationState::Running
-                        | crate::cloud_workspaces::OperationState::CancelRequested
-                )
-        });
-        match open_gate(workspace.workspace.state, resuming, activation) {
-            Gate::Answer(outcome) => return Ok(outcome),
-            Gate::Fail(code) => anyhow::bail!(code),
-            Gate::Resume => {
-                self.service
-                    .lifecycle(organization, &self.workspace_id, crate::cloud_workspaces::OperationAction::Resume)
-                    .map_err(|e| error(e.code))?;
-                return Ok(OpenOutcome::WaitingForRuntime);
+        let recently_ready = self
+            .ready_confirmed_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < READY_POLL_CACHE_TTL);
+        if !recently_ready {
+            let list = self.service.workspaces(organization).map_err(|e| error(e.code))?;
+            let workspace = list
+                .workspaces
+                .iter()
+                .find(|item| item.workspace.id == self.workspace_id)
+                .ok_or_else(|| anyhow::anyhow!("cloud_workspace_not_found"))?;
+            if workspace.workspace.org_id != self.identity.organization_id {
+                anyhow::bail!("cloud_remote_identity_changed");
             }
-            Gate::Attach => {}
+            let resuming = workspace.latest_operation.as_ref().is_some_and(|operation| {
+                matches!(operation.action, Some(crate::cloud_workspaces::OperationAction::Resume))
+                    && matches!(
+                        operation.state,
+                        crate::cloud_workspaces::OperationState::Queued
+                            | crate::cloud_workspaces::OperationState::Running
+                            | crate::cloud_workspaces::OperationState::CancelRequested
+                    )
+            });
+            match open_gate(workspace.workspace.state, resuming, activation) {
+                Gate::Answer(outcome) => return Ok(outcome),
+                Gate::Fail(code) => anyhow::bail!(code),
+                Gate::Resume => {
+                    self.service
+                        .lifecycle(organization, &self.workspace_id, crate::cloud_workspaces::OperationAction::Resume)
+                        .map_err(|e| error(e.code))?;
+                    return Ok(OpenOutcome::WaitingForRuntime);
+                }
+                Gate::Attach => {
+                    *self.ready_confirmed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+                }
+            }
         }
-        let (organization_id, response) =
-            self.service.open_attachment(organization, &self.workspace_id, &self.installation_id, refresh_pairing).map_err(|e| error(e.code))?;
+        let result = self.service.open_attachment(organization, &self.workspace_id, &self.installation_id, refresh_pairing);
+        let (organization_id, response) = match result {
+            Ok(ok) => ok,
+            Err(e) => {
+                *self.ready_confirmed_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(error(e.code));
+            }
+        };
         if organization_id != self.identity.organization_id {
+            *self.ready_confirmed_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
             anyhow::bail!("cloud_remote_identity_changed");
         }
-        open_outcome(&response)
+        let outcome = open_outcome(&response)?;
+        if !matches!(outcome, OpenOutcome::WaitingForRuntime) {
+            *self.ready_confirmed_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        Ok(outcome)
     }
 }
 
@@ -640,6 +665,7 @@ pub async fn cloud_remote_attach(
         identity: identity.clone(),
         workspace_id: target.workspace_id,
         installation_id: installation,
+        ready_confirmed_at: std::sync::Mutex::new(None),
     });
     let workspace_id = source.workspace_id.clone();
     Ok(remote.start(&app, Some(identity), Some(workspace_id), source, activation))

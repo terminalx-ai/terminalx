@@ -1,5 +1,5 @@
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowDown, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -14,7 +14,7 @@ import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
 import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
 import { DisclosureBulk, DisclosureMemory, SearchDisclosures, type DisclosureBulkState, type Disclosures } from "./disclosures";
 import { useChatFind } from "./ChatFind";
-import { usePrefs } from "@/lib/prefs";
+import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { useShortcut } from "@/lib/hotkeys";
 import { PromptMap } from "./PromptMap";
 import { ReadingAloudBar } from "./ReadingAloudBar";
@@ -334,7 +334,12 @@ export const Chat = memo(function Chat({
   // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
     if (measure()) readView();
-  }, [turns, start, end, stream, sending, pending, transcript.pendingAsks.length, footerHeight, measure, readView]);
+  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, footerHeight, measure, readView]);
+  // While streaming and unpinned, measure so above-viewport height shifts stay anchored;
+  // when pinned to bottom, ResizeObserver already keeps scrollTop pinned without 60fps DOM queries.
+  useLayoutEffect(() => {
+    if (!pinned.current && measure()) readView();
+  }, [stream, measure, readView]);
 
   // Wheel up unpins before the scroll lands, and so do the keys that scroll
   // up and a link that jumps within the transcript. A scroll only unpins while
@@ -469,8 +474,9 @@ export const Chat = memo(function Chat({
   );
   useLayoutEffect(() => {
     const key = pendingJump.current;
+    if (!key) return;
     const el = scroller.current;
-    const node = key && el?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(key)}"]`);
+    const node = el?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(key)}"]`);
     if (!el || !node) return;
     pendingJump.current = null;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
@@ -484,7 +490,7 @@ export const Chat = memo(function Chat({
     const line = el.scrollTop + el.clientHeight / 3 - listTop(el);
     return Math.max(0, Math.min(turnList.current.length - 1, firstAfter(tops.current, line) - 1));
   }, [listTop]);
-  const { promptMap } = usePrefs();
+  const promptMap = useSyncExternalStore(subscribePrefs, () => getPrefs().promptMap, () => getPrefs().promptMap);
 
   // The footer floats over the transcript's foot; the transcript ends in a spacer as tall as it.
   useLayoutEffect(() => {

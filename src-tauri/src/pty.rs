@@ -54,6 +54,11 @@ pub(crate) struct ScrollbackTracker {
     per_pane_override: AtomicUsize,
     /// Combined scrollback cap across all live and retained panes.
     total_budget: AtomicUsize,
+    /// Cached per-pane scrollback limit from settings so PTY flushes never hit
+    /// settings::load() / OS Keychain IPC on the hot path.
+    cached_per_pane: AtomicUsize,
+    /// Settings write counter corresponding to `cached_per_pane` (`u64::MAX` = uninitialized).
+    cached_settings_writes: AtomicU64,
     /// Tracked bytes across registered live panes.
     live_bytes: AtomicUsize,
     /// Tracked bytes across retained (exited) panes.
@@ -67,6 +72,8 @@ impl Default for ScrollbackTracker {
         Self {
             per_pane_override: AtomicUsize::new(0),
             total_budget: AtomicUsize::new(MAX_TOTAL_SCROLLBACK_BYTES),
+            cached_per_pane: AtomicUsize::new(0),
+            cached_settings_writes: AtomicU64::new(u64::MAX),
             live_bytes: AtomicUsize::new(0),
             retained_bytes: AtomicUsize::new(0),
             live_buffers: Mutex::new(HashMap::new()),
@@ -84,7 +91,15 @@ impl ScrollbackTracker {
         let configured = if override_bytes > 0 {
             override_bytes
         } else {
-            crate::store::settings::load().terminal.scrollback_bytes()
+            let writes = crate::store::settings::file::WRITES.load(Ordering::Acquire);
+            if self.cached_settings_writes.load(Ordering::Acquire) == writes {
+                self.cached_per_pane.load(Ordering::Relaxed)
+            } else {
+                let bytes = crate::store::settings::load_arc().terminal.scrollback_bytes();
+                self.cached_per_pane.store(bytes, Ordering::Relaxed);
+                self.cached_settings_writes.store(writes, Ordering::Release);
+                bytes
+            }
         };
         configured.min(self.total_budget_bytes()).max(1)
     }
@@ -2744,12 +2759,16 @@ impl Terminals {
         };
         let mut parser = screen.lock().unwrap_or_else(|e| e.into_inner());
         if !screen_active.load(Ordering::Acquire) {
+            /// Cap initial VT100 replay to the trailing 256 KiB of scrollback:
+            /// visible terminal prompts/viewports never need megabytes of ancient output.
+            const MAX_VT100_REPLAY_BYTES: usize = 256 * 1024;
             let current = *output_size.lock().unwrap();
             let mut fresh = vt100::Parser::new(screen_size(current.rows), screen_size(current.cols), 0);
             let bytes: Vec<u8> = {
                 let sb = scrollback.lock().unwrap();
                 screen_active.store(true, Ordering::Release);
-                sb.iter().copied().collect()
+                let skip = sb.len().saturating_sub(MAX_VT100_REPLAY_BYTES);
+                sb.iter().skip(skip).copied().collect()
             };
             fresh.process(&bytes);
             *parser = fresh;

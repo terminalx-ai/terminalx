@@ -1,5 +1,5 @@
 import { dashboardPreferences, DEFAULT_DASHBOARD_PREFERENCES, type DashboardPreferences } from "@terminalx/portable/dashboard";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { appWindow } from "@/lib/appWindow";
 import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { SHORTCUTS_VERSION, migrateShortcuts, shortcutsVersionOf } from "@/lib/shortcutMigration";
@@ -634,21 +634,27 @@ export function applyFilePreferences(values: Record<string, unknown>, persist = 
   for (const listener of listeners) listener();
 }
 
+let cachedLegacyLocal: Partial<Prefs> | null = null;
+let cachedWindowLocal: Partial<Prefs> | null = null;
+
 function persistLocal(patch: Partial<Prefs> = {}) {
   try {
     // Keep inherited choices for windows that have no record yet. File-backed
     // layout is only a default; choosing a view never edits settings.json.
-    let legacy: Partial<Prefs> = {};
-    try { legacy = windowChoices(JSON.parse(localStorage.getItem(KEY) ?? "{}")); } catch { /* Replace corrupt shared preferences. */ }
-    const local: Record<string, unknown> = { ...legacy, ...Object.fromEntries(Object.entries(state).filter(([key]) => !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number]))) };
+    if (cachedLegacyLocal === null) {
+      try { cachedLegacyLocal = windowChoices(JSON.parse(localStorage.getItem(KEY) ?? "{}")); } catch { cachedLegacyLocal = {}; }
+    }
+    const local: Record<string, unknown> = { ...cachedLegacyLocal, ...Object.fromEntries(Object.entries(state).filter(([key]) => !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number]))) };
     if (fileWriter) for (const key of fileKeys) delete local[key];
     localStorage.setItem(KEY, JSON.stringify(local));
     const changed = windowChoices(patch);
     if (Object.keys(changed).length) {
-      let own: Partial<Prefs> = {};
-      try { own = windowChoices(JSON.parse(localStorage.getItem(windowKey()) ?? "{}")); } catch { /* Replace a broken window record. */ }
+      if (cachedWindowLocal === null) {
+        try { cachedWindowLocal = windowChoices(JSON.parse(localStorage.getItem(windowKey()) ?? "{}")); } catch { cachedWindowLocal = {}; }
+      }
+      cachedWindowLocal = { ...cachedWindowLocal, ...changed };
       // Only an explicit view choice overrides the inherited file default.
-      localStorage.setItem(windowKey(), JSON.stringify({ ...own, ...changed }));
+      localStorage.setItem(windowKey(), JSON.stringify(cachedWindowLocal));
     }
   } catch { /* storage unavailable */ }
 }
@@ -674,8 +680,16 @@ function writePrefs(patch: Partial<Prefs>): Promise<void> | null {
       pendingWrite = result;
     }
   }
-  applyFontScale();
-  applyTypography();
+  if (patch.fontScale !== undefined) applyFontScale();
+  if (
+    patch.codeFont !== undefined ||
+    patch.codeFontCustom !== undefined ||
+    patch.codeLigatures !== undefined ||
+    patch.terminalFont !== undefined ||
+    patch.codeTheme !== undefined
+  ) {
+    applyTypography();
+  }
   for (const l of listeners) l();
   return pendingWrite;
 }
@@ -715,6 +729,8 @@ applyTypography();
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if ((e.key !== KEY && e.key !== windowKey()) || e.storageArea !== localStorage) return;
+    cachedLegacyLocal = null;
+    cachedWindowLocal = null;
     const fileValues = fileWriter ? Object.fromEntries(fileKeys.filter((key) => !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number])).map((key) => [key, state[key]])) : {};
     state = { ...load(), ...fileValues };
     applyFontScale();
@@ -736,9 +752,22 @@ export function usePrefs(): Prefs {
   );
 }
 
+export function usePrefSelector<T>(selector: (prefs: Prefs) => T): T {
+  return useSyncExternalStore(
+    __subscribe_listeners,
+    () => selector(state),
+    () => selector(state),
+  );
+}
+
 export function usePref<K extends keyof Prefs>(key: K): [Prefs[K], (v: Prefs[K]) => void] {
-  const prefs = usePrefs();
-  return [prefs[key], (v) => setPrefs({ [key]: v } as Partial<Prefs>)];
+  const value = useSyncExternalStore(
+    __subscribe_listeners,
+    () => state[key],
+    () => state[key],
+  );
+  const setValue = useCallback((v: Prefs[K]) => setPrefs({ [key]: v } as Partial<Prefs>), [key]);
+  return [value, setValue];
 }
 
 // Module state lives here; a hot update would lose it, so edits reload the page.

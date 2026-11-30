@@ -783,7 +783,7 @@ pub struct TabState {
     pub closed: Vec<ClosedTab>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IndexFile {
     #[serde(default)]
@@ -818,7 +818,54 @@ thread_local! {
     pub(crate) static TEST_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+struct CachedIndex {
+    path: PathBuf,
+    stamp: Option<super::FileStamp>,
+    file: std::sync::Arc<IndexFile>,
+    by_id: std::sync::Arc<std::collections::HashMap<String, usize>>,
+}
+
+static INDEX_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<CachedIndex>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+fn build_id_map(sessions: &[SessionEntry]) -> std::collections::HashMap<String, usize> {
+    sessions.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect()
+}
+
+fn load_cached() -> Result<(std::sync::Arc<IndexFile>, std::sync::Arc<std::collections::HashMap<String, usize>>)> {
+    #[cfg(test)]
+    TEST_READS.with(|reads| reads.set(reads.get() + 1));
+    let path = file_path()?;
+    let stamp = super::file_stamp(&path).ok().flatten();
+    {
+        let guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if cached.path == path && cached.stamp == stamp && stamp.is_some() {
+                return Ok((std::sync::Arc::clone(&cached.file), std::sync::Arc::clone(&cached.by_id)));
+            }
+        }
+    }
+    let parsed = super::read_json::<IndexFile>(&path)?.unwrap_or_default();
+    let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
+    let file = std::sync::Arc::new(parsed);
+    let post_stamp = super::file_stamp(&path).ok().flatten();
+    if post_stamp.is_some() {
+        let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedIndex {
+            path,
+            stamp: post_stamp,
+            file: std::sync::Arc::clone(&file),
+            by_id: std::sync::Arc::clone(&by_id),
+        });
+    }
+    Ok((file, by_id))
+}
+
 fn load_file() -> Result<IndexFile> {
+    Ok((*load_cached()?.0).clone())
+}
+
+fn load_file_uncached() -> Result<IndexFile> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
     Ok(super::read_json::<IndexFile>(&file_path()?)?.unwrap_or_default())
@@ -840,7 +887,21 @@ fn save_file(file: &mut IndexFile) -> Result<()> {
     // A closed tab goes with its session: there is nothing left to reopen it into.
     let IndexFile { sessions, closed_tabs, .. } = file;
     closed_tabs.retain(|closed| sessions.iter().any(|session| session.id == closed.session_id));
-    super::write_json(&file_path()?, &*file)?;
+    let path = file_path()?;
+    super::write_json(&path, &*file)?;
+    let post_stamp = super::file_stamp(&path).ok().flatten();
+    {
+        let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = post_stamp.map(|stamp| {
+            let by_id = std::sync::Arc::new(build_id_map(&file.sessions));
+            CachedIndex {
+                path,
+                stamp: Some(stamp),
+                file: std::sync::Arc::new(file.clone()),
+                by_id,
+            }
+        });
+    }
     REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
@@ -851,7 +912,7 @@ fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
 
 fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
     with_file_lock(|| {
-        let mut file = load_file()?;
+        let mut file = load_file_uncached()?;
         let previous = workspace_ports::locations(&file.sessions);
         let r = f(&mut file)?;
         workspace_ports::relocate(&mut file, &previous);
@@ -861,7 +922,7 @@ fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
 }
 
 pub fn load() -> Result<Vec<SessionEntry>> {
-    let mut sessions = load_file()?.sessions;
+    let mut sessions = load_cached()?.0.sessions.clone();
     super::message_activity::project(&mut sessions)?;
     Ok(sessions)
 }
@@ -1158,10 +1219,14 @@ pub fn reopen_tab(session_id: &str, tab_id: &str) -> Result<TabEntry> {
 }
 
 pub fn get(session_id: &str) -> Result<SessionEntry> {
-    let mut session = load_file()?
+    let (file, by_id) = load_cached()?;
+    let idx = *by_id
+        .get(session_id)
+        .ok_or_else(|| anyhow!("session {session_id} not found"))?;
+    let mut session = file
         .sessions
-        .into_iter()
-        .find(|s| s.id == session_id)
+        .get(idx)
+        .cloned()
         .ok_or_else(|| anyhow!("session {session_id} not found"))?;
     super::message_activity::project(std::slice::from_mut(&mut session))?;
     Ok(session)

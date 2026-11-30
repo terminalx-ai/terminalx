@@ -13,7 +13,7 @@ import { cn } from "@/lib/cn";
 import { registerHotkey } from "@/lib/hotkeys";
 import { useMobileDrivenTabs } from "@/lib/mobileDriver";
 import { recoveryFromEvents } from "@/lib/recovery";
-import { useSessionStore } from "@/lib/sessions";
+import { useSessionSelector } from "@/lib/sessions";
 import { useErrorToasts } from "@/lib/errorToasts";
 import { closeRowTabTelling, RemoteTabMenuItems } from "@/components/session/TabMenu";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
@@ -125,7 +125,7 @@ export function WorkspaceTabStrip({
 }) {
   const wholeRow = useTabRow(session);
   const row = paneRow ?? wholeRow;
-  const store = useSessionStore();
+  const harnesses = useSessionSelector((s) => s.harnesses);
   const tabViews = useTabViews();
   const mobileDriven = useMobileDrivenTabs();
   // A tab whose close was refused (PRO-291) keeps its × in red while the toast that says so is up (03.29).
@@ -148,7 +148,7 @@ export function WorkspaceTabStrip({
   useEffect(() => () => dropHeld.current?.(), []);
 
   // A remote session's agents are its runtime's, named as the runtime names them when this computer has none by that id.
-  const harnessName = (id: string) => store.harnesses.find((harness) => harness.id === id)?.name ?? (row.remote ? cloudAgentLabel(id) : undefined);
+  const harnessName = (id: string) => harnesses.find((harness) => harness.id === id)?.name ?? (row.remote ? cloudAgentLabel(id) : undefined);
   const { tabs } = row;
   const active = tabs.find((tab) => tab.kind === selected?.kind && tab.id === selected.id) ?? null;
   const activeKey = active?.key ?? null;

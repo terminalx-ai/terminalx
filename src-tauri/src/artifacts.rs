@@ -31,7 +31,7 @@ pub const PUBLISH_TOOL_NAME: &str = "terminalx.artifact.publish";
 
 const ARTIFACTS_DIR: &str = "artifacts";
 const MANIFEST_FILE: &str = "manifest.json";
-const MAX_ARTIFACT_BYTES: usize = 25 * 1024 * 1024;
+pub(crate) const MAX_ARTIFACT_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -526,9 +526,12 @@ fn secret_name(name: &str) -> bool {
             .any(|ending| lower.ends_with(ending) || lower.contains(&format!("{ending}.")))
 }
 
-/// Open a file inside `cwd` for agent CLI publishing: refuses symlinks on the
-/// final path component, hidden files/folders, secret filenames, and paths
-/// outside `cwd`.
+pub(crate) fn is_secret_filename(name: &str) -> bool {
+    secret_name(name)
+}
+
+/// Open a file inside `cwd` for agent CLI publishing: refuses symlinks on any
+/// path component, hidden files/folders, secret filenames, and paths outside `cwd`.
 fn open_workspace_file(cwd: &Path, path: &Path) -> Result<(PathBuf, fs::File), ControlError> {
     let folder = crate::paths::canonicalize(cwd)
         .map_err(|_| ControlError::invalid("The session folder could not be resolved."))?;
@@ -541,27 +544,7 @@ fn open_workspace_file(cwd: &Path, path: &Path) -> Result<(PathBuf, fs::File), C
         .unwrap_or(Path::new("."));
     let parent = crate::paths::canonicalize(parent)
         .map_err(|_| ControlError::invalid(format!("Could not find {}.", path.display())))?;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
     let candidate = parent.join(name);
-    let file = options.open(&candidate).map_err(|err| match err.raw_os_error() {
-        #[cfg(unix)]
-        Some(code) if code == libc::ELOOP => {
-            ControlError::new("artifact_path_refused", "A symlink cannot be published directly.", None::<String>)
-        }
-        _ if err.kind() == std::io::ErrorKind::NotFound => {
-            ControlError::invalid(format!("Could not find {}.", path.display()))
-        }
-        _ => ControlError::invalid(format!("Could not read {}: {err}", path.display())),
-    })?;
-    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
-        return Err(ControlError::invalid("Publish a file, not a folder."));
-    }
     let Ok(inside) = candidate.strip_prefix(&folder) else {
         return Err(ControlError::new(
             "artifact_path_outside",
@@ -595,6 +578,24 @@ fn open_workspace_file(cwd: &Path, path: &Path) -> Result<(PathBuf, fs::File), C
             format!("{fname} looks like a secret file and cannot be published."),
             None::<String>,
         ));
+    }
+    let file = crate::workspace_file::open(&folder, &candidate).map_err(|err| {
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return ControlError::new("artifact_path_refused", "A symlink cannot be published directly.", None::<String>);
+        }
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return ControlError::invalid(format!("Could not find {}.", path.display()));
+        }
+        let msg = err.to_string();
+        if msg.contains("symbolic link") || msg.contains("symlink") {
+            ControlError::new("artifact_path_refused", "A symlink cannot be published directly.", None::<String>)
+        } else {
+            ControlError::invalid(format!("Could not read {}: {err}", path.display()))
+        }
+    })?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err(ControlError::invalid("Publish a file, not a folder."));
     }
     Ok((inside.to_path_buf(), file))
 }

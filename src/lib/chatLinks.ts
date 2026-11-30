@@ -2,6 +2,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { fs, type LocalPathInfo } from "@/lib/api";
 import { openBrowserTab } from "@/lib/browser";
 import { fileKind, openFile } from "@/lib/editors";
+import { validateExternalWebUrl } from "@/lib/externalUrl";
 import { fileManager } from "@/lib/platform";
 import { getPrefs } from "@/lib/prefs";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
@@ -179,7 +180,11 @@ export function parseChatLink(href: string): ChatLinkDestination {
   if (!trimmed) return { kind: "rejected", href, reason: "This link has no destination." };
   if (trimmed === "streamdown:incomplete-link") return { kind: "rejected", href, reason: "This link is not complete yet." };
   if (trimmed.startsWith("#")) return { kind: "anchor", href: trimmed };
-  if (/^https?:\/\//i.test(trimmed)) return { kind: "web", href: trimmed };
+  if (/^https?:\/\//i.test(trimmed)) {
+    const validated = validateExternalWebUrl(trimmed, { allowHttp: true });
+    if (!validated) return { kind: "rejected", href, reason: "This web link is invalid or not allowed." };
+    return { kind: "web", href: trimmed };
+  }
 
   const scheme = trimmed.match(SCHEME)?.[1]?.toLowerCase();
   if (scheme === "file") {
@@ -194,7 +199,12 @@ export function parseChatLink(href: string): ChatLinkDestination {
   }
   if (scheme) {
     if (REJECTED_SCHEMES.has(scheme)) return { kind: "rejected", href, reason: `Links using ${scheme}: are not allowed.` };
-    if (SYSTEM_SCHEMES.has(scheme)) return { kind: "application", href: trimmed };
+    if (SYSTEM_SCHEMES.has(scheme)) {
+      if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+        return { kind: "rejected", href, reason: "This application link contains invalid control characters." };
+      }
+      return { kind: "application", href: trimmed };
+    }
     const suffix = splitColonLineReference(trimmed);
     if (suffix.line != null && !trimmed.slice(scheme.length + 1).startsWith("//")) {
       return { kind: "local", href: trimmed, ...suffix, path: decodeOnce(suffix.path) };

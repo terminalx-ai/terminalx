@@ -54,7 +54,7 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 /** The form's own fields; the agent's settings are the shared pickers'. */
 type FormFields = Omit<CreateForm, "agent" | "model" | "effort" | "mode">;
 
-const POLL_MS = 2000;
+const POLL_MS = 500;
 const inputClass = "min-w-0 rounded-md border border-hairline bg-transparent px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 
 const STEP_TEXT: Record<CreateStep, string> = {

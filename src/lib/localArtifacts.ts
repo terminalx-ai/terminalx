@@ -116,13 +116,28 @@ export const localArtifactsApi = {
     }),
 };
 
-/** Wrap HTML for sandboxed iframe rendering with strict no-referrer metadata. */
+/**
+ * Strict inner CSP for local HTML artifacts: blocks all network/localhost
+ * fetches, images, WebSockets, media, frames, and form posts while allowing
+ * self-contained inline scripts/styles/data-URI images inside the opaque iframe.
+ */
+const ARTIFACT_INNER_META =
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; media-src \'none\'; frame-src \'none\'; object-src \'none\'; form-action \'none\'; base-uri \'none\';">' +
+  '<meta name="referrer" content="no-referrer">';
+
+/** Wrap HTML for sandboxed iframe rendering with strict inner CSP and no-referrer metadata. */
 export function buildSandboxedHtml(html: string): string {
   const trimmed = html.trimStart();
   if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
-    return trimmed.replace(/<head([^>]*)>/i, '<head$1><meta name="referrer" content="no-referrer">');
+    if (/<head[^>]*>/i.test(trimmed)) {
+      return trimmed.replace(/<head([^>]*)>/i, `<head$1>${ARTIFACT_INNER_META}`);
+    }
+    if (/<html[^>]*>/i.test(trimmed)) {
+      return trimmed.replace(/<html([^>]*)>/i, `<html$1><head>${ARTIFACT_INNER_META}</head>`);
+    }
+    return `<!doctype html><html><head>${ARTIFACT_INNER_META}</head>${trimmed}</html>`;
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head><body>${html}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${ARTIFACT_INNER_META}</head><body>${html}</body></html>`;
 }
 
 /** Build a `data:` URI for binary images, SVG, or PDFs. */

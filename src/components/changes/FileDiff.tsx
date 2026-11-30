@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { MediaPreview } from "@/components/editor/MediaPane";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -120,16 +120,30 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
   const localRoot = !source.cloud && source.key.startsWith("local:") ? source.key.slice(6) : null;
   const externalPath = localRoot ? `${localRoot}/${path}` : null;
   const { defaultApp: defaultExternalApp } = useExternalApps(Boolean(externalPath));
-  const firstChangedLine = (() => {
+  const firstChangedLine = useMemo(() => {
     if (pair?.kind !== "text") return 1;
-    const beforeLines = pair.before.split("\n");
-    const afterLines = pair.after.split("\n");
-    const limit = Math.max(beforeLines.length, afterLines.length);
-    for (let i = 0; i < limit; i++) {
-      if (beforeLines[i] !== afterLines[i]) return Math.min(i + 1, Math.max(1, afterLines.length));
+    const a = pair.before;
+    const b = pair.after;
+    let ia = 0;
+    let ib = 0;
+    let line = 1;
+    while (ia <= a.length || ib <= b.length) {
+      const na = a.indexOf("\n", ia);
+      const nb = b.indexOf("\n", ib);
+      const ea = na === -1 ? a.length : na;
+      const eb = nb === -1 ? b.length : nb;
+      if (ea - ia !== eb - ib || a.slice(ia, ea) !== b.slice(ib, eb)) {
+        return line;
+      }
+      if (na === -1 && nb === -1) return 1;
+      if (na === -1) return line + 1;
+      if (nb === -1) return Math.max(1, line);
+      ia = na + 1;
+      ib = nb + 1;
+      line++;
     }
     return 1;
-  })();
+  }, [pair]);
   const openExternal = externalPath ? {
     label: defaultExternalApp ? `Open in ${defaultExternalApp.name} at line ${firstChangedLine}` : `Open at line ${firstChangedLine}`,
     shortcut: bindingText("mod+o"),

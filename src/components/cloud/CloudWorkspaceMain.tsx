@@ -178,9 +178,8 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     setResuming(true);
     setError(null);
     try {
-      // The explicit action: one resume, then the list follows it to running.
+      // The explicit action: one resume (which already updates the catalog snapshot), then polling follows it to running.
       await resumeCloudWorkspace(item);
-      void refreshCloudCatalog(item.workspace.orgId);
     } catch (e) {
       setError(lifecycleErrorMessage(errorCode(e)));
     } finally {

@@ -136,12 +136,19 @@ impl SidechainTailer {
         self.carry.extend_from_slice(&buf);
 
         let mut new_lines = Vec::new();
-        while let Some(pos) = self.carry.iter().position(|&b| b == b'\n') {
-            let chunk: Vec<u8> = self.carry.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&chunk).trim_end_matches(['\r', '\n']).to_string();
+        let mut start = 0usize;
+        while let Some(rel) = self.carry[start..].iter().position(|&b| b == b'\n') {
+            let end = start + rel;
+            let line = String::from_utf8_lossy(&self.carry[start..end])
+                .trim_end_matches('\r')
+                .to_string();
+            start = end + 1;
             if !line.trim().is_empty() {
                 new_lines.push(line);
             }
+        }
+        if start > 0 {
+            self.carry.drain(..start);
         }
         self.lines.extend(new_lines.iter().cloned());
         new_lines
@@ -423,6 +430,10 @@ pub fn read_sidechain_for_call(
 
     if let Some(main_lines) = read_lines_bounded(main_transcript) {
         for line in &main_lines {
+            // Fast prefilter: skip megabytes of unrelated tool outputs before JSON parsing.
+            if !line.contains("isSidechain") && !line.contains(call_id) {
+                continue;
+            }
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
