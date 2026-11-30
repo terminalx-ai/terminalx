@@ -1,5 +1,31 @@
 # TerminalX changelog
 
+## 0.2.45
+
+- Phone: saved sessions open straight away while the connection to the Mac
+  catches up, with cached summaries and transcripts shown instead of an
+  "Updating…" wait, and the connection log records transport, handshake, list
+  and first-page timings (#1685, #1724).
+- Phone: queued follow-up messages appear in order in paired-Mac and cloud
+  chats and stay visible until they are delivered (#1686, #1725).
+- Cloud workspaces boot, resume and attach faster: the relay wakes as soon as
+  a session changes, polls quickly during boot, and recovers at once from a
+  stale connection after a VM resumes (#1721).
+- Faster app start and lighter hot paths: the first JavaScript bundle is
+  about a quarter smaller, the code editor and highlighter load on demand, and
+  settings, session index and checkpoint reads are cached (#1721).
+- Security hardening: hook handlers fail closed if they crash, a shell
+  command injection in binary lookup is fixed, the encrypted relay refuses a
+  forward-secrecy downgrade, sandboxed HTML gets a strict inner CSP, and
+  external links are validated (#1721).
+- PDF artifacts render with a built-in viewer instead of an embedded frame
+  the content security policy blocked, and cloud mirror and skill files open
+  through a confined file opener (#1722).
+- Workspace SSH now ships OpenSSH 10.2p1, and the Windows build signs its
+  inner executables (#1722).
+- CI: fixes for the failing checks on main, much faster runs, and no CI on
+  pull requests (#1720, #1723).
+
 ## 0.2.44
 
 This release brings Phases 2 to 5 of the product roadmap into the app (#1719).
