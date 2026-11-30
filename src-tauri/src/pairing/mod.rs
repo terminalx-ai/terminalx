@@ -1483,23 +1483,30 @@ impl PairingManager {
         // the listener admitted it.
         let Some((_open, mut closed)) = self.direct_callers.open(peer.ip()) else { return };
         let served = async {
+            #[allow(clippy::result_large_err)]
+            fn reject_browser_origin(
+                req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                resp: tokio_tungstenite::tungstenite::handshake::server::Response,
+            ) -> std::result::Result<
+                tokio_tungstenite::tungstenite::handshake::server::Response,
+                tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+            > {
+                // Native mobile/desktop clients do not send browser Origin headers;
+                // reject browser pages attempting cross-origin localhost WS floods.
+                if req.headers().contains_key("origin") {
+                    let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                        "Forbidden browser origin".into(),
+                    ));
+                    *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                    return Err(err);
+                }
+                Ok(resp)
+            }
             let socket = tokio::time::timeout(
                 DIRECT_HANDSHAKE_TIMEOUT,
                 tokio_tungstenite::accept_hdr_async_with_config(
                     crate::data_privacy::NetworkIo::new(&mut *stream),
-                    |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                     resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                        // Native mobile/desktop clients do not send browser Origin headers;
-                        // reject browser pages attempting cross-origin localhost WS floods.
-                        if req.headers().contains_key("origin") {
-                            let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
-                                "Forbidden browser origin".into(),
-                            ));
-                            *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
-                            return Err(err);
-                        }
-                        Ok(resp)
-                    },
+                    reject_browser_origin,
                     Some(pairing_websocket_config()),
                 ),
             )
