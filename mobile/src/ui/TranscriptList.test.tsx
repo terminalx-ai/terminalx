@@ -10,7 +10,7 @@ vi.mock("./theme", () => ({ useTheme: () => ({ palette: {} }) }));
 vi.mock("react-native", () => {
   const View = ({ children, style }: { children?: ReactNode; style?: unknown }) => <div data-flipped={flipped(style) || undefined}>{children}</div>;
   return {
-    View, Text: View, Pressable: View,
+    View, Text: View, Pressable: View, Platform: { OS: "ios" },
     StyleSheet: { create: (styles: unknown) => styles, compose: (a: unknown, b: unknown) => (a && b ? [a, b] : a ?? b) },
     // Like VirtualizedList: an inverted list flips its scroll view and counter-flips
     // the empty element by cloning it with the inversion added to its `style`.

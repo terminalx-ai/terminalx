@@ -35,7 +35,7 @@ vi.mock("expo-web-browser", () => ({
 }));
 // Dictation is native: tests never hear anything.
 vi.mock("expo-speech-recognition", () => ({
-  ExpoSpeechRecognitionModule: { start: () => undefined, stop: () => undefined, abort: () => undefined, requestPermissionsAsync: async () => ({ granted: false }) },
+  ExpoSpeechRecognitionModule: { start: () => undefined, stop: () => undefined, abort: () => undefined, requestPermissionsAsync: async () => ({ granted: false }), isRecognitionAvailable: () => true },
   useSpeechRecognitionEvent: () => undefined,
 }));
 

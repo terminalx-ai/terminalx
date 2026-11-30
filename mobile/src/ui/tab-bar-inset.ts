@@ -21,3 +21,10 @@ export const useInTabs = () => useContext(InTabs);
  * would be six: there a new session is started from the + on the Sessions page instead.
  */
 export function newSessionInBar(os: string = Platform.OS) { return os !== "android"; }
+/**
+ * The safe area a page-sheet modal keeps clear. iOS shows it as a sheet below the status bar; Android has
+ * no page sheet and shows it full screen, edge to edge, so it keeps the status and navigation bars clear.
+ */
+export function sheetModalInsets(insets: { top: number; bottom: number }, os: string = Platform.OS) {
+  return os === "android" ? { top: insets.top, bottom: insets.bottom } : { top: 0, bottom: 0 };
+}

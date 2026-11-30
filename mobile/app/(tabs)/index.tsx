@@ -18,6 +18,8 @@ import { useTheme, type Palette } from "@mobile/ui/theme";
 import { PairingScanner } from "@mobile/ui/PairingScanner";
 import { DeviceOptionsButton, MachineGlyph, useDeviceMenu } from "@mobile/ui/DeviceMenu";
 import { takePairingRequest } from "@mobile/state/pairing-request";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { sheetModalInsets } from "@mobile/ui/tab-bar-inset";
 
 /**
  * Machines (#987): one list of every machine this phone knows, paired ones
@@ -130,6 +132,7 @@ function StateCard({ title, detail, action, onPress }: { title: string; detail: 
 
 function PairingSheet({ visible, server, progress, error, onClearError, onClose, onPair }: { visible: boolean; server: boolean; progress: PairingProgress | null; error: string | null; onClearError(): void; onClose(): void; onPair(code: string): Promise<void> }) {
   const { palette } = useTheme();
+  const edges = sheetModalInsets(useSafeAreaInsets());
   const [mode, setMode] = useState<"scan" | "type">("scan");
   const [permission, requestPermission] = useCameraPermissions();
   const [code, setCode] = useState("");
@@ -177,7 +180,7 @@ function PairingSheet({ visible, server, progress, error, onClearError, onClose,
     void submit(data);
   };
   return <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
-    <View style={[styles.modal, { backgroundColor: palette.page }]}>
+    <View style={[styles.modal, { backgroundColor: palette.page, paddingTop: 18 + edges.top, paddingBottom: edges.bottom }]}>
       <View style={styles.modalHeader}>
         <Text style={[styles.modalTitle, { color: palette.ink }]}>Add a machine</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Close" disabled={busy} onPress={close} hitSlop={12}><X color={palette.ink} /></Pressable>
