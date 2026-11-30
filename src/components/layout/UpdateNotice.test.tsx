@@ -48,7 +48,8 @@ describe("an update the app found by itself", () => {
     expect(screen.queryByTestId("sidebar-update")).toBeNull();
     await act(() => checkForUpdate({ quiet: true }));
     expect(screen.getByTestId("sidebar-update").textContent).toContain("Update");
-    expect(screen.getByRole("dialog", { name: "Update available" }).textContent).toContain("TerminalX 9.9.9");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status", { name: "Update available" }).textContent).toContain("TerminalX 9.9.9");
 
     // Later: the card goes, the button stays.
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
@@ -114,7 +115,7 @@ describe("the runtime the update comes with (#766)", () => {
     // From the sidebar's button, with the corner card closed for this version.
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
     await act(async () => { fireEvent.click(screen.getByTestId("sidebar-update")); });
-    const card = screen.getByRole("dialog", { name: "Update and restart work in progress?" });
+    const card = screen.getByRole("dialog", { name: "Update to TerminalX 9.9.9" });
     expect(card.textContent).toContain("Update to TerminalX 9.9.9");
     expect(card.textContent).toContain("Moving to it now stops:");
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([turn, terminal]);
@@ -166,6 +167,16 @@ describe("the runtime the update comes with (#766)", () => {
     expect(runtime.planUpdate).not.toHaveBeenCalled();
   });
 
+  it("dismisses the update choice dialog on Escape", async () => {
+    runtime.work.mockResolvedValue({ epoch: "owner", work: [terminal], readAt: 1_000 });
+    await found();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update and relaunch" })); });
+    const dialog = screen.getByRole("dialog", { name: "Update to TerminalX 9.9.9" });
+    await act(async () => { fireEvent.keyDown(dialog, { key: "Escape" }); });
+    expect(screen.queryByTestId("update-choice")).toBeNull();
+    expect(screen.getByTestId("update-notice")).toBeTruthy();
+  });
+
   it("updates when the runtime cannot be read, or the plan cannot be left: the relaunched app then waits by itself, and says so", async () => {
     runtime.work.mockRejectedValue("The TerminalX runtime is not attached.");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -192,5 +203,58 @@ describe("the runtime the update comes with (#766)", () => {
     expect(updates.getUpdateState()).toEqual({ kind: "error", message: expect.stringContaining("signature mismatch") });
     expect(runtime.planUpdate).not.toHaveBeenCalled();
     expect(updater.relaunch).not.toHaveBeenCalled();
+  });
+
+  it("restarts automatically when idle is enabled only after working and queued tabs finish (PRO-304)", async () => {
+    vi.resetModules();
+    const prefs = await import("@/lib/prefs");
+    const sessions = await import("@/lib/sessions");
+    const idleUpdate = await import("@/lib/idleUpdate");
+    const updates = await import("@/lib/updates");
+
+    prefs.setPrefs({ restartToUpdateWhenIdle: true });
+    sessions.upsertSession({
+      id: "s-idle",
+      kind: "quick",
+      projectPath: "/p",
+      cwd: "/p",
+      worktreeRemoved: false,
+      title: "Active work",
+      created: "x",
+      modified: "x",
+      archived: false,
+      pinned: false,
+      activeTab: "t-idle",
+      tabs: [{ id: "t-idle", harness: "claude", model: "", permissionMode: "default", status: "in_progress", created: "x", modified: "x" }],
+    });
+    updater.check.mockResolvedValue({ version: "9.9.9", downloadAndInstall: updater.install });
+
+    await act(() => updates.checkForUpdate({ quiet: true }));
+    expect(updater.install).not.toHaveBeenCalled();
+
+    // Still blocked while a queued message is held.
+    idleUpdate.noteTabHeldCount("t-idle", 1);
+    sessions.upsertSession({
+      id: "s-idle",
+      kind: "quick",
+      projectPath: "/p",
+      cwd: "/p",
+      worktreeRemoved: false,
+      title: "Active work",
+      created: "x",
+      modified: "x",
+      archived: false,
+      pinned: false,
+      activeTab: "t-idle",
+      tabs: [{ id: "t-idle", harness: "claude", model: "", permissionMode: "default", status: "completed", created: "x", modified: "x" }],
+    });
+    expect(updater.install).not.toHaveBeenCalled();
+
+    // Once idle (no working tab and no queued message), install and relaunch fire.
+    await act(async () => {
+      idleUpdate.noteTabHeldCount("t-idle", 0);
+    });
+    await vi.waitFor(() => expect(updater.relaunch).toHaveBeenCalledOnce());
+    expect(updater.install).toHaveBeenCalledOnce();
   });
 });

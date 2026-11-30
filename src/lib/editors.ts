@@ -129,10 +129,23 @@ export interface CheckLogEditorEntry extends EditorBase {
   /** How many of the pull request's checks were failing when it was opened, for the hand-off bar. */
   failures: number;
 }
-export type EditorEntry = FileEditorEntry | DiffEditorEntry | PrEditorEntry | ConflictEditorEntry | AttachmentEditorEntry | CheckLogEditorEntry;
-export type ReviewEditorEntry = DiffEditorEntry | PrEditorEntry | ConflictEditorEntry | AttachmentEditorEntry | CheckLogEditorEntry;
+/**
+ * A local artifact published in a session (PRO-245), opened full-size in a
+ * centre tab beside the agent tabs.
+ */
+export interface ArtifactEditorEntry extends EditorBase {
+  kind: "artifact";
+  artifact: {
+    sessionId: string;
+    slug: string;
+    title: string;
+    version?: number | null;
+  };
+}
+export type EditorEntry = FileEditorEntry | DiffEditorEntry | PrEditorEntry | ConflictEditorEntry | AttachmentEditorEntry | CheckLogEditorEntry | ArtifactEditorEntry;
+export type ReviewEditorEntry = DiffEditorEntry | PrEditorEntry | ConflictEditorEntry | AttachmentEditorEntry | CheckLogEditorEntry | ArtifactEditorEntry;
 export function isReviewEditor(entry: EditorEntry): entry is ReviewEditorEntry {
-  return entry.kind === "diff" || entry.kind === "pr" || entry.kind === "conflict" || entry.kind === "attachment" || entry.kind === "checkLog";
+  return entry.kind === "diff" || entry.kind === "pr" || entry.kind === "conflict" || entry.kind === "attachment" || entry.kind === "checkLog" || entry.kind === "artifact";
 }
 
 /**
@@ -240,23 +253,51 @@ let state: State = { ...restoreReviewTabs((() => {
   try { return localStorage.getItem(REVIEW_TABS_KEY); } catch { return null; }
 })()), lastFocused: "chat" };
 const listeners = new Set<() => void>();
+const PERSIST_DEBOUNCE_MS = 150;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let lastPersistedReviewTabs: string | null = null;
+
+/** Immediately write any pending debounced review-tab state to `localStorage`. */
+export function flushReviewTabsPersistence(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const serialized = serializeReviewTabs(state);
+  if (serialized === lastPersistedReviewTabs) return;
+  lastPersistedReviewTabs = serialized;
+  try { localStorage.setItem(REVIEW_TABS_KEY, serialized); } catch { /* Optional persistence. */ }
+}
+
+function scheduleReviewTabsPersist(): void {
+  if (persistTimer !== null) clearTimeout(persistTimer);
+  persistTimer = setTimeout(flushReviewTabsPersistence, PERSIST_DEBOUNCE_MS);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushReviewTabsPersistence);
+  window.addEventListener("beforeunload", flushReviewTabsPersistence);
+}
+
 function set(patch: Partial<State>) {
   state = { ...state, ...patch };
   if (patch.editors || patch.active || patch.collapsed) {
-    try { localStorage.setItem(REVIEW_TABS_KEY, serializeReviewTabs(state)); } catch { /* Optional persistence. */ }
+    scheduleReviewTabsPersist();
   }
   for (const l of listeners) l();
 }
 
+function subscribeEditors(cb: () => void) {
+  listeners.add(cb);
+  return () => { listeners.delete(cb); };
+}
+
+function getEditorsSnapshot(): State {
+  return state;
+}
+
 export function useEditors(): State {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    () => state,
-    () => state,
-  );
+  return useSyncExternalStore(subscribeEditors, getEditorsSnapshot, getEditorsSnapshot);
 }
 
 export function getEditors(): State {
@@ -418,6 +459,33 @@ export function openCheckLog(sessionId: string, root: string, pr: { url: string;
   const entry: CheckLogEditorEntry = { id, sessionId, root, workspaceRoot: root, rel: check.url, name: `${check.name} · log`, kind: "checkLog", dirty: false, viewMode: "source",
     check: { ...check, prUrl: pr.url, prNumber: pr.number }, failures };
   if (state.editors.some((e) => e.id === id)) set({ editors: state.editors.map((e) => e.id === id ? { ...entry, created: e.created } : e) });
+  return openReview(entry);
+}
+
+/**
+ * Open (or focus) a local session artifact full-size in a centre tab (PRO-245).
+ */
+export function openArtifactTab(
+  sessionId: string,
+  root: string,
+  artifact: { slug: string; title: string; version?: number | null },
+) {
+  const id = JSON.stringify([sessionId, "artifact", artifact.slug]);
+  const entry: ArtifactEditorEntry = {
+    id,
+    sessionId,
+    root,
+    workspaceRoot: root,
+    rel: artifact.slug,
+    name: artifact.title || artifact.slug,
+    kind: "artifact",
+    dirty: false,
+    viewMode: "preview",
+    artifact: { sessionId, slug: artifact.slug, title: artifact.title || artifact.slug, version: artifact.version ?? null },
+  };
+  if (state.editors.some((e) => e.id === id)) {
+    set({ editors: state.editors.map((e) => (e.id === id ? { ...entry, created: e.created } : e)) });
+  }
   return openReview(entry);
 }
 

@@ -1,39 +1,53 @@
 import { WorkspaceFollowButton } from "./WorkspaceFollowing";
+import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Cloud, Loader2, PanelLeft, Play } from "@/icons";
+import { Cloud, Loader2, PanelLeft, Play, RotateCcw } from "@/icons";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { workspaceRowState } from "@/components/layout/cloud/rowState";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { NotSharedNotice } from "./CloudCollab";
 import { DeletionProgress } from "./CloudWorkspaceLifecycle";
 import { CloudWorkspaceDetails } from "./CloudWorkspaceDetails";
 import { WorkspaceLifecycleDialog } from "./WorkspaceActions";
+import { WorkspaceRestartDialog } from "./WorkspaceActionsRestart";
+import { CloudDiagnosticsDialog, offersCloudDiagnostics } from "./CloudDiagnosticsDialog";
+import { canRestartWorkspace, detailsScope, useWorkspaceDetailsAvailable, workspaceRestarting } from "@/lib/cloudWorkspaceDetails";
 import { ExecutionLocation, WorkspaceView, describe, describeWorkspace, type OpenedWorkspace } from "./CloudWorkspaceView";
 import { workspaceTargetKey, type CloudWorkspaceListItem } from "@/lib/api";
 import { accessLostReason, clearCollabAccess } from "@/lib/cloudCollab";
 import { closeCloudConnection, retainCloudConnection, setSelectedCloudConnection, subscribeCloudConnections, type CloudLease } from "@/lib/cloudConnections";
 import { findCloudWorkspace, refreshCloudCatalog, resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { CloudWorkspaceAttention, takeAttentionSessionRequest, useAttentionSessionRequest } from "./CloudWorkspaceAttention";
+import { CloudStartFailure } from "./CloudStartFailure";
 import { resolveCloudAttention } from "@/lib/cloudAttention";
+import { resolveCloudStartFailure, startRecoveryAvailable } from "@/lib/cloudStartFailure";
 import { CloudResourceNotice } from "@/components/cloud/CloudResourceNotice";
-import { archiving, deletion, lastSavedText, lifecycleErrorMessage } from "@/lib/cloudLifecycle";
+import { archiving, deletion, lastSavedText, lifecycleErrorMessage, resuming as workspaceResuming } from "@/lib/cloudLifecycle";
 import { useCloudAgentRan } from "@/lib/cloudSessions";
 import { detachCloudTerminals, errorCode } from "@/lib/cloudTerminals";
 import { selectCloudSession, selectSession } from "@/lib/sessions";
 import { useAccount } from "@/lib/account";
 import { computerColorCss, computerNameOf } from "@/lib/computerIdentity";
+import { managesOrganization } from "@/lib/multiOrg";
 import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 import { WindowControls } from "@/components/layout/WindowControls";
 
+const UNRESPONSIVE_DELAY_MS = 15_000;
 const NOT_CONNECTED: WorkspaceConnectionState = { state: "idle" };
+type HealthAction = "restart" | "diagnostics" | "start-diagnostics";
 
 /** Connect to a running or stopped workspace without waking it, including a recovered launch whose server state still lags. */
 function openable(item: CloudWorkspaceListItem): boolean {
   const recovered = item.workspace.state === "attention-required" && !resolveCloudAttention(item);
   return (["ready", "suspended", "archived"].includes(item.workspace.state) || recovered) && !deletion(item) && !archiving(item);
+}
+
+function inspectable(item: CloudWorkspaceListItem): boolean {
+  return item.workspace.state === "attention-required" && !deletion(item) && !archiving(item);
 }
 
 /**
@@ -55,6 +69,8 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
   // Signed out, or no longer a member: nothing of the organization is shown or connected.
   const member = !!parsed && sections.live.has(parsed.orgId);
   const item = parsed && member ? findCloudWorkspace(catalog, parsed.orgId, parsed.workspaceId) : null;
+  const detailsAvailable = useWorkspaceDetailsAvailable(parsed?.orgId ?? "");
+  const restarting = detailsAvailable && !!item && workspaceRestarting(item);
   const org = parsed ? catalog.orgs[parsed.orgId] : undefined;
   // #497: the API refused `open` for access (a revoked share, a workspace made
   // private). The refusal is kept with its workspace. A list asked for after
@@ -74,8 +90,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
   const sessionRequest = useAttentionSessionRequest();
   const requestedInspection = sessionRequest?.key === workspaceKey;
   const inspecting = inspection === workspaceKey || requestedInspection;
-  const canOpen = !!item && !locked && (openable(item)
-    || (inspecting && item.workspace.state === "attention-required" && !deletion(item) && !archiving(item)));
+  const canOpen = !!item && !locked && (openable(item) || restarting || (inspecting && inspectable(item)));
   // The lease, and through it the workspace's connection of now: the manager
   // replaces it when the workspace stops and comes back, and the view follows.
   const [held, setHeld] = useState<{ lease: CloudLease; name: string; provider: OpenedWorkspace["provider"]; workspaceState: OpenedWorkspace["workspaceState"] } | null>(null);
@@ -163,9 +178,8 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     setResuming(true);
     setError(null);
     try {
-      // The explicit action: one resume, then the list follows it to running.
+      // The explicit action: one resume (which already updates the catalog snapshot), then polling follows it to running.
       await resumeCloudWorkspace(item);
-      void refreshCloudCatalog(item.workspace.orgId);
     } catch (e) {
       setError(lifecycleErrorMessage(errorCode(e)));
     } finally {
@@ -175,6 +189,12 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
 
   const agentRan = useCloudAgentRan(item);
   const attention = item ? resolveCloudAttention(item, { agentRan, connection: state.state }) : null;
+  const startRecovery = !!item && !locked && !refusedNow && !restarting && item.workspace.you?.role !== "none"
+    && !(state.state === "connected" && state.you?.role === "none")
+    && startRecoveryAvailable(accountStatus, item.workspace.orgId);
+  const startFailure = startRecovery && item ? resolveCloudStartFailure(item, { agentRan, connection: state.state }) : null;
+  const startResuming = startRecovery && !!item && workspaceResuming(item) && item.latestOperation?.transportAction !== "restart";
+  const legacyAttention = startFailure || startResuming ? null : attention;
   const rowState = item ? workspaceRowState(item, agentRan) : null;
   const [agentRequest, setAgentRequest] = useState({ key: workspaceKey, revision: 0 });
   const inspect = useCallback(() => {
@@ -186,16 +206,36 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     inspect();
     takeAttentionSessionRequest(sessionRequest);
   }, [sessionRequest, requestedInspection, inspect]);
-  const stopped = item?.workspace.state === "suspended";
+  const stopped = !restarting && item?.workspace.state === "suspended";
   const saved = item ? lastSavedText(item) : null;
   const deleting = item ? deletion(item) : null;
+  const [healthAction, setHealthAction] = useState<{ key: string; scope: string; action: HealthAction } | null>(null);
+  const healthScope = detailsScope();
+  useEffect(() => { setHealthAction(null); }, [workspaceKey, healthScope]);
+  const startDiagnostics = startRecovery && !!item && managesOrganization(accountStatus, item.workspace.orgId) === true;
+  const activeHealthAction = (healthAction?.action === "start-diagnostics" ? startDiagnostics : detailsAvailable)
+    && !locked && healthAction?.key === workspaceKey && healthAction.scope === healthScope
+    ? healthAction.action : null;
+  const recovering = detailsAvailable && !locked && !refusedNow && !restarting && item?.workspace.state === "ready"
+    && (state.state === "waitingForRuntime" || state.state === "reconnecting");
+  const [unresponsiveKey, setUnresponsiveKey] = useState<string | null>(null);
+  const recoveryKey = recovering ? JSON.stringify([healthScope, workspaceKey]) : null;
+  useEffect(() => {
+    setUnresponsiveKey(null);
+    if (!recoveryKey) return;
+    const timer = setTimeout(() => setUnresponsiveKey(recoveryKey), UNRESPONSIVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [recoveryKey]);
+  const unresponsive = !!item && recoveryKey !== null && unresponsiveKey === recoveryKey;
+  const diagnosticsOffered = !!item && offersCloudDiagnostics(accountStatus, item.workspace.orgId);
+  const health = (action: HealthAction) => setHealthAction({ key: workspaceKey, scope: healthScope, action });
 
   return (
     <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip" data-testid="cloud-workspace-main">
       <header
         data-tauri-drag-region="deep"
         className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline px-2"
-        style={{ paddingLeft: sidebarOpen ? 8 : TITLEBAR_INSET }}
+        style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
       >
         {!sidebarOpen && (
           <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
@@ -212,23 +252,42 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
             <span className="shrink-0 text-xs text-faint" aria-hidden>›</span>
           </>
         )}
-        <span className="min-w-0 truncate text-sm font-medium">{item?.workspace.name ?? "Cloud workspace"}</span>
+        <span className="min-w-0 truncate text-sm font-medium">{item ? workspaceLabel(item.workspace) : "Cloud workspace"}</span>
+        {item && workspaceOwner(item.workspace) && (
+          <span className="truncate text-xs text-faint" data-testid="cloud-workspace-owner">
+            {workspaceOwner(item.workspace)}
+          </span>
+        )}
         {item && !locked && <CloudWorkspaceDetails item={item} />}
         {item && !locked && <WorkspaceFollowButton key={`${item.workspace.orgId}:${item.workspace.id}`} item={item} />}
         {item && <ExecutionLocation provider={item.workspace.provider} name={item.workspace.name} />}
         <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground" data-testid="cloud-connection-state" title={item ? describeWorkspace(item, Date.now(), agentRan) : undefined}>
-          {rowState?.label}
-          {opened && state.state !== "idle" && state.state !== "suspended" ? ` · ${describe(state)}` : ""}
+          {!restarting && (startFailure?.label ?? (startResuming ? "Resuming" : rowState?.label))}
+          {!restarting && !startFailure && opened && state.state !== "idle" && state.state !== "suspended" ? ` · ${describe(state)}` : ""}
         </span>
-        {stopped && (
+        {stopped && !startFailure && !startResuming && (
           <Button size="sm" variant="outline" className="shrink-0" disabled={resuming} onClick={() => void resume()}>
             {resuming ? <Loader2 className="animate-spin" /> : <Play />} Resume
           </Button>
         )}
         <WindowControls />
       </header>
-      {item && attention && canOpen && !locked && <CloudWorkspaceAttention item={item} input={{ agentRan, connection: state.state }} onOpenSession={inspect} />}
-      {stopped && (
+      {item && startRecovery && <CloudStartFailure key={JSON.stringify([healthScope, workspaceKey])} item={item} failure={startFailure} resuming={startResuming}
+        canInspect={(row) => openable(row) || inspectable(row)} onInspect={inspect}
+        onDiagnostics={startDiagnostics ? () => health("start-diagnostics") : undefined} />}
+      {item && legacyAttention && canOpen && !locked && !restarting && <CloudWorkspaceAttention item={item} input={{ agentRan, connection: state.state }} onOpenSession={inspect} />}
+      {unresponsive && <section aria-label="Workspace health" className="shrink-0 border-b border-hairline bg-well px-4 py-3 text-xs">
+        <p className="font-medium">Cloud workspace unresponsive</p>
+        <p className="mt-1 text-muted-foreground">TerminalX is trying to reconnect to the runtime.</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {canRestartWorkspace(item) && <Button size="xs" variant="outline" onClick={() => health("restart")}><RotateCcw /> Restart</Button>}
+          {diagnosticsOffered && <Button size="xs" variant="outline" onClick={() => health("diagnostics")}>Open diagnostics</Button>}
+        </div>
+      </section>}
+      {item && activeHealthAction === "restart" && <WorkspaceRestartDialog item={item} onClose={() => setHealthAction(null)} />}
+      {item && diagnosticsOffered && (activeHealthAction === "diagnostics" || activeHealthAction === "start-diagnostics") &&
+        <CloudDiagnosticsDialog request={{ orgId: item.workspace.orgId, workspaceId: item.workspace.id }} onClose={() => setHealthAction(null)} />}
+      {stopped && !startResuming && (
         <div className="shrink-0 border-b border-hairline bg-well px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
           Stopped. Saved agent conversations are shown; nothing runs until you resume it.
           {saved && <span data-testid="cloud-last-saved"> {saved}</span>}
@@ -259,7 +318,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
           {forcing && <WorkspaceLifecycleDialog request={{ item, action: "delete" }} onClose={() => setForcing(false)} />}
         </div>
       ) : !canOpen ? (
-        <Centered>{attention ? <CloudWorkspaceAttention item={item} input={{ agentRan, connection: state.state }} onOpenSession={inspect} /> : describeWorkspace(item)}</Centered>
+        startFailure || startResuming ? null : <Centered>{legacyAttention ? <CloudWorkspaceAttention item={item} input={{ agentRan, connection: state.state }} onOpenSession={inspect} /> : describeWorkspace(item)}</Centered>
       ) : opened ? (
         <WorkspaceView
           key={workspaceTargetKey(opened.connection.target)}
@@ -270,7 +329,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
           onOpenSession={(sessionId) => parsed && selectCloudSession(cloudSessionKey(parsed.orgId, parsed.workspaceId, sessionId))}
         />
       ) : (
-        !error && (
+        !error && !startFailure && !startResuming && (
           <Centered>
             <Loader2 className="mr-2 size-4 animate-spin" /> Checking the workspace…
           </Centered>

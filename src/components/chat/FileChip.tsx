@@ -41,11 +41,11 @@ export function FileChip({ name, refused, onRemove, onOpen, title, className }: 
     <>
       <Glyph aria-hidden className={cn("size-[13px] shrink-0", refused ? "text-destructive" : "text-muted-foreground")} />
       <span className="min-w-0 max-w-[180px] truncate">{name}</span>
-      {refused && <span className="shrink-0 text-[11px] text-destructive">{refused}</span>}
+      {refused && <span className="shrink-0 text-2xs text-destructive">{refused}</span>}
     </>
   );
   const frame = cn(
-    "inline-flex h-7 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border pl-2 text-[12px]",
+    "inline-flex h-7 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border pl-2 text-xs",
     onRemove ? "pr-1.5" : "pr-2",
     refused ? "border-destructive/45 bg-destructive/[.07]" : "border-hairline bg-raised",
     className,

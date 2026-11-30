@@ -22,7 +22,7 @@ import { MACHINE_RUNS, startMachineAction, useMachineSessionRuns, type MachineSe
 /** Where a machine project's actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-const Label = ({ children }: { children: string }) => <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">{children}</h3>;
+const Label = ({ children }: { children: string }) => <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">{children}</h3>;
 
 /**
  * A machine session's Run menu and Open button in its header: the machine
@@ -172,11 +172,11 @@ export function MachineRunPane({ cloud, runs, onShow }: { cloud: CloudSessionMod
               <RepositoryIcon value={action.icon} />
               <div className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-xs text-foreground">{action.name}</span>
-                <code className="truncate font-mono text-[11px] text-muted-foreground" title={action.command}>
+                <code className="truncate font-mono text-2xs text-muted-foreground" title={action.command}>
                   {action.command}
                 </code>
               </div>
-              {state && <span className={cn("shrink-0 text-[11px]", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
+              {state && <span className={cn("shrink-0 text-2xs", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
               {run && (
                 <Button size="xs" variant="ghost" onClick={() => onShow(run.paneId)}>
                   Show

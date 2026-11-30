@@ -141,7 +141,9 @@ fn validate_values(values: &Values) -> Result<()> {
         "Environment values are too large."
     );
     for (name, value) in values {
-        validate_name(name)?;
+        if !is_mcp_name(name) {
+            validate_name(name)?;
+        }
         ensure!(
             !value.contains('\0') && value.len() <= 64 * 1024,
             "Values must contain no NUL and be at most 64 KiB."
@@ -153,6 +155,9 @@ fn validate_values(values: &Values) -> Result<()> {
 /// All worktrees and subdirectories of a repository share its Git common dir.
 /// Git's inherited discovery overrides must not redirect this lookup elsewhere.
 fn repository(cwd: &Path) -> Option<String> {
+    if let Some(identity) = super::configuration::repository_identity(cwd) {
+        return Some(format!("repository:{identity}"));
+    }
     let git = crate::binpath::resolve("git").unwrap_or_else(|| PathBuf::from("git"));
     let output = std::process::Command::new(git)
         .current_dir(cwd)
@@ -547,30 +552,120 @@ fn refresh_cache(
     Ok(())
 }
 
+#[cfg(any(unix, test))]
+#[derive(Default)]
+struct WatchState {
+    initialized: bool,
+    last_stamp: Option<super::FileStamp>,
+    window_was_available: bool,
+}
+
+#[cfg(any(unix, test))]
+impl WatchState {
+    fn should_refresh(
+        &self,
+        current_stamp: Option<super::FileStamp>,
+        window_available: bool,
+        attempts: &BTreeMap<String, Retry>,
+        now: std::time::Instant,
+    ) -> bool {
+        if !window_available {
+            return false;
+        }
+        if !self.initialized || !self.window_was_available || current_stamp != self.last_stamp {
+            return true;
+        }
+        attempts.values().any(|retry| now >= retry.after)
+    }
+
+    fn next_wait(&self, window_available: bool, attempts: &BTreeMap<String, Retry>, now: std::time::Instant, watching_os: bool) -> Duration {
+        const IDLE_CHECK: Duration = Duration::from_secs(5);
+        const FALLBACK_POLL: Duration = Duration::from_secs(2);
+        const WAIT_WINDOW: Duration = Duration::from_secs(1);
+
+        let base = if !window_available {
+            WAIT_WINDOW
+        } else if watching_os {
+            IDLE_CHECK
+        } else {
+            FALLBACK_POLL
+        };
+        let retry_wait = attempts
+            .values()
+            .map(|retry| retry.after.saturating_duration_since(now))
+            .min();
+        match retry_wait {
+            Some(wait) => base.min(wait.max(Duration::from_millis(50))),
+            None => base,
+        }
+    }
+}
+
 /// Prefetch on a dedicated runtime worker. Only the desktop accesses Keychain;
 /// launches and metadata reads neither wait for this worker nor take its locks.
 /// The cache is intentionally absent from runtime handover; reattachment refills it.
 #[cfg(unix)]
 pub(crate) fn start(lifetime: &std::sync::Arc<crate::local_runtime::Lifetime>) -> Result<()> {
+    use notify::{Event, RecursiveMode, Watcher as NotifyWatcher};
+
     let lifetime = std::sync::Arc::downgrade(lifetime);
     std::thread::Builder::new()
         .name("environment-cache".into())
         .spawn(move || {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let watched_root = super::root().ok();
+            let mut os_watcher = watched_root.as_ref().and_then(|root| {
+                let tx = tx.clone();
+                let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+                    let relevant = match res {
+                        Ok(event) => {
+                            event.need_rescan()
+                                || event.paths.is_empty()
+                                || event.paths.iter().any(|p| {
+                                    p.file_name().is_some_and(|name| name == "environment.json")
+                                })
+                        }
+                        Err(_) => true,
+                    };
+                    if relevant {
+                        let _ = tx.send(());
+                    }
+                }).ok()?;
+                watcher.watch(root, RecursiveMode::NonRecursive).ok()?;
+                Some(watcher)
+            });
+            let watching_os = os_watcher.is_some();
+
             let mut attempts = BTreeMap::new();
+            let mut watch = WatchState::default();
             while let Some(lifetime) = lifetime.upgrade() {
                 if lifetime.is_stopping() {
                     break;
                 }
-                if lifetime.window.available() {
+                let available = lifetime.window.available();
+                if available {
                     if let Ok(store) = store() {
-                        let _ = refresh_cache(cache(), &store, &mut attempts, |key, revision| {
-                            lifetime.window.environment_snapshot(key, revision)
-                        });
+                        let env_path = store.root.join("environment.json");
+                        let current_stamp = super::file_stamp(&env_path).ok().flatten();
+                        let now = std::time::Instant::now();
+                        if watch.should_refresh(current_stamp, available, &attempts, now) {
+                            let refreshed = refresh_cache(cache(), &store, &mut attempts, |key, revision| {
+                                lifetime.window.environment_snapshot(key, revision)
+                            });
+                            if refreshed.is_ok() {
+                                watch.initialized = true;
+                                watch.last_stamp = current_stamp;
+                            }
+                        }
                     }
                 }
+                watch.window_was_available = available;
+                let wait = watch.next_wait(available, &attempts, std::time::Instant::now(), watching_os);
                 drop(lifetime);
-                std::thread::sleep(Duration::from_millis(250));
+                let _ = rx.recv_timeout(wait);
+                while rx.try_recv().is_ok() {}
             }
+            drop(os_watcher.take());
         })?;
     Ok(())
 }
@@ -761,7 +856,54 @@ fn merge_file_rows(rows: &mut Vec<Row>, resolution: &super::configuration::Resol
 
 fn private_rows(project: Option<&str>) -> Result<Vec<Row>> {
     let key = scope_key(project)?;
-    Ok(rows(&store()?.index()?, &key))
+    let mut rows = rows(&store()?.index()?, &key);
+    rows.retain(|row| !is_mcp_name(&row.name));
+    Ok(rows)
+}
+
+/// Settings › MCP (PRO-239): a variable named `TERMINALX_MCP_…` carries an
+/// MCP server's token or header value to the agents and shells TerminalX
+/// starts, so the agents' own files name the variable and never hold the
+/// secret. They are Personal variables in the Keychain like any other, but
+/// only Settings › MCP writes them (the name is reserved, so nobody else can),
+/// and the Environment page does not list them.
+pub(crate) const MCP_PREFIX: &str = "TERMINALX_MCP_";
+
+pub(crate) fn is_mcp_name(name: &str) -> bool {
+    name.strip_prefix(MCP_PREFIX).is_some_and(|rest| {
+        !rest.is_empty() && name.len() <= 128 && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+/// Set and remove Settings › MCP's variables in one Keychain write.
+pub(crate) fn mcp_replace(set: &[(String, String)], remove: &BTreeSet<String>) -> Result<()> {
+    ensure!(set.iter().map(|(name, _)| name).chain(remove).all(|name| is_mcp_name(name)), "Not an MCP variable.");
+    if set.is_empty() && remove.is_empty() {
+        return Ok(());
+    }
+    store()?.change_entries(USER, |entries| {
+        for name in remove {
+            entries.remove(name);
+        }
+        for (name, value) in set {
+            entries.plain.remove(name);
+            entries.secret.insert(name.clone(), value.clone());
+        }
+        Ok(())
+    })
+}
+
+/// Settings › MCP's variables and their values.
+pub(crate) fn mcp_values() -> Result<Values> {
+    let store = store()?;
+    let index = store.index()?;
+    let Some(scope) = index.get(USER) else { return Ok(Values::new()) };
+    if !scope.names.iter().any(|name| is_mcp_name(name)) {
+        return Ok(Values::new());
+    }
+    let mut values = store.snapshot(USER, &scope.revision)?.values;
+    values.retain(|name, _| is_mcp_name(name));
+    Ok(values)
 }
 
 pub fn list(project: Option<&str>) -> Result<Vec<Row>> {

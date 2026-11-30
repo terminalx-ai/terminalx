@@ -9,6 +9,16 @@ import type { Project } from "@/types/session";
 
 const mock = vi.hoisted(() => ({ persist: vi.fn(), preview: vi.fn(), update: vi.fn(), reveal: vi.fn(), copy: vi.fn(), remove: vi.fn(), projects: [] as Project[] }));
 vi.mock("@/lib/api", () => ({ api: { repositoryFilesPreview: mock.preview }, errorMessage: (e: unknown) => String(e) }));
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
+  WithTooltip: ({ children }: { children: React.ReactNode }) => children,
+  Tooltip: ({ children }: { children: React.ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: React.ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ projects: mock.projects, sessions: [], chatsPath: null, workspaces: {} }), updateProject: mock.update }));
 vi.mock("@/components/layout/SessionSidebar", () => ({ confirmRemoveProject: mock.remove, conversationLink: () => null }));
 vi.mock("./SettingsFiles", () => ({ ProjectSettingsFiles: ({ projectPath }: { projectPath: string }) => <p>Settings files for {projectPath}</p> }));
@@ -60,11 +70,11 @@ function NavigationHarness() {
 }
 
 describe("Project settings", () => {
-  it("shows root and worktree folders as paths whose menu reveals or copies them, with no Change", async () => {
+  it("shows root and worktree folders as paths whose menu reveals or copies them, with Change… on Worktree folder (PRO-202)", async () => {
     render(<RepositoriesTab projectPath="/repo" />);
     const worktrees = await screen.findByRole("button", { name: "Worktree folder: /repo/.raccoon/worktrees" });
     expect(screen.queryByRole("button", { name: /^Reveal|^Copy/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Change/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Change…" })).toBeTruthy();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Root path: /repo" }), { button: 0, ctrlKey: false });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy path" }));
     await waitFor(() => expect(mock.copy).toHaveBeenCalledWith("/repo"));

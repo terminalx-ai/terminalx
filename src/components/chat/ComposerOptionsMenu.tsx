@@ -1,0 +1,136 @@
+import { AtSign, Bookmark, Check, Ellipsis, Link2, Mic, Paperclip, Shield, Sparkles } from "@/icons";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/menu";
+import { WithTooltip } from "@/components/ui/tooltip";
+import { useRowMenu } from "@/components/ui/useRowMenu";
+
+/**
+ * Composer options menu & narrow-composer overflow (PRO-208, screens 02.08 & 03.15).
+ * Offers "Link issue", a "Plan mode" toggle, and "Add snippet" (when snippets exist),
+ * and folds secondary toolbar actions inside when the composer is narrow so every
+ * action remains reachable regardless of pane width.
+ */
+export function ComposerOptionsMenu({
+  disabled = false,
+  narrow = false,
+  onLinkIssue,
+  canPlanMode = false,
+  planModeActive = false,
+  planModeLocked = null,
+  onTogglePlanMode,
+  hasSnippets = false,
+  snippetsShortcut,
+  onOpenSnippets,
+  onMentionFile,
+  onAttachFiles,
+  onOpenAiEditor,
+  aiEditorDisabled = false,
+  onToggleDictate,
+  dictating = false,
+}: {
+  disabled?: boolean;
+  narrow?: boolean;
+  onLinkIssue?: () => void;
+  canPlanMode?: boolean;
+  planModeActive?: boolean;
+  planModeLocked?: string | null;
+  onTogglePlanMode?: () => void;
+  hasSnippets?: boolean;
+  snippetsShortcut?: string;
+  onOpenSnippets?: () => void;
+  onMentionFile?: () => void;
+  onAttachFiles?: () => void;
+  onOpenAiEditor?: () => void;
+  aiEditorDisabled?: boolean;
+  onToggleDictate?: () => void;
+  dictating?: boolean;
+}) {
+  const menu = useRowMenu();
+  const hasComposerEntries = Boolean(onLinkIssue || (canPlanMode && onTogglePlanMode) || (hasSnippets && onOpenSnippets));
+  const hasOverflowEntries = Boolean(narrow && (onMentionFile || onAttachFiles || onOpenAiEditor || onToggleDictate));
+  if (!hasComposerEntries && !hasOverflowEntries) return null;
+
+  return (
+    <DropdownMenu {...menu.root}>
+      <WithTooltip label="More composer actions">
+        <DropdownMenuTrigger asChild {...menu.trigger}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0"
+            disabled={disabled}
+            aria-label="More composer actions"
+            data-testid="composer-options-menu"
+          >
+            <Ellipsis aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+      </WithTooltip>
+      <DropdownMenuContent align="end" className="min-w-[14rem]">
+        <DropdownMenuLabel>Composer actions</DropdownMenuLabel>
+        {canPlanMode && onTogglePlanMode && (
+          <DropdownMenuItem
+            disabled={!!planModeLocked}
+            onSelect={onTogglePlanMode}
+            data-testid="composer-option-plan-mode"
+          >
+            <Shield aria-hidden />
+            <span className="flex-1">Plan mode</span>
+            {planModeActive && <Check aria-hidden className="size-3.5 text-info" />}
+          </DropdownMenuItem>
+        )}
+        {onLinkIssue && (
+          <DropdownMenuItem onSelect={onLinkIssue} data-testid="composer-option-link-issue">
+            <Link2 aria-hidden />
+            <span className="flex-1">Link issue</span>
+          </DropdownMenuItem>
+        )}
+        {hasSnippets && onOpenSnippets && (
+          <DropdownMenuItem onSelect={onOpenSnippets} data-testid="composer-option-add-snippet">
+            <Bookmark aria-hidden />
+            <span className="flex-1">Add snippet</span>
+            {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{snippetsShortcut}</span>}
+          </DropdownMenuItem>
+        )}
+        {hasOverflowEntries && (
+          <>
+            {hasComposerEntries && <DropdownMenuSeparator />}
+            {onMentionFile && (
+              <DropdownMenuItem onSelect={onMentionFile} data-testid="composer-overflow-mention">
+                <AtSign aria-hidden />
+                <span className="flex-1">Mention a file</span>
+                <span className="ml-auto pl-3 font-mono text-2xs text-faint">@</span>
+              </DropdownMenuItem>
+            )}
+            {onAttachFiles && (
+              <DropdownMenuItem onSelect={onAttachFiles} data-testid="composer-overflow-attach">
+                <Paperclip aria-hidden />
+                <span className="flex-1">Add attachment</span>
+              </DropdownMenuItem>
+            )}
+            {onOpenAiEditor && (
+              <DropdownMenuItem disabled={aiEditorDisabled} onSelect={onOpenAiEditor} data-testid="composer-overflow-ai-editor">
+                <Sparkles aria-hidden />
+                <span className="flex-1">AI Editor</span>
+              </DropdownMenuItem>
+            )}
+            {onToggleDictate && (
+              <DropdownMenuItem onSelect={onToggleDictate} data-testid="composer-overflow-dictate">
+                <Mic aria-hidden />
+                <span className="flex-1">{dictating ? "Stop dictating" : "Dictate"}</span>
+              </DropdownMenuItem>
+            )}
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

@@ -50,11 +50,12 @@ import { fileManager } from "@/lib/platform";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { getTabLog, loadTab } from "@/lib/agentEvents";
 import { tabLinkFor } from "@/lib/tabDeepLink";
-import { transcriptText, type TranscriptFormat } from "@/lib/transcriptCopy";
+import { serializeTranscriptMarkdown, type TranscriptMarkdownMode } from "@/lib/transcriptCopy";
 import { openSessionShare } from "@/lib/localSharing";
 import { getPrefs } from "@/lib/prefs";
 import { isQuickChat } from "@/lib/quickChats";
-import { archiveSession, forkSession, getSessionStore, openSkills, removeTab, selectSession, useSessionStore } from "@/lib/sessions";
+import { archiveSession, forkSession, forkTab, getSessionStore, openSkills, removeTab, selectSession, useSessionStore } from "@/lib/sessions";
+import { showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { useTabRow, activatePeer, closePeer, hasOwnTitle, isShellPeer, peerAgent, peerIsLive, peerLabel, peerShell, peerStatus, sessionOfPeer, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { BULK_CLOSE_LABEL, canMoveTab, closeRemoteTab, canReopenTab, canRestartAgent, duplicateTab, moveTabBy, newTab, moveTabToPane, otherPane, planBulkClose, renamePeer, reopenClosedTab, restartTab, setTabMuted, setTabPinned, type BulkClose, type NewTabKind, type TabMove } from "@/lib/tabActions";
 import { tabPaneId, tabViewIn } from "@/lib/tabFront";
@@ -301,19 +302,35 @@ function SwitchAccountItems({ session, tab, live, off }: { session: SessionEntry
 }
 
 /**
- * Copy what the agent and the reader said in a tab (PRO-381), read again
- * when it was never opened in this window, and say so when there is none.
+ * Copy what the agent and the reader said in a tab (PRO-232, PRO-381), read
+ * again when it was never opened in this window, and show a toast for both an
+ * empty chat (screen 03.28) and a successful copy with counts (screen 03.27).
  */
-async function copyTranscript(session: SessionEntry, tab: TabEntry, format: TranscriptFormat, agentName: string) {
+export async function copyTabTranscript(session: SessionEntry, tab: TabEntry, mode: TranscriptMarkdownMode, agentName: string): Promise<boolean> {
   const key = `copy-transcript:${session.id}:${tab.id}`;
   try {
     if (!getTabLog(session.id, tab.id).loaded) await loadTab(session.id, tab.id);
-    const text = transcriptText(getTabLog(session.id, tab.id).events, format, agentName, tab.providerSessionId);
-    if (!text) throw new Error("nothing has been said in this chat yet");
-    await copyText(text);
-    dismissErrorKey(key);
+    const result = serializeTranscriptMarkdown(getTabLog(session.id, tab.id).events, { mode, agent: agentName, conversationId: tab.providerSessionId });
+    if (!result.markdown) {
+      showError("", undefined, {
+        title: "Nothing to copy — this chat has no messages yet",
+        key,
+        tone: "warning",
+        copy: false,
+      });
+      return false;
+    }
+    await copyText(result.markdown);
+    showError(`${result.turnCount} ${result.turnCount === 1 ? "turn" : "turns"} copied as Markdown`, undefined, {
+      title: mode === "concise" ? "Copied concise transcript" : "Copied full transcript",
+      key,
+      tone: "success",
+      copy: false,
+    });
+    return true;
   } catch (error) {
     showError("Couldn't copy the transcript", error, { key });
+    return false;
   }
 }
 
@@ -321,7 +338,7 @@ async function copyTabLink(session: SessionEntry, tab: TabEntry) {
   const key = `copy-tab-link:${session.id}:${tab.id}`;
   try {
     await copyText(await tabLinkFor(session.id, tab.id));
-    dismissErrorKey(key);
+    showError("", undefined, { title: "Copied link to this tab", key, tone: "success", copy: false });
   } catch (error) {
     showError("Couldn't copy a link to this tab", error, { key });
   }
@@ -350,12 +367,15 @@ export function TabMenuItems({
   tab,
   selected,
   readOnlyReason,
+  onRename,
 }: {
   row: TabRow;
   tab: PeerTab;
   /** The tab on screen in the open session: closing it hands the view to a neighbour. */
   selected: SelectedSessionTab | null;
   readOnlyReason?: string | null;
+  /** Start inline rename in the tab strip when available; falls back to the rename dialog. */
+  onRename?: () => void;
 }) {
   const store = useSessionStore();
   const saved = useTabState();
@@ -408,7 +428,7 @@ export function TabMenuItems({
     <>
       {readOnlyReason ? <ContextMenuLabel className="max-w-64 whitespace-normal normal-case tracking-normal text-muted-foreground">{readOnlyReason}</ContextMenuLabel> : null}
 
-      <ContextMenuItem disabled={off} onSelect={() => openRenameTab(row.session.id, tab.key)}>
+      <ContextMenuItem disabled={off} onSelect={() => (onRename ? onRename() : openRenameTab(row.session.id, tab.key))}>
         <Pencil /> {agentTab ? "Rename chat…" : "Rename tab…"}
       </ContextMenuItem>
       {hasOwnTitle(tab, row.layout) ? (
@@ -444,23 +464,31 @@ export function TabMenuItems({
         </ContextMenuItem>
       ) : null}
       {agentTab ? (
-        <ContextMenuItem disabled={off} onSelect={() => void forkSession(session.id, tab.id).catch(failed("forking the conversation"))}>
-          <GitFork /> Fork conversation to new session
+        <ContextMenuItem
+          disabled={off}
+          onSelect={() =>
+            void forkTab(session.id, tab.id).then(
+              (forked) => showForkSuccess("tab", forked.turn, forked.note),
+              showForkError,
+            )
+          }
+        >
+          <GitFork /> Fork to new tab
           {shortcut("session.forkTab")}
         </ContextMenuItem>
       ) : null}
 
       <ContextMenuSeparator />
       {agentTab ? (
-        <ContextMenuSub>
-          <ContextMenuSubTrigger>
-            <Copy /> Copy transcript
-          </ContextMenuSubTrigger>
-          <ContextMenuSubContent>
-            <ContextMenuItem onSelect={() => void copyTranscript(session, agentTab, "markdown", agentName)}>As Markdown</ContextMenuItem>
-            <ContextMenuItem onSelect={() => void copyTranscript(session, agentTab, "text", agentName)}>As plain text</ContextMenuItem>
-          </ContextMenuSubContent>
-        </ContextMenuSub>
+        <>
+          <ContextMenuItem onSelect={() => void copyTabTranscript(session, agentTab, "concise", agentName)}>
+            <Copy /> Copy concise transcript
+            {shortcut("session.copyConciseTranscript")}
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => void copyTabTranscript(session, agentTab, "full", agentName)}>
+            <Copy /> Copy full transcript
+          </ContextMenuItem>
+        </>
       ) : null}
       {agentTab ? (
         <ContextMenuItem onSelect={() => void copyTabLink(session, agentTab)}>
@@ -490,6 +518,19 @@ export function TabMenuItems({
           {tab.kind !== "review" && <ContextMenuItem disabled={off} onSelect={() => void duplicateTab(row, tab).catch(failed("duplicating the tab"))}>
             <CopyPlus /> Duplicate tab
           </ContextMenuItem>}
+          {agentTab ? (
+            <ContextMenuItem
+              disabled={off}
+              onSelect={() =>
+                void forkSession(session.id, tab.id).then(
+                  () => showForkSuccess("session"),
+                  showForkError,
+                )
+              }
+            >
+              <GitFork /> Fork conversation to new session
+            </ContextMenuItem>
+          ) : null}
           {agentTab && counterpart ? (
             <ContextMenuItem disabled={off} onSelect={() => openAgentHandoff(session, agentTab, counterpart.id)}>
               <AgentMark id={counterpart.id} decorative /> Hand off to {counterpart.name}
@@ -578,7 +619,7 @@ export function TabMenuItems({
                 <ContextMenuItem key={harness.id} disabled={!harness.available} onSelect={() => open({ kind: "agent", harness: harness.id, model: getPrefs().lastModel[harness.id], effort: getPrefs().lastEffort[harness.id] ?? null, mode: getPrefs().lastMode })}>
                   <AgentMark id={harness.id} decorative />
                   <span>{harness.name}</span>
-                  {!harness.available ? <span className="ml-auto pl-3 text-[12px] text-faint">not installed</span> : null}
+                  {!harness.available ? <span className="ml-auto pl-3 text-xs text-faint">not installed</span> : null}
                 </ContextMenuItem>
               ))}
             </ContextMenuSubContent>

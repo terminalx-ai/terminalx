@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { ChevronDown, GitBranch, Loader2, Trash2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -15,6 +15,7 @@ import type { GitSource } from "@/lib/gitSource";
 import type { FileSource } from "@/lib/workspaceFiles";
 import type { SessionBackend } from "@/lib/sessionBackend";
 import { agentPrompt, branchPr, composeMachineSnapshot, isAgentAction, isGithubRemote, machineBranchBase, sameBranchState, type MachineBranchSnapshot } from "@/lib/machineBranchStep";
+import { primeSharedPrompts } from "@/lib/sharedSetups";
 import type { SessionEntry } from "@/types/session";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -300,7 +301,8 @@ export function MachineBranchButton({ branch, workspace }: { branch: MachineBran
       if (agent) {
         if (!tabId) throw new Error("Open an agent tab to send this to the agent.");
         agentRun.start(tabId);
-        await backend.send(tabId, agentPrompt(request.action, now), []);
+        await primeSharedPrompts(session.id);
+        await backend.send(tabId, agentPrompt(request.action, now, session.id), []);
       } else {
         const pr = now.pr?.state === "OPEN" ? now.pr : null;
         switch (request.action) {
@@ -430,7 +432,7 @@ export function MachineBranchButton({ branch, workspace }: { branch: MachineBran
               </DropdownMenuItem>
             ))}
             {showGitStep && <DropdownMenuSeparator />}
-            {snapshot?.pr && <DropdownMenuItem onSelect={() => void openUrl(snapshot.pr!.url).catch((reason) => setError(errorText(source, reason)))}>Open pull request</DropdownMenuItem>}
+            {snapshot?.pr && <DropdownMenuItem onSelect={() => void openExternalWebUrl(snapshot.pr!.url).catch((reason) => setError(errorText(source, reason)))}>Open pull request</DropdownMenuItem>}
             {source && <DropdownMenuItem disabled={refreshing} onSelect={() => void refresh(true)}>Refresh Git status</DropdownMenuItem>}
             {workspace && (
               <DropdownMenuItem destructive onSelect={() => openWorkspaceDelete(workspace.projectPath, workspace.path, workspace.name, workspace.host)}>

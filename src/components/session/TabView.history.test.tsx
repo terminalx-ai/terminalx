@@ -1,6 +1,16 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import type { AgentEvent, Payload } from "@/types/events";
 import type { SessionEntry } from "@/types/session";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
@@ -433,5 +443,25 @@ describe("cloud send ownership across connection generations", () => {
     expect(field().value).toBe("P");
     expect(first.send).toHaveBeenCalledTimes(1);
     expect(second.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a mention's @ on an open cloud session (PRO-141)", () => {
+  it("goes as soon as a mention arrives for the session on screen, not only when the view changes", async () => {
+    const { configureMentionMarks, markMentioned, mentionMarked } = await import("@/lib/mentionMarks");
+    configureMentionMarks("account-a");
+    try {
+      render(<CloudTab />);
+      await waitFor(() => expect(field()).toBeTruthy());
+      const key = `cloud:org-1:ws-1:${logSessionId}`;
+      act(() => markMentioned({ id: "m1", organizationId: "org-1", workspaceId: "ws-1", sessionId: logSessionId, at: Date.now() - 1_000 }));
+      await waitFor(() => expect(mentionMarked(key)).toBe(false));
+      // Another session's @ stays.
+      act(() => markMentioned({ id: "m2", organizationId: "org-1", workspaceId: "ws-1", sessionId: "elsewhere", at: Date.now() - 1_000 }));
+      await act(async () => {});
+      expect(mentionMarked("cloud:org-1:ws-1:elsewhere")).toBe(true);
+    } finally {
+      configureMentionMarks(null);
+    }
   });
 });

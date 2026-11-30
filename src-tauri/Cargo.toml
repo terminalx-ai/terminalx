@@ -1,6 +1,6 @@
 [package]
 name = "raccoon"
-version = "0.2.41"
+version = "0.2.45"
 description = "TerminalX — a desktop workbench for coding agents"
 authors = ["Paresh Dudhat"]
 edition = "2021"
@@ -26,7 +26,6 @@ desktop = [
     # A start that fails says why before any window exists (`startup_error`).
     "dep:rfd",
     "dep:tauri-plugin-process",
-    "dep:tauri-plugin-shell",
     "dep:tauri-plugin-window-state",
     "dep:tauri-plugin-global-shortcut",
     "dep:tauri-plugin-notification",
@@ -65,6 +64,7 @@ serde_json = { version = "1", optional = true }
 tempfile = "3"
 aes-gcm = "0.10.3"
 flate2 = "1"
+tar = "0.4.46"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 http-range = "0.1"
 tokio-util = { version = "0.7", features = ["io", "rt"] }
@@ -75,7 +75,6 @@ tauri-plugin-dialog = { version = "2", optional = true }
 # The version tauri-plugin-dialog uses, with its features: no new crates.
 rfd = { version = "0.16", optional = true, default-features = false }
 tauri-plugin-process = { version = "2", optional = true }
-tauri-plugin-shell = { version = "2", optional = true }
 tauri-plugin-window-state = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -193,7 +192,7 @@ objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSBu
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"], optional = true }
 objc2-avf-audio = { version = "0.3", features = ["AVAudioEngine", "AVAudioNode", "AVAudioIONode", "AVAudioBuffer", "AVAudioFormat", "AVAudioTime", "AVAudioTypes", "block2"], optional = true }
 block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "NSBundle", "NSDictionary", "NSNotification", "NSOperation", "block2"], optional = true }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSBundle", "NSDictionary", "NSNotification", "NSOperation", "block2"], optional = true }
 objc2-speech = { version = "0.3", default-features = false, features = ["std", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFTranscription", "SFTranscriptionSegment", "SFErrors", "block2", "objc2-avf-audio"], optional = true }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings"], optional = true }
 transcribe-cpp = { version = "0.2", default-features = false, features = ["metal"], optional = true }
@@ -218,7 +217,7 @@ opt-level = 0
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = 3
 panic = "abort"
 strip = true
 

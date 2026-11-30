@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { ArrowUpRight, ChevronRight, CircleAlert, CircleCheck, CircleMinus, CircleX, ExternalLink, Loader2, LoaderCircle, RefreshCw, RotateCcw, Wrench, X } from "@/icons";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import type { CheckLog, PrCheck, PullRequest } from "@/lib/api";
 import type { GitSource } from "@/lib/gitSource";
 import { actionsRuns, checkBucket, checkCounts, checkLine, checkMinutes, checkStateLabel, checkSummary, checkTime, isFailingCheck, isRequiredCheck, minutesLabel, RUNNING_CHECKS, webUrl } from "@/lib/checks";
@@ -68,7 +68,7 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
   return <div className="flex min-w-0 flex-col" data-testid="pr-checks">
     {failing ? (
       <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline bg-destructive/5 px-3 py-1.5" data-testid="checks-failed-band">
-        <span className="text-[13px] font-medium text-destructive">{counts.failed} of {counts.total} checks failed</span>
+        <span className="text-xs font-medium text-destructive">{counts.failed} of {counts.total} checks failed</span>
         {extra && <span className="text-xs text-faint">· {extra}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {canRerun && <Button size="sm" variant="outline" disabled={disabled || !failedRuns.some((c) => !runRunning(c.actions!.runId))} onClick={() => onRerun(true)}><RotateCcw />Re-run failed</Button>}
@@ -93,8 +93,8 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
         const inline = selected === key;
         const openLog = () => onOpenLog ? onOpenLog(c) : setSelected(inline ? null : key);
         const logButton = hasLog && finished && <Button size="sm" variant="ghost" className={cn("h-6 px-1.5", !failed && "opacity-0 group-hover/check:opacity-100 focus-visible:opacity-100")} aria-label={`View logs for ${c.name}`} aria-expanded={onOpenLog ? undefined : inline} onClick={openLog}>Logs</Button>;
-        const external = !hasLog && webUrl(c.url) && <Button size="icon-xs" variant="ghost" className="opacity-0 group-hover/check:opacity-100 focus-visible:opacity-100" onClick={() => void openUrl(webUrl(c.url)!)} aria-label={`Open on GitHub: ${c.name}`} title="Open on GitHub"><ExternalLink /></Button>;
-        if (!failing) return <li key={key} className={cn("group/check flex min-h-8 min-w-0 items-center gap-2 px-3 text-[13px]", inCentre && "bg-veil-strong")} aria-label={`${c.name}: ${c.state}`}>
+        const external = !hasLog && webUrl(c.url) && <Button size="icon-xs" variant="ghost" className="opacity-0 group-hover/check:opacity-100 focus-visible:opacity-100" onClick={() => void openExternalWebUrl(webUrl(c.url)!)} aria-label={`Open on GitHub: ${c.name}`} title="Open on GitHub"><ExternalLink /></Button>;
+        if (!failing) return <li key={key} className={cn("group/check flex min-h-8 min-w-0 items-center gap-2 px-3 text-xs", inCentre && "bg-veil-strong")} aria-label={`${c.name}: ${c.state}`}>
           <CheckIcon state={c.state} />
           <CheckName check={c} />
           {required && <RequiredChip />}
@@ -105,7 +105,7 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
         return <li key={key} className={cn("group/check flex min-h-12 min-w-0 items-center gap-2.5 border-b border-hairline px-3 py-1.5", inCentre && "bg-veil-strong")} aria-label={`${c.name}: ${c.state}`}>
           <CheckIcon state={c.state} large />
           <div className="flex min-w-0 flex-1 flex-col">
-            <div className="flex min-w-0 items-center gap-1.5 text-[13px]"><CheckName check={c} />{required && <RequiredChip />}</div>
+            <div className="flex min-w-0 items-center gap-1.5 text-xs"><CheckName check={c} />{required && <RequiredChip />}</div>
             <div className="truncate text-xs text-faint" title={c.summary ?? undefined}>{checkLine(c, now)}</div>
           </div>
           <span className="flex shrink-0 items-center gap-0.5">
@@ -130,7 +130,7 @@ function CheckName({ check }: { check: PrCheck }) {
   const url = webUrl(check.url);
   const className = "min-w-0 truncate text-left text-foreground";
   return url
-    ? <button type="button" onClick={() => void openUrl(url)} className={cn(className, "hover:underline")} title={`${check.name}: ${check.state}`}>{check.name}</button>
+    ? <button type="button" onClick={() => void openExternalWebUrl(url)} className={cn(className, "hover:underline")} title={`${check.name}: ${check.state}`}>{check.name}</button>
     : <span className={className} title={`${check.name}: ${check.state}`}>{check.name}</span>;
 }
 
@@ -146,8 +146,8 @@ function CheckRow({ check, emphasis, className, children }: { check: PrCheck; em
   return <div aria-label={`${check.name}: ${check.state}`} className={cn("flex min-w-0 items-center gap-2 text-xs", className)}>
     <CheckIcon state={check.state} />
     <span className="flex min-w-0 flex-1 items-baseline gap-2">
-      {url ? <button type="button" onClick={() => void openUrl(url)} className={cn(name, "hover:underline")} title={`${check.name}: ${check.state}`}>{check.name}</button> : <span className={name} title={`${check.name}: ${check.state}`}>{check.name}</span>}
-      {check.summary && <span className="min-w-0 truncate text-[11px] text-faint" title={check.summary}>{check.summary}</span>}
+      {url ? <button type="button" onClick={() => void openExternalWebUrl(url)} className={cn(name, "hover:underline")} title={`${check.name}: ${check.state}`}>{check.name}</button> : <span className={name} title={`${check.name}: ${check.state}`}>{check.name}</span>}
+      {check.summary && <span className="min-w-0 truncate text-2xs text-faint" title={check.summary}>{check.summary}</span>}
     </span>
     {children}
   </div>;
@@ -161,7 +161,7 @@ function TimedCheckRow({ check, now }: { check: PrCheck; now: number }) {
     <span className={cn("w-16 shrink-0", checkBucket(check.state) === "failed" ? "text-destructive" : "text-muted-foreground")}>{checkStateLabel(check.state)}</span>
     <span className="w-12 shrink-0 text-right tabular-nums text-muted-foreground">{minutes == null ? "" : minutesLabel(minutes)}</span>
     {url
-      ? <button type="button" onClick={() => void openUrl(url)} aria-label={`Open the run: ${check.name}`} title="Open the run" className="shrink-0 text-faint hover:text-foreground"><ArrowUpRight className="size-3.5" /></button>
+      ? <button type="button" onClick={() => void openExternalWebUrl(url)} aria-label={`Open the run: ${check.name}`} title="Open the run" className="shrink-0 text-faint hover:text-foreground"><ArrowUpRight className="size-3.5" /></button>
       : <span className="w-3.5 shrink-0" aria-hidden />}
   </CheckRow>;
 }
@@ -179,8 +179,8 @@ export function PipelineCheckList({ view, now }: { view: PipelineChecksView; now
   return <section aria-label="Required checks" data-testid="pipeline-checks" className="min-w-0 overflow-hidden rounded-lg bg-well">
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 pt-2.5">
       <span className="text-xs font-medium">Required checks</span>
-      <span className="font-mono text-[11px] text-faint">{view.commit.slice(0, 7)}</span>
-      {clock && <span data-testid="pipeline-checks-clock" className="ml-auto text-[11px] text-muted-foreground">{clock}</span>}
+      <span className="font-mono text-2xs text-faint">{view.commit.slice(0, 7)}</span>
+      {clock && <span data-testid="pipeline-checks-clock" className="ml-auto text-2xs text-muted-foreground">{clock}</span>}
     </div>
     <div role="progressbar" aria-label="Time waited" aria-valuemin={0} aria-valuemax={view.limitMinutes} aria-valuenow={Math.min(view.waitedMinutes ?? 0, view.limitMinutes)} className="mx-3 mb-2.5 mt-2 h-1 overflow-hidden rounded-full bg-veil-raised">
       <div className={cn("h-full rounded-full", failed ? "bg-destructive" : view.outcome === "stalled" ? "bg-warning" : "bg-info")} style={{ width: `${progress * 100}%` }} />
@@ -190,7 +190,7 @@ export function PipelineCheckList({ view, now }: { view: PipelineChecksView; now
       {view.required.map((check, index) => <li key={checkKey(check, index)}><TimedCheckRow check={check} now={now} /></li>)}
     </ul>
     {view.optional.length > 0 && <div className="border-t border-hairline">
-      <button type="button" aria-expanded={optionalOpen} onClick={() => setOptionalOpen((open) => !open)} className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-[11px] text-muted-foreground hover:text-foreground">
+      <button type="button" aria-expanded={optionalOpen} onClick={() => setOptionalOpen((open) => !open)} className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-2xs text-muted-foreground hover:text-foreground">
         <ChevronRight className={cn("size-3 shrink-0 transition-transform", optionalOpen && "rotate-90")} />
         Optional
         <span className="truncate text-faint">{checkSummary(view.optional)}</span>
@@ -233,7 +233,7 @@ function CheckLogView({ pr, check, source, onClose }: { pr: PullRequest; check: 
     <div className="flex flex-wrap gap-1 p-1">
       <Button size="sm" variant="ghost" disabled={!log?.text} onClick={() => void copy(plainLog(log!.text), "Log")}>Copy log</Button>
       <Button size="sm" variant="ghost" onClick={() => void copy(`${check.name}: ${check.state}\nPR: ${pr.url}\nRun: ${check.actions!.runId}${check.actions!.jobId ? ` · Job: ${check.actions!.jobId}` : ""}\n${check.url}`, "Details")}>Copy details</Button>
-      <Button size="sm" variant="ghost" onClick={() => void openUrl(check.url!)}>Open on GitHub</Button>
+      <Button size="sm" variant="ghost" onClick={() => void openExternalWebUrl(check.url!)}>Open on GitHub</Button>
     </div>
     {notice && <p role="status" className="px-2 text-xs text-faint">{notice}</p>}
     {copyError && <p role="alert" className="px-2 py-1 text-xs text-destructive">{copyError}</p>}
@@ -267,7 +267,7 @@ export function Deployments({ pr }: { pr: PullRequest }) {
       return <div key={`${deployment.name}:${index}`} className="flex min-w-0 items-center gap-2 text-xs">
         <CheckIcon state={deployment.state} />
         <span className="truncate text-muted-foreground">{deployment.name}</span>
-        {url && <button type="button" onClick={() => void openUrl(url)} title={url} className="min-w-0 truncate text-faint hover:underline">{url}</button>}
+        {url && <button type="button" onClick={() => void openExternalWebUrl(url)} title={url} className="min-w-0 truncate text-faint hover:underline">{url}</button>}
       </div>;
     })}
   </section>;
@@ -316,7 +316,7 @@ export function ReviewThreadList({ workspace, view }: { workspace: string; view:
         <button type="button" aria-label={`Go to review thread ${githubReviewLocation(thread)}`} title={thread.path}
           onClick={() => { setNotice(null); void requestThreadJump(workspace, thread).then((shown) => { if (!shown) setNotice(`${thread.path} is not in the Changes diff.`); }); }}
           className="flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-veil">
-          <span aria-hidden className="mt-px flex size-4 shrink-0 items-center justify-center rounded-full bg-veil-strong text-[9px] font-semibold text-muted-foreground">{threadInitials(githubAuthorName(thread.comments[0]))}</span>
+          <span aria-hidden className="mt-px flex size-4 shrink-0 items-center justify-center rounded-full bg-veil-strong text-3xs font-semibold text-muted-foreground">{threadInitials(githubAuthorName(thread.comments[0]))}</span>
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex min-w-0 items-baseline gap-2">
               <span className={cn("min-w-0 truncate font-mono text-xs", thread.isResolved ? "text-faint" : "text-foreground")}>{threadLine(thread)}</span>

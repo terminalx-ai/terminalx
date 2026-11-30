@@ -126,6 +126,8 @@ fn detached_turn_and_permission_keep_the_same_owner_and_history() {
 #[test]
 fn disconnect_releases_unacknowledged_output_and_reattach_reads_the_retained_tail() {
     let world = AgentWorld::new();
+    // Pin scrollback to the 1 MiB minimum (PRO-192 default is 10 MiB) so the 4 MiB flood below overflows it.
+    std::fs::write(world.data.join("settings.json"), json!({ "terminal": { "scrollbackMb": 1 } }).to_string()).unwrap();
     let mut serve = Serve::start(world.command(), &world.data);
     let created = serve.control("sessions.create", json!({
         "project":world.project, "agent":"claude", "prompt":"echo:ready",
@@ -152,10 +154,13 @@ fn disconnect_releases_unacknowledged_output_and_reattach_reads_the_retained_tai
     });
     assert_eq!(output.0["pid"], pid);
     assert_eq!(output.0["running"], true);
-    assert!(output.1.len() <= 512 * 1024, "history is bounded");
+    assert!(output.1.len() <= 1024 * 1024, "history is bounded");
     let mut stream = Stream::open(&serve);
     stream.send(json!({"method":"attach","id":id,"token":"new-view"}));
-    let replay = stream.pty(&id);
+    let mut replay = Vec::with_capacity(output.1.len());
+    while replay.len() < output.1.len() {
+        replay.extend_from_slice(&stream.pty(&id));
+    }
     assert_eq!(replay, output.1, "reattach hands over the retained bytes exactly once");
     stream.send(json!({"method":"ack","id":id,"token":"new-view","drawn":replay.len()}));
     common::agent::wait_until("the replay acknowledgement", || {

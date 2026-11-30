@@ -1,10 +1,12 @@
-import { cloneElement, createContext, useContext, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { cloneElement, createContext, isValidElement, useContext, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { ThisComputer, thisComputer, profile, secretStore, secretStoreShort, secretStoreThe, secretStoreWord } from "@/lib/platform";
 import { createPortal } from "react-dom";
 import { SETTING_ROW_CLASS, type SettingRow } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
 import { SHORTCUT_ACTIONS } from "@/lib/shortcuts";
 import { setPrefs } from "@/lib/prefs";
+import { setDesktopNotifications } from "@/lib/desktopNotifications";
+import { DEFAULT_COMPLETION_SOUND } from "@/lib/completionSounds";
 import { SettingRowActions } from "./SettingRowActions";
 import { userFileKeys } from "@/lib/settingSources";
 import { UserFileRowAccessory } from "./SettingSources";
@@ -31,16 +33,22 @@ export const SETTINGS_SECTIONS = {
   account: { title: "Account", group: "Personal", entry: "account.identity", subtitle: `Your TerminalX account, ${thisComputer}’s name and what it shares.` },
   appearance: { title: "Appearance", group: "Personal", entry: "appearance.theme", subtitle: "Theme, text size, the sidebar and the status bar." },
   shortcuts: { title: "Keyboard shortcuts", group: "Personal", entry: "shortcuts.systemWide", subtitle: "Keys for every action. Change one by recording a new key." },
-  devices: { title: "Devices", group: "Personal", entry: "devices.pairing", subtitle: `Phones paired with ${thisComputer}.` },
+  devices: { title: "Devices", group: "Personal", entry: "devices.remoteControl", subtitle: `Phones paired with ${thisComputer}.` },
   machines: { title: "Machines", group: "Personal", entry: "machines.allowOperating", subtitle: `Operate TerminalX on your other computers from ${thisComputer}, and let them operate it. Sessions, terminals and files stay on the machine that runs them.` },
   // PRO-463, design 09.44: reference information, looked at now and then, so a page of Settings rather than a view of the main window.
   stats: { title: "Stats & usage", group: "Personal", entry: "stats.activity", subtitle: "TerminalX activity plus local Claude and Codex token analytics. Cloud histories are not scanned here." },
   agents: { title: "Agents", group: "Agents & environment", entry: "agents.setup", subtitle: `The agent CLIs TerminalX runs on ${thisComputer}, their sign-ins, and how they work while you wait. Each keeps its own login; local work needs no TerminalX account.` },
+  defaultModels: { title: "Default models", group: "Agents & environment", entry: "defaultModels.slots", subtitle: "Favourite model slots, sharing, Claude output style and Codex personality for new chats." },
+  // PRO-154, designs 10.04 and 10.05: per-action prompts, yours and the organization's.
+  prompts: { title: "Prompts", group: "Agents & environment", entry: "prompts.actions", subtitle: "Instructions TerminalX adds to the agent for each action." },
   orchestrator: { title: "Orchestrator", group: "Agents & environment", entry: "orchestrator.requireApproval", subtitle: "How a lead session splits a goal across workers." },
   environment: { title: "Environment", group: "Agents & environment", entry: "environment.variables", subtitle: `Variables for new agent and shell tabs, kept in ${secretStoreShort}.` },
+  // PRO-239, designs 10.09–10.18: offered while an organization reports organization.mcp-servers.v1.
+  mcp: { title: "MCP", group: "Agents & environment", entry: "mcp.servers", subtitle: "Servers your agents can call. TerminalX writes them into each agent’s own config and checks they answer." },
   localVms: { title: "Local VMs", group: "Agents & environment", entry: "localVms.tasks", subtitle: "Virtual machines an agent can use as its computer." },
   transcription: { title: "Transcription", group: "Agents & environment", entry: "transcription.model", subtitle: "Dictation: the model, your microphone and your words." },
-  integrations: { title: "Integrations", group: "Agents & environment", entry: "integrations.github", subtitle: "GitHub and Linear, for issues and pull requests." },
+  integrations: { title: "Connections", group: "Agents & environment", entry: "integrations.github", subtitle: "GitHub, Linear, and cloud workspace port forwarding." },
+  git: { title: "Git", group: "Agents & environment", entry: "git.removeWorkspaceBehavior", subtitle: "Workspace removal and Git defaults." },
   projects: { title: "Project templates", group: "Projects & organizations", entry: "projects.templates", subtitle: "Starting points for new projects." },
   repositories: { title: "Projects", group: "Projects & organizations", entry: "repositories.rootPath", subtitle: "Where this project’s workspaces live and what runs in them." },
   organizations: { title: "Organizations", group: "Projects & organizations", entry: "organizations.sidebar", subtitle: "Organizations you belong to: members, compute and logins." },
@@ -85,7 +93,7 @@ interface SettingDefinition {
    * (lib/settingsSections.ts `settingOffered`). A whole section behind a
    * switch is `settingsSectionOffered`'s.
    */
-  requires?: "orchestratorRuns" | "localVmTasks" | "opencode" | "bots";
+  requires?: "orchestratorRuns" | "localVmTasks" | "opencode" | "bots" | "intro";
   /** Only a Mac has it, so elsewhere neither its page nor Settings search offers it. */
   macOnly?: boolean;
 }
@@ -107,19 +115,26 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
     }
     // SettingRow's own structure and classes (controls.tsx), with the row's “…” actions beside the title (design 09.04, 09.23).
     const { label = definition.title, description = definition.hideDescription ? undefined : definition.description, control = null, stacked, disabled, id, titleAccessory } = props;
+    const labelId = id ?? `setting-label-${definition.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+    const labelledControl = isValidElement<Record<string, unknown>>(control)
+      && !control.props["aria-label"]
+      && !control.props["aria-labelledby"]
+      && (control.props.children === undefined || control.type === "select")
+      ? cloneElement(control, { "aria-labelledby": labelId })
+      : control;
     return <div {...anchor} className="group/setting min-w-0 outline-none">
       <div className={cn(SETTING_ROW_CLASS, disabled && "opacity-60")}>
         <div className={cn("flex gap-4", stacked ? "flex-col" : "items-center justify-between")}>
           <div className="min-w-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-medium">
-              <span id={id} className="min-w-0">{label}</span>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
+              <span id={labelId} className="min-w-0">{label}</span>
               {accessory}
               {titleAccessory}
               {!definition.hideRowMenu && <SettingRowActions id={definition.id as SettingId} title={definition.title} label={label} userKeys={keys.length ? keys : undefined} />}
             </div>
             {description && <div className="text-xs leading-relaxed text-muted-foreground">{description}</div>}
           </div>
-          <div className={cn(stacked ? "" : "shrink-0")}>{control}</div>
+          <div className={cn(stacked ? "" : "shrink-0")}>{labelledControl}</div>
         </div>
       </div>
     </div>;
@@ -146,6 +161,72 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.updateChannel" },
   }),
   defineSetting({
+    id: "about.restartWhenIdle", section: "about", title: "Restart to update when idle",
+    description: "Install a downloaded update once no tab is working or holding a queued message.",
+    searchTerms: ["about", "updates", "restart", "idle", "auto update", "relaunch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.restartToUpdateWhenIdle" },
+  }),
+  defineSetting({
+    id: "advanced.worktreeDir", section: "advanced", title: "Worktree folder for new projects",
+    description: "Where new workspaces go unless a project sets its own. Applies to new worktrees only.",
+    searchTerms: ["advanced", "worktree", "folder", "directory", "path", "workspaces", "storage"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#worktreeDir" }, layout: "content",
+  }),
+  defineSetting({
+    id: "git.removeWorkspaceBehavior", section: "git", title: "When removing a workspace",
+    description: "The default in the remove dialog. Unpushed commits and open PRs still ask first.",
+    searchTerms: ["git", "remove", "workspace", "delete", "branch", "keep", "ask", "worktree", "storage"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#removeWorkspaceBehavior" },
+  }),
+  defineSetting({
+    id: "git.createPrInstructions", section: "git", title: "Create PR instructions",
+    description: "Extra instructions appended when the agent writes a pull request title and description.",
+    searchTerms: ["git", "pr", "pull request", "create pr", "instructions", "prompt", "template"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.createPrInstructions" }, layout: "content",
+  }),
+  defineSetting({
+    id: "git.treatOptionalChecksAsBlocking", section: "git", title: "Treat optional checks as blocking",
+    description: "Hide Merge while any check has failed, including ones GitHub calls optional.",
+    searchTerms: ["git", "pr", "checks", "optional", "blocking", "merge", "ci"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.treatOptionalChecksAsBlocking" },
+  }),
+  defineSetting({
+    id: "git.openPrIn", section: "git", title: "Open pull requests in",
+    description: "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
+    searchTerms: ["git", "pr", "pull request", "open", "github", "linear", "graphite"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.openPrIn" },
+  }),
+  defineSetting({
+    id: "git.showAutomergeButton", section: "git", title: "Show an automerge button",
+    description: "Show a GitHub Automerge toggle on open pull requests in the PR tab.",
+    searchTerms: ["git", "pr", "automerge", "auto-merge", "merge"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.showAutomergeButton" },
+  }),
+  defineSetting({
+    id: "git.useStackedPrs", section: "git", title: "Use stacked pull requests",
+    description: "Tell agents they may use gh stack to split work into stacked PRs.",
+    searchTerms: ["git", "pr", "stack", "stacked", "pull request"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.useStackedPrs" },
+  }),
+  defineSetting({
+    id: "git.nameBranchesFromFirstMessage", section: "git", title: "Name branches from the first message",
+    description: "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+    searchTerms: ["git", "branch", "rename", "first message", "placeholder", "naming"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.nameBranchesFromFirstMessage" },
+  }),
+  defineSetting({
+    id: "git.renameSessionWithBranch", section: "git", title: "Rename the session when its branch is named",
+    description: "Also update an unpinned session title when its placeholder branch is automatically named.",
+    searchTerms: ["git", "branch", "rename", "session", "title"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.renameSessionWithBranch" },
+  }),
+  defineSetting({
+    id: "git.branchPrefix", section: "git", title: "Branch name prefix",
+    description: "Default prefix placed in front of new workspace branches unless a repository overrides it.",
+    searchTerms: ["git", "branch", "prefix", "raccoon", "github", "custom", "none"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#branchPrefix" }, layout: "content",
+  }),
+  defineSetting({
     id: "advanced.claudeExecutable", section: "advanced", title: "Claude Code executable",
     description: "Leave empty to use the one on your PATH. TerminalX checks it with --version.",
     searchTerms: ["advanced", "claude", "executable", "binary", "path", "use system claude code"], scope: "user",
@@ -156,6 +237,30 @@ export const SETTINGS_ROWS = [
     description: "Leave empty to use the one on your PATH. TerminalX checks it with --version.",
     searchTerms: ["advanced", "codex", "executable", "binary", "path", "use system codex"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.executables" }, layout: "content",
+  }),
+  defineSetting({
+    id: "advanced.terminalScrollback", section: "advanced", title: "Terminal scrollback",
+    description: "Maximum output kept per terminal tab (1–64 MB, default 10 MB), with a total memory guard across panes.",
+    searchTerms: ["advanced", "terminal", "scrollback", "buffer", "history", "memory", "mb", "replay"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#terminal.scrollbackMb" },
+  }),
+  defineSetting({
+    id: "advanced.newTabPresets", section: "advanced", title: "New tab presets",
+    description: "Saved commands offered under Presets in the + new-tab menu.",
+    searchTerms: ["advanced", "new tab", "presets", "commands", "terminal", "shell", "repl"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#newTabPresets" }, layout: "content",
+  }),
+  defineSetting({
+    id: "advanced.defaultNewTab", section: "advanced", title: "Default for new tabs",
+    description: "What ⌘T and clicking + open: an installed agent, a saved preset, a plain terminal, or the new-tab menu.",
+    searchTerms: ["advanced", "default", "new tab", "preset", "terminal", "agent", "shortcut"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#defaultNewTab" },
+  }),
+  defineSetting({
+    id: "advanced.syncFilesInNewCloudWorkspaces", section: "advanced", title: "Sync files in new cloud workspaces",
+    description: "Start syncing files to this computer when opening a local terminal or running a local task in a new cloud workspace. Gitignored files and secrets stay out.",
+    searchTerms: ["advanced", "cloud", "sync", "mirror", "files", "local terminal", "gitignore"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.syncFilesInNewCloudWorkspaces" },
   }),
   defineSetting({
     id: "about.version", section: "about", title: "About TerminalX",
@@ -176,6 +281,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "action", location: "TerminalX Support" },
   }),
   defineSetting({
+    id: "about.help", section: "about", title: "Help",
+    description: "Open documentation, send feedback, or inspect local diagnostics.",
+    searchTerms: ["about", "help", "documentation", "docs", "feedback", "diagnostics"], scope: "user",
+    storage: { kind: "action", location: "Documentation, feedback dialog and local diagnostics" }, layout: "content",
+  }),
+  defineSetting({
+    id: "about.diagnostics", section: "about", title: "Diagnostics",
+    description: "Local versions, agent paths, control socket state, health checks, recent log errors and redacted JSON export.",
+    searchTerms: ["about", "diagnostics", "health", "checks", "logs", "socket", "export", "json", "full disk access"], scope: "user",
+    storage: { kind: "action", location: "Local diagnostics report" }, layout: "content",
+  }),
+  defineSetting({
     id: "about.changelog", section: "about", title: "Changelog",
     description: "Changes in each version of TerminalX.",
     searchTerms: ["about", "changelog"], scope: "user",
@@ -192,6 +309,18 @@ export const SETTINGS_ROWS = [
     description: "Sign in or out of the optional TerminalX account.",
     searchTerms: ["account", "terminalx", "account"], scope: "user",
     storage: { kind: "system", location: secretStore }, layout: "content",
+  }),
+  defineSetting({
+    id: "account.github", section: "account", title: "GitHub",
+    description: "Choose how TerminalX signs in to GitHub on this computer: GitHub CLI or a personal access token.",
+    searchTerms: ["account", "github", "pat", "token", "gh", "cli"], scope: "user",
+    storage: { kind: "system", location: `GitHub CLI or ${secretStore}` }, layout: "content",
+  }),
+  defineSetting({
+    id: "account.linear", section: "account", title: "Linear",
+    description: "Connect your Linear workspace with OAuth or a personal API key.",
+    searchTerms: ["account", "linear", "oauth", "issues", "token"], scope: "user",
+    storage: { kind: "service", location: `Linear OAuth tokens in ${secretStore}` }, layout: "content",
   }),
   defineSetting({
     id: "account.machineName", section: "account", title: `${ThisComputer}’s name`,
@@ -267,6 +396,30 @@ export const SETTINGS_ROWS = [
     storage: { kind: "system", location: `Agent CLI installations and credentials; API keys in ${secretStoreThe}, $TERMINALX_HOME/agent-logins.json names which login each agent uses` }, layout: "content",
   }),
   defineSetting({
+    id: "defaultModels.slots", section: "defaultModels", title: "Favourite model slots",
+    description: "Five quick-switch slots bound to Ctrl+Cmd+1–5. Slot 1 starts new chats; drag slots to reorder.",
+    searchTerms: ["default models", "favourite", "favorite", "slots", "model", "effort", "fast", "shortcut"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#favouriteModelSlots" }, layout: "content",
+  }),
+  defineSetting({
+    id: "defaultModels.reviewModel", section: "defaultModels", title: "Review model",
+    description: "Used when you press Review or ask for a second opinion.",
+    searchTerms: ["review", "model", "default models", "second opinion", "reviewer", "diff"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#reviewModel" },
+  }),
+  defineSetting({
+    id: "defaultModels.claudeOutputStyle", section: "defaultModels", title: "Claude output style",
+    description: "Passed to new Claude Code chats via --settings outputStyle.",
+    searchTerms: ["claude", "output style", "proactive", "concise", "explanatory", "learning", "default models"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.claudeOutputStyle" },
+  }),
+  defineSetting({
+    id: "defaultModels.codexPersonality", section: "defaultModels", title: "Codex personality",
+    description: "Passed to new Codex chats via -c personality.",
+    searchTerms: ["codex", "personality", "pragmatic", "friendly", "none", "default models"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.codexPersonality" },
+  }),
+  defineSetting({
     id: "appearance.theme", hideDescription: true, hideRowMenu: true, section: "appearance", title: "Theme",
     description: "Choose the application color palette.",
     searchTerms: ["appearance", "theme"], scope: "user",
@@ -277,6 +430,66 @@ export const SETTINGS_ROWS = [
     description: `System follows ${profile.osName} and switches with it.`,
     searchTerms: ["appearance", "mode", "dark", "light", "dark mode", "light mode", "system"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.mode" },
+  }),
+  defineSetting({
+    id: "appearance.accent", section: "appearance", title: "Accent",
+    description: "Buttons, focus rings and the working indicator.",
+    searchTerms: ["appearance", "accent", "color", "colour", "focus", "buttons", "working"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.accent" },
+  }),
+  defineSetting({
+    id: "appearance.lowContrast", section: "appearance", title: "Low contrast",
+    description: "Softer text and borders in dark palettes.",
+    searchTerms: ["appearance", "low contrast", "dim", "soft", "dark", "accessibility"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.lowContrast" },
+  }),
+  defineSetting({
+    id: "appearance.colourVision", section: "appearance", title: "Colour vision",
+    description: "Remaps additions, removals, success and warning colours, including diffs.",
+    searchTerms: ["appearance", "colour vision", "color vision", "colorblind", "colourblind", "deuteranopia", "protanopia", "tritanopia", "accessibility"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.colourVision" },
+  }),
+  defineSetting({
+    id: "appearance.appZoom", section: "appearance", title: "App zoom",
+    description: "Scales every window. Window controls stay where they are.",
+    searchTerms: ["appearance", "zoom", "scale", "bigger", "smaller", "magnify", "display"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.appZoom" },
+  }),
+  defineSetting({
+    id: "appearance.codeFont", section: "appearance", title: "Code font",
+    description: "Monospace font for editors, diffs and code blocks.",
+    searchTerms: ["appearance", "font", "code font", "monospace", "geist", "ia writer", "custom font", "typography"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.codeFont, preferences.codeFontCustom" },
+  }),
+  defineSetting({
+    id: "appearance.codeLigatures", section: "appearance", title: "Code ligatures",
+    description: "Join character pairs such as => and != in editors and diffs. Needs a font with ligatures.",
+    searchTerms: ["appearance", "font", "ligatures", "code ligatures", "operators"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.codeLigatures" },
+  }),
+  defineSetting({
+    id: "appearance.codeTheme", section: "appearance", title: "Code theme",
+    description: "Syntax highlighting palette for editors, diffs and chat code blocks.",
+    searchTerms: ["appearance", "code theme", "syntax", "highlighting", "dracula", "nord", "catppuccin", "tokyo night", "gruvbox", "solarized"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.codeTheme" },
+  }),
+  defineSetting({
+    id: "appearance.markdownStyle", section: "appearance", title: "Markdown style",
+    description: "How markdown file previews render. Chat transcripts stay in the default style.",
+    searchTerms: ["appearance", "markdown", "style", "tufte", "serif", "preview", "side notes"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.markdownStyle" },
+  }),
+  defineSetting({
+    id: "appearance.terminalFont", section: "appearance", title: "Terminal font",
+    description: "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
+    searchTerms: ["appearance", "font", "terminal font", "shell font", "nerd font", "monospace"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.terminalFont" },
+  }),
+  defineSetting({
+    id: "appearance.terminalFontSize", section: "appearance", title: "Terminal font size",
+    description: "Font size inside every terminal tab, from 10 to 20 px.",
+    searchTerms: ["appearance", "font", "font size", "terminal font size", "terminal size"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.terminalFontSize" },
   }),
   defineSetting({
     id: "general.textSize", section: "general", title: "Text size",
@@ -399,6 +612,24 @@ export const SETTINGS_ROWS = [
     storage: { kind: "service", location: "TerminalX runtime: local transcript scan" }, layout: "content",
   }),
   defineSetting({
+    id: "devices.remoteControl", section: "devices", title: "Allow remote control",
+    description: `Paired phones can control ${thisComputer}. Connections are end-to-end encrypted; the relay only passes sealed messages.`,
+    searchTerms: ["devices", "remote", "control", "phone", "relay", "lan", "pairing"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.remoteControl" },
+  }),
+  defineSetting({
+    id: "devices.keepAwake", section: "devices", title: `Keep ${thisComputer} awake while a phone is connected`,
+    description: `Only while ${thisComputer} is plugged in.`,
+    searchTerms: ["devices", "keep", "awake", "sleep", "phone", "power", "plugged in"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.keepAwake" },
+  }),
+  defineSetting({
+    id: "devices.guestsMayApprove", section: "devices", title: "Guests may approve permissions",
+    description: "Off by default.",
+    searchTerms: ["devices", "guests", "approve", "permissions", "share", "session"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.guestsMayApprovePermissions" },
+  }),
+  defineSetting({
     id: "devices.pairing", section: "devices", title: "Pair a phone",
     description: "Choose Relay or LAN and create a one-time pairing code.",
     searchTerms: ["devices", "pair", "a", "phone"], scope: "user",
@@ -415,6 +646,12 @@ export const SETTINGS_ROWS = [
     description: `Variables for new local agent and shell tabs. Repository values override user values. All values are stored in ${secretStoreShort} on ${thisComputer}.`,
     searchTerms: ["environment", "variables", "env", "dotenv", "secrets", "keychain", "repository", "overrides", "import"], scope: "user",
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names and revisions)` }, layout: "content",
+  }),
+  defineSetting({
+    id: "mcp.servers", section: "mcp", title: "MCP servers",
+    description: "MCP servers for Claude Code and Codex on this Mac: added by URL or command, imported from the agents’ own settings, or shared by your organization.",
+    searchTerms: ["mcp", "model context protocol", "servers", "tools", "oauth", "bearer", "token", "headers", "import", "claude", "codex", "shared"], scope: "user",
+    storage: { kind: "file", location: `$TERMINALX_HOME/mcp-servers.json (servers); ${secretStore} (tokens); ~/.claude.json and ~/.codex/config.toml (written)` }, layout: "content", hideDescription: true,
   }),
   defineSetting({
     id: "experimental.nativeCodex", section: "experimental", title: "Native Codex",
@@ -451,6 +688,30 @@ export const SETTINGS_ROWS = [
     description: BOTS_DESCRIPTION,
     searchTerms: ["experimental", "bots", "bot", "employees", "roles", "cto", "watcher", "hire"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.bots" },
+  }),
+  defineSetting({
+    id: "experimental.matrixWorkingIndicator", section: "experimental", title: "Matrix working indicator",
+    description: "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
+    searchTerms: ["experimental", "matrix", "working", "indicator", "grid", "animation", "sidebar", "overview"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.matrixWorkingIndicator" },
+  }),
+  defineSetting({
+    id: "experimental.agentToolsMcp", section: "experimental", title: "Agent tools over MCP",
+    description: "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+    searchTerms: ["experimental", "mcp", "agent", "tools", "terminalx", "claude", "codex", "progress", "diff"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
+  }),
+  defineSetting({
+    id: "experimental.graphiteStacks", section: "experimental", title: "Graphite stacks",
+    description: "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
+    searchTerms: ["experimental", "graphite", "gt", "stack", "stacked", "pr", "sync"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.graphiteStacks" },
+  }),
+  defineSetting({
+    id: "experimental.intro", section: "experimental", title: "Intro",
+    description: "A short tour beside sign-in on a first run, and Help › Show intro.",
+    searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#introSlides" },
   }),
   defineSetting({
     id: "orchestrator.requireApproval", section: "orchestrator", title: "Ask before a run starts",
@@ -586,18 +847,74 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/cloud-control.json" },
   }),
   defineSetting({
+    id: "general.teamArtifactsPublish", section: "general", title: "Let agents publish team artifacts",
+    description: "Allow agents in local sessions to publish files from their session's folder to everyone in your organization.",
+    searchTerms: ["general", "agents", "publish", "team", "artifacts", "templates", "organization"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/team-artifacts-publish.json" },
+  }),
+  defineSetting({
     id: "general.commandLine", section: "general", title: "Command line tool",
     description: "Install terminalx and its tnx alias in ~/.local/bin so shells and agents can control this app.",
     searchTerms: ["general", "command", "line", "tool"], scope: "user",
     storage: { kind: "file", location: "~/.local/bin/terminalx, ~/.local/bin/tnx" },
   }),
   defineSetting({
+    id: "general.sendKey", section: "general", title: "Send key",
+    description: "Choose whether Enter or Command-Enter sends a message in every composer.",
+    searchTerms: ["general", "send", "key", "enter", "newline", "composer", "shortcut"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sendKey" },
+  }),
+  defineSetting({
+    id: "general.followUps", section: "general", title: "Follow-ups while the agent works",
+    description: "Choose whether follow-ups queue until the turn ends or steer the agent immediately.",
+    searchTerms: ["general", "follow-ups", "queue", "steer", "hold", "composer"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#followUps" },
+  }),
+  defineSetting({
+    id: "general.notifications", section: "general", title: "Desktop notifications",
+    description: "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
+    searchTerms: ["general", "desktop", "notifications", "banners", "alerts"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#notifications" },
+    // Linkable (design 09.04/09.33): local desktop notification switch; reversible with the same switch.
+    linkable: { enable: async () => { await setDesktopNotifications(true); } },
+  }),
+  defineSetting({
+    id: "general.mentionNotifications", section: "general", title: "Mention notifications",
+    description: "When a teammate @mentions you in a shared session.",
+    searchTerms: ["general", "mention", "notifications", "@"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.mentionNotifications" },
+  }),
+  defineSetting({
     id: "general.sounds", section: "general", title: "Sounds",
     description: "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
-    searchTerms: ["general", "sounds"], scope: "user",
+    searchTerms: ["general", "sounds", "completion", "sound", "chime", "audio", "bell"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sounds" },
     // Linkable: an in-app tone on this Mac; off again with the same switch.
-    linkable: { enable: async () => setPrefs({ sounds: true }) },
+    linkable: { enable: async () => setPrefs({ sounds: true, completionSound: DEFAULT_COMPLETION_SOUND }) },
+  }),
+  defineSetting({
+    id: "general.hideSycophanticOpener", section: "general", title: "Hide “You’re absolutely right”",
+    description: "Hide the stock “You’re absolutely right!” opener at the start of agent replies.",
+    searchTerms: ["general", "hide", "absolutely", "right", "opener", "sycophancy", "replies"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.hideSycophanticOpener" },
+  }),
+  defineSetting({
+    id: "general.restartWhenIdle", section: "general", title: "Restart to update when idle",
+    description: "Install a downloaded update once no tab is working or holding a queued message.",
+    searchTerms: ["general", "restart", "update", "idle", "auto", "relaunch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.restartToUpdateWhenIdle" },
+  }),
+  defineSetting({
+    id: "general.longPasteAsAttachment", section: "general", title: "Long pastes become attachments",
+    description: "Text pasted over 5,000 characters becomes a session attachment with an @path mention instead of filling the composer.",
+    searchTerms: ["general", "paste", "long", "attachment", "clipboard", "composer", "5000"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.longPasteAsAttachment" },
+  }),
+  defineSetting({
+    id: "general.richComposer", section: "general", title: "Rich composer with inline chips",
+    description: "Show file mentions, slash commands, skills and linked folders as inline chips in the composer. Off uses a plain text box.",
+    searchTerms: ["general", "composer", "rich", "chips", "mentions", "inline", "editor"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.richComposer" },
   }),
   defineSetting({
     id: "general.animations", section: "general", title: "Pixel raccoon",
@@ -706,6 +1023,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "system", location: "OS permissions" },
   }),
   defineSetting({
+    id: "general.keepAwakeAgents", section: "general", title: "Keep this Mac awake while agents work", macOnly: true,
+    description: "Prevent idle sleep while an agent turn is running. Automatically releases if battery drops below 10%.",
+    searchTerms: ["general", "awake", "sleep", "power", "battery", "caffeinate", "agents"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.keepAwake" },
+  }),
+  defineSetting({
+    id: "general.fullDiskAccess", section: "general", title: "Full Disk Access", macOnly: true,
+    description: "Lets agents read protected macOS folders without failing on permission errors.",
+    searchTerms: ["general", "full", "disk", "access", "privacy", "security", "permissions", "macos"], scope: "user",
+    storage: { kind: "system", location: "macOS Privacy & Security → Full Disk Access" },
+  }),
+  defineSetting({
     id: "general.quitBehavior", section: "general", title: "When quitting TerminalX",
     description: "Keep agents running in the background or stop them when quitting.",
     searchTerms: ["general", "when", "quitting", "terminalx"], scope: "user",
@@ -713,15 +1042,45 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "integrations.github", section: "integrations", title: "GitHub",
-    description: "Issues and pull requests use the GitHub CLI login.",
-    searchTerms: ["integrations", "github"], scope: "user",
+    description: "Issues and pull requests use the GitHub CLI login or a personal access token.",
+    searchTerms: ["integrations", "connections", "github", "pat", "token"], scope: "user",
     storage: { kind: "system", location: "GitHub CLI credentials" }, layout: "content",
   }),
   defineSetting({
     id: "integrations.linear", section: "integrations", title: "Linear",
-    description: "Connect a personal API key for Linear issues.",
-    searchTerms: ["integrations", "linear"], scope: "user",
+    description: "Connect Linear with OAuth or a personal API key for Linear issues.",
+    searchTerms: ["integrations", "connections", "linear", "oauth"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#linearApiKey" }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.portForwardingOneAtATime", section: "integrations", title: "One workspace at a time",
+    description: "Forwarding a cloud workspace’s ports stops forwarding for any other workspace after confirmation.",
+    searchTerms: ["connections", "port", "forwarding", "one", "workspace", "time", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.oneWorkspaceAtATime" },
+  }),
+  defineSetting({
+    id: "integrations.portForwardingStrategy", section: "integrations", title: "Local port strategy",
+    description: "Try the same port as the remote and fall back to the local range when busy, or always allocate from the range.",
+    searchTerms: ["connections", "port", "forwarding", "strategy", "same", "range", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.strategy" },
+  }),
+  defineSetting({
+    id: "integrations.portForwardingRange", section: "integrations", title: "Local port range",
+    description: "Inclusive local port range used when allocating ports or falling back from a busy port.",
+    searchTerms: ["connections", "port", "forwarding", "range", "local", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.rangeFrom, portForwarding.rangeTo" },
+  }),
+  defineSetting({
+    id: "integrations.portForwardingFixedMappings", section: "integrations", title: "Fixed mappings",
+    description: "Pin specific remote ports to fixed local ports on this computer every time they are forwarded.",
+    searchTerms: ["connections", "port", "forwarding", "fixed", "mappings", "pin", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portForwarding.fixedMappings" }, layout: "content",
+  }),
+  defineSetting({
+    id: "prompts.actions", section: "prompts", title: "Action prompts",
+    description: "Your own and your organization’s instructions for new chats, reviews, pull requests, failing checks, conflicts and branch names.",
+    searchTerms: ["prompts", "instructions", "review", "pull request", "checks", "conflicts", "branch", "organization", "shared"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#actionPrompts, fixErrorsInstructions" }, layout: "content",
   }),
   defineSetting({
     id: "localVms.tasks", section: "localVms", title: "Local VM tasks",
@@ -766,6 +1125,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
   }),
   defineSetting({
+    id: "organizations.organizationRoutes", section: "organizations", title: "Organization routes",
+    description: "Custom providers owners and admins set for everyone, per repository.",
+    searchTerms: ["organizations", "organization", "routes", "custom", "provider", "gateway", "endpoint", "repository"], scope: "organization",
+    storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
+  }),
+  defineSetting({
     id: "organizations.agentRoutes", section: "organizations", title: "Model access",
     description: "Choose model routes and provider access.",
     searchTerms: ["organizations", "model", "access"], scope: "organization",
@@ -799,6 +1164,12 @@ export const SETTINGS_ROWS = [
     id: "organizations.environment", section: "organizations", title: "Environment",
     description: "Configure and build the cloud workspace environment.",
     searchTerms: ["organizations", "cloud", "compute", "environment", "build", "versions"], scope: "organization",
+    storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
+  }),
+  defineSetting({
+    id: "organizations.billing", section: "organizations", title: "Billing",
+    description: "Plan, seats and next charge.",
+    searchTerms: ["organizations", "billing", "plan", "seats", "payment", "invoice"], scope: "organization",
     storage: { kind: "service", location: "TerminalX organization service" }, layout: "content",
   }),
   defineSetting({
@@ -836,6 +1207,12 @@ export const SETTINGS_ROWS = [
     description: "Starting points for Create a project. The built-in ones ship with TerminalX; add a folder to start new projects with its files.",
     searchTerms: ["projects", "templates", "template", "quick start", "create a project", "new project", "starter", "folder"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/project-templates.json#templates" }, layout: "content",
+  }),
+  defineSetting({
+    id: "repositories.icon", section: "repositories", title: "Icon",
+    description: "Shown next to the project in the sidebar.",
+    searchTerms: ["repositories", "projects", "general", "icon", "emoji", "favicon", "github", "avatar", "logo", "mascot", "colour", "color"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects.icon" }, layout: "content",
   }),
   defineSetting({
     id: "repositories.rootPath", section: "repositories", title: "Root path",
@@ -887,6 +1264,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].actions" }, layout: "content",
   }),
   defineSetting({
+    id: "repositories.prompts", section: "repositories", title: "Action prompts",
+    description: "General instructions and per-action prompts for agents working in this repository.",
+    searchTerms: ["repository", "project", "prompts", "instructions", "general", "review", "create pr", "fix checks", "resolve conflicts", "branch names"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.prompts" }, layout: "content",
+  }),
+  defineSetting({
     id: "repositories.previewUrls", section: "repositories", title: "Preview URLs",
     description: "Addresses to open for this project's sessions; $PORT and $PORT_n use the session's ports. On the project's General page.",
     searchTerms: ["repository", "projects", "general", "preview", "urls", "localhost", "port", "browser"], scope: "repository",
@@ -897,6 +1280,30 @@ export const SETTINGS_ROWS = [
     description: "Environment variables for this repository's agents and shells, and the ones its settings file documents.",
     searchTerms: ["repository", "environment", "variables", "env", "secrets", "keychain", "dotenv"], scope: "repository",
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names, repository scope)` }, layout: "content",
+  }),
+  defineSetting({
+    id: "repositories.defaultBaseBranch", section: "repositories", title: "Base branch for new workspaces",
+    description: "New workspaces branch from here unless you pick another base.",
+    searchTerms: ["repository", "project", "git", "base", "branch", "default", "workspaces"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.defaultBaseBranch" },
+  }),
+  defineSetting({
+    id: "repositories.remote", section: "repositories", title: "Remote",
+    description: "Where TerminalX pushes, pulls and opens pull requests.",
+    searchTerms: ["repository", "project", "git", "remote", "origin", "upstream", "push", "pull", "pr"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/projects.json#projects[].repositorySettings.remote" },
+  }),
+  defineSetting({
+    id: "repositories.branchPrefix", section: "repositories", title: "Branch name prefix",
+    description: "Put in front of every new workspace branch in this repository.",
+    searchTerms: ["repository", "project", "git", "branch", "prefix", "naming"], scope: "repository",
+    storage: { kind: "file", location: ".terminalx/settings*.json#branchPrefix" }, layout: "content",
+  }),
+  defineSetting({
+    id: "repositories.removeWorkspaceBehavior", section: "repositories", title: "When removing a workspace",
+    description: "The default in the remove dialog for this project.",
+    searchTerms: ["repository", "project", "git", "remove", "workspace", "delete", "branch", "keep", "ask"], scope: "repository",
+    storage: { kind: "file", location: ".terminalx/settings.local.json#removeWorkspaceBehavior" },
   }),
   defineSetting({
     id: "shortcuts.systemWide", section: "shortcuts", title: "System-wide shortcut",
@@ -1145,6 +1552,7 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
   // PRO-463: the row that left Settings for the usage view; the usage is a page of Settings now.
   "general.openUsage": "stats.activity",
   "appearance.openUsage": "stats.activity",
+  "connections": "integrations.github",
 };
 export function settingById(id: string): SettingRegistration | undefined { return byId.get(id) ?? (Object.hasOwn(MOVED_ROWS, id) ? byId.get(MOVED_ROWS[id]) : undefined); }
 export function settingsInSection(section: SettingsSection): readonly SettingRegistration[] { return SETTINGS_ROWS.filter((row) => row.section === section); }
@@ -1167,8 +1575,17 @@ type RegisteredProps = Omit<RowProps, "children" | "control"> & (
 export const SettingControlSlots = createContext<ReadonlyMap<string, HTMLElement> | null>(null);
 export function RegisteredSetting({ setting, ...props }: RegisteredProps) {
   const slots = useContext(SettingControlSlots);
-  const slot = slots && byId.get(setting)!.layout !== "content" && !props.instance ? slots.get(setting) : undefined;
-  return <>{byId.get(setting)!.render(props)}{slot && props.control ? createPortal(props.control, slot) : null}</>;
+  const definition = byId.get(setting)!;
+  const slot = slots && definition.layout !== "content" && !props.instance ? slots.get(setting) : undefined;
+  const portalControl = slot && props.control
+    ? (isValidElement<Record<string, unknown>>(props.control)
+      && !props.control.props["aria-label"]
+      && !props.control.props["aria-labelledby"]
+      && (props.control.props.children === undefined || props.control.type === "select")
+      ? cloneElement(props.control, { "aria-label": props.label ?? definition.title })
+      : props.control)
+    : null;
+  return <>{definition.render(props)}{slot && portalControl ? createPortal(portalControl, slot) : null}</>;
 }
 /** Whether a link names one row (by its id, or a moved row's old id) rather than a section or nothing known. */
 export function isRowLink(target: unknown): boolean {

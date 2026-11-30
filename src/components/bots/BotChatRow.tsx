@@ -53,8 +53,8 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
               >
                 <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] text-foreground" data-testid="bot-chat-title">{title}</span>
-                  <span className="block truncate text-[11.5px] text-faint" data-testid={!sub && source ? "bot-chat-source" : undefined}>
+                  <span className="block truncate text-xs text-foreground" data-testid="bot-chat-title">{title}</span>
+                  <span className="block truncate text-xs text-faint" data-testid={!sub && source ? "bot-chat-source" : undefined}>
                     {place && <span data-testid="bot-chat-place">{place} · </span>}
                     {sub ?? (source ? `${source} · ${relativeTime(chat.modified || chat.created)}` : relativeTime(chat.modified || chat.created))}
                   </span>

@@ -27,8 +27,8 @@ function PrMentionList({ query, items, highlighted, onHover, onPick, empty, note
     list.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: "nearest" });
   }, [highlighted]);
   return (
-    <div ref={list} role="listbox" aria-label="Pull requests" className="max-h-72 overflow-y-auto scrollbar-thin p-1 text-[12.5px]">
-      <div className="flex items-center px-2.5 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-[.08em] text-faint">
+    <div ref={list} role="listbox" aria-label="Pull requests" className="max-h-72 overflow-y-auto scrollbar-thin p-1 text-xs">
+      <div className="flex items-center px-2.5 pb-1 pt-1.5 text-2xs font-medium uppercase tracking-[.08em] text-faint">
         <span>Pull requests</span>
         <span className="ml-auto normal-case tracking-normal" data-testid="pr-mention-query">#{query}</span>
       </div>
@@ -52,13 +52,13 @@ function PrMentionList({ query, items, highlighted, onHover, onPick, empty, note
             <PrStateIcon state={state} />
             <span className="shrink-0 font-mono text-faint">#{pr.number}</span>
             <span className="min-w-0 truncate">{pr.title}</span>
-            <span className="ml-auto shrink-0 pl-2 text-[11px] text-faint">{PR_ROW_LABEL[state]}</span>
+            <span className="ml-auto shrink-0 pl-2 text-2xs text-faint">{PR_ROW_LABEL[state]}</span>
           </div>
         );
       })}
-      {note && <div className="px-2.5 py-1.5 text-[11px] text-destructive" data-testid="picker-note">{note}</div>}
+      {note && <div className="px-2.5 py-1.5 text-2xs text-destructive" data-testid="picker-note">{note}</div>}
       <div className="my-1 border-t border-hairline" />
-      <div className="px-2.5 py-1 text-[11.5px] text-faint">Adds the PR’s title, description and diff as a context file.</div>
+      <div className="px-2.5 py-1 text-xs text-faint">Adds the PR’s title, description and diff as a context file.</div>
     </div>
   );
 }

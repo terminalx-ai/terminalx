@@ -203,16 +203,36 @@ fn codex_version(program: &Path) -> Option<String> {
 }
 
 /// Whether the installed Codex can serve the app-server connection.
+/// Cached per `(resolved binary path, mtime, len)` so repeated tab launches
+/// do not spawn `codex --version` every time while still picking up upgrades.
 fn codex_supported() -> bool {
+    use std::sync::LazyLock;
+    use std::time::SystemTime;
+    type CacheEntry = (PathBuf, Option<SystemTime>, u64, bool, bool);
+    static CACHE: LazyLock<Mutex<Option<CacheEntry>>> = LazyLock::new(|| Mutex::new(None));
+
     let Some(program) = crate::binpath::resolve("codex") else { return false };
-    codex_version(&program).is_some_and(|version| codex::stdio::supported(&version))
+    let workspace = in_workspace();
+    let stamp = std::fs::metadata(&program).ok().map(|meta| (meta.modified().ok(), meta.len()));
+    if let Some((mtime, len)) = stamp {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_path, cached_mtime, cached_len, cached_ws, supported)) = cache.as_ref() {
+            if cached_path == &program && *cached_mtime == mtime && *cached_len == len && *cached_ws == workspace {
+                return *supported;
+            }
+        }
+    }
+    let supported = codex_version(&program).is_some_and(|version| codex::stdio::supported(&version));
+    if let Some((mtime, len)) = stamp {
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, mtime, len, workspace, supported));
+    }
+    supported
 }
 
 impl SessionManager {
     /// A recreated runtime has no writer or queue. Preserve pending text but
     /// retire its queued claim; a crash cannot tell us whether bytes arrived.
-    pub(super) fn reconcile_codex_followups(&self, rt: &mut TabRuntime) -> Result<()> {
-        let events: Vec<AgentEvent> = store::read_lines(&rt.log_path)?;
+    pub(super) fn reconcile_codex_followups_from(&self, rt: &mut TabRuntime, events: &[AgentEvent]) -> Vec<AgentEvent> {
         let mut pending = Vec::new();
         for event in events.iter().filter(|event| event.subagent.is_none()) {
             match &event.payload {
@@ -224,10 +244,11 @@ impl SessionManager {
                 _ => {}
             }
         }
+        let mut published = Vec::with_capacity(pending.len());
         for prompt_seq in pending {
-            self.publish(rt, Payload::PromptWithdrawn { prompt_seq, unconfirmed: true }, None);
+            published.push(self.publish(rt, Payload::PromptWithdrawn { prompt_seq, unconfirmed: true }, None));
         }
-        Ok(())
+        published
     }
 
     /// Native Codex is tried, not required (#644): a tab that has not started
@@ -235,15 +256,21 @@ impl SessionManager {
     /// than the app server's minimum, or missing. Decided at its first launch,
     /// so an update since the tab was made is followed, and under admission
     /// like the terminal engine's own `--help` probe. Says whether it moved.
-    pub(super) fn codex_stdio_falls_back(&self, rt: &TabRuntime, tab: &TabEntry) -> Result<bool> {
-        let first_launch = selected(tab) && tab.provider_session_id.is_none() && tab.fork_from.is_none()
-            && matches!(rt.engine, Engine::None) && rt.child.is_none();
+    /// Runs the multi-second CLI probe outside `Mutex<TabRuntime>` so other
+    /// readers (`running_agents`, `delete_session`) never stall on it.
+    pub(super) fn codex_stdio_falls_back_unlocked(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tab: &TabEntry) -> Result<bool> {
+        let (first_launch, session_id, tab_id) = {
+            let rt = rt_arc.lock().unwrap();
+            let first = selected(tab) && tab.provider_session_id.is_none() && tab.fork_from.is_none()
+                && matches!(rt.engine, Engine::None) && rt.child.is_none();
+            (first, rt.session_id.clone(), rt.tab_id.clone())
+        };
         if !first_launch || codex_supported() { return Ok(false); }
-        index::update_tab(&rt.session_id, &rt.tab_id, |tab| {
+        index::update_tab(&session_id, &tab_id, |tab| {
             if selected(tab) && tab.provider_session_id.is_none() { tab.transport = AgentTransport::Pty; }
             Ok(())
         })?;
-        if let Ok(session) = index::get(&rt.session_id) { self.sink.emit("session_updated", &session); }
+        if let Ok(session) = index::get(&session_id) { self.sink.emit("session_updated", &session); }
         Ok(true)
     }
 
@@ -446,7 +473,7 @@ impl SessionManager {
 
     /// The same runtime lock orders sends and turn completion. Claim exactly
     /// one queue entry before writing it; subsequent sends queue behind it.
-    fn deliver_codex_followup(&self, rt: &mut TabRuntime) -> Result<()> {
+    pub(super) fn deliver_codex_followup(&self, rt: &mut TabRuntime) -> Result<()> {
         if rt.turn_open || !rt.pending.is_empty() || rt.stopping || rt.queued.is_empty() { return Ok(()); }
         if rt.recovery.is_some() {
             self.withdraw_codex_followups(rt);
@@ -467,6 +494,74 @@ impl SessionManager {
         rt.turn_started_at = Some(Instant::now());
         self.set_status(rt, TabStatus::InProgress);
         self.apply_codex_actions(rt, actions)
+    }
+
+    /// The first follow-up carried across a move off an organization route
+    /// (PRO-310) starts Codex again, on the same thread, under the login
+    /// there is now; the rest wait for its turn's end as before.
+    fn deliver_carried_followup(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>) -> Result<()> {
+        self.accepting_work()?;
+        let entry = index::get(&rt.session_id)?;
+        let tab = entry.tab(&rt.tab_id).context("tab not found")?.clone();
+        Stdio::validate_mode(&tab.permission_mode)?;
+        self.reclaim_ended_codex_stdio(rt);
+        anyhow::ensure!(matches!(rt.engine, Engine::None) && rt.child.is_none(), "Another engine owns this tab");
+        let _origin = crate::data_privacy::delivery_scope(None)?;
+        self.start_codex_stdio(rt, rt_arc, &entry, &tab)?;
+        // Claimed once the connection is starting: a failure before this
+        // leaves it queued, for the caller to withdraw with the rest.
+        let pending = rt.queued.remove(0);
+        rt.stdio_followups.active = Some((pending.seq, false));
+        rt.stdio_authority = rt.stdio_followups.authorities.remove(&pending.seq);
+        let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
+        let started = engine.start(pending.message.text, pending.message.images);
+        let applied = started.and_then(|actions| {
+            rt.open_turn();
+            rt.turn_started_at = Some(Instant::now());
+            self.set_status(rt, TabStatus::InProgress);
+            self.apply_codex_actions(rt, actions)
+        });
+        if let Err(error) = applied {
+            // The Codex just spawned has no turn to run: it is ended, not
+            // left behind the tab.
+            self.codex_stdio_failed(rt, &error, None);
+            self.end_spawned_codex_later(rt, rt_arc);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// End the Codex connection [`Self::deliver_carried_followup`] started
+    /// and could not use, off this thread, which holds the tab.
+    fn end_spawned_codex_later(&self, rt: &TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>) {
+        let Engine::CodexStdio(engine) = &rt.engine else { return };
+        let launch = engine.launch.clone();
+        let (manager, rt_arc) = (self.clone(), rt_arc.clone());
+        std::thread::spawn(move || {
+            if !same_launch(&rt_arc.lock().unwrap(), &launch) { return; }
+            if let Err(error) = manager.end_codex_stdio(&rt_arc, false, true) {
+                log::warn!("end a Codex connection with no turn to run: {error:#}");
+            }
+        });
+    }
+
+    /// Codex's queued follow-ups moved to the held queue, each standing for
+    /// its message (PRO-310). One that came with authority of its own (a
+    /// phone's, a share's, a collaborator's) is withdrawn instead, never sent
+    /// again under the host's.
+    fn hold_codex_followups(&self, rt: &mut TabRuntime) {
+        for pending in std::mem::take(&mut rt.queued) {
+            let own = !rt.stdio_followups.authorities.contains_key(&pending.seq);
+            let item = own.then(|| self.held_item_of_message(rt, pending.seq)).flatten();
+            let held = item.is_some_and(|item| match self.hold_item(rt, item) {
+                Ok(()) => true,
+                Err(error) => { log::warn!("[{}] hold a queued Codex follow-up: {error:#}", rt.key()); false }
+            });
+            if !held {
+                self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
+            }
+        }
+        rt.stdio_followups.authorities.clear();
     }
 
     /// Retain all text in the event log with a retry action. A request whose
@@ -567,11 +662,13 @@ impl SessionManager {
                 engine.hook_token = token.clone();
             }
         }
+        let launch_token = token.clone();
+        let scoped_token = self.mint_tab_control_token(session, tab, &token, None);
         env.extend([
             ("RACCOON_SESSION_ID".into(), session.to_owned()), ("RACCOON_TAB_ID".into(), tab.to_owned()),
             ("RACCOON_HOOK_TOKEN".into(), token),
             (crate::hooks::CONTROL_SOCKET_ENV.into(), self.control.socket.to_string_lossy().into_owned()),
-            (crate::hooks::CONTROL_TOKEN_ENV.into(), self.control.token.clone()),
+            (crate::hooks::CONTROL_TOKEN_ENV.into(), scoped_token),
         ]);
         // A cloud workspace's credential, route and configuration, from one
         // grant snapshot like a terminal launch's; read here, off every lock,
@@ -598,8 +695,20 @@ impl SessionManager {
             let computer = crate::computer_targets::launch_args(session, retained)?;
             (computer, crate::bots::chat::launch_note(&entry, retained), entry)
         };
-        let note = crate::bots::chat::join_notes(&[sparse.as_deref(), bot.as_deref()]);
+        let repo_prompt = project
+            .as_deref()
+            .and_then(|p| crate::store::projects::repository_general_prompt(Path::new(p)));
+        let note = crate::bots::chat::join_notes(&[repo_prompt.as_deref(), sparse.as_deref(), bot.as_deref()]);
         let mut native = native_launch(&grant, &config, &computer, note.as_deref());
+        // The cloud desktop's browser, only while the workspace offers it
+        // (PRO-209): its server ahead of `app-server`, and the hook socket its
+        // calls reach this tab through.
+        // Without this binary's path the launch goes on without the tool.
+        let browser = std::env::current_exe().map(|exe| crate::cloud_browser::codex_stdio_args(&exe.to_string_lossy(), &launch_token, session, tab)).unwrap_or_default();
+        if !browser.is_empty() {
+            with_server(&mut native.args, browser);
+            env.push((crate::hooks::SOCKET_ENV.into(), self.control.socket.to_string_lossy().into_owned()));
+        }
         // In a workspace Codex signs in with the workspace's credential, in a
         // home of its own with no Raccoon hooks; on a Mac, the reader's home.
         if grant.codex_auth.is_some() {
@@ -924,7 +1033,15 @@ impl SessionManager {
                         let actions = engine.answer(&request, "deny")?;
                         self.apply_codex_actions_with_approval(rt, actions, None)?;
                     }
-                    if turn_end && !rt.turn_open && rt.recovery == Some(RecoveryKind::SignedOut) { self.retire_codex_stdio_later(rt); }
+                    // A refused sign-in: the next turn starts Codex again on the
+                    // login there is then. So does an organization route that went
+                    // during the turn (PRO-310), and nothing queued behind the turn
+                    // reaches this connection.
+                    if turn_end && !rt.turn_open && rt.recovery == Some(RecoveryKind::SignedOut) {
+                        self.retire_codex_stdio_later(rt);
+                    } else if turn_end && !rt.turn_open && rt.route_switch_after_turn && self.route_switch_now(rt).is_some() {
+                        self.retire_off_route(rt);
+                    }
                 }
                 StdioAction::Accepted => {
                     if let Some((seq, acknowledged)) = rt.stdio_followups.active.as_mut() {
@@ -942,7 +1059,7 @@ impl SessionManager {
                 }
             }
         }
-        if boundary { self.deliver_codex_followup(rt)?; }
+        if boundary && !rt.switching_route() { self.deliver_codex_followup(rt)?; }
         Ok(())
     }
 
@@ -1022,7 +1139,7 @@ impl SessionManager {
     /// ([`Self::retire_codex_stdio`]), off this thread, which is the reader
     /// the exit is drained by. Until then the tab is busy to the cloud
     /// mailbox, so what was queued behind the turn waits for a new one.
-    fn retire_codex_stdio_later(&self, rt: &mut TabRuntime) {
+    pub(super) fn retire_codex_stdio_later(&self, rt: &mut TabRuntime) {
         let Engine::CodexStdio(engine) = &rt.engine else { return };
         if engine.exited || engine.blocked || rt.stopping || retiring(rt, &engine.launch) { return; }
         let launch = engine.launch.clone();
@@ -1059,11 +1176,45 @@ impl SessionManager {
             if !between_turns { forget(&mut rt); }
             between_turns
         };
-        if !between_turns { return; }
+        if !between_turns {
+            // A switch off an organization route (PRO-310) waits for the turn
+            // that got in first, and moves at its end.
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.route_notice.is_some() && rt.turn_open { rt.route_switch_after_turn = true; }
+            self.route_switch_done(&mut rt, RouteAction::Retire, false);
+            return;
+        }
+        // A move off an organization route (PRO-310) keeps what was queued
+        // behind the last turn: it goes to the new connection, once, rather
+        // than being withdrawn with this one.
+        let carried = {
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.route_notice.is_some() {
+                (std::mem::take(&mut rt.queued), std::mem::take(&mut rt.stdio_followups.authorities))
+            } else {
+                Default::default()
+            }
+        };
         let retired = self.end_codex_stdio(rt_arc, false, true);
         let status = {
             let mut rt = rt_arc.lock().unwrap();
             forget(&mut rt);
+            let (queued, authorities) = carried;
+            if !queued.is_empty() {
+                rt.queued = queued;
+                rt.stdio_followups.authorities = authorities;
+                if retired.is_err() {
+                    self.withdraw_codex_followups(&mut rt);
+                } else if rt.route_sign_in {
+                    // "Sign in to continue": Codex has no login to start on.
+                    // What was queued waits, held, as it does for Claude Code.
+                    self.hold_codex_followups(&mut rt);
+                } else if let Err(error) = self.deliver_carried_followup(&mut rt, rt_arc) {
+                    log::warn!("[{}] send what was queued to the new Codex connection: {error:#}", key_of(&session, &tab));
+                    self.withdraw_codex_followups(&mut rt);
+                }
+            }
+            self.route_switch_done(&mut rt, RouteAction::Retire, retired.is_ok());
             rt.status
         };
         drop(fenced);
@@ -1091,6 +1242,7 @@ impl SessionManager {
             engine.exited = true;
             let launch = engine.launch.clone();
             rt.stop_in_flight = true; rt.stopping = true;
+            rt.clear_route_mark();
             self.withdraw_codex_followups(&mut rt);
             rt.stdio_writer = None;
             self.codex_stdio_loss(&mut rt, CompactionLoss::Exited);
@@ -1310,6 +1462,13 @@ fn same_launch(rt: &TabRuntime, launch: &Arc<()>) -> bool {
 /// Whether `launch` is the connection being let go after a refused turn.
 fn retiring(rt: &TabRuntime, launch: &Arc<()>) -> bool {
     rt.stdio_retiring.as_ref().is_some_and(|retiring| Arc::ptr_eq(retiring, launch))
+}
+
+/// A server's `-c` arguments go ahead of `app-server`: Codex reads options
+/// only there.
+pub(super) fn with_server(args: &mut Vec<String>, server: Vec<String>) {
+    let at = args.iter().position(|arg| arg == "app-server").unwrap_or(args.len());
+    args.splice(at..at, server);
 }
 
 #[cfg(test)]

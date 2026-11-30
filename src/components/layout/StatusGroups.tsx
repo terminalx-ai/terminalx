@@ -24,8 +24,8 @@ function StatusGroup({ status, count, scope, onAdd, children }: { status: Manual
       <button type="button" onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
         <ManualStatusIcon status={status} />
-        <span className="truncate text-[12.5px] font-medium">{label}</span>
-        <span className="font-mono text-[11px] tabular-nums text-faint">{count}</span>
+        <span className="truncate text-xs font-medium">{label}</span>
+        <span className="font-mono text-2xs tabular-nums text-faint">{count}</span>
       </button>
       {onAdd && <RowActions><Button variant="ghost" size="icon-xs" aria-label={`New session (${label})`} onClick={onAdd}><Plus /></Button></RowActions>}
     </div>

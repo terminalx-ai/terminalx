@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Check, Download, Loader2, RotateCw, X } from "@/icons";
 import { AgentMark, agentVendor } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -68,7 +68,7 @@ export function AgentSetup({ harness, value, checking, onRefresh, headless = fal
       {value?.checkedAt && <time dateTime={value.checkedAt} className="text-faint">Checked {new Date(value.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>}
       <Button type="button" size="xs" variant="ghost" disabled={checking || active} onClick={onRefresh}>Check again</Button>
     </div>}
-    {!newSession && !headless && harness.path && <p className="mt-1 break-all font-mono text-[11px] text-faint">{harness.path}</p>}
+    {!newSession && !headless && harness.path && <p className="mt-1 break-all font-mono text-2xs text-faint">{harness.path}</p>}
     {active ? <SetupRun harness={harness} flow={flow} /> : state === "ready" ? <p className="mt-1 text-muted-foreground">Local login found. Provider access and model availability are checked when you run a task.</p> : <>
       {harness.installable ? <>
         <p className="mt-1.5 text-muted-foreground">{install
@@ -95,7 +95,7 @@ export function AgentSetup({ harness, value, checking, onRefresh, headless = fal
             void copyText(command).then(() => setCopyStatus("Copied"), () => setCopyStatus("Could not copy. Select the command to copy it."));
           }}>Copy command</Button>
         </>}
-        <Button type="button" size="xs" variant="ghost" onClick={() => void openUrl(harness.installUrl)}>Setup guide</Button>
+        <Button type="button" size="xs" variant="ghost" onClick={() => void openExternalWebUrl(harness.installUrl)}>Setup guide</Button>
         {copyStatus && <span role="status">{copyStatus}</span>}
       </div>
       {!newSession && <p className="mt-2 text-faint">A TerminalX account is optional for local work. This signs in to the agent provider.</p>}
@@ -135,7 +135,7 @@ export function AgentSetupCard({ harness, value, checking }: { harness: HarnessI
     <div className="min-w-0 flex-1">
       <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-40">
-          <div className="text-[13px] font-medium leading-5">{harness.name}{vendor && <span className="text-xs font-normal text-muted-foreground"> by {vendor}</span>}</div>
+          <div className="text-xs font-medium leading-5">{harness.name}{vendor && <span className="text-xs font-normal text-muted-foreground"> by {vendor}</span>}</div>
           <div className={cn("flex items-center gap-1.5 text-xs leading-4", running ? "text-accent" : "text-muted-foreground")}>
             {running && <Loader2 aria-hidden className="size-3 shrink-0 animate-spin" />}
             <span role="status">{status}</span>
@@ -157,7 +157,7 @@ export function AgentSetupCard({ harness, value, checking }: { harness: HarnessI
           {command && <Button type="button" size="sm" variant="outline" onClick={() => {
             void copyText(command).then(() => setCopyStatus("Copied"), () => setCopyStatus("Could not copy. Select the command to copy it."));
           }}>Copy command</Button>}
-          <Button type="button" size="sm" variant="ghost" onClick={() => void openUrl(harness.installUrl)}>Setup guide</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => void openExternalWebUrl(harness.installUrl)}>Setup guide</Button>
           {copyStatus && <span role="status">{copyStatus}</span>}
         </div>
       </div>}
@@ -203,7 +203,7 @@ export function AgentSetupNotice({ harness, value, checking, onRefresh, blocking
       onClick={() => void startAgentSetup(harness.id, install ? "install" : "login", { chain: install })}>
       {install && <Download />} {install ? "Install and sign in" : "Sign in"}
     </Button>}
-    <Button type="button" size="xs" variant="ghost" onClick={() => void openUrl(harness.installUrl)}>Setup guide</Button>
+    <Button type="button" size="xs" variant="ghost" onClick={() => void openExternalWebUrl(harness.installUrl)}>Setup guide</Button>
     <Button type="button" size="xs" variant="ghost" aria-expanded={false} onClick={() => setOpen(true)}>Details</Button>
     {onDismiss && <Button type="button" size="icon-xs" variant="ghost" aria-label={`Dismiss ${harness.name} setup`} onClick={onDismiss}><X /></Button>}
   </div>;
@@ -223,7 +223,7 @@ function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo; flow:
       <p>{problemText(flow.problem, harness, flow.detail)}</p>
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
         <Button type="button" size={size} variant="secondary" onClick={() => void retryAgentSetup(harness.id)}><RotateCw /> Try again</Button>
-        <Button type="button" size={size} variant="ghost" onClick={() => void openUrl(harness.installUrl)}>Setup guide</Button>
+        <Button type="button" size={size} variant="ghost" onClick={() => void openExternalWebUrl(harness.installUrl)}>Setup guide</Button>
         <Button type="button" size={size} variant="ghost" onClick={() => dismissAgentSetup(harness.id)}>{pane ? "Hide output" : "Dismiss"}</Button>
       </div>
     </div> : card ? null : <div className="flex flex-wrap items-center gap-2 text-muted-foreground">

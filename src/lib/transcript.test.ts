@@ -555,6 +555,18 @@ describe("buildTranscript", () => {
     expect(t.contextMax).toBe(200000);
   });
 
+  it("replays a context window change after a completed turn", () => {
+    const usage = { contextUsed: 44_455, contextMax: 1_000_000 };
+    const t = buildTranscript([
+      ev({ type: "turn_completed", status: "ok", authFailed: false, usage }),
+      ev({ type: "context_window_changed", contextMax: 200_000 }),
+    ], false);
+    expect(t.contextUsed).toBe(44_455);
+    expect(t.contextMax).toBe(200_000);
+    expect(t.turns).toHaveLength(1);
+    expect(t.turns[0].usage).toEqual(usage);
+  });
+
   it("keeps the model the agent last said it ran", () => {
     const events = [
       ev({ type: "user_message", text: "go", queued: false }),
@@ -878,6 +890,17 @@ describe("a message that never went, or went with others", () => {
     expect(t.turns[1].prompt).toMatchObject({ text: "half typed also lint and run the tests", sent: "also lint\n\nand run the tests", seq: lint.seq });
     const drawn = t.turns.flatMap((turn) => turn.work.filter((item) => item.kind === "queued" || item.kind === "message"));
     expect(drawn).toEqual([]);
+  });
+
+  it("shows a message held and delivered again as itself once", () => {
+    const first = ev({ type: "user_message", text: "run the tests", queued: true });
+    const again = ev({ type: "user_message", text: "run the tests", queued: false });
+    const t = buildTranscript([first, again, ev({ type: "prompt_joined", promptSeq: first.seq, intoSeq: again.seq })], true);
+    const prompts = t.turns.map((turn) => turn.prompt).filter(Boolean);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ seq: again.seq, text: "run the tests" });
+    expect(prompts[0]?.sent).toBeUndefined();
+    expect(t.turns.flatMap((turn) => turn.work.filter((item) => item.kind === "queued" || item.kind === "message"))).toEqual([]);
   });
 
   it("drops a turn that only ever held the folded message", () => {

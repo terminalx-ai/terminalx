@@ -1,6 +1,7 @@
 import { cloudActivityRead, subscribeCloudReadMarkers, writeCloudReadMarker } from "@/lib/cloudReadMarkers";
+import { markMentionsRead } from "@/lib/mentionMarks";
 import { keepMessageTime, newestMessageTime } from "@/lib/messageActivity";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { WorkspaceRpcError, type RuntimeIssuePipeline, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { applyEvent, dropTabLog, getTabLog, lastSeq, mergeTabEvents, setFeedContinuity } from "@/lib/agentEvents";
 import type { FileInput, ImageInput } from "@/lib/api";
@@ -215,11 +216,12 @@ function publish(s: Store) {
 
 export function useCloudAgents(scope: CloudAgentScope): CloudAgentsSnapshot {
   const s = store(scope);
+  const subscribe = useCallback((cb: () => void) => {
+    s.listeners.add(cb);
+    return () => { s.listeners.delete(cb); };
+  }, [s]);
   return useSyncExternalStore(
-    (cb) => {
-      s.listeners.add(cb);
-      return () => s.listeners.delete(cb);
-    },
+    subscribe,
     () => s.snapshot,
     () => EMPTY,
   );
@@ -1054,6 +1056,8 @@ export function setViewing(scope: CloudAgentScope, tabId: string, on: boolean) {
 export async function markCloudAgentRead(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient | null) {
   const s = store(scope);
   const tab = s.tabs.get(tabId);
+  // A mention's @ goes once its session is read here, whether or not the tab was unread (PRO-141).
+  if (tab?.info.sessionId && !isDevScope(scope)) markMentionsRead(scope.organizationId, scope.workspaceId, tab.info.sessionId);
   if (!tab || (!tab.unread && tab.info.status !== "completed")) return;
   tab.unread = false;
   // Use the runtime session row ID and the message actually rendered, never the desktop tab ID or wall clock.

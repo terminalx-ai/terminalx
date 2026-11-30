@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { shouldPreventSelectAll } from "@/lib/selectAllGuard";
 import {
   HOLD_CODES,
   chordOf,
@@ -10,6 +11,7 @@ import {
   joinKeycaps,
   keycaps,
   normalizeBinding,
+  physicalChordOf,
   sendShortcut,
   useKeymap,
   type ShortcutId,
@@ -160,18 +162,32 @@ function install() {
       holdKeyDown(e);
       // A key while an input method composes is the IME's (WebKit marks the one that ends it with 229).
       if (e.isComposing || e.keyCode === 229) return;
+      // PRO-138: keep ⌘A from selecting the entire window outside editable fields, terminals and the editor.
+      if (shouldPreventSelectAll(e)) {
+        e.preventDefault();
+        return;
+      }
       const chord = chordOf(e);
-      if (!chord) return;
+      const physical = physicalChordOf(e);
+      if (!chord && !physical) return;
       // The shell's keys are the terminal's, whatever is bound to them.
       const typedInTerminal = inTerminal(e.target);
-      if (isTerminalReserved(chord) && typedInTerminal) return;
+      if (typedInTerminal && ((chord && isTerminalReserved(chord)) || (physical && isTerminalReserved(physical)))) return;
       const keymap = currentKeymap();
       for (let i = bindings.length - 1; i >= 0; i--) {
         const b = bindings[i];
-        if (b.action ? !keymap[b.action].includes(chord) : b.chord !== chord) continue;
+        let matchedChord: string | null = null;
+        if (b.action) {
+          const list = keymap[b.action];
+          if (chord && list.includes(chord)) matchedChord = chord;
+          else if (physical && list.includes(physical)) matchedChord = physical;
+        } else if (chord && b.chord === chord) {
+          matchedChord = chord;
+        }
+        if (!matchedChord) continue;
         // Escape typed in a terminal is the program's: no action takes it there.
-        if (b.action && chord === "escape" && typedInTerminal) continue;
-        if (!b.global && !firesWhileTyping(chord) && isEditable(e.target)) continue;
+        if (b.action && (chord === "escape" || physical === "code:Escape") && typedInTerminal) continue;
+        if (!b.global && !firesWhileTyping(matchedChord) && isEditable(e.target)) continue;
         const r = b.handler(e);
         if (r !== false) {
           e.preventDefault();

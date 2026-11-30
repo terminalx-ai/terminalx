@@ -1,11 +1,27 @@
-import { useEffect, useState } from "react";
+import { phase2Ready } from "@/lib/phase2Readiness";
+import { useDataPrivacy } from "@/lib/dataPrivacy";
 import * as cloudApi from "@/lib/api";
 import type { CloudWorkspace, CloudWorkspaceListItem, CloudWorkspaceOperation, CloudWorkspaceSnapshot } from "@/lib/api";
-import { getAccount, subscribeAccount } from "@/lib/account";
+import { getAccount, subscribeAccount, useAccount } from "@/lib/account";
 import { applyCloudSnapshot, refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { reconnectCloudWorkspace } from "@/lib/cloudConnections";
 import { workspaceAuthority } from "@/lib/cloudCollab";
 import { isArchived, isOpen, lifecycleErrorMessage } from "@/lib/cloudLifecycle";
+
+export function workspaceRestarting(item: CloudWorkspaceListItem): boolean {
+  return item.latestOperation?.transportAction === "restart" && isOpen(item.latestOperation);
+}
+
+export function provisioningLogUrl(details: CloudWorkspaceDetailsResponse["details"]): string | null {
+  const url = details.provisioningLog?.url;
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password ? url : null;
+  } catch {
+    return null;
+  }
+}
 
 // Structural adapter for the accepted shared worker's public API. This worktree
 // can compile before collection; absent methods keep entrypoints held. No native
@@ -30,15 +46,13 @@ interface RestartSnapshot {
   operation: Omit<CloudWorkspaceOperation, "action"> & { action: CloudWorkspaceOperation["action"] | "restart" };
 }
 interface DetailsApi {
-  phase2DesktopContractsAvailable(): Promise<boolean>;
   cloudWorkspaceDetails(workspaceId: string, orgId?: string | null): Promise<CloudWorkspaceDetailsResponse>;
   cloudWorkspaceRestart(workspaceId: string, orgId?: string | null): Promise<RestartSnapshot>;
   cloudWorkspaceOperationDto(operationId: string, orgId?: string | null): Promise<RestartSnapshot>;
 }
 function publicContracts(): { api: DetailsApi; project: (snapshot: RestartSnapshot) => CloudWorkspaceSnapshot } | null {
   const candidate = cloudApi.api as typeof cloudApi.api & Partial<DetailsApi>;
-  if (typeof candidate.phase2DesktopContractsAvailable !== "function"
-    || typeof candidate.cloudWorkspaceDetails !== "function"
+  if (typeof candidate.cloudWorkspaceDetails !== "function"
     || typeof candidate.cloudWorkspaceRestart !== "function"
     || typeof candidate.cloudWorkspaceOperationDto !== "function"
     || !("projectCloudWorkspaceSnapshot" in cloudApi)) return null;
@@ -74,25 +88,9 @@ export function detailsScope(): string {
   return JSON.stringify([accountEpoch, accountScope()]);
 }
 
-export function useWorkspaceDetailsAvailable(): boolean {
-  const [available, setAvailable] = useState<string | null>(null);
-  useEffect(() => {
-    let generation = 0;
-    const check = () => {
-      const request = ++generation;
-      setAvailable(null);
-      const contracts = publicContracts();
-      if (!contracts) return;
-      const scope = detailsScope();
-      void contracts.api.phase2DesktopContractsAvailable().then((ready) => {
-        if (generation === request && scope === detailsScope()) setAvailable(ready === true ? scope : null);
-      }).catch(() => {});
-    };
-    check();
-    const stop = subscribeAccount(check);
-    return () => { ++generation; stop(); };
-  }, []);
-  return available === detailsScope();
+export function useWorkspaceDetailsAvailable(orgId: string): boolean {
+  const { status } = useAccount();
+  return !useDataPrivacy().enabled && publicContracts() !== null && phase2Ready(status, orgId, "restartDetails");
 }
 
 export async function loadWorkspaceDetails(item: CloudWorkspaceListItem): Promise<CloudWorkspaceDetailsResponse> {
@@ -127,13 +125,18 @@ export function canRestartWorkspace(item: CloudWorkspaceListItem): boolean {
 }
 
 const restarts = new Set<string>();
+export class RestartOperationError extends Error {}
+export class RestartAlreadyPendingError extends Error {
+  constructor() { super("A restart is already pending."); }
+}
+
 /** Queued is pending. Keep held leases, then replace their transport using connect only. */
 export async function restartCloudWorkspace(item: CloudWorkspaceListItem): Promise<void> {
   if (!canRestartWorkspace(item)) throw new Error("Restart is unavailable for this workspace.");
   const scope = detailsScope();
   const w = item.workspace;
   const key = JSON.stringify([scope, w.orgId, w.id]);
-  if (restarts.has(key)) throw new Error("A restart is already pending.");
+  if (restarts.has(key)) throw new RestartAlreadyPendingError();
   restarts.add(key);
   const current = () => { if (detailsScope() !== scope) throw new Error("The account changed. Check the workspace in the current account."); };
   try {
@@ -180,7 +183,7 @@ export async function restartCloudWorkspace(item: CloudWorkspaceListItem): Promi
       }
       applyCloudSnapshot(project(snapshot), polledAt);
     }
-    if (snapshot.operation.state !== "succeeded") throw new Error(lifecycleErrorMessage(snapshot.operation.errorCode ?? "cloud_workspace_unknown_error"));
+    if (snapshot.operation.state !== "succeeded") throw new RestartOperationError(lifecycleErrorMessage(snapshot.operation.errorCode ?? "cloud_workspace_unknown_error"));
     reconnectCloudWorkspace({ orgId: w.orgId, workspaceId: w.id });
   } finally {
     restarts.delete(key);

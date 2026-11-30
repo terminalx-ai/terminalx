@@ -59,6 +59,12 @@ it("names the turn of a chat-only reset without a file count", async () => {
   expect((await screen.findByRole("dialog")).textContent).not.toContain("files it restored");
 });
 
+it("shows the transcript notice for a tab forked from an earlier turn (PRO-236)", async () => {
+  open({ forkedFromTitle: "Fix duplicate permission cards", forkedFromTurn: 2 } as Record<string, unknown>);
+  const notice = await screen.findByTestId("fork-notice");
+  expect(notice.textContent).toContain('Forked from "Fix duplicate permission cards", turn 2');
+});
+
 it("words the notice for one file and for a reset saved by an older version", () => {
   const tab = { id: "t", harness: "claude", status: "idle", created: "", modified: "" } as TabEntry;
   expect(resetNotice({ ...tab, resetTurn: 4, resetFilesRestored: 1 } as TabEntry)).toBe("Reset to turn 4 · 1 file restored");

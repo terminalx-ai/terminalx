@@ -1,7 +1,7 @@
 import { RegisteredSetting } from "./settingsRegistry";
 import { CONVERSATION_DELETION } from "@/lib/conversationRetention";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Loader2, Undo2 } from "@/icons";
 import type { MergedRemovalView } from "@terminalx/portable/workspace";
 import { openWorkspaceRemove } from "@/lib/dialogs";
@@ -61,7 +61,7 @@ function HeadBranchOffer({ projectPath }: { projectPath: string }) {
     };
   }, [projectPath]);
   if (!setting) return null;
-  if (setting.enabled) return <p className="text-[11px] leading-relaxed text-muted-foreground">GitHub deletes the merged branches of {setting.repository} itself.</p>;
+  if (setting.enabled) return <p className="text-2xs leading-relaxed text-muted-foreground">GitHub deletes the merged branches of {setting.repository} itself.</p>;
   if (!setting.admin || setting.enabled === null) return null;
   const enable = () => {
     setBusy(true);
@@ -73,7 +73,7 @@ function HeadBranchOffer({ projectPath }: { projectPath: string }) {
       .finally(() => setBusy(false));
   };
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-relaxed text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs leading-relaxed text-muted-foreground">
       <span className="min-w-0 flex-1 basis-[16rem]">
         GitHub can delete the merged branches of {setting.repository} itself. That also covers pull requests merged while TerminalX is not running.
       </span>
@@ -119,7 +119,7 @@ function ProjectChoice({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <div className="min-w-0 flex-1 basis-[12rem]">
           <div className="truncate text-xs text-foreground">{name}</div>
-          <div className="truncate font-mono text-[11px] text-faint">{where}</div>
+          <div className="truncate font-mono text-2xs text-faint">{where}</div>
         </div>
         <Segmented<Choice>
           aria-label={`Delete merged workspaces of ${name}`}
@@ -133,8 +133,8 @@ function ProjectChoice({
           ]}
         />
       </div>
-      {note ? <p className="text-[11px] leading-relaxed text-muted-foreground">{note}</p> : null}
-      {problem ? <p className="text-[11px] leading-relaxed text-warning">{problem}</p> : null}
+      {note ? <p className="text-2xs leading-relaxed text-muted-foreground">{note}</p> : null}
+      {problem ? <p className="text-2xs leading-relaxed text-warning">{problem}</p> : null}
       {children}
     </li>
   );
@@ -189,22 +189,22 @@ function RemovedList({ changes }: { changes: number }) {
                     {record.name}
                     {host.name ? ` · ${host.name}` : ""}
                   </span>
-                  <span className="block truncate font-mono text-[11px] text-faint" title={`${record.path}\n${record.commit}`}>
+                  <span className="block truncate font-mono text-2xs text-faint" title={`${record.path}\n${record.commit}`}>
                     {record.branch} at {record.commit.slice(0, 7)}
                   </span>
-                  <span className="block text-[11px] text-muted-foreground">
-                    <button type="button" className="rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openUrl(record.pr.url)}>
+                  <span className="block text-2xs text-muted-foreground">
+                    <button type="button" className="rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openExternalWebUrl(record.pr.url)}>
                       Pull request #{record.pr.number}
                     </button>{" "}
                     merged; removed {when(record.removedAt)}. {branchOutcome(record)}
                   </span>
                   {record.restoredAt ? (
-                    <span className="block text-[11px] text-muted-foreground">Brought back {when(record.restoredAt)}.</span>
+                    <span className="block text-2xs text-muted-foreground">Brought back {when(record.restoredAt)}.</span>
                   ) : record.blocked ? (
-                    <span className="block text-[11px] text-muted-foreground">Cannot be brought back: {record.blocked}</span>
+                    <span className="block text-2xs text-muted-foreground">Cannot be brought back: {record.blocked}</span>
                   ) : null}
                   {result?.text ? (
-                    <span role={result.failed ? "alert" : "status"} className={result.failed ? "block text-[11px] text-destructive" : "block text-[11px] text-foreground"}>
+                    <span role={result.failed ? "alert" : "status"} className={result.failed ? "block text-2xs text-destructive" : "block text-2xs text-foreground"}>
                       {result.text}
                     </span>
                   ) : null}

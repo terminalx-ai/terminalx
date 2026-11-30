@@ -168,6 +168,8 @@ const RUN_STATE: Record<string, string> = {
   provisioning: "Starting the workspace",
   working: "Running",
   completed: "Completed",
+  succeeded: "Succeeded",
+  running: "Running",
   failed: "Failed",
   skipped: "Skipped",
   canceled: "Canceled",
@@ -196,11 +198,23 @@ const RUN_CATEGORY: Record<string, string> = {
   "file-mention-forbidden": "its prompt mentions a file outside the project",
 };
 
+const WEBHOOK_RUN_CATEGORY: Record<string, string> = {
+  "webhook-payload-forbidden": "the webhook payload turned the prompt into a command or a forbidden file mention",
+  "webhook-prompt-too-large": "the prompt exceeded 32 KiB after inserting the webhook payload",
+};
+
 /** "Failed: it ran past its time limit and was stopped". */
-export function runText(run: Pick<CloudScheduleRun, "state" | "category">): string {
-  const state = RUN_STATE[run.state] ?? run.state;
+/** An unknown state from the server in sentence case: "cancel-requested" → "Cancel requested". */
+function sentenceCase(word: string): string {
+  const words = word.replace(/[-_]+/g, " ").trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function runText(run: Pick<CloudScheduleRun, "state" | "category">, webhookAvailable = false): string {
+  const state = RUN_STATE[run.state] ?? sentenceCase(run.state);
   if (!run.category || run.state === "completed") return state;
-  return `${state}: ${RUN_CATEGORY[run.category] ?? run.category}`;
+  const webhookReason = webhookAvailable ? WEBHOOK_RUN_CATEGORY[run.category] : undefined;
+  return `${state}: ${webhookReason ?? RUN_CATEGORY[run.category] ?? run.category}`;
 }
 
 /** A time in the reader's own zone: "Oct 12, 09:00". */
@@ -215,6 +229,7 @@ const ERRORS: Record<string, string> = {
   cloud_provider_connection_required: "The organization's compute provider is not connected, so nothing could be started.",
   cloud_schedule_runtime_unsupported: "This workspace's runtime cannot run scheduled tasks yet. Resume the workspace once so it updates, then try again.",
   cloud_schedule_cleanup_pending: "A run of this task is still starting or stopping its workspace. Pause the task, then delete it when the workspace has stopped.",
+  cloud_schedule_run_active: "This automation has a queued or running task. Wait for it to finish, then save again.",
   cloud_schedule_prompt_shell_command: "The prompt starts with “!”, which the agent's CLI would run as a shell command with nobody watching. Write it as a request instead.",
   cloud_schedule_prompt_slash_command: "The prompt starts with a slash command, which changes what the agent may do. Write it as a request instead.",
   cloud_schedule_prompt_file_mention: "The prompt mentions a file outside the project with “@”. Mention only files inside the project.",
@@ -228,6 +243,7 @@ const ERRORS: Record<string, string> = {
 };
 
 export function scheduleErrorMessage(code: string): string {
+  if (code === "cloud_schedule_revision_conflict") return "Someone changed this automation. Close the form and reopen Edit to load the latest version.";
   return ERRORS[code] ?? `That did not work (${code}).`;
 }
 
@@ -428,7 +444,7 @@ export function useSchedulesOffer(orgId: string, enabled = true, privateWorkspac
 
 export const AUTOMATION_HOLD = "Fresh-workspace and GitHub automations are not enabled yet. Existing automations can still be read, paused and deleted.";
 export interface AutomationForm extends ScheduleForm {
-  triggerKind: "timer" | "github";
+  triggerKind: "timer" | "github" | "webhook";
   workspaceMode: "existing" | "fresh";
   archiveAfterDays: string;
   archiveOnPrMerge: boolean;
@@ -438,6 +454,34 @@ export function blankAutomationForm(): AutomationForm {
   return { ...blankScheduleForm(), triggerKind: "timer", workspaceMode: "existing", archiveAfterDays: "", archiveOnPrMerge: false,
     githubTrigger: { repositoryId: "", event: "opened", filters: [], allowForkPullRequests: false } };
 }
+export function automationFormFromConfiguration(input: CloudAutomationCreateInput, duplicate: boolean): AutomationForm {
+  const defaults = blankAutomationForm();
+  const { schedule, githubTrigger, webhookTrigger } = input;
+  return {
+    ...defaults,
+    name: duplicate ? `${Array.from(input.name).slice(0, SCHEDULE_LIMITS.nameChars - 5).join("")} copy` : input.name,
+    prompt: input.prompt,
+    agent: input.agent,
+    model: input.model ?? "",
+    effort: input.effort ?? "",
+    mode: input.mode,
+    maxRunMinutes: input.maxRunMinutes,
+    completionPolicy: input.completionPolicy,
+    missedRunPolicy: input.missedRunPolicy,
+    triggerKind: githubTrigger ? "github" : webhookTrigger ? "webhook" : "timer",
+    githubTrigger: githubTrigger ?? defaults.githubTrigger,
+    workspaceMode: input.workspaceMode ?? "existing",
+    archiveAfterDays: input.archiveAfterDays?.toString() ?? "",
+    archiveOnPrMerge: input.archiveOnPrMerge ?? false,
+    ...(schedule ? {
+      preset: schedule.preset,
+      time: [schedule.hour, schedule.minute].map((value) => String(value).padStart(2, "0")).join(":"),
+      weekdays: schedule.weekdays,
+      timezone: schedule.timezone,
+    } : {}),
+  };
+}
+
 export function validGithubValue(value: string): boolean {
   return value.trim().length > 0 && value.length <= 255 && !/[\x00-\x1f\x7f]/.test(value);
 }
@@ -450,8 +494,11 @@ export function githubTriggerError(trigger: CloudScheduleGithubTrigger, reposito
 }
 export function automationFormErrors(form: AutomationForm, repositories: CloudSelectedRepository[]) {
   const errors: Record<string, string> = { ...scheduleFormErrors(form) };
+  if (form.triggerKind !== "timer") {
+    delete errors.time;
+    delete errors.weekdays;
+  }
   if (form.triggerKind === "github") {
-    delete errors.time; delete errors.weekdays;
     const error = githubTriggerError(form.githubTrigger, repositories);
     if (error) errors.githubTrigger = error;
   }
@@ -469,6 +516,7 @@ export function automationEstimateInput(form: AutomationForm, workspaceId: strin
       filters: form.githubTrigger.filters.map((filter) => ({ field: filter.field, operator: filter.operator, value: filter.value.trim() })),
       allowForkPullRequests: form.githubTrigger.allowForkPullRequests ?? false } };
   }
+  if (form.triggerKind === "webhook") return { ...base, webhookTrigger: {} };
   const schedule = timingOf(form);
   return schedule ? { ...base, schedule } : null;
 }
@@ -481,13 +529,14 @@ export function automationInput(form: AutomationForm, workspaceId: string, repos
   return { ...estimate, ...workspace, name: form.name.trim(), prompt: form.prompt, agent: form.agent, mode: form.mode,
     ...(form.model ? { model: form.model } : {}), ...(form.effort ? { effort: form.effort } : {}), missedRunPolicy: form.missedRunPolicy };
 }
-export function automationCostLines(estimate: CloudScheduleEstimate, maxRunMinutes: number, fresh: boolean, github: boolean): string[] {
+export function automationCostLines(estimate: CloudScheduleEstimate, maxRunMinutes: number, fresh: boolean, trigger: AutomationForm["triggerKind"]): string[] {
   const lines = costLines(estimate, maxRunMinutes);
   if (fresh) {
     lines[0] = `Each run creates a fresh workspace. The quoted total is ${estimate.perRunMaxMinutes ?? "unknown"} minutes, including ${estimate.createPerRunMinutes ?? "an unspecified number of"} minutes for creation, starting, the ${maxRunMinutes}-minute run limit and reporting grace: ${formatMicros(estimate.perRunMaxMicros, estimate.currency)} per run. Creation is already included in that total.`;
     lines[1] = `${estimate.monthlyRuns} assumed runs a month: ${formatMicros(estimate.monthlyMaxMicros, estimate.currency)} a month.${estimate.keepsMachineRunning ? " Includes a machine-month for every fresh run left running." : ""}`;
   }
-  if (github) lines.push("GitHub estimate assumption: 24 runs/day and 720/month, not a delivery forecast. There is no scheduled next run.");
+  if (trigger === "webhook") lines.push("Webhook estimate assumes up to 24 runs per day and 720 per month. There is no scheduled next run.");
+  if (trigger === "github") lines.push("GitHub estimate assumption: 24 runs/day and 720/month, not a delivery forecast. There is no scheduled next run.");
   lines.push("Active compute only; storage and model tokens are excluded.");
   return lines;
 }

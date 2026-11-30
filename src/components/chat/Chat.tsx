@@ -1,5 +1,5 @@
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowDown, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -7,14 +7,17 @@ import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock } from "./TurnBlock";
 import { PermissionCard, QuestionCard } from "./AskCards";
+import { PlanCard } from "./PlanCard";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { RaccoonRunner, RaccoonScene } from "@/components/raccoon/Raccoon";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
 import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
-import { DisclosureMemory, SearchDisclosures, type Disclosures } from "./disclosures";
+import { DisclosureBulk, DisclosureMemory, SearchDisclosures, type DisclosureBulkState, type Disclosures } from "./disclosures";
 import { useChatFind } from "./ChatFind";
-import { usePrefs } from "@/lib/prefs";
+import { getPrefs, subscribePrefs } from "@/lib/prefs";
+import { useShortcut } from "@/lib/hotkeys";
 import { PromptMap } from "./PromptMap";
+import { ReadingAloudBar } from "./ReadingAloudBar";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
 
@@ -87,7 +90,7 @@ export function visibleTurns(tops: number[], top: number, viewport: number, tail
  * opened or folded in a turn is kept by the chat, not the turn, and a link to
  * a place in a turn not drawn draws every turn once to find it.
  */
-export function Chat({
+export const Chat = memo(function Chat({
   sessionId,
   tabId,
   checkpointTabId,
@@ -100,6 +103,10 @@ export function Chat({
   progressing = live,
   onAnswerPermission,
   onAnswerQuestions,
+  onCancelAsk,
+  onHandOffPlan,
+  onSavePlan,
+  onLeavePlanMode,
   answering,
   answerBlockedReason,
   askDetail = false,
@@ -120,10 +127,12 @@ export function Chat({
   onReset,
   onRetryInNewChat,
   onRetry,
+  onCompact,
   unavailable,
   agent,
   onGoalCommand,
   onEditGoal,
+  webLinksOnly = false,
 }: {
   sessionId: string;
   tabId?: string;
@@ -137,8 +146,12 @@ export function Chat({
   cwd?: string;
   live: boolean;
   progressing?: boolean;
-  onAnswerPermission: (requestId: string, optionId: string) => void;
-  onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void;
+  onAnswerPermission: (requestId: string, optionId: string, message?: string) => void | Promise<void>;
+  onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void | Promise<void>;
+  onCancelAsk?: () => void;
+  onHandOffPlan?: (plan: string) => void;
+  onSavePlan?: (filename: string, content: string) => Promise<string | null>;
+  onLeavePlanMode?: () => void;
   answering: boolean;
   /** Set when this reader may not answer permission requests or questions (a shared workspace's viewer). */
   answerBlockedReason?: string | null;
@@ -184,6 +197,8 @@ export function Chat({
    * standing leaves the tab idle, and sending wakes the agent as the composer would.
    */
   onRetry?: (seq: number) => void;
+  /** Compact the conversation in place on a context-limit failure (PRO-232). */
+  onCompact?: () => void;
   /**
    * Why each turn action this session cannot take here is off (#1289): it is
    * shown disabled, with the reason, where it would have been offered.
@@ -195,6 +210,8 @@ export function Chat({
   onGoalCommand?: (command: string) => void;
   /** Puts the goal in the composer to change. */
   onEditGoal?: (objective: string) => void;
+  /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
+  webLinksOnly?: boolean;
 }) {
   // Rebuilt only when a value changes: every turn is memoised on it.
   const [effort, permissionMode] = [turnSettings?.effort, turnSettings?.permissionMode];
@@ -222,6 +239,12 @@ export function Chat({
   /** The turns this render drew from, for working `tops` out again between renders. */
   const turnList = useRef(turns);
   const [disclosures] = useState<Disclosures>(() => new Map());
+  const [bulkDisclosures, setBulkDisclosures] = useState<DisclosureBulkState>({ open: false, version: 0 });
+  const toggleAllToolCalls = useCallback(() => {
+    disclosures.clear();
+    setBulkDisclosures((was) => ({ open: !was.open, version: was.version + 1 }));
+  }, [disclosures]);
+  useShortcut("session.expandAllToolCalls", toggleAllToolCalls, { enabled: takesKeys });
   /** An off-screen anchor. Search names its turn; ordinary links may need every turn drawn to locate it. */
   const [seeking, setSeeking] = useState<{ id: string; turnKey?: string } | null>(null);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -250,11 +273,11 @@ export function Chat({
   const turnTops = topsOf(turns, heights.current);
   tops.current = turnTops;
   turnList.current = turns;
-  // A new prompt is followed from the render it arrives in, not one later;
-  // so is the reader's own message while it is being sent.
-  const lastPrompt = `${turns[turns.length - 1]?.prompt?.seq ?? ""}:${sending?.pressedAt ?? ""}`;
-  const followedPrompt = useRef(lastPrompt);
-  const tail = pinned.current || (!find.hasMatch && followedPrompt.current !== lastPrompt);
+  // Re-pin only when the local reader explicitly submits a new prompt, not when
+  // a remote turn arrives or an earlier send finishes landing in `turns`.
+  const localSendAt = sending?.pressedAt ?? null;
+  const followedSend = useRef<number | null>(localSendAt);
+  const tail = pinned.current || (!find.hasMatch && localSendAt !== null && followedSend.current !== localSendAt);
   // Off the bottom, the band the view last asked for; one not worked out yet (or for a list since cut short) is the tail's.
   const known = band.end > band.start && band.end <= turns.length;
   const soughtTurn = seeking?.turnKey ? turns.findIndex((turn) => turn.key === seeking.turnKey) : -1;
@@ -308,11 +331,15 @@ export function Chat({
     return changed;
   }, []);
 
-  // After every commit, before paint: what was drawn is measured, and the
-  // band worked out again on the heights it really has.
+  // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
     if (measure()) readView();
-  });
+  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, footerHeight, measure, readView]);
+  // While streaming and unpinned, measure so above-viewport height shifts stay anchored;
+  // when pinned to bottom, ResizeObserver already keeps scrollTop pinned without 60fps DOM queries.
+  useLayoutEffect(() => {
+    if (!pinned.current && measure()) readView();
+  }, [stream, measure, readView]);
 
   // Wheel up unpins before the scroll lands, and so do the keys that scroll
   // up and a link that jumps within the transcript. A scroll only unpins while
@@ -355,8 +382,9 @@ export function Chat({
       else if (moved < 0 && pinned.current && dist >= 1) pinToBottom();
       readView();
     };
+    const keyHost = root.current ?? el;
     el.addEventListener("wheel", onWheel, { passive: true });
-    el.addEventListener("keydown", onKeyDown);
+    keyHost.addEventListener("keydown", onKeyDown);
     el.addEventListener(READER_SCROLL_EVENT, onReaderScroll);
     el.addEventListener(SEEK_ANCHOR_EVENT, onSeek);
     el.addEventListener("pointerdown", onPointerDown);
@@ -365,7 +393,7 @@ export function Chat({
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("keydown", onKeyDown);
+      keyHost.removeEventListener("keydown", onKeyDown);
       el.removeEventListener(READER_SCROLL_EVENT, onReaderScroll);
       el.removeEventListener(SEEK_ANCHOR_EVENT, onSeek);
       el.removeEventListener("pointerdown", onPointerDown);
@@ -394,15 +422,15 @@ export function Chat({
   // New content while pinned keeps the bottom in view.
   useLayoutEffect(() => {
     if (pinned.current) pinToBottom();
-  });
+  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, footerHeight, pinToBottom]);
 
   useLayoutEffect(() => {
-    if (followedPrompt.current === lastPrompt) return;
-    followedPrompt.current = lastPrompt;
+    if (localSendAt === null || followedSend.current === localSendAt) return;
+    followedSend.current = localSendAt;
     if (find.hasMatch) return;
     follow(true);
     pinToBottom();
-  }, [lastPrompt, follow, pinToBottom, find.hasMatch]);
+  }, [localSendAt, follow, pinToBottom, find.hasMatch]);
 
   // The requested turn(s) are drawn and measured now. Bring the anchor to the
   // top, then work out the band around it using the updated measurements.
@@ -446,8 +474,9 @@ export function Chat({
   );
   useLayoutEffect(() => {
     const key = pendingJump.current;
+    if (!key) return;
     const el = scroller.current;
-    const node = key && el?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(key)}"]`);
+    const node = el?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(key)}"]`);
     if (!el || !node) return;
     pendingJump.current = null;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
@@ -461,7 +490,7 @@ export function Chat({
     const line = el.scrollTop + el.clientHeight / 3 - listTop(el);
     return Math.max(0, Math.min(turnList.current.length - 1, firstAfter(tops.current, line) - 1));
   }, [listTop]);
-  const { promptMap } = usePrefs();
+  const promptMap = useSyncExternalStore(subscribePrefs, () => getPrefs().promptMap, () => getPrefs().promptMap);
 
   // The footer floats over the transcript's foot; the transcript ends in a spacer as tall as it.
   useLayoutEffect(() => {
@@ -476,6 +505,12 @@ export function Chat({
 
   const working = progressing && !!transcript.workingSince && (transcript.modelRequestOpen || !stream.length);
   const streamingTool = stream.find((s) => s.kind === "tool_use" && !s.done);
+  const handleResetAt = useCallback(
+    (endSeq: number, turnIndex: number) => {
+      onReset?.(endSeq, resetTarget(turnList.current, turnIndex));
+    },
+    [onReset],
+  );
 
   return (
     <div ref={root} data-find-scope="chat" tabIndex={-1} className="relative flex min-h-0 flex-1 flex-col outline-none"
@@ -493,6 +528,7 @@ export function Chat({
       <div ref={scroller} data-chat-scroller className="min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]">
         <div ref={content} className="mx-auto w-full max-w-3xl px-6 pb-4 pt-5">
           <DisclosureMemory value={disclosures}>
+          <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>
           {!turns.length && !live && !sending && !pending && !firstMessage && loading && (
             // Loading is a label alone; the scene is for a conversation that really is empty.
@@ -530,16 +566,19 @@ export function Chat({
                 onFork={onFork}
                 onSaveSnippet={onSaveSnippet}
                 turnFallback={turnFallback}
-                onReset={!isLast && !live && !sending && onReset ? (endSeq) => onReset(endSeq, resetTarget(turns, start + i)) : undefined}
+                onResetAt={!isLast && !live && !sending && onReset ? handleResetAt : undefined}
+                turnIndex={start + i}
                 workingSince={isLast ? transcript.workingSince : undefined}
                 // A failed last turn can go again: its prompt, sent as a new message.
                 onRetry={isLast && !t.live && !sending ? onRetry : undefined}
                 onRetryInNewChat={isLast && !sending ? onRetryInNewChat : undefined}
+                onCompact={isLast && !sending ? onCompact : undefined}
                 forkUnavailable={unavailable?.fork}
                 resetUnavailable={!isLast && !live && !sending ? unavailable?.reset : undefined}
                 secondOpinionUnavailable={unavailable?.secondOpinion}
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 agent={agent}
+                webLinksOnly={webLinksOnly}
               />
             );
           })}
@@ -548,26 +587,40 @@ export function Chat({
           {sending && <SendingMessage message={sending} cwd={cwd} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-[13px] text-shimmer">{COMPACTING_LINE}</div>
+            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-shimmer">{COMPACTING_LINE}</div>
           )}
           {transcript.retry && progressing && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-[13px] text-warning">
+            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-warning">
               Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
               {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
             </div>
           )}
           {transcript.pendingAsks.map((ask) => (
             <div key={ask.requestId} className="mb-3">
-              {ask.kind === "permission" ? (
-                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => onAnswerPermission(ask.requestId, o)} />
+              {ask.kind === "permission" && ask.toolName === "ExitPlanMode" ? (
+                <PlanCard
+                  ask={ask}
+                  busy={answering}
+                  blockedReason={answerBlockedReason}
+                  meta={askMeta}
+                  takesKeys={takesKeys}
+                  linkContext={cwd ? { sessionId, cwd } : undefined}
+                  onAnswer={(o, msg) => onAnswerPermission(ask.requestId, o, msg)}
+                  onHandOff={onHandOffPlan}
+                  onSavePlan={onSavePlan}
+                  onLeavePlanMode={onLeavePlanMode}
+                />
+              ) : ask.kind === "permission" ? (
+                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => void onAnswerPermission(ask.requestId, o)} />
               ) : (
-                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
+                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} takesKeys={takesKeys} onCancel={onCancelAsk} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
               )}
             </div>
           ))}
           {/* Room to scroll the last of the transcript out from under the footer. Inside the content, so growing it re-pins. */}
           <div aria-hidden style={{ height: footerHeight }} />
           </SearchDisclosures>
+          </DisclosureBulk>
           </DisclosureMemory>
         </div>
       </div>
@@ -606,11 +659,12 @@ export function Chat({
           </Button>
         </div>
         <RaccoonRunner active={progressing} obstacle={!atBottom} />
+        <ReadingAloudBar sessionId={sessionId} tabId={tabId} />
         {footer}
       </div>
     </div>
   );
-}
+});
 
 /** What a reset to the end of a turn does, in the reader's terms: its number, the later turns' numbers, the files they changed. */
 /** Why each turn action a session cannot take here is off; absent ones are offered or simply not shown. */

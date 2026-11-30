@@ -197,7 +197,7 @@ export function IssueStatusPicker({
         <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) max-w-[18rem] overflow-y-auto scrollbar-thin">
           {mayMove && (
             <>
-              <p className="px-2 py-1 text-[11px] leading-snug text-faint">The issue pipeline may move this issue to review when its pull request opens.</p>
+              <p className="px-2 py-1 text-2xs leading-snug text-faint">The issue pipeline may move this issue to review when its pull request opens.</p>
               <DropdownMenuSeparator />
             </>
           )}

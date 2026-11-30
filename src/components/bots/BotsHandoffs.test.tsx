@@ -1,5 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import type { Bot } from "@/types/bots";
 import type { Handoff, HandoffList } from "@/types/botHandoffs";
 
@@ -90,6 +100,7 @@ const stepOf = (number: number) => steps().find((step) => step.dataset.number ==
 const changed = () => act(async () => { mocks.listeners.get("bot_handoffs_changed")?.({ payload: { revision: 2 } }); });
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-28T12:00:00Z") });
   mocks.listeners.clear();
   mocks.bots = [atlas, mira, iris, kestrel];
   mocks.invoke.mockReset();
@@ -98,7 +109,10 @@ beforeEach(() => {
   resetBotsPageForTests();
   list = listOf([...chainOfFour(), ...others()]);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("the Hand-offs page: the list of chains (PRO-540, 23.16)", () => {
   it("reads every bot's hand-offs in one call, with no bot named", async () => {
@@ -120,7 +134,7 @@ describe("the Hand-offs page: the list of chains (PRO-540, 23.16)", () => {
     expect(within(chain).getAllByTestId("bot-avatar").map((avatar) => avatar.dataset.role)).toEqual(["cto", "chief-of-staff", "ux-designer", "qa-engineer"]);
     expect(within(chain).getByTestId("bots-handoffs-chain-state").textContent).toBe("Working");
     expect(within(chain).getByText("Offline mode: get the screens designed before any build work")).toBeTruthy();
-    expect(within(chain).getByTestId("bots-handoffs-chain-line").textContent).toMatch(/^4 hand-offs · 3 deep · started \d/);
+    expect(within(chain).getByTestId("bots-handoffs-chain-line").textContent).toMatch(/^4 hand-offs · 3 deep · started (\d|yesterday)/);
     expect(within(closed[1]).getByTestId("bots-handoffs-chain-state").textContent).toBe("Answered");
     expect(within(closed[1]).getByTestId("bots-handoffs-chain-line").textContent).toMatch(/^1 hand-off · answered \d/);
     expect(within(closed[0]).getByTestId("bots-handoffs-chain-state").textContent).toBe("Stopped by you");

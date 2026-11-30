@@ -34,7 +34,7 @@ const MAX_EXPORT_HISTORY: usize = 100;
 const MAX_EXPORT_WORKSPACES: usize = 500;
 const MAX_EXPORT_STAGES: usize = 32;
 const MAX_EXPORT_CLOSE_REASONS: usize = 32;
-const REDACTED: &str = "[redacted]";
+pub(crate) const REDACTED: &str = "[redacted]";
 
 // ------------------------------------------------------------ server answer
 
@@ -565,7 +565,7 @@ fn has_token_run(value: &str) -> bool {
 
 /// Well-known credential prefixes that fit the lowercase code alphabet
 /// (anything with an uppercase letter is refused by the alphabet already).
-fn looks_secret(value: &str) -> bool {
+pub(crate) fn looks_secret(value: &str) -> bool {
     const PREFIXES: &[&str] = &["sk-", "sk_", "pk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "eyj", "lin_api_"];
     PREFIXES.iter().any(|prefix| value.starts_with(prefix)) || has_token_run(value)
 }

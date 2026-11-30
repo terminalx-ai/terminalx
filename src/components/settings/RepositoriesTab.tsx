@@ -1,8 +1,9 @@
 import { fileManager } from "@/lib/platform";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
 import { useEffect, useState, type ReactNode } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ChevronDown, CircleCheck, Copy, FileJson, FileTerminal, Folder, FolderOpen, KeyRound, RefreshCw, Settings2, TriangleAlert, Trash2, Zap } from "@/icons";
+import { ChevronDown, CircleCheck, Copy, FileJson, FileTerminal, Folder, FolderOpen, GitBranch, KeyRound, RefreshCw, RotateCcw, Settings2, TriangleAlert, Trash2, Zap } from "@/icons";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -23,16 +24,19 @@ import { SparseCheckoutRow } from "./SparseCheckoutRow";
 import { RepositoryActionsPage } from "./RepositoryActionsPage";
 import { RepositoryPreviewUrlsPage } from "./RepositoryPreviewUrlsPage";
 import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
+import { RepositoryGitPage } from "./RepositoryGitPage";
+import { ProjectIconRow } from "./ProjectIconPicker";
 import { ProjectAgentAccounts } from "./ProjectAgentAccounts";
 import { ProjectSettingsFiles } from "./SettingsFiles";
 
-/** A project's pages, nested under it in the Settings sidebar (design 11.02, 11.10). */
-export type ProjectPage = "general" | "scripts" | "actions" | "environment" | "settingsFiles";
+/** A project's pages, nested under it in the Settings sidebar (design 11.02, 11.09, 11.10). */
+export type ProjectPage = "general" | "scripts" | "actions" | "environment" | "git" | "settingsFiles";
 export const PROJECT_PAGES: readonly { page: ProjectPage; label: string; icon: LucideIcon }[] = [
   { page: "general", label: "General", icon: Settings2 },
   { page: "scripts", label: "Scripts", icon: FileTerminal },
   { page: "actions", label: "Actions", icon: Zap },
   { page: "environment", label: "Environment", icon: KeyRound },
+  { page: "git", label: "Git", icon: GitBranch },
   { page: "settingsFiles", label: "Settings files", icon: FileJson },
 ];
 /** A folder project has only General. */
@@ -41,8 +45,14 @@ export const projectPages = (project: Pick<Project, "kind">) => project.kind ===
 /** The page a project's row lives on: Preview URLs, Files to copy, cleanup and the rest live on General (PRO-131). */
 export function projectPageForRow(row: string | null | undefined): ProjectPage {
   if (row === "repositories.scripts") return "scripts";
-  if (row === "repositories.actions") return "actions";
+  if (row === "repositories.actions" || row === "repositories.prompts") return "actions";
   if (row === "repositories.environment") return "environment";
+  if (
+    row === "repositories.defaultBaseBranch"
+    || row === "repositories.remote"
+    || row === "repositories.branchPrefix"
+    || row === "repositories.removeWorkspaceBehavior"
+  ) return "git";
   return "general";
 }
 
@@ -51,14 +61,20 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
   const project = projects.find((project) => !project.archived && project.path === projectPath);
   const orchestratorRuns = useExperimentalSettings()?.orchestratorRuns === true;
   if (!project) return <p className="text-sm text-muted-foreground">Choose a project to view its settings.</p>;
-  // A folder project has a default account too (#980): shown only once an agent has several.
-  if (project.kind === "folder") return <><ProjectAgentAccounts projectPath={project.path} /><MergedCleanupSettings projectPath={project.path} /><RemoveProjectRow project={project} /></>;
+  // A folder project has its icon and default account too (#980): shown only once an agent has several.
+  if (project.kind === "folder") return <>
+    <RegisteredSetting setting="repositories.icon" instance={project.path}><ProjectIconRow project={project} /></RegisteredSetting>
+    <ProjectAgentAccounts projectPath={project.path} />
+    <MergedCleanupSettings projectPath={project.path} />
+    <RemoveProjectRow project={project} />
+  </>;
   const general = page === "general";
   return <>
     {general && <RepositorySettingsPage key={project.path} project={project} />}
     {page === "scripts" && <RepositoryScriptsTab projectPath={project.path} />}
     {page === "actions" && <RegisteredSetting setting="repositories.actions" instance={project.path}><div><RepositoryActionsPage key={project.path} header={false} projectPath={project.path} /></div></RegisteredSetting>}
     {page === "environment" && <RegisteredSetting setting="repositories.environment" instance={project.path}><div><RepositoryEnvironmentSettings key={project.path} projectPath={project.path} /></div></RegisteredSetting>}
+    {page === "git" && <RepositoryGitPage key={project.path} project={project} />}
     {page === "settingsFiles" && <ProjectSettingsFiles key={project.path} projectPath={project.path} />}
     <div hidden={!general}>
       <div className="border-b border-hairline py-4"><MergedCleanupSettings projectPath={project.path} /></div>
@@ -92,7 +108,7 @@ function ProjectRow({ title, description, action, children, last }: { title: str
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
         <h4 className="text-sm font-medium">{title}</h4>
-        <div className="mt-0.5 text-[12.5px] leading-[18px] text-muted-foreground">{description}</div>
+        <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">{description}</div>
       </div>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
     </div>
@@ -105,7 +121,7 @@ function PathMenu({ label, path, onError }: { label: string; path: string; onErr
   const run = (action: () => Promise<unknown>) => void action().catch(onError);
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <button type="button" aria-label={`${label}: ${path}`} className="-ml-2 mt-1.5 inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 font-mono text-[12px] text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
+      <button type="button" aria-label={`${label}: ${path}`} className="-ml-2 mt-1.5 inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 font-mono text-xs text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-veil-raised">
         <Folder aria-hidden className="size-3.5 shrink-0 text-faint" />
         <span className="truncate">{shortPath(path)}</span>
         <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
@@ -169,10 +185,10 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
     if (lines(commit).join("\n") === lines(stored).join("\n")) return;
     setSaving(true);
     setSaveError(null);
-    updateProject(project.path, { repositorySettings: { filesToCopy: lines(commit) } })
+    updateProject(project.path, { repositorySettings: { ...project.repositorySettings, filesToCopy: lines(commit) } })
       .catch((cause) => setSaveError(errorMessage(cause)))
       .finally(() => setSaving(false));
-  }, [valid, commit, text, stored, project.path, saving]);
+  }, [valid, commit, text, stored, project.path, project.repositorySettings, saving]);
 
   const commitDraft = () => {
     if (draft !== null && !preview?.fromIncludeFile) setCommit(draft);
@@ -188,16 +204,55 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
   const failing = patterns.filter((item) => !item.error && !item.matches.length);
   const warn = <TriangleAlert aria-hidden className="mr-1 inline size-3 -translate-y-px text-warning" />;
 
+  const [worktreeSaving, setWorktreeSaving] = useState(false);
+  const [worktreeError, setWorktreeError] = useState<string | null>(null);
+  const saveWorktreeDir = async (next: string | null) => {
+    setWorktreeSaving(true);
+    setWorktreeError(null);
+    try {
+      await updateProject(project.path, {
+        repositorySettings: {
+          ...project.repositorySettings,
+          filesToCopy: project.repositorySettings?.filesToCopy ?? [],
+          worktreeDir: next,
+        },
+      });
+      setSnapshot(crypto.randomUUID());
+    } catch (cause) {
+      setWorktreeError(errorMessage(cause));
+    } finally {
+      setWorktreeSaving(false);
+    }
+  };
+  const changeWorktreeDir = async () => {
+    const selected = await openDialog({ directory: true, multiple: false, title: "Worktree folder" });
+    if (typeof selected === "string" && selected.trim()) {
+      await saveWorktreeDir(selected);
+    }
+  };
+  const hasCustomWorktreeDir = !!project.repositorySettings?.worktreeDir?.trim();
+
   return (
     <div className="min-w-0">
+      <RegisteredSetting setting="repositories.icon" instance={project.path}>
+        <ProjectIconRow project={project} />
+      </RegisteredSetting>
       <RegisteredSetting setting="repositories.rootPath" instance={project.path}>
         <div className="outline-none"><ProjectRow title="Root path" description={<>{warn}Don’t move or delete this folder; remove the project here instead.</>}>
           <PathMenu label="Root path" path={project.path} onError={report} />
         </ProjectRow></div>
       </RegisteredSetting>
       {preview && <RegisteredSetting setting="repositories.workspacesPath" instance={project.path}>
-        <div className="outline-none"><ProjectRow title="Worktree folder" description={<>{warn}New workspaces are created here. Remove workspaces in TerminalX rather than deleting folders.</>}>
+        <div className="outline-none"><ProjectRow
+          title="Worktree folder"
+          description={<>{warn}New workspaces are created here. Remove workspaces in TerminalX rather than deleting folders.</>}
+          action={<>
+            <Button type="button" size="sm" variant="outline" disabled={worktreeSaving} onClick={() => void changeWorktreeDir()}>Change…</Button>
+            {hasCustomWorktreeDir && <Button type="button" size="sm" variant="ghost" disabled={worktreeSaving} onClick={() => void saveWorktreeDir(null)}><RotateCcw />Reset</Button>}
+          </>}
+        >
           <PathMenu label="Worktree folder" path={preview.workspacesPath} onError={report} />
+          {worktreeError && <p role="alert" className="mt-1.5 text-xs text-destructive">{worktreeError}</p>}
         </ProjectRow></div>
       </RegisteredSetting>}
       <RegisteredSetting setting="repositories.sparseCheckout" instance={project.path}><SparseCheckoutRow project={project} /></RegisteredSetting>
@@ -208,11 +263,11 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
       <RegisteredSetting setting="repositories.filesToCopy" instance={project.path}>
         <section aria-label="Files to copy" className="border-b border-hairline py-4">
           <h4 className="text-sm font-medium"><label htmlFor="repository-copy-patterns">Files to copy</label></h4>
-          <p className="mt-0.5 text-[12.5px] leading-[18px] text-muted-foreground">Ignored files copied into each new workspace, one pattern per line.</p>
-          {preview?.fromIncludeFile && <p role="status" className="mt-1 text-[12.5px] text-muted-foreground">Patterns come from this repository's .worktreeinclude</p>}
+          <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Ignored files copied into each new workspace, one pattern per line.</p>
+          {preview?.fromIncludeFile && <p role="status" className="mt-1 text-xs text-muted-foreground">Patterns come from this repository's .worktreeinclude</p>}
           <textarea
             id="repository-copy-patterns"
-            className={cn("mt-2.5 min-h-[66px] w-full rounded-md border bg-well px-3 py-2 font-mono text-[13px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40", nothingMatches ? "border-warning/60" : "border-border")}
+            className={cn("mt-2.5 min-h-[66px] w-full rounded-md border bg-well px-3 py-2 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40", nothingMatches ? "border-warning/60" : "border-border")}
             rows={Math.min(Math.max(lines(text).length + 1, 3), 10)}
             placeholder={".env*\nconfig/local/**"}
             spellCheck={false}
@@ -226,40 +281,40 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
             onBlur={commitDraft}
             onChange={(event) => { setDraft(event.target.value); setCommit(null); }}
           />
-          {!preview?.fromIncludeFile && <p id="repository-copy-commit-help" className="mt-1 text-[12px] text-muted-foreground">Changes save when you leave this field after validation. New workspaces use the last saved patterns.</p>}
+          {!preview?.fromIncludeFile && <p id="repository-copy-commit-help" className="mt-1 text-xs text-muted-foreground">Changes save when you leave this field after validation. New workspaces use the last saved patterns.</p>}
           {saveError && <div className="mt-2">
             <p role="alert" className="text-sm text-destructive">{saveError}</p>
             {!preview?.fromIncludeFile && <Button size="sm" variant="outline" className="mt-2" disabled={saving} onClick={commitDraft}>Retry save</Button>}
           </div>}
-          {preview?.warning && <p role="status" className="mt-2 text-[12px] text-warning">{preview.warning}</p>}
+          {preview?.warning && <p role="status" className="mt-2 text-xs text-warning">{preview.warning}</p>}
           {patterns.filter((item) => item.error).map((item, index) => (
-            <p key={`${index}:${item.pattern}`} role="alert" className="mt-2 break-words text-[12px] text-destructive"><span className="font-mono">{item.pattern}</span>: {item.error}</p>
+            <p key={`${index}:${item.pattern}`} role="alert" className="mt-2 break-words text-xs text-destructive"><span className="font-mono">{item.pattern}</span>: {item.error}</p>
           ))}
-          {loading ? <p role="status" className="mt-2 text-[12px] text-muted-foreground">Updating preview…</p> : nothingMatches ? <>
-            <div className="mt-2 flex items-center gap-2 text-[12px] text-warning">
+          {loading ? <p role="status" className="mt-2 text-xs text-muted-foreground">Updating preview…</p> : nothingMatches ? <>
+            <div className="mt-2 flex items-center gap-2 text-xs text-warning">
               <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
               {/* Amber, mixed toward the text colour so it reads at 4.5:1 on the light theme too. */}
               <p role="status" className="text-[color-mix(in_oklab,var(--color-warning)_60%,var(--color-foreground))]">No ignored files match these patterns</p>
               <button type="button" onClick={recheck} className="ml-auto flex items-center gap-1 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"><RefreshCw aria-hidden className="size-3" />Check again</button>
             </div>
-            <p aria-label="Why each pattern matched nothing" className="mt-2 break-words rounded-md bg-well px-3 py-2 text-[12px] leading-[18px] text-muted-foreground hairline">
-              {preview!.ignoredChecked != null && <>Checked {preview!.ignoredChecked.toLocaleString("en-US")} ignored {preview!.ignoredChecked === 1 ? "file" : "files"} in <span className="font-mono text-[11.5px]">{shortPath(preview!.rootPath)}</span>. </>}
-              {patterns.map((item, index) => <span key={`${index}:${item.pattern}`}><span className="font-mono text-[11.5px] text-foreground">{item.pattern}</span>: {patternReason(item)} </span>)}
-              Patterns are globs from the project root: <span className="font-mono text-[11.5px]">.env</span> matches only the root, <span className="font-mono text-[11.5px]">**/.env</span> any folder.
+            <p aria-label="Why each pattern matched nothing" className="mt-2 break-words rounded-md bg-well px-3 py-2 text-xs leading-[18px] text-muted-foreground hairline">
+              {preview!.ignoredChecked != null && <>Checked {preview!.ignoredChecked.toLocaleString("en-US")} ignored {preview!.ignoredChecked === 1 ? "file" : "files"} in <span className="font-mono text-xs">{shortPath(preview!.rootPath)}</span>. </>}
+              {patterns.map((item, index) => <span key={`${index}:${item.pattern}`}><span className="font-mono text-xs text-foreground">{item.pattern}</span>: {patternReason(item)} </span>)}
+              Patterns are globs from the project root: <span className="font-mono text-xs">.env</span> matches only the root, <span className="font-mono text-xs">**/.env</span> any folder.
             </p>
           </> : preview && !preview.error && <>
-            <div className="mt-2 flex items-center gap-2 text-[12px] text-muted-foreground">
+            <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
               {patterns.length ? <><CircleCheck aria-hidden className={cn("size-3.5 shrink-0", matchCount ? "text-add" : "text-faint")} />
                 <span role="status">{matchCount.toLocaleString("en-US")} ignored {matchCount === 1 ? "file matches" : "files match"}</span></>
                 : <span role="status">No patterns. No files will be copied.</span>}
               <Button variant="ghost" size="icon-xs" aria-label="Refresh preview" className="ml-auto text-faint" onClick={recheck}><RefreshCw /></Button>
             </div>
             {matched.length > 0 && <ul aria-label="Matching ignored files" className="mt-1.5 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
-              {matched.map((path) => <li key={path} className="inline-flex h-6 max-w-full items-center truncate rounded bg-veil-strong px-1.5 font-mono text-[11.5px] text-muted-foreground">{path}</li>)}
+              {matched.map((path) => <li key={path} className="inline-flex h-6 max-w-full items-center truncate rounded bg-veil-strong px-1.5 font-mono text-xs text-muted-foreground">{path}</li>)}
             </ul>}
-            {omitted > 0 && <p className="mt-1.5 text-[12px] text-muted-foreground">{omitted} more {omitted === 1 ? "match" : "matches"} omitted from preview.</p>}
+            {omitted > 0 && <p className="mt-1.5 text-xs text-muted-foreground">{omitted} more {omitted === 1 ? "match" : "matches"} omitted from preview.</p>}
             {failing.length > 0 && <ul aria-label="Patterns that match nothing" className="mt-1.5 flex flex-col gap-0.5">
-              {failing.map((item, index) => <li key={`${index}:${item.pattern}`} className="break-words text-[12px] text-muted-foreground"><span className="font-mono text-foreground">{item.pattern}</span>: {patternReason(item)}</li>)}
+              {failing.map((item, index) => <li key={`${index}:${item.pattern}`} className="break-words text-xs text-muted-foreground"><span className="font-mono text-foreground">{item.pattern}</span>: {patternReason(item)}</li>)}
             </ul>}
           </>}
           {!loading && (!preview || preview.error) && <Button size="sm" variant="outline" className="mt-2" onClick={recheck}>Refresh preview</Button>}

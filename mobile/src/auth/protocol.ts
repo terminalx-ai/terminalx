@@ -118,7 +118,7 @@ export async function exchangeAuthorizationCode(args: {
   const callback = parseCallbackUrl(args.callbackUrl);
   if (callback.error) return { ok: false, reason: callback.error };
   if (!callback.code || !args.verifier || !args.nonce) return { ok: false, reason: "missing_authorization_code" };
-  if (!callback.state || !args.expectedState || callback.state !== args.expectedState) return { ok: false, reason: "state_mismatch" };
+  if (!callback.state || !args.expectedState || !constantTimeEqual(callback.state, args.expectedState)) return { ok: false, reason: "state_mismatch" };
   try {
     const response = await postJson(args.config.sessionEndpoint, {
       code: callback.code,
@@ -144,12 +144,19 @@ export async function exchangeAuthorizationCode(args: {
  * the code without regard to capitals or the space around it; the phone sends
  * it trimmed and otherwise as entered.
  */
+/** The request could not be made at all (no route, no DNS, the connection refused): nothing reached the server. */
+export const REDEEM_UNREACHABLE = "redeem_unreachable";
+/** Sent, and no answer in time. */
+export const REDEEM_TIMED_OUT = "redeem_timed_out";
+/** An `unanswered` reason that means the server was not heard from at all, rather than an answer this app could not use. */
+export const REDEEM_NOT_REACHED: ReadonlySet<string> = new Set([REDEEM_UNREACHABLE, REDEEM_TIMED_OUT]);
+
 export async function redeemAccessCode(config: AuthConfig, hold: Pick<AccessHold, "ticket">, code: string, fetchImpl: typeof fetch = fetch): Promise<RedeemOutcome> {
   let response: Response;
   try {
     response = await postJson(config.accessCodeEndpoint, { accessTicket: hold.ticket, code: code.trim(), clientId: config.clientId }, fetchImpl);
   } catch (error) {
-    return { status: "unanswered", reason: error instanceof Error && error.name === "AbortError" ? "redeem_timed_out" : "redeem_unreachable" };
+    return { status: "unanswered", reason: error instanceof Error && error.name === "AbortError" ? REDEEM_TIMED_OUT : REDEEM_UNREACHABLE };
   }
   const body = await response.json().catch(() => null) as Record<string, unknown> | null;
   const error = body && typeof body === "object" ? body.error : undefined;
@@ -214,6 +221,15 @@ function parseAccessHold(value: unknown): AccessHold | null {
   const record = value as Record<string, unknown>;
   if (record.error !== "access_code_required" || typeof record.accessTicket !== "string" || !record.accessTicket || typeof record.accessTicketExpiresAt !== "number" || !Number.isInteger(record.accessTicketExpiresAt) || record.accessTicketExpiresAt <= 0 || typeof record.email !== "string" || !record.email) return null;
   return { ticket: record.accessTicket, expiresAt: record.accessTicketExpiresAt, email: record.email };
+}
+
+function constantTimeEqual(left: string, right: string): boolean {
+  const max = Math.max(left.length, right.length);
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < max; i++) {
+    diff |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
+  }
+  return diff === 0;
 }
 
 async function postJson(url: string, body: Record<string, unknown>, fetchImpl: typeof fetch, accessToken?: string): Promise<Response> {

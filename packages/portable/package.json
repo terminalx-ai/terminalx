@@ -12,6 +12,7 @@
     "./botFace": "./src/botFace.ts",
     "./cloudMachineGone": "./src/cloudMachineGone.ts",
     "./codexCitations": "./src/codexCitations.ts",
+    "./heldQueue": "./src/heldQueue.ts",
     "./harnessText": "./src/harnessText.ts",
     "./continuation": "./src/continuation.ts",
     "./dashboard": "./src/dashboard.ts",

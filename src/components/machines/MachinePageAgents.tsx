@@ -18,7 +18,7 @@ import {
 } from "@/lib/machineAgentSetup";
 import type { PairedMachine } from "@/types/machines";
 
-export const pageHeading = "text-[14px] font-semibold";
+export const pageHeading = "text-sm font-semibold";
 export const pageCard = "overflow-hidden rounded-lg border border-hairline";
 
 /** Why a step on the machine did not finish, in the words the local flow uses (`AgentSetup.tsx`). */
@@ -62,10 +62,10 @@ export function MachinePageAgents({ machine, client, connected, setupGranted }: 
   }, [client, connected, setupGranted, ids, machine.machineId]);
 
   let body;
-  if (!connected) body = <p className="px-3.5 py-3 text-[12.5px] text-muted-foreground">Its agents show once {machine.name} is connected.</p>;
-  else if (!snapshot.report && snapshot.error) body = <p role="alert" className="px-3.5 py-3 text-[12.5px] text-destructive">Could not read its agents: {snapshot.error}</p>;
-  else if (!snapshot.report) body = <p className="px-3.5 py-3 text-[12.5px] text-muted-foreground">Reading its agents…</p>;
-  else if (!rows.length) body = <p className="px-3.5 py-3 text-[12.5px] text-muted-foreground">{machine.name} has no agents installed.</p>;
+  if (!connected) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">Its agents show once {machine.name} is connected.</p>;
+  else if (!snapshot.report && snapshot.error) body = <p role="alert" className="px-3.5 py-3 text-xs text-destructive">Could not read its agents: {snapshot.error}</p>;
+  else if (!snapshot.report) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">Reading its agents…</p>;
+  else if (!rows.length) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{machine.name} has no agents installed.</p>;
   else
     body = (
       <ul aria-label={`Agents on ${machine.name}`} className="divide-y divide-hairline">
@@ -92,13 +92,13 @@ function AgentRow({ row, machine, client, owner, setupGranted }: { row: MachineA
       <div className="flex min-h-12 items-center gap-3 px-3.5 py-2">
         <AgentMark id={row.id} decorative className={cn("size-4", row.installed ? "text-muted-foreground" : "text-faint")} />
         <div className="min-w-0 flex-1">
-          <div className={cn("truncate text-[13px] font-medium", !row.installed && "text-muted-foreground")}>{row.name}</div>
-          <div className="truncate text-[12px] text-faint" data-testid="machine-agent-line">
+          <div className={cn("truncate text-xs font-medium", !row.installed && "text-muted-foreground")}>{row.name}</div>
+          <div className="truncate text-xs text-faint" data-testid="machine-agent-line">
             {agentRowLine(row, owner)}
           </div>
         </div>
         {flow ? null : row.signIn === "signedIn" ? (
-          <span className="flex shrink-0 items-center gap-1 text-[12.5px] text-add" data-testid="machine-agent-signed-in">
+          <span className="flex shrink-0 items-center gap-1 text-xs text-add" data-testid="machine-agent-signed-in">
             <Check className="size-3.5" aria-hidden /> Signed in
           </span>
         ) : action === "login" ? (
@@ -122,7 +122,7 @@ function SetupRun({ flow, row, machine, client, onRetry }: { flow: MachineSetupF
   return (
     <div className="grid gap-2 px-3.5 pb-3" data-testid="machine-agent-setup" data-phase={flow.phase} data-step={flow.step}>
       {flow.phase === "failed" ? (
-        <div role="alert" className="rounded-md bg-destructive/10 px-2.5 py-2 text-[12.5px] text-destructive">
+        <div role="alert" className="rounded-md bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
           <p>{machineProblemText(flow.problem, row.name, machine.name, flow)}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <Button type="button" size="sm" variant="secondary" disabled={!client} onClick={onRetry}>
@@ -134,7 +134,7 @@ function SetupRun({ flow, row, machine, client, onRetry }: { flow: MachineSetupF
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
           <span className="min-w-0 flex-1" role="status">
             {flow.phase === "checking"

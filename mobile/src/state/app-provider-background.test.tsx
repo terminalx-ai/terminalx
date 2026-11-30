@@ -9,14 +9,20 @@ const fake = vi.hoisted(() => ({
   appState: null as null | ((state: string) => void),
   removed: 0,
   stage: null as null | ((stage: string, attempt: number) => void),
-  connected: null as null | (() => void),
+  connected: null as null | ((kind: "new" | "resumed") => void),
   calls: [] as string[],
   resumable: true,
   network: null as null | ((state: unknown) => void),
   networks: [] as unknown[],
   unwatched: 0,
+  /** What the OS says when asked again; NetInfo hands it to its listeners, as its refresh does. */
+  fresh: { type: "wifi", isConnected: true, details: { ipAddress: "192.168.0.5" } } as unknown,
+  refreshed: 0,
 }));
-vi.mock("@react-native-community/netinfo", () => ({ default: { addEventListener: (listener: (state: unknown) => void) => { fake.network = listener; return () => { fake.unwatched++; }; } } }));
+vi.mock("@react-native-community/netinfo", () => ({ default: {
+  addEventListener: (listener: (state: unknown) => void) => { fake.network = listener; return () => { fake.unwatched++; }; },
+  refresh: async () => { fake.refreshed++; fake.network?.(fake.fresh); return fake.fresh; },
+} }));
 vi.mock("@react-native-async-storage/async-storage", () => ({ default: { getItem: async (key: string) => fake.storage.get(key) ?? null, setItem: async (key: string, value: string) => void fake.storage.set(key, value), removeItem: async (key: string) => void fake.storage.delete(key) } }));
 vi.mock("expo-secure-store", () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1, getItemAsync: async (key: string) => fake.storage.get(`secure:${key}`) ?? null, setItemAsync: async (key: string, value: string) => void fake.storage.set(`secure:${key}`, value), deleteItemAsync: async (key: string) => void fake.storage.delete(`secure:${key}`) }));
 vi.mock("react-native", () => ({
@@ -39,7 +45,8 @@ vi.mock("../transport/connection", () => ({
     foreground() { fake.calls.push("foreground"); return fake.resumable; }
     networkChanged(network: unknown) { fake.networks.push(network); }
     onStage(listener: (stage: string, attempt: number) => void) { fake.stage = listener; return () => undefined; }
-    onConnected(listener: () => void) { fake.connected = listener; return () => undefined; }
+    note() {}
+    onConnected(listener: (kind: "new" | "resumed") => void) { fake.connected = listener; return () => undefined; }
     onLog() { return () => undefined; }
     onEvent() { return () => undefined; }
   },
@@ -68,6 +75,8 @@ beforeEach(async () => {
   fake.removed = 0;
   fake.networks = [];
   fake.unwatched = 0;
+  fake.refreshed = 0;
+  fake.fresh = { type: "wifi", isConnected: true, details: { ipAddress: "192.168.0.5" } };
   await savePairedHost(HOST, { v: 1, deviceToken: "token" });
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(<AppProvider><Probe /></AppProvider>));
@@ -111,8 +120,13 @@ it("connects as before on an activation that was not a return from the backgroun
 
 it("counts each time the connection is usable again, so the screen reads what it missed, and keeps one listener", async () => {
   const before = seen.current!.connectionEpoch;
-  await act(async () => fake.connected!());
+  await act(async () => fake.stage!("connected", 0));
   expect(seen.current!.connectionEpoch).toBe(before + 1);
+  // Finishing persistence for that socket must not restart its transcript read.
+  await act(async () => fake.connected!("new"));
+  expect(seen.current!.connectionEpoch).toBe(before + 1);
+  await act(async () => fake.connected!("resumed"));
+  expect(seen.current!.connectionEpoch).toBe(before + 2);
   for (let trip = 0; trip < 5; trip++) {
     await appState("background");
     await appState("active");
@@ -142,4 +156,29 @@ it("tells the connection when the phone's network changes, and stops listening o
   await act(async () => root.unmount());
   expect(fake.unwatched).toBe(1);
   root = createRoot(document.createElement("div"));
+});
+
+// PRO-603: a reading gone stale while the app was away is asked for again when it is back.
+it("reads the phone's network again when the app comes back to the front, and not when it leaves", async () => {
+  await act(async () => fake.network!({ type: "none", isConnected: false, details: null }));
+  expect(seen.current!.online).toBe(false);
+  await appState("background");
+  expect(fake.refreshed).toBe(0);
+  await appState("active");
+  expect(fake.refreshed).toBe(1);
+  expect(seen.current!.online).toBe(true);
+});
+
+it("asks for the reading again on refreshNetwork, and keeps the last one when the OS cannot say", async () => {
+  await act(async () => fake.network!({ type: "none", isConnected: false, details: null }));
+  await act(async () => seen.current!.refreshNetwork());
+  await settle();
+  expect(fake.refreshed).toBe(1);
+  expect(seen.current!.online).toBe(true);
+  fake.fresh = { type: "unknown", isConnected: null, details: null };
+  await act(async () => fake.network!({ type: "none", isConnected: false, details: null }));
+  await act(async () => seen.current!.refreshNetwork());
+  await settle();
+  expect(fake.refreshed).toBe(2);
+  expect(seen.current!.online).toBe(false);
 });

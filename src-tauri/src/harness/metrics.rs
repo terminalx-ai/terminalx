@@ -271,6 +271,11 @@ impl CompletedUsage {
                     usage.context_used = *post_tokens;
                 }
             }
+            Payload::ContextWindowChanged { context_max } => {
+                if let Some(usage) = &mut self.usage {
+                    usage.context_max = Some(*context_max);
+                }
+            }
             Payload::UsageUpdate(update) => {
                 if let Some(usage) = &mut self.usage {
                     if update.context_used.is_some() {

@@ -25,6 +25,7 @@ use tokio_util::{io::ReaderStream, sync::CancellationToken};
 pub use crate::media_types::media_type;
 
 struct Grant {
+    root: PathBuf,
     path: PathBuf,
     mime: String,
     cancelled: CancellationToken,
@@ -35,6 +36,19 @@ impl Drop for Grant {
     }
 }
 type Grants = Arc<Mutex<HashMap<String, Grant>>>;
+
+const MAX_MEDIA_GRANTS: usize = 256;
+
+fn is_allowed_origin(origin: &str) -> bool {
+    matches!(
+        origin,
+        "tauri://localhost"
+            | "http://tauri.localhost"
+            | "https://tauri.localhost"
+            | "http://localhost:1420"
+            | "http://127.0.0.1:1420"
+    )
+}
 
 #[derive(Default)]
 pub struct MediaServer {
@@ -52,20 +66,28 @@ pub struct MediaFile {
 
 impl MediaServer {
     async fn open(&self, root: &Path, rel: &str) -> anyhow::Result<MediaFile> {
-        let mime = &media_type(Path::new(rel))
+        let rel_path = Path::new(rel);
+        anyhow::ensure!(
+            !rel.is_empty()
+                && rel_path
+                    .components()
+                    .all(|component| matches!(component, std::path::Component::Normal(_))),
+            "Media path must be relative to the selected workspace"
+        );
+        let mime = &media_type(rel_path)
             .ok_or_else(|| anyhow::anyhow!("Unsupported media format"))?
             .mime;
         let root = crate::paths::simplified(&tokio::fs::canonicalize(root).await?).to_path_buf();
-        let path = crate::paths::simplified(&tokio::fs::canonicalize(root.join(rel)).await?).to_path_buf();
+        let path = crate::paths::simplified(&tokio::fs::canonicalize(root.join(rel_path)).await?).to_path_buf();
         anyhow::ensure!(
             path.starts_with(&root),
             "Media path is outside the selected workspace"
         );
-        anyhow::ensure!(
-            tokio::fs::metadata(&path).await?.is_file(),
-            "Not a regular media file"
-        );
-        let file = tokio::fs::File::open(&path).await?;
+        let (root_for_open, path_for_open) = (root.clone(), path.clone());
+        let file = tokio::task::spawn_blocking(move || crate::workspace_file::open(&root_for_open, &path_for_open))
+            .await
+            .map_err(|e| anyhow::anyhow!("Media open failed: {e}"))??;
+        let file = tokio::fs::File::from_std(file);
         let metadata = file.metadata().await?;
         anyhow::ensure!(metadata.is_file(), "Not a regular media file");
         let mtime_ms = metadata
@@ -91,14 +113,22 @@ impl MediaServer {
             })
             .await?;
         let token = uuid::Uuid::new_v4().to_string();
-        self.grants.lock().insert(
-            token.clone(),
-            Grant {
-                path,
-                mime: mime.clone(),
-                cancelled: CancellationToken::new(),
-            },
-        );
+        {
+            let mut grants = self.grants.lock();
+            anyhow::ensure!(
+                grants.len() < MAX_MEDIA_GRANTS,
+                "Too many concurrent open media grants"
+            );
+            grants.insert(
+                token.clone(),
+                Grant {
+                    root,
+                    path,
+                    mime: mime.clone(),
+                    cancelled: CancellationToken::new(),
+                },
+            );
+        }
         Ok(MediaFile {
             url: format!("http://127.0.0.1:{port}/{token}"),
             token,
@@ -117,8 +147,14 @@ pub async fn open_media_file(
     root: String,
     rel: String,
 ) -> Result<MediaFile, String> {
+    let (confined_root, confined_rel) = tokio::task::spawn_blocking(move || {
+        crate::files::resolve_confined_media_root(Path::new(&root), &rel)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     server
-        .open(Path::new(&root), &rel)
+        .open(&confined_root, &confined_rel)
         .await
         .map_err(|e| e.to_string())
 }
@@ -134,10 +170,20 @@ async fn serve(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response<Body>, StatusCode> {
-    let (path, mime, cancelled) = {
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let origin = origin.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
+        if !is_allowed_origin(origin) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    if uuid::Uuid::parse_str(&token).is_err() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let (root, path, mime, cancelled) = {
         let grants = grants.lock();
         let grant = grants.get(&token).ok_or(StatusCode::NOT_FOUND)?;
         (
+            grant.root.clone(),
             grant.path.clone(),
             grant.mime.clone(),
             grant.cancelled.clone(),
@@ -149,9 +195,15 @@ async fn serve(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    let mut file = tokio::fs::File::open(&path)
+    let (root_for_open, path_for_open) = (root.clone(), path.clone());
+    let opened = tokio::task::spawn_blocking(move || crate::workspace_file::open(&root_for_open, &path_for_open))
         .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut file = match opened {
+        Ok(std_file) => tokio::fs::File::from_std(std_file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(StatusCode::NOT_FOUND),
+        Err(_) => return Err(StatusCode::FORBIDDEN),
+    };
     let metadata = file.metadata().await.map_err(|_| StatusCode::NOT_FOUND)?;
     if !metadata.is_file() || cancelled.is_cancelled() {
         return Err(StatusCode::NOT_FOUND);
@@ -161,7 +213,9 @@ async fn serve(
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "no-store")
-        .header("X-Content-Type-Options", "nosniff");
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox");
     let range = if method == Method::HEAD {
         None
     } else {
@@ -374,5 +428,131 @@ mod tests {
             )
             .is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn media_server_rejects_absolute_and_parent_traversal_rel_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_img = outside.path().join("secret.png");
+        std::fs::write(&outside_img, b"png").unwrap();
+        let server = MediaServer::default();
+        assert!(server.open(dir.path(), &outside_img.to_string_lossy()).await.is_err());
+        assert!(server.open(dir.path(), "../secret.png").await.is_err());
+        assert!(server.open(dir.path(), "").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn media_server_sets_sandbox_csp_and_rejects_untrusted_origin_or_bad_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pic.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let server = MediaServer::default();
+        let grant = server.open(dir.path(), "pic.png").await.unwrap();
+
+        let mut evil_headers = HeaderMap::new();
+        evil_headers.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        let err = serve(
+            State(server.grants.clone()),
+            UrlPath(grant.token.clone()),
+            Method::GET,
+            evil_headers,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, StatusCode::FORBIDDEN);
+
+        let err_bad_token = serve(
+            State(server.grants.clone()),
+            UrlPath("not-a-uuid".into()),
+            Method::GET,
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_bad_token, StatusCode::NOT_FOUND);
+
+        let mut tauri_headers = HeaderMap::new();
+        tauri_headers.insert(header::ORIGIN, "tauri://localhost".parse().unwrap());
+        let ok = serve(
+            State(server.grants.clone()),
+            UrlPath(grant.token.clone()),
+            Method::GET,
+            tauri_headers,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ok.headers()["content-security-policy"],
+            "default-src 'none'; sandbox"
+        );
+        assert_eq!(ok.headers()["referrer-policy"], "no-referrer");
+    }
+
+    #[test]
+    fn tauri_security_config_and_capability_invariants_hold() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+
+        // S-35: all desktop updater endpoints point to terminalx-ai/terminalx
+        for rel in ["tauri.conf.json", "tauri.linux.conf.json", "tauri.windows.conf.json"] {
+            let cfg: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(manifest_dir.join(rel)).unwrap())
+                    .unwrap();
+            let endpoints = cfg["plugins"]["updater"]["endpoints"].as_array().unwrap();
+            assert!(!endpoints.is_empty(), "{rel} missing updater endpoints");
+            for ep in endpoints {
+                let s = ep.as_str().unwrap();
+                assert!(
+                    s.contains("https://github.com/terminalx-ai/terminalx/releases/latest/download/"),
+                    "{rel} endpoint not canonical: {s}"
+                );
+                assert!(!s.contains("terminalx-ai/raccoon"), "{rel} still points at raccoon: {s}");
+            }
+        }
+
+        // S-43, S-44: narrow x-apple.systempreferences and remove tauri-plugin-shell
+        let def_cap: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(manifest_dir.join("capabilities/default.json")).unwrap(),
+        )
+        .unwrap();
+        let flat_perms = serde_json::to_string(&def_cap["permissions"]).unwrap();
+        assert!(!flat_perms.contains("shell:allow-open"));
+        assert!(!flat_perms.contains("x-apple.systempreferences:*"));
+        assert!(flat_perms.contains("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"));
+        assert!(flat_perms.contains("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"));
+        assert!(flat_perms.contains("x-apple.systempreferences:com.apple.Notifications-Settings.extension"));
+
+        let cargo = std::fs::read_to_string(manifest_dir.join("Cargo.toml")).unwrap();
+        assert!(!cargo.contains("tauri-plugin-shell"));
+        let lib_rs = std::fs::read_to_string(manifest_dir.join("src/lib.rs")).unwrap();
+        assert!(!lib_rs.contains("tauri_plugin_shell"));
+
+        // S-45, S-56: hardened CSP, empty static assetProtocol.scope, narrowed floating.json
+        let tauri: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap(),
+        )
+        .unwrap();
+        let csp = tauri["app"]["security"]["csp"].as_str().unwrap();
+        assert!(csp.contains("frame-src 'none'"));
+        if let Some(img_src) = csp.split("img-src").nth(1).and_then(|s| s.split(';').next()) {
+            assert!(
+                !img_src.split_whitespace().any(|tok| tok == "https:"),
+                "img-src must not allow wildcard https:: {img_src}"
+            );
+        }
+        assert_eq!(tauri["app"]["security"]["assetProtocol"]["scope"].as_array().unwrap().len(), 0);
+
+        let floating: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(manifest_dir.join("capabilities/floating.json")).unwrap(),
+        )
+        .unwrap();
+        let perms = floating["permissions"].as_array().unwrap();
+        let has_str = |s: &str| perms.iter().any(|v| v.as_str() == Some(s));
+        assert!(!has_str("opener:default"));
+        assert!(!has_str("dialog:default"));
+        assert!(!has_str("shell:allow-open"));
+        assert!(has_str("dialog:allow-message"));
+        assert!(has_str("dialog:allow-open"));
+        assert!(has_str("dialog:allow-ask"));
     }
 }

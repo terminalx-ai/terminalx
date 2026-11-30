@@ -1,6 +1,7 @@
 import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { keepMessageTime } from "@/lib/messageActivity";
+import { syncSessionActivity } from "@/lib/idleUpdate";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -24,7 +25,7 @@ import type {
  * module store so every component reads one copy. Mutations go through the
  * backend first and the store second; the backend is the source of truth.
  */
-interface State {
+export interface SessionStoreState {
   loaded: boolean;
   projects: Project[];
   lastProject: string | null;
@@ -38,7 +39,7 @@ interface State {
   /** Explicit navigation also reveals a destination that was collapsed. */
   navigationVersion: number;
   /** What the workspace shows when no session is selected. */
-  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "skills" | "project" | "bots" | "bot";
+  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "plans" | "skills" | "project" | "bots" | "bot";
   /** The issues browser opens its new-issue form when it next shows; it sets this back. */
   newIssueRequested: boolean;
   /** A cross-workspace navigation request can open one automation directly. */
@@ -62,7 +63,7 @@ interface State {
    * The session the new-session form was opened over: it stays drawn behind
    * the form, which is a dialog, and closing the form goes back to it.
    */
-  newSessionReturn: { sessionId: string | null; view: State["view"] } | null;
+  newSessionReturn: { sessionId: string | null; view: SessionStoreState["view"] } | null;
   /** A new-session form pre-filled from a workspace row. */
   newSessionPreset: { projectPath: string; cwd: string | null; fromBranch?: string } | null;
   /** An ordinary chat in the shared Chats directory, composed before its first send. */
@@ -87,8 +88,41 @@ interface State {
   machineSessionPreset: { machineId: string; projectId: string | null } | null;
   /** The cloud project the reader last clicked (`cloud:<orgId>:<identity>`); any local project focus clears it. */
   selectedCloudProject: string | null;
-  /** Pre-normalized command-palette documents, rebuilt only when source data changes. */
-  paletteIndex: PaletteIndex;
+}
+
+type State = SessionStoreState;
+
+const EMPTY_PALETTE_INDEX: PaletteIndex = { sessions: [], workspaces: [], projects: [] };
+let cachedPaletteInput: {
+  sessions: SessionEntry[];
+  projects: Project[];
+  workspaces: Record<string, Workspace[]>;
+  harnesses: HarnessInfo[];
+  index: PaletteIndex;
+} | null = null;
+
+/** Lazily build and cache the normalized palette index only when the Command Palette is open. */
+export function getPaletteIndex(current: Pick<State, "sessions" | "projects" | "workspaces" | "harnesses"> = state): PaletteIndex {
+  if (
+    cachedPaletteInput &&
+    cachedPaletteInput.sessions === current.sessions &&
+    cachedPaletteInput.projects === current.projects &&
+    cachedPaletteInput.workspaces === current.workspaces &&
+    cachedPaletteInput.harnesses === current.harnesses
+  ) {
+    return cachedPaletteInput.index;
+  }
+  const index = !current.sessions.length && !current.projects.length
+    ? EMPTY_PALETTE_INDEX
+    : buildPaletteIndex(current.sessions, current.projects, current.workspaces, current.harnesses);
+  cachedPaletteInput = {
+    sessions: current.sessions,
+    projects: current.projects,
+    workspaces: current.workspaces,
+    harnesses: current.harnesses,
+    index,
+  };
+  return index;
 }
 
 let state: State = {
@@ -119,10 +153,10 @@ let state: State = {
   cloudSessionPreset: null,
   machineSessionPreset: null,
   selectedCloudProject: null,
-  paletteIndex: buildPaletteIndex([], [], {}, []),
 };
 
 const listeners = new Set<() => void>();
+const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 function set(patch: Partial<State>) {
   const next = { ...state, ...patch };
   // Background deletion/archival must not replace another destination or an explicit draft.
@@ -154,14 +188,6 @@ function set(patch: Partial<State>) {
   if ("selectedProject" in patch && !("selectedCloudProject" in patch)) next.selectedCloudProject = null;
   // Selecting a session or another view leaves the cloud workspace.
   if (!("selectedCloudWorkspace" in patch) && ("selectedSessionId" in patch || "view" in patch)) next.selectedCloudWorkspace = null;
-  if (
-    next.projects !== state.projects ||
-    next.sessions !== state.sessions ||
-    next.workspaces !== state.workspaces ||
-    next.harnesses !== state.harnesses
-  ) {
-    next.paletteIndex = buildPaletteIndex(next.sessions, next.projects, next.workspaces, next.harnesses);
-  }
   const activeTabs = patch.sessions ? new Set(next.sessions.flatMap((session) => session.tabs.map((tab) => tab.id))) : null;
   const removedTabs = activeTabs ? state.sessions.flatMap((session) =>
     session.tabs.filter((tab) => !activeTabs.has(tab.id)).map((tab) => tab.id),
@@ -170,18 +196,27 @@ function set(patch: Partial<State>) {
   state = next;
   if (shownChanged) reportShownSession(next.selectedSessionId);
   if (removedTabs.length) forgetClosedTabViews(removedTabs);
-  if (patch.sessions) setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+  if (patch.sessions) {
+    setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
+    syncSessionActivity(next.sessions);
+  }
   for (const l of listeners) l();
 }
 
 export function useSessionStore(): State {
   return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
+    __subscribe_listeners,
     () => state,
     () => state,
+  );
+}
+
+/** Narrow selector subscription: skips re-renders when unrelated session store fields change. */
+export function useSessionSelector<T>(selector: (store: State) => T): T {
+  return useSyncExternalStore(
+    __subscribe_listeners,
+    () => selector(state),
+    () => selector(state),
   );
 }
 
@@ -424,6 +459,11 @@ export function openAutomations() {
   set({ selectedSessionId: null, view: "automations", selectedAutomationId: null });
 }
 
+/** Open the account's in-app plan comparison. */
+export function openPlans() {
+  set({ selectedSessionId: null, selectedCloudWorkspace: null, view: "plans", selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
+}
+
 /** A bot's view (PRO-468): its header, tabs and chats. */
 export function openBot(id: string) {
   set({ selectedSessionId: null, view: "bot", selectedBotId: id, selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
@@ -436,7 +476,7 @@ export function openAutomation(id: string) {
 
 /** The filesystem-backed skills reader, optionally scoped to one agent tab. */
 export function openSkills(filter: State["skillsFilter"] = null) {
-  set({ selectedSessionId: null, view: "skills", skillsFilter: filter, selectedAutomationId: null });
+  set({ selectedSessionId: null, view: "skills", skillsFilter: filter, selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
 }
 
 /**
@@ -900,7 +940,16 @@ export async function forkSession(id: string, tabId: string) {
   return s;
 }
 
-/** Fork at a turn (PRO-379) and open the fork; the result's `note` says what went differently, such as files left as they were. */
+/** Fork a tab into a new tab in the same workspace from its latest state, even mid-turn (PRO-236). */
+export async function forkTab(id: string, tabId: string) {
+  const forked = await api.forkTab(id, tabId);
+  upsertSession(forked.session);
+  selectSession(forked.session.id);
+  setSelectedAgent(forked.session.id, forked.tabId);
+  return forked;
+}
+
+/** Fork at a turn (PRO-236, PRO-379) and open the fork; the result's `note` says what went differently, such as files left as they were. */
 export async function forkTurn(id: string, tabId: string, endSeq: number, into: "tab" | "session") {
   const forked = await api.forkTurn(id, tabId, endSeq, into);
   upsertSession(forked.session);

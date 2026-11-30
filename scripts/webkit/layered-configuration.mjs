@@ -60,7 +60,7 @@ try {
     await page.evaluate(() => window.__PW_CONFIG_CHANGE__());
     await page.waitForFunction(() => document.querySelector('[aria-label="Layered configuration"] input[aria-label="Custom prefix"]')?.value === "admin/");
     checks["watched policy change refreshes and locks the editor"] = await editor.getByLabel("Custom prefix", { exact: true }).isDisabled() && await editor.getByRole("radio", { name: "None" }).isDisabled();
-    checks["labels are 13px like the rows around them"] = await editor.getByText("Repository", { exact: true }).evaluate((element) => getComputedStyle(element).fontSize === "13px");
+    checks["labels are 12px like the rows around them"] = await editor.getByText("Repository", { exact: true }).evaluate((element) => getComputedStyle(element).fontSize === "12px");
     if (shots) await editor.screenshot({ path: join(shots, `configuration-${mode}.png`) });
     failed += report(`configuration ${mode}`, checks);
     await page.close();

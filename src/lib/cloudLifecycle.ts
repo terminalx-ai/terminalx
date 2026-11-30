@@ -226,6 +226,8 @@ export function resumeBehaviourText(name: string, preservesProcesses: boolean | 
 }
 
 const MESSAGES: Record<string, string> = {
+  COMPUTE_QUOTA_EXCEEDED: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
+  compute_suspended: "TerminalX compute is suspended for this organization. Contact TerminalX support or connect your own cloud provider.",
   cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.",
   cloud_workspace_active_work: "An agent is still working in this workspace.",
   cloud_workspace_archived: "This workspace is archived. Unarchive it first.",
@@ -479,6 +481,7 @@ export function daysText(days: number): string {
 /** `organization:workspace` ids deleted in this run of the app: by a delete from here, or a tombstone in a list. */
 const deletedHere = new Set<string>();
 const deletedListeners = new Set<() => void>();
+const __subscribe_deletedListeners = (listener: () => void) => { deletedListeners.add(listener); return () => { deletedListeners.delete(listener); }; };
 
 /** Remember that a workspace was deleted, so a view still open on it says so instead of waiting for it. */
 export function noteCloudWorkspaceDeleted(orgId: string, workspaceId: string): void {
@@ -502,10 +505,7 @@ export function cloudWorkspaceDeleted(orgId: string, workspaceId: string): boole
 
 export function useCloudWorkspaceDeleted(orgId: string, workspaceId: string): boolean {
   return useSyncExternalStore(
-    (listener) => {
-      deletedListeners.add(listener);
-      return () => deletedListeners.delete(listener);
-    },
+    __subscribe_deletedListeners,
     () => cloudWorkspaceDeleted(orgId, workspaceId),
   );
 }

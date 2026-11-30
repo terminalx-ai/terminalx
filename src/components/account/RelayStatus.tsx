@@ -35,7 +35,7 @@ export function RelayStatus() {
         <button
           ref={trigger}
           type="button"
-          className="absolute right-2 bottom-1.5 left-10 flex min-w-0 items-center gap-1 rounded-sm text-left text-[10px] font-normal text-faint hover:text-foreground focus-visible:outline focus-visible:outline-ring"
+          className="absolute right-2 bottom-1.5 left-10 flex min-w-0 items-center gap-1 rounded-sm text-left text-2xs font-normal text-faint hover:text-foreground focus-visible:outline focus-visible:outline-ring"
           onPointerEnter={() => { cancelClose(); setOpen(true); }}
           onPointerLeave={closeSoon}
           onFocus={() => { cancelClose(); setOpen(true); }}

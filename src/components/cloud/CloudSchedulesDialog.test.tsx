@@ -1,15 +1,30 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccountStatus, CloudAutomationDto, CloudAutomationDetailDto, CloudSelectedRepository, CloudSchedule, CloudScheduleQuote } from "@/lib/api";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
+import type { AccountStatus, CloudAutomationDto, CloudAutomationDetailDto, CloudSelectedRepository, CloudSchedule, CloudScheduleQuote, CloudWorkspace, CloudWorkspaceListItem } from "@/lib/api";
+import type { CloudCatalogState, OrgCatalog } from "@/lib/cloudCatalog";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   detail: vi.fn(),
   repositories: vi.fn(),
-  available: vi.fn(),
+  relistCatalog: vi.fn(),
   openRun: vi.fn(),
   estimate: vi.fn(),
   create: vi.fn(),
+  patch: vi.fn(),
+  rotate: vi.fn(),
+  toast: vi.fn(),
+  copy: vi.fn(),
   setActive: vi.fn(),
   remove: vi.fn(),
   pauseAll: vi.fn(),
@@ -19,17 +34,24 @@ vi.mock("@/lib/api", () => ({
     cloudAutomations: mocks.list,
     cloudAutomation: mocks.detail,
     cloudWorkspaceRepositories: mocks.repositories,
-    phase2DesktopContractsAvailable: mocks.available,
     cloudAutomationEstimate: mocks.estimate,
     cloudAutomationCreate: mocks.create,
+    cloudAutomationPatch: mocks.patch,
+    cloudAutomationRotateWebhookSecret: mocks.rotate,
     cloudAutomationSetActive: mocks.setActive,
     cloudScheduleDelete: mocks.remove,
     cloudSchedulesPauseAll: mocks.pauseAll,
   },
 }));
+const automationFeatures = [
+  "cloud.automations.fresh-workspace.v1",
+  "cloud.automations.github-trigger.v1",
+  "cloud.automations.webhook-trigger.v1",
+];
 const scope = vi.hoisted(() => ({
   status: {} as AccountStatus,
   privacy: { enabled: false, ready: true, managed: false },
+  catalog: {} as CloudCatalogState,
   accountListeners: new Set<() => void>(),
   privacyListeners: new Set<() => void>(),
 }));
@@ -39,13 +61,22 @@ vi.mock("@/lib/account", () => ({
 }));
 vi.mock("@/lib/dataPrivacy", () => ({
   getDataPrivacy: () => scope.privacy,
+  privacyEnabled: () => scope.privacy.enabled,
+  useDataPrivacy: () => scope.privacy,
   subscribeDataPrivacy: (listener: () => void) => { scope.privacyListeners.add(listener); return () => scope.privacyListeners.delete(listener); },
 }));
+vi.mock("@/lib/errorToasts", () => ({ showError: mocks.toast }));
+vi.mock("@/lib/clipboard", () => ({ copyText: mocks.copy }));
 vi.mock("@/lib/cloudDashboard", () => ({ openCloudSession: mocks.openRun }));
+vi.mock("@/lib/cloudCatalog", async (original) => ({
+  ...(await original<typeof import("@/lib/cloudCatalog")>()),
+  useCloudCatalog: () => scope.catalog,
+  relistCloudCatalog: mocks.relistCatalog,
+}));
 
 vi.mock("@/lib/models", async (original) => ({ ...(await original<typeof import("@/lib/models")>()), useModels: () => [] }));
 
-import { CloudSchedulesDialog, CloudSchedulesDialogHost, ESTIMATE_DELAY_MS, openSchedulesDialog } from "./CloudSchedulesDialog";
+import { CloudSchedulesDialog, CloudSchedulesDialogHost, ESTIMATE_DELAY_MS, openSchedulesDialog, OrganizationAutomationEditor } from "./CloudSchedulesDialog";
 
 const ID = "schedule_0b9d6b1e-3f5a-4c1d-9f2e-7a1b2c3d4e5f";
 const schedule = (fields: Partial<CloudSchedule> = {}): CloudSchedule => ({
@@ -96,10 +127,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   scope.status = { state: "signed-in", identity: { email: "a@example.com", organizationId: "org-1", name: "A", organization: "One" }, context: { account: "account-a", scope: "profile-a", revision: "rev-1" }, expiresAt: null, lastError: null };
   scope.privacy = { enabled: false, ready: true, managed: false };
+  scope.catalog = { owner: "a@example.com", revision: "rev-1", loaded: true, orgs: {}, createMemory: {}, notices: [] };
   listed = [schedule()];
   for (const mock of Object.values(mocks)) mock.mockReset();
-  mocks.available.mockResolvedValue(false);
   mocks.repositories.mockResolvedValue({ configured: true, repositories: [] });
+  mocks.relistCatalog.mockResolvedValue(undefined);
   mocks.detail.mockImplementation(async () => ({ schedule: listed[0], runs: [] }));
   mocks.list.mockImplementation(async () => ({ schedules: listed }));
   mocks.estimate.mockResolvedValue(quote());
@@ -113,7 +145,45 @@ beforeEach(() => {
   });
   mocks.pauseAll.mockResolvedValue({ paused: 3 });
 });
-afterEach(() => { cleanup(); openSchedulesDialog(null); vi.useRealTimers(); });
+afterEach(() => { cleanup(); openSchedulesDialog(null); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it.each(["edit", "duplicate"] as const)("requires spend consent before saving an automation %s", async (kind) => {
+  scope.status.phase2Readiness = { "org-1": ["cloud.automations.organization.v1"] };
+  const row = { ...schedule(), updatedAt: 1_785_000_000_123 };
+  const configuration = {
+    workspaceId: row.workspaceId,
+    name: row.name,
+    prompt: "Review repository changes.",
+    agent: row.agent,
+    mode: row.mode!,
+    schedule: row.schedule,
+    maxRunMinutes: row.maxRunMinutes,
+    completionPolicy: "suspend" as const,
+    missedRunPolicy: "skip" as const,
+  };
+  mocks.patch.mockResolvedValue(row);
+  const onSaved = vi.fn();
+  render(<OrganizationAutomationEditor
+    orgId="org-1"
+    draft={{ kind, schedule: row, configuration }}
+    onClose={vi.fn()}
+    onSaved={onSaved}
+  />);
+  expect(screen.getByLabelText("Prompt")).toHaveProperty("value", configuration.prompt);
+  const submit = screen.getByRole("button", { name: kind === "edit" ? "Save changes" : "Create scheduled task" });
+  await rest();
+  expect(submit).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /billed compute/ }));
+  fireEvent.click(submit);
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  if (kind === "edit") {
+    expect(mocks.patch).toHaveBeenCalledWith("org-1", ID, expect.objectContaining(configuration), row.updatedAt);
+    expect(mocks.create).not.toHaveBeenCalled();
+  } else {
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ ...configuration, name: "Nightly triage copy" }), "org-1");
+    expect(mocks.patch).not.toHaveBeenCalled();
+  }
+});
 
 describe("a workspace's scheduled tasks", () => {
   it("lists a task with when it runs, how its last run went and what it costs", async () => {
@@ -513,7 +583,7 @@ async function githubForm() {
   fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "PR review" } });
   fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Review the changes." } });
-  fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "github" } });
+  fireEvent.click(screen.getByRole("radio", { name: "GitHub event" }));
   await screen.findByRole("option", { name: "acme/app" });
   fireEvent.change(screen.getByLabelText("GitHub repository"), { target: { value: "repository-row-7" } });
 }
@@ -555,8 +625,10 @@ describe("accepted raw cloud automations", () => {
     expect(mocks.detail).not.toHaveBeenCalled();
     expect(mocks.estimate).not.toHaveBeenCalled();
     expect(mocks.setActive.mock.calls.every((call) => call[1] === false)).toBe(true);
-    cleanup();
-    await githubForm();
+    cleanup(); open();
+    fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
+    expect(screen.queryByRole("radio", { name: "GitHub event" })).toBeNull();
+    expect(mocks.repositories).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Workspace mode"), { target: { value: "fresh" } });
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("not enabled yet");
@@ -567,12 +639,12 @@ describe("accepted raw cloud automations", () => {
   });
 
   it("sends one exact GitHub trigger with five AND filters and explicit fork consent; estimate excludes create-only data", async () => {
-    mocks.available.mockResolvedValue(true); // Test service only; production remains false.
+    scope.status.phase2Readiness = { "org-1": automationFeatures };
     mocks.estimate.mockResolvedValue(quote({ estimate: { ...quote().estimate, monthlyRuns: 720 } }));
     await githubForm();
     expect(screen.queryByLabelText("Time")).toBeNull();
     expect(screen.queryByLabelText("A missed run")).toBeNull();
-    fireEvent.change(screen.getByLabelText("GitHub event"), { target: { value: "merged" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "GitHub event" }), { target: { value: "merged" } });
     for (let index = 1; index <= 5; index += 1) {
       fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
       fireEvent.change(screen.getByLabelText(`Filter ${index} field`), { target: { value: index === 1 ? "baseBranch" : "label" } });
@@ -591,7 +663,7 @@ describe("accepted raw cloud automations", () => {
   });
 
   it("quotes fresh mode without prompt/cleanup, includes creation once, and saves 365-day plus PR cleanup", async () => {
-    mocks.available.mockResolvedValue(true);
+    scope.status.phase2Readiness = { "org-1": automationFeatures };
     mocks.estimate.mockResolvedValue(quote({ estimate: { ...quote().estimate, createPerRunMinutes: 20, perRunMaxMinutes: 105, perRunMaxMicros: 210_000 } }));
     open(); await fillForm();
     fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "Europe/Berlin" } });
@@ -613,35 +685,77 @@ describe("accepted raw cloud automations", () => {
     await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({ workspaceId: "ws-1", workspaceMode: "fresh", archiveAfterDays: 365, archiveOnPrMerge: true, schedule, name: "Morning report", prompt: "Summarise what changed.", agent: "claude", mode: "acceptEdits", missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60 }, "org-1"));
   });
 
-  it("uses only allocated own run workspaces and distinguishes archive due from observed archival", async () => {
+  it.each(["ready", "held"])("labels fresh run workspaces and keeps pending and archival distinct when %s", async (readiness) => {
+    const requestedAt = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(requestedAt);
+    scope.status.organizations = [{ id: "org-1", name: "One", role: "owner", isPersonal: false, cloud: { enabled: true, flags: {} } }];
+    scope.status.phase2Readiness = readiness === "ready" ? { "org-1": automationFeatures } : {};
+    const catalogRow = (id: string, name: string, fields: Partial<CloudWorkspace> = {}): CloudWorkspaceListItem => ({
+      workspace: { id, orgId: "org-1", name, provider: "docker", state: "ready", accessMode: "private", createdAt: 1, updatedAt: 1, releaseDisposition: null, ...fields },
+      latestOperation: null,
+    });
+    const org: OrgCatalog = { orgId: "org-1", source: "live", error: null, fetchedAt: requestedAt, requestedAt, repositories: null, repositoriesAt: null, quota: null, sessions: {},
+      workspaces: [catalogRow("ws-1", "Template name"), catalogRow("fresh-ws-9", "Previous run name")],
+    };
+    scope.catalog.orgs = { "org-1": org };
     listed = [githubAutomation()];
     mocks.detail.mockResolvedValue({ schedule: listed[0], runs: [
       { id: "unallocated", state: "creating-workspace", trigger: "github", scheduledFor: 1, workspaceId: null },
       { id: "placeholder", state: "queued", trigger: "github", scheduledFor: 1, workspaceId: "ws-1" },
       { id: "allocated", state: "working", trigger: "github", scheduledFor: 1, workspaceId: "fresh-ws-9", tabId: "tab-9", workBranch: "terminalx/review-9", archiveAt: 1 },
       { id: "archived", state: "completed", trigger: "github", scheduledFor: 1, workspaceId: "fresh-ws-8", sessionId: "session-8", tabId: "tab-8", archiveAt: 1, archivedAt: 2 },
+      { id: "denied", state: "completed", trigger: "github", scheduledFor: 1, workspaceId: "fresh-ws-7" },
+      { id: "other-org", state: "completed", trigger: "github", scheduledFor: 1, workspaceId: "fresh-ws-6" },
     ] });
-    open();
+    const view = open();
     fireEvent.click(within(await row()).getByRole("button", { name: "Show runs" }));
     const unallocated = await screen.findByTestId("automation-run-unallocated");
     expect(unallocated.textContent).toContain("Creating workspace");
+    expect(within(unallocated).getByText("Run workspace not allocated.")).toBeTruthy();
     expect(within(unallocated).queryByRole("button")).toBeNull();
-    expect(within(screen.getByTestId("automation-run-placeholder")).queryByRole("button")).toBeNull();
+    const placeholder = within(screen.getByTestId("automation-run-placeholder"));
+    expect(placeholder.getByText("Run workspace not allocated.")).toBeTruthy();
+    expect(placeholder.queryByRole("button")).toBeNull();
+    expect(screen.queryByText(/Template name|Previous run name/)).toBeNull();
     const allocated = screen.getByTestId("automation-run-allocated");
+    expect(within(allocated).getByText("Workspace ID fresh-ws-9")).toBeTruthy();
+    expect(mocks.relistCatalog).toHaveBeenCalledWith("org-1");
+    const refreshCatalog = (fields: Partial<OrgCatalog>) => {
+      scope.catalog.orgs = { "org-1": { ...scope.catalog.orgs["org-1"], ...fields } };
+      view.rerender(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={() => undefined} />);
+    };
+    refreshCatalog({ source: "cache", workspaces: [catalogRow("fresh-ws-9", "Cached run name")] });
+    expect(within(allocated).getByText("Workspace ID fresh-ws-9")).toBeTruthy();
+    expect(screen.queryByText(/Cached run name/)).toBeNull();
+    // Both lists were requested in the panel's opening millisecond.
+    refreshCatalog({ source: "live", requestedAt, workspaces: [
+      catalogRow("fresh-ws-9", "PR review workspace"),
+      catalogRow("fresh-ws-7", "Private run name", { you: { role: "none", canApprove: false } }),
+      catalogRow("fresh-ws-6", "Other organization workspace", { orgId: "org-2" }),
+    ] });
+    expect(within(allocated).getByText("Workspace PR review workspace")).toBeTruthy();
+    expect(screen.queryByText(/Private run name|Other organization workspace/)).toBeNull();
+    expect(within(screen.getByTestId("automation-run-denied")).getByText("Workspace ID fresh-ws-7")).toBeTruthy();
+    expect(within(screen.getByTestId("automation-run-other-org")).getByText("Workspace ID fresh-ws-6")).toBeTruthy();
     expect(allocated.textContent).toContain("Archive due");
     expect(allocated.textContent).toContain("archival not observed");
     expect(allocated.textContent).not.toContain("Archived ");
     expect(screen.getByTestId("automation-run-archived").textContent).toContain("Archived ");
+    expect(within(screen.getByTestId("automation-run-archived")).getByText("Workspace ID fresh-ws-8")).toBeTruthy();
     fireEvent.click(within(allocated).getByRole("button", { name: "Open run workspace" }));
     expect(mocks.openRun).toHaveBeenCalledWith("cloud:org-1:fresh-ws-9", "tab-9");
     fireEvent.click(within(screen.getByTestId("automation-run-archived")).getByRole("button", { name: "Open run workspace" }));
     expect(mocks.openRun).toHaveBeenLastCalledWith("cloud:org-1:fresh-ws-8:session-8", "tab-8");
     expect(mocks.detail).toHaveBeenCalledWith(ID, "org-1");
     expect(mocks.setActive).not.toHaveBeenCalled();
+    expect(mocks.estimate).not.toHaveBeenCalled();
+    refreshCatalog({ error: "cloud_workspace_not_found" });
+    expect(within(allocated).getByText("Workspace ID fresh-ws-9")).toBeTruthy();
+    expect(screen.queryByText(/PR review workspace/)).toBeNull();
   });
 
   it("invalidates an agreed quote across a mode A-B-A change immediately and excludes hidden cleanup on existing mode", async () => {
-    mocks.available.mockResolvedValue(true);
+    scope.status.phase2Readiness = { "org-1": automationFeatures };
     open(); await fillForm(); agreeToCost();
     const old = deferred<CloudScheduleQuote>();
     mocks.estimate.mockReturnValue(old.promise);
@@ -724,15 +838,16 @@ describe("automation React scope fences", () => {
   });
 
   it("discards a repository response from a previous organization scope", async () => {
+    scope.status.phase2Readiness = { "org-1": automationFeatures, "org-2": automationFeatures };
     const old = deferred<{ configured: boolean; repositories: CloudSelectedRepository[] }>();
     mocks.repositories.mockReturnValueOnce(old.promise).mockResolvedValue({ configured: true, repositories: [] });
     const view = open();
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
-    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "github" } });
+    fireEvent.click(screen.getByRole("radio", { name: "GitHub event" }));
     await waitFor(() => expect(mocks.repositories).toHaveBeenCalledWith("org-1"));
     view.rerender(<CloudSchedulesDialog orgId="org-2" workspaceId="ws-2" name="Two" onClose={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
-    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "github" } });
+    fireEvent.click(screen.getByRole("radio", { name: "GitHub event" }));
     await act(async () => old.resolve({ configured: true, repositories: [selectedRepository({ fullName: "old/private" })] }));
     expect(screen.queryByRole("option", { name: "old/private" })).toBeNull();
     expect(mocks.repositories).toHaveBeenLastCalledWith("org-2");
@@ -763,11 +878,11 @@ describe("automation React scope fences", () => {
 
 describe("automation hold and selected repository refusals", () => {
   it("never quotes or creates GitHub without a selected accessible row ID", async () => {
-    mocks.available.mockResolvedValue(true);
+    scope.status.phase2Readiness = { "org-1": automationFeatures };
     mocks.repositories.mockResolvedValue({ configured: true, repositories: [selectedRepository({ id: null })] });
     open();
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
-    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "github" } });
+    fireEvent.click(screen.getByRole("radio", { name: "GitHub event" }));
     const option = await screen.findByRole("option", { name: "acme/app (repository ID unavailable)" });
     expect((option as HTMLOptionElement).disabled).toBe(true);
     expect(screen.getByRole("status").textContent).toContain("accessible repository with a repository ID");
@@ -778,14 +893,12 @@ describe("automation hold and selected repository refusals", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it("does not apply a stale readiness true to the new account and keeps emergency stop independent of readiness failure", async () => {
-    const old = deferred<boolean>();
-    mocks.available.mockReturnValueOnce(old.promise).mockRejectedValue({ code: "cloud_workspace_unavailable" });
-    listed = [githubAutomation({ state: "paused" })];
+  it("disables resume on a readiness kill and keeps emergency stop available", async () => {
+    scope.status.phase2Readiness = { "org-1": ["cloud.automations.github-trigger.v1"] };
+    listed = [githubAutomation({ state: "paused", workspaceMode: "existing" })];
     open(); await row();
-    act(() => publishAccount({ context: { ...scope.status.context!, account: "b", revision: "b" } }));
-    await row();
-    await act(async () => old.resolve(true));
+    expect((within(await row()).getByRole("button", { name: /Resume…/ }) as HTMLButtonElement).disabled).toBe(false);
+    act(() => publishAccount({ phase2Readiness: { "org-1": ["cloud.automations.fresh-workspace.v1"] } }));
     expect((within(await row()).getByRole("button", { name: /Resume…/ }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: /Pause all in the organization/ }));
     fireEvent.click(within(screen.getByTestId("cloud-schedules-pause-all-confirm")).getByRole("button", { name: "Pause all" }));
@@ -793,5 +906,103 @@ describe("automation hold and selected repository refusals", () => {
     expect(mocks.estimate).not.toHaveBeenCalled();
     expect(mocks.detail).not.toHaveBeenCalled();
     expect(mocks.setActive).not.toHaveBeenCalled();
+  });
+});
+
+describe("webhook automations", () => {
+  const url = "https://hooks.example.test/trigger/opaque-id";
+  const webhookSchedule = () => ({ ...schedule(), schedule: null, nextRunAt: null, webhookTrigger: { url, secretUpdatedAt: null } });
+
+  function setOrganization(role: string, enabled: boolean) {
+    scope.status = {
+      ...scope.status,
+      organizations: [{ id: "org-1", name: "One", role, cloud: { enabled: true, flags: { "organization.setup-flow.v1": enabled } } }],
+    };
+  }
+
+  it.each([
+    { role: "owner", flag: false, contracts: true },
+    { role: "member", flag: true, contracts: true },
+    { role: "owner", flag: true, contracts: false },
+  ])("keeps existing triggers for $role with flag=$flag and contracts=$contracts", async ({ role, flag, contracts }) => {
+    setOrganization(role, flag);
+    scope.status.phase2Readiness = contracts ? { "org-1": automationFeatures } : {};
+    listed = [webhookSchedule()];
+    open();
+    expect(within(await row()).queryByRole("button", { name: "Show webhook details" })).toBeNull();
+    await fillForm();
+    const trigger = within(screen.getByRole("radiogroup", { name: "Trigger" }));
+    expect(trigger.getByRole("radio", { name: "Schedule" })).toBeTruthy();
+    expect(!!trigger.queryByRole("radio", { name: "GitHub event" })).toBe(contracts);
+    expect(trigger.queryByRole("radio", { name: "Webhook" })).toBeNull();
+    expect(screen.queryByText("{{payload.*}}")).toBeNull();
+    expect(mocks.estimate.mock.calls.every(([input]) => input.schedule && !input.webhookTrigger)).toBe(true);
+  });
+
+  it("quotes and creates a webhook for an admin, disclosing the secret once", async () => {
+    setOrganization("admin", true);
+    scope.status.phase2Readiness = { "org-1": automationFeatures };
+    mocks.create.mockImplementation(async () => {
+      const created = webhookSchedule();
+      listed = [created];
+      return { ...created, webhookSecret: "create-only-secret" };
+    });
+    open();
+    await fillForm();
+    fireEvent.click(screen.getByRole("radio", { name: "Webhook" }));
+    expect(screen.getByText("{{payload.*}}")).toBeTruthy();
+    const consent = screen.getByRole("checkbox", { name: /I understand this task starts/ });
+    await waitFor(() => expect((consent as HTMLInputElement).disabled).toBe(false));
+    expect(mocks.estimate).toHaveBeenLastCalledWith({
+      workspaceId: "ws-1", completionPolicy: "suspend", maxRunMinutes: 60, webhookTrigger: {},
+    }, "org-1");
+    fireEvent.click(consent);
+    fireEvent.click(screen.getByRole("button", { name: "Create scheduled task" }));
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ webhookTrigger: {} }), "org-1");
+    expect(mocks.create.mock.calls[0][0]).not.toHaveProperty("schedule");
+    const disclosure = within(await screen.findByTestId("webhook-secret"));
+    expect(disclosure.getByText("create-only-secret")).toBeTruthy();
+    await act(async () => fireEvent.click(disclosure.getByRole("button", { name: "Copy secret" })));
+    expect(mocks.copy).toHaveBeenCalledWith("create-only-secret");
+    fireEvent.click(disclosure.getByRole("button", { name: "Done" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show webhook details" }));
+    expect(screen.queryByText("create-only-secret")).toBeNull();
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it("confirms rotation and clears the new secret when details close", async () => {
+    setOrganization("owner", true);
+    scope.status.phase2Readiness = { "org-1": automationFeatures };
+    listed = [webhookSchedule()];
+    mocks.rotate.mockResolvedValue({
+      ...listed[0],
+      webhookTrigger: { url, secretUpdatedAt: 1800000000000 },
+      webhookSecret: "rotation-only-secret",
+    });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show webhook details" }));
+    const details = within(screen.getByTestId("webhook-details"));
+    expect(details.getByText(/Bearer \$TERMINALX_WEBHOOK_SECRET/)).toBeTruthy();
+    await act(async () => fireEvent.click(details.getByRole("button", { name: "Copy URL" })));
+    expect(mocks.copy).toHaveBeenCalledWith(url);
+    fireEvent.click(details.getByRole("button", { name: "Rotate secret" }));
+    const confirm = within(await screen.findByRole("dialog", { name: "Rotate the webhook secret?" }));
+    expect(mocks.rotate).not.toHaveBeenCalled();
+    fireEvent.click(confirm.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(details.getByRole("button", { name: "Rotate secret" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Rotate the webhook secret?" })).getByRole("button", { name: "Rotate secret" }));
+    expect(await details.findByText("New secret · just now")).toBeTruthy();
+    expect(details.getByText("The old secret now returns 401.")).toBeTruthy();
+    const disclosure = within(await screen.findByTestId("webhook-secret"));
+    expect(disclosure.getByText("rotation-only-secret")).toBeTruthy();
+    fireEvent.click(disclosure.getByRole("button", { name: "Done" }));
+    expect(details.getByText(url, { exact: true })).toBeTruthy();
+    expect(mocks.rotate).toHaveBeenCalledExactlyOnceWith(ID, "org-1");
+    expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), undefined, { title: "Webhook secret rotated", tone: "success" });
+    expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain("rotation-only-secret");
+    fireEvent.click(screen.getByRole("button", { name: "Hide webhook details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show webhook details" }));
+    expect(screen.queryByText("rotation-only-secret")).toBeNull();
+    expect(screen.getByText(/Secret updated/)).toBeTruthy();
   });
 });

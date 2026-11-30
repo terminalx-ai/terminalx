@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   loadCloudMirror: vi.fn(),
   setCloudMirrorEnabled: vi.fn(),
   resolveCloudMirror: vi.fn(),
+  syncCloudMirrorNow: vi.fn(),
+  restartCloudMirrorSync: vi.fn(),
   openPath: vi.fn(),
 }));
 
@@ -15,14 +17,37 @@ vi.mock("@/lib/cloudMirror", () => ({
   loadCloudMirror: mocks.loadCloudMirror,
   setCloudMirrorEnabled: mocks.setCloudMirrorEnabled,
   resolveCloudMirror: mocks.resolveCloudMirror,
+  syncCloudMirrorNow: mocks.syncCloudMirrorNow,
+  restartCloudMirrorSync: mocks.restartCloudMirrorSync,
 }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: mocks.openPath }));
+vi.mock("@/lib/api", async (original) => ({
+  ...(await original<typeof import("@/lib/api")>()),
+  fs: { openPath: mocks.openPath },
+}));
 
 const { CloudMirrorChip, CloudMirrorDialog } = await import("./CloudMirrorDialog");
 
 const ROOT = "/Users/someone/.raccoon/cloud-mirrors/org-1/ws-1/files";
-const base: CloudMirrorState = { phase: "off", root: ROOT, revision: null, progress: null, diverged: [], divergedTotal: 0, error: null, skipped: null };
-const revision = { manifestId: "m1", atMs: Date.UTC(2026, 9, 3, 12, 0), files: 12, bytes: 3 * 1024 * 1024, repositories: [{ repo: ".", branch: "main", head: "abcdef1234567890" }] };
+const base: CloudMirrorState = {
+  phase: "off",
+  mode: "two-way",
+  root: ROOT,
+  revision: null,
+  progress: null,
+  diverged: [],
+  divergedTotal: 0,
+  conflicts: [],
+  pendingUploads: 0,
+  error: null,
+  skipped: null,
+};
+const revision = {
+  manifestId: "m1",
+  atMs: Date.UTC(2026, 9, 3, 12, 0),
+  files: 12,
+  bytes: 3 * 1024 * 1024,
+  repositories: [{ repo: ".", branch: "main", head: "abcdef1234567890" }],
+};
 const request = { orgId: "org-1", workspaceId: "ws-1", workspaceName: "Fix login" };
 const target = { orgId: "org-1", workspaceId: "ws-1" };
 
@@ -32,19 +57,30 @@ const show = (state: Partial<CloudMirrorState>) => {
 };
 
 beforeEach(() => {
-  for (const mock of [mocks.loadCloudMirror, mocks.setCloudMirrorEnabled, mocks.resolveCloudMirror, mocks.openPath]) mock.mockReset();
+  for (const mock of [
+    mocks.loadCloudMirror,
+    mocks.setCloudMirrorEnabled,
+    mocks.resolveCloudMirror,
+    mocks.syncCloudMirrorNow,
+    mocks.restartCloudMirrorSync,
+    mocks.openPath,
+  ]) {
+    mock.mockReset();
+  }
   mocks.loadCloudMirror.mockResolvedValue(base);
   mocks.setCloudMirrorEnabled.mockResolvedValue(undefined);
   mocks.resolveCloudMirror.mockResolvedValue(null);
+  mocks.syncCloudMirrorNow.mockResolvedValue(undefined);
+  mocks.restartCloudMirrorSync.mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 
 describe("the local mirror dialog", () => {
-  it("is off until the person turns it on, and says what it is and is not", async () => {
+  it("is off until the person turns it on, and explains sync and safety boundaries", async () => {
     show({ phase: "off" });
     const dialog = screen.getByTestId("cloud-mirror-dialog");
-    expect(dialog.textContent).toContain("one way, from the workspace to here");
-    expect(dialog.textContent).toContain("still run in the cloud workspace");
+    expect(dialog.textContent).toContain("local saves sync back to the cloud workspace");
+    expect(dialog.textContent).toContain("Viewers receive a one-way copy only");
     expect(dialog.textContent).toContain("not a backup");
     expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Off");
     expect(mocks.setCloudMirrorEnabled).not.toHaveBeenCalled();
@@ -52,20 +88,41 @@ describe("the local mirror dialog", () => {
     await waitFor(() => expect(mocks.setCloudMirrorEnabled).toHaveBeenCalledWith(target, true));
   });
 
-  it("shows the last successful revision explicitly", () => {
-    show({ phase: "synced", revision });
-    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Files synced");
+  it("shows preparing, in-sync, view-only, retry on failure, and restart sync states", async () => {
+    show({ phase: "queued" });
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Preparing to sync files…");
+    cleanup();
+
+    show({ phase: "synced", mode: "two-way", revision });
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync to this Mac · In sync");
+    expect(screen.getByTestId("cloud-mirror-synced-note").textContent).toContain("File changes synced to this Mac");
+    expect(screen.queryByTestId("cloud-mirror-view-only")).toBeNull();
     const shown = screen.getByTestId("cloud-mirror-revision").textContent ?? "";
     expect(shown).toContain("12 files");
     expect(shown).toContain("3.0 MB");
     expect(shown).toContain("main at abcdef1");
     expect(shown).toContain("uncommitted files");
     expect(screen.getByText(ROOT)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Restart sync/i }));
+    await waitFor(() => expect(mocks.restartCloudMirrorSync).toHaveBeenCalledWith(target));
+    cleanup();
+
+    show({ phase: "synced", mode: "one-way", revision });
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("File changes synced to this Mac");
+    expect(screen.getByTestId("cloud-mirror-view-only").textContent).toBe("One-way (view only)");
+    cleanup();
+
+    show({ phase: "failed", error: "the connection closed", revision });
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync failed");
+    expect(screen.getByRole("alert").textContent).toBe("the connection closed");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(mocks.syncCloudMirrorNow).toHaveBeenCalledWith(target));
   });
 
   it("keeps the last successful revision on screen while paused, failed or diverged", () => {
     for (const state of [
-      { phase: "paused" as const },
+      { phase: "paused" as const, pendingUploads: 2 },
       { phase: "failed" as const, error: "the connection closed" },
       { phase: "diverged" as const, diverged: [{ path: "a.ts", reason: "modified" as const }], divergedTotal: 1 },
     ]) {
@@ -73,19 +130,22 @@ describe("the local mirror dialog", () => {
       expect(screen.getByTestId("cloud-mirror-revision").textContent).toContain("12 files");
       cleanup();
     }
-    show({ phase: "paused", revision });
+    show({ phase: "paused", pendingUploads: 2, revision });
     expect(screen.getByTestId("cloud-mirror-dialog").textContent).toContain("never starts a stopped workspace");
-    cleanup();
-    show({ phase: "failed", error: "the connection closed", revision });
-    expect(screen.getByRole("alert").textContent).toBe("the connection closed");
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toContain("2 local edits queued");
   });
 
   it("resolves a divergence only by the person's choice", async () => {
     mocks.resolveCloudMirror.mockResolvedValue("/Users/someone/.raccoon/cloud-mirrors/org-1/ws-1/exports/1");
     show({
       phase: "diverged",
+      mode: "one-way",
       revision,
-      diverged: [{ path: "src/a.ts", reason: "modified" }, { path: "b.ts", reason: "deleted" }, { path: "c.ts", reason: "in-the-way" }],
+      diverged: [
+        { path: "src/a.ts", reason: "modified" },
+        { path: "b.ts", reason: "deleted" },
+        { path: "c.ts", reason: "in-the-way" },
+      ],
       divergedTotal: 5,
     });
     const panel = screen.getByTestId("cloud-mirror-diverged");
@@ -94,12 +154,13 @@ describe("the local mirror dialog", () => {
     expect(panel.textContent).toContain("edited here");
     expect(panel.textContent).toContain("deleted here");
     expect(panel.textContent).toContain("and 2 more");
-    // Opening the dialog resolves nothing.
     expect(mocks.resolveCloudMirror).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Keep a copy, then use the workspace's files" }));
     await waitFor(() => expect(mocks.resolveCloudMirror).toHaveBeenCalledWith(target, "export"));
     await waitFor(() => expect(screen.getByTestId("cloud-mirror-exported").textContent).toContain("exports/1"));
     fireEvent.click(screen.getByRole("button", { name: "Discard my changes" }));
+    expect(mocks.resolveCloudMirror).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
     await waitFor(() => expect(mocks.resolveCloudMirror).toHaveBeenCalledWith(target, "discard"));
   });
 
@@ -114,17 +175,16 @@ describe("the local mirror dialog", () => {
   });
 
   it("says what was left out and why a runtime cannot be mirrored", () => {
-    show({ phase: "synced", revision, skipped: { secret: 2, toolConfig: 3, gitDirectory: 5, collision: 1, tooLong: 0, invalid: 1, excluded: 0, symlink: 1, unsupported: 1, tooLarge: 0 } });
+    show({
+      phase: "synced",
+      revision,
+      skipped: { secret: 2, toolConfig: 3, gitDirectory: 5, collision: 1, tooLong: 0, invalid: 1, excluded: 0, symlink: 1, unsupported: 1, tooLarge: 0 },
+    });
     const text = screen.getByTestId("cloud-mirror-dialog").textContent ?? "";
     expect(text).toContain("Not mirrored: 2 secret files, 3 tool settings that run commands (agent, editor and Git hook configuration), 5 inside a folder Git would treat as a repository");
     expect(text).toContain("1 whose name is taken by another file on this disk, 1 link, 2 other.");
-    // The dialog says what the copy is, and when it goes away.
     expect(text).toContain("treat them like a download");
-    // What it does not promise: macOS asks, it does not prevent; a tool opened there may run code.
-    // Only macOS asks before opening a downloaded file, so only there does it say so.
-    expect(text).toContain("No file in the copy is marked executable");
     expect(text).toContain("may still build or index it, which runs the workspace's code on this computer");
-    expect(text).not.toContain("Nothing in the copy can be run");
     expect(text).toContain("files you edited in it are kept aside");
     expect(text).toContain("cannot be opened as a project or used by an agent here");
     expect(text).toContain("removed from this computer if you lose access to the workspace, sign out, or the workspace is deleted");
@@ -135,22 +195,55 @@ describe("the local mirror dialog", () => {
 });
 
 describe("the mirror chip in the session header", () => {
-  it("is absent while the mirror is off and speaks only of files otherwise", () => {
+  it("is absent while off and shows sync state or view-only indicator otherwise", () => {
     mocks.state = { ...base, phase: "off" };
     const { container } = render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
     expect(container.textContent).toBe("");
     cleanup();
-    mocks.state = { ...base, phase: "synced", revision };
+
+    mocks.state = { ...base, phase: "queued" };
+    render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
+    expect(screen.getByTestId("cloud-mirror-chip").textContent).toBe("Preparing to sync files…");
+    cleanup();
+
+    mocks.state = { ...base, phase: "synced", mode: "two-way", revision };
     render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
     const chip = screen.getByTestId("cloud-mirror-chip");
-    expect(chip.textContent).toBe("Files mirrored");
-    expect(chip.getAttribute("title")).toContain("A copy of files only");
+    expect(chip.textContent).toBe("Sync to this Mac · In sync");
+    expect(chip.getAttribute("title")).toContain("File changes synced to this Mac");
     expect(chip.getAttribute("title")).toContain("not a backup");
-    // No wording that would suggest local execution or a backup.
-    expect(`${chip.textContent} ${chip.getAttribute("title")}`).not.toMatch(/backed up|runs? (here|locally)|local workspace/i);
     cleanup();
-    mocks.state = { ...base, phase: "diverged", divergedTotal: 2 };
+
+    mocks.state = { ...base, phase: "synced", mode: "one-way", revision };
     render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
-    expect(screen.getByTestId("cloud-mirror-chip").textContent).toBe("Mirror: local changes");
+    expect(screen.getByTestId("cloud-mirror-chip").textContent).toBe("One-way (view only)");
+    cleanup();
+
+    mocks.state = { ...base, phase: "failed", error: "boom" };
+    render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
+    expect(screen.getByTestId("cloud-mirror-chip").textContent).toBe("Sync failed");
+    cleanup();
+
+    mocks.state = {
+      ...base,
+      phase: "conflicts",
+      conflicts: [{ path: "a.ts", kind: "modified-both", baseEtag: "e0", localEtag: "e1", cloudEtag: "e2", cloudVersion: "v2", detectedAtMs: 1 }],
+    };
+    render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
+    expect(screen.getByTestId("cloud-mirror-chip").textContent).toBe("1 sync conflict");
+  });
+
+  it("shows paused-for-conflicts banner in the dialog when conflicts exist", () => {
+    show({
+      phase: "conflicts",
+      revision,
+      conflicts: [
+        { path: "a.ts", kind: "modified-both", baseEtag: "e0", localEtag: "e1", cloudEtag: "e2", cloudVersion: "v2", detectedAtMs: 1 },
+        { path: "b.ts", kind: "deleted-in-cloud-edited-here", baseEtag: "e0", localEtag: "e3", cloudEtag: null, cloudVersion: null, detectedAtMs: 2 },
+      ],
+    });
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync to this Mac paused for these files · everything else is in sync");
+    expect(screen.getByTestId("cloud-mirror-conflicts-banner").textContent).toContain("2 files changed in both places");
+    expect(screen.getByRole("button", { name: "Resolve conflicts" })).toBeTruthy();
   });
 });

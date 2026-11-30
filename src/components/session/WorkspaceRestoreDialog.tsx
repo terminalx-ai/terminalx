@@ -70,17 +70,17 @@ function Restore({ sessionId }: { sessionId: string }) {
         >
           <div className="px-5 pt-5">
             <DialogTitle className="text-base font-semibold">{preview?.needsBranch ? "Restore on a new branch?" : "Restore session?"}</DialogTitle>
-            <DialogDescription className="mt-1.5 text-[13px] text-muted-foreground">
+            <DialogDescription className="mt-1.5 text-xs text-muted-foreground">
               {preview?.needsBranch
                 ? `${preview.needsBranch} TerminalX can put the worktree back at the commit it was archived at.`
                 : preview
-                  ? <>TerminalX puts the worktree back on <span className="font-mono text-[12.5px]">{preview.branch}</span> and reopens {preview.sessionIds.length === 1 ? "its conversation" : `its ${preview.sessionIds.length} conversations`} there.</>
+                  ? <>TerminalX puts the worktree back on <span className="font-mono text-xs">{preview.branch}</span> and reopens {preview.sessionIds.length === 1 ? "its conversation" : `its ${preview.sessionIds.length} conversations`} there.</>
                   : "TerminalX puts the worktree back at the commit it was archived at."}
             </DialogDescription>
           </div>
           {checking && <p className="mx-5 mt-4 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Checking the saved workspace…</p>}
           {preview && (
-            <dl className="mx-5 mt-4 grid grid-cols-[70px_minmax(0,1fr)] gap-y-1.5 rounded-lg bg-raised px-3 py-2.5 text-[12.5px] hairline">
+            <dl className="mx-5 mt-4 grid grid-cols-[70px_minmax(0,1fr)] gap-y-1.5 rounded-lg bg-raised px-3 py-2.5 text-xs hairline">
               <dt className="text-faint">Commit</dt>
               <dd className="truncate font-mono" title={preview.commit}>{short}</dd>
               <dt className="text-faint">Path</dt>
@@ -95,7 +95,7 @@ function Restore({ sessionId }: { sessionId: string }) {
                 {mode === "branch" && (
                   <input
                     aria-label="New branch name"
-                    className="mt-1.5 h-8 w-full rounded-md border border-border bg-popover px-2.5 font-mono text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="mt-1.5 h-8 w-full rounded-md border border-border bg-popover px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                     value={branch}
                     onChange={(event) => setBranch(event.target.value)}
                     disabled={busy}
@@ -110,7 +110,7 @@ function Restore({ sessionId }: { sessionId: string }) {
               </Choice>
             </div>
           )}
-          {preview && <p className="mx-5 mt-3 text-[11.5px] text-faint">Only committed files come back. Uncommitted changes and deleted conversations can't be recovered.</p>}
+          {preview && <p className="mx-5 mt-3 text-xs text-faint">Only committed files come back. Uncommitted changes and deleted conversations can't be recovered.</p>}
           {error && <p role="alert" className="mx-5 mt-3 whitespace-pre-line text-sm text-destructive">{error}</p>}
           <div className="mt-2 flex items-center gap-2 px-5 py-4">
             <span className="text-xs text-faint">Chats and terminals come back as they were.</span>
@@ -119,7 +119,7 @@ function Restore({ sessionId }: { sessionId: string }) {
               {error && !preview && <Button type="button" variant="outline" size="sm" disabled={busy || checking} onClick={() => setAttempt((value) => value + 1)}>Check again</Button>}
               <Button type="submit" variant="accent" size="sm" disabled={!ready} className="font-semibold">
                 {busy && <Loader2 className="animate-spin" />} Restore session
-                <kbd aria-hidden className="rounded-[4px] border border-current/30 px-1 font-sans text-[10.5px] opacity-80">↵</kbd>
+                <kbd aria-hidden className="rounded-[4px] border border-current/30 px-1 font-sans text-2xs opacity-80">↵</kbd>
               </Button>
             </div>
           </div>
@@ -151,7 +151,7 @@ function Choice({ selected, onSelect, label, disabled, children }: { selected: b
     >
       <span aria-hidden className={cn("mt-0.5 size-4 shrink-0 rounded-full", selected ? "border-[5px] border-accent" : "border border-border")} />
       <div className="min-w-0 flex-1">
-        <div className={cn("text-[13px]", selected && "font-medium")}>{label}</div>
+        <div className={cn("text-xs", selected && "font-medium")}>{label}</div>
         {children}
       </div>
     </div>

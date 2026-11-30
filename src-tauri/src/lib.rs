@@ -21,18 +21,23 @@ mod agent_accounts;
 mod agent_configs;
 mod agent_data;
 mod agent_keys;
+// Compile the dormant host-command policy and its Darwin executor in CI tests.
+#[cfg(all(test, target_os = "macos"))]
+mod host_command_policy;
 #[cfg(feature = "desktop")]
 mod agent_login_commands;
 pub mod data_privacy;
 #[cfg(feature = "desktop")]
 mod updater;
 mod archive_script;
+mod project_icons;
 mod project_overview;
 #[cfg(feature = "desktop")]
 mod desktop_links;
 mod automations;
 mod bots;
 mod binpath;
+mod graphite;
 mod chat_link;
 mod cleanup;
 #[cfg(feature = "desktop")]
@@ -41,8 +46,12 @@ mod cloud_activity;
 mod cloud_wake;
 #[cfg(feature = "desktop")]
 mod cloud_mirror;
+#[cfg(feature = "desktop")]
+mod cloud_sync;
 mod mirror_rules;
 mod cloud_bootstrap;
+pub(crate) mod preview_tunnel;
+pub(crate) mod cloud_browser;
 mod cloud_quiesce;
 mod cloud_resources;
 mod cloud_environment;
@@ -62,6 +71,8 @@ mod cloud_agent_client;
 #[cfg(feature = "desktop")]
 mod cloud_diagnostics;
 #[cfg(feature = "desktop")]
+mod local_diagnostics;
+#[cfg(feature = "desktop")]
 mod support_reports;
 pub mod startup;
 #[cfg(feature = "desktop")]
@@ -69,17 +80,36 @@ mod cloud_ports;
 #[cfg(feature = "desktop")]
 mod cloud_remote;
 #[cfg(feature = "desktop")]
+mod editor_link;
+mod external_apps;
+#[cfg(feature = "desktop")]
 mod agent_local_login;
 #[cfg(feature = "desktop")]
 mod codex_device_login;
 #[cfg(feature = "desktop")]
 mod cloud_workspaces;
+#[allow(dead_code)]
+mod workspace_ssh;
+#[cfg(all(feature = "desktop", unix))]
+mod ssh_proxy;
+#[cfg(unix)]
+#[allow(dead_code)]
+mod workspace_ssh_payload;
+#[cfg(unix)]
+#[allow(dead_code)]
+mod workspace_ssh_listener;
+#[allow(dead_code)]
+mod workspace_ssh_updater;
+#[cfg(feature = "desktop")]
+mod mcp_servers;
 #[cfg(feature = "desktop")]
 mod desktop_inbox;
 #[cfg(feature = "desktop")]
 mod organization_github_app;
 #[cfg(feature = "desktop")]
 mod organization_members;
+#[cfg(feature = "desktop")]
+mod organization_invites;
 #[cfg(feature = "desktop")]
 mod organization_compute;
 #[cfg(feature = "desktop")]
@@ -113,20 +143,30 @@ mod files;
 mod workspace_file;
 mod foreground;
 #[cfg(feature = "desktop")]
+mod nudge_overlay;
+#[cfg(feature = "desktop")]
 mod floating;
 #[cfg(feature = "desktop")]
 mod media;
 mod media_types;
 mod attachments;
+pub mod artifacts;
+#[cfg(feature = "desktop")]
+mod artifacts_commands;
 mod branch_overview;
 #[cfg(feature = "desktop")]
+mod branch_rename;
 mod branch_step;
 mod git;
+mod github_pat;
+mod linear_oauth;
 mod fork_allocation;
 #[cfg(feature = "desktop")]
 mod repo_mirror;
 mod checkpoints;
+mod worktree_dir;
 mod worktree_files;
+mod workspace_transfer_bundle;
 mod sparse_checkout;
 mod git_media;
 mod github;
@@ -153,6 +193,8 @@ mod issue_control;
 mod issue_confirmation;
 #[cfg(feature = "desktop")]
 mod self_ui;
+#[cfg(feature = "desktop")]
+mod team_artifact_control;
 mod issue_pipeline;
 mod issue_ops;
 mod issues;
@@ -185,6 +227,8 @@ mod direct_endpoints;
 pub mod listen;
 mod pairing_fingerprint;
 mod memory_baseline;
+mod mcp;
+pub mod mcp_server;
 mod merged_cleanup;
 mod models;
 mod names;
@@ -200,6 +244,8 @@ mod machines;
 /// real runtimes. The desktop reaches it as `machines::pair`.
 #[path = "machines/pair.rs"]
 pub mod machine_pair;
+pub mod full_disk_access;
+pub mod keep_awake;
 pub mod power;
 mod project_start;
 mod project_templates;
@@ -272,12 +318,16 @@ use tauri::{Emitter, Manager};
 pub struct AppState {
     pub account: Arc<account::AccountManager>,
     pub cloud_workspaces: Arc<cloud_workspaces::CloudWorkspaceService>,
+    pub cloud_sync: Arc<cloud_sync::SyncWatchers>,
     pub organization_members: Arc<organization_members::OrganizationMembersService>,
+    pub organization_invites: Arc<organization_invites::OrganizationInvitesService>,
     pub organization_compute: Arc<organization_compute::OrganizationComputeService>,
     pub organization_github_app: Arc<organization_github_app::OrganizationGithubAppService>,
     pub workspace_config: Arc<organization_workspace_config::WorkspaceConfigService>,
     pub organization_environment: Arc<organization_environment::OrganizationEnvironmentService>,
     pub pairing: Arc<pairing::PairingManager>,
+    /// Keep this Mac awake while agents work (PRO-151).
+    pub keep_awake: Arc<keep_awake::AgentKeepAwake>,
     /// Who works on which issue, across machines and teammates (#441).
     pub work_claims: Arc<work_claims::WorkClaims>,
     pub host: Arc<harness::host::Host>,
@@ -406,6 +456,7 @@ pub fn run() {
     let paired = pairing.clone();
     let work_claims = Arc::new(work_claims::WorkClaims::new(account.clone(), move || paired.host_id()));
     let organization_members = Arc::new(organization_members::OrganizationMembersService::new(account.clone()));
+    let organization_invites = Arc::new(organization_invites::OrganizationInvitesService::new(account.clone()));
     let agent_keys = Arc::new(cloud_agent_client::KeychainKeys::default());
     let cloud_agents = Arc::new(
         cloud_agent_client::CloudAgentClient::new(account.clone(), Arc::new(cloud_agent_client::CachedKeys::new(agent_keys.clone())))
@@ -416,6 +467,7 @@ pub fn run() {
     let workspace_config = Arc::new(organization_workspace_config::WorkspaceConfigService::new(account.clone()));
     let organization_environment = Arc::new(organization_environment::OrganizationEnvironmentService::new(account.clone()));
     let cloud_remote = cloud_remote::CloudRemote::new(account.clone(), cloud_workspaces.clone(), cloud_agents.clone());
+    mcp_servers::commands::start_upkeep(account.clone(), cloud_workspaces.clone());
     machines.set_account(account.clone());
     machines.set_phones(pairing.clone());
     let machine_connections = machines::connect::MachineConnections::new(machines.clone(), account.clone());
@@ -427,12 +479,15 @@ pub fn run() {
     let state = AppState {
         account: account.clone(),
         cloud_workspaces,
+        cloud_sync: Arc::new(cloud_sync::SyncWatchers::new()),
         organization_members,
+        organization_invites,
         organization_compute,
         organization_github_app,
         workspace_config,
         organization_environment,
         pairing: pairing.clone(),
+        keep_awake: Arc::new(keep_awake::AgentKeepAwake::default()),
         work_claims: work_claims.clone(),
         host: host.clone(),
         terminals: terminals.clone(),
@@ -461,13 +516,13 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| account::focus_main_window(app)));
     builder
         .manage(media::MediaServer::default())
+        .plugin(navigation_guard_plugin())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(transparency::plugin())
         .plugin(platform_profile::plugin())
         // Size, place and maximized state, but never the frame: that is the build's (none on Windows and Linux,
@@ -525,6 +580,7 @@ pub fn run() {
             account.configure(&app.config().identifier)?;
             account.attach_app(app.handle());
             pairing.configure(Arc::new(app.handle().clone()), app.path().app_log_dir().ok(), &app.config().identifier)?;
+            app.state::<AppState>().keep_awake.start_monitor(app.handle().clone());
             // Pairing codes and approvals from this window prove it is the
             // window, which has no terminal (PRO-369).
             #[cfg(any(target_os = "macos", windows))]
@@ -547,10 +603,22 @@ pub fn run() {
                 let app_handle = app.handle().clone();
                 let links = desktop_links::DesktopLinks::for_identifier(&app.config().identifier);
                 let account = account.clone();
+                let linear_oauth = linear_oauth::global();
                 let joining = pairing.clone();
+                let workspace_links = app.state::<AppState>().cloud_workspaces.clone();
+                // Preload Keychain-backed integration credentials on a blocking thread (PRO-161, PRO-260).
+                {
+                    let linear_boot = linear_oauth.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = crate::github_pat::boot_load();
+                        linear_boot.ensure_loaded();
+                    });
+                }
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
                     for url in urls {
                         if links.is_join_link(&url) { let _ = joining.set_pending_join(url.to_string()); }
+                        else if let Some(link) = links.workspace_link(&url) { workspace_links.set_pending_link(link); }
+                        else if linear_oauth.handle_deep_link(&app_handle, &url) { log::info!("received TerminalX Linear callback"); }
                         else if let Some(link) = links.route(&url) { offer_desktop_link(&app_handle, link); }
                     }
                 }
@@ -560,11 +628,17 @@ pub fn run() {
                             account::focus_main_window(&app_handle);
                             if links.is_join_link(&url) {
                                 if joining.set_pending_join(url.to_string()).is_err() { log::warn!("ignored invalid session link"); }
+                            } else if let Some(link) = links.workspace_link(&url) {
+                                log::info!("received TerminalX cloud workspace link");
+                                workspace_links.set_pending_link(link);
+                                let _ = app_handle.emit("cloud_workspace_link_requested", ());
                             } else if let Some(link) = links.route(&url) {
                                 log::info!("received TerminalX link");
                                 offer_desktop_link(&app_handle, link);
                             } else if links.is_launch_link(&url) {
                                 log::info!("received TerminalX launch link");
+                            } else if linear_oauth.handle_deep_link(&app_handle, &url) {
+                                log::info!("received TerminalX Linear callback");
                             } else if account.handle_deep_link(&app_handle, &url) {
                                 log::info!("received TerminalX account callback");
                             } else {
@@ -602,21 +676,31 @@ pub fn run() {
             store::settings::file::install(app.handle())?;
             let state = app.state::<AppState>();
             state.runtime_supervisor.start(app.handle())?;
-            match local_runtime::supervisor::attach(app.handle()) {
-                Ok(generation) => state.runtime_supervisor.attached(generation),
-                Err(error) => {
-                    *state.runtime_error.lock().unwrap() = format!("{error:#}");
-                    log::error!("attach background runtime: {error:#}");
-                    state.runtime_health.attach_failed(&error);
-                    state.runtime_supervisor.unattached(&error);
+            // Attach to (or spawn) the local runtime asynchronously off `.setup()`
+            // so the desktop window paints immediately in its connecting state (P-21).
+            state.runtime_supervisor.begin_initial_attach();
+            let attaching = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = attaching.state::<AppState>();
+                match local_runtime::supervisor::attach(&attaching) {
+                    Ok(generation) => {
+                        state.runtime_supervisor.attached(generation);
+                        let _ = attaching.emit("local_runtime_reattached", serde_json::json!({"generation": generation}));
+                    }
+                    Err(error) => {
+                        *state.runtime_error.lock().unwrap() = format!("{error:#}");
+                        log::error!("attach background runtime: {error:#}");
+                        state.runtime_health.attach_failed(&error);
+                        state.runtime_supervisor.unattached(&error);
+                    }
                 }
-            }
+            });
             local_runtime::ui::watch(app.handle());
             local_runtime::replace::watch(app.handle());
             work_claims.start(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(wrap_invoke_handler(tauri::generate_handler![
             transparency::reduce_transparency,
             configuration_commands::configuration_resolve,
             configuration_commands::settings_files_list,
@@ -670,17 +754,25 @@ pub fn run() {
             local_runtime::ui::local_runtime_settings,
             local_runtime::ui::set_local_runtime_quit_behavior,
             commands::list_projects,
+            commands::list_snippets,
+            commands::save_snippet,
+            commands::delete_snippet,
+            commands::read_clipboard_file_paths,
             commands::local_vm_request,
             data_privacy::data_privacy_status,
             data_privacy::data_privacy_set,
             updater::app_update_check,
             updater::app_update_download,
             updater::app_update_apply,
+            updater::reveal_app_in_finder,
             commands::repository_files_preview,
             commands::repository_folders,
             commands::account_status,
+            commands::account_update_display_name,
             commands::account_refresh_roles,
             commands::account_sign_in,
+            commands::account_sign_in_sso,
+            commands::account_cancel_sign_in,
             commands::account_paste_callback,
             commands::organization_console_open,
             commands::account_sign_out,
@@ -694,6 +786,10 @@ pub fn run() {
             commands::organization_invite_revoke,
             commands::organization_member_role_update,
             commands::organization_member_remove,
+            commands::my_invites,
+            commands::my_invite_welcome,
+            commands::my_invite_accept,
+            commands::my_invite_decline,
             commands::organization_compute_policy,
             commands::organization_compute_usage,
             commands::organization_compute_policy_update,
@@ -737,11 +833,16 @@ pub fn run() {
             commands::cloud_provider_set_creation_enabled,
             commands::cloud_provider_revalidate,
             commands::cloud_agent_logins,
+            commands::cloud_agent_login_affected_workspaces,
             commands::cloud_agent_login_connect,
+            commands::cloud_agent_bedrock_connect,
             commands::cloud_agent_login_remove,
             commands::cloud_agent_routes,
             commands::cloud_agent_route_save,
             commands::cloud_agent_route_remove,
+            commands::cloud_organization_routes,
+            commands::cloud_organization_route_add,
+            commands::cloud_organization_route_remove,
             commands::cloud_agent_claude_login_start,
             commands::cloud_agent_claude_login_open,
             commands::cloud_agent_claude_login_complete,
@@ -756,29 +857,70 @@ pub fn run() {
             commands::cloud_workspace_preflight,
             commands::cloud_workspace_repositories,
             commands::cloud_workspaces,
+            commands::cloud_workspace_link_pending,
+            commands::cloud_workspace_link_clear,
+            commands::cloud_workspace_link_resolve,
+            commands::organization_slug_availability,
             commands::cloud_catalog_feed,
             commands::cloud_workspace_suspend,
             commands::cloud_workspace_resume,
             commands::cloud_workspace_release,
             commands::cloud_workspace_archive,
+            commands::cloud_transfer_import,
             commands::cloud_workspace_delete,
             commands::cloud_workspace_unarchive,
             commands::cloud_workspace_disposition,
             commands::cloud_workspace_shares,
+            commands::cloud_workspace_general_access_put,
+            commands::cloud_workspace_groups,
+            commands::cloud_workspace_shares_apply,
             commands::cloud_workspace_share_put,
             commands::cloud_workspace_share_revoke,
+            commands::cloud_workspace_preview_links,
+            commands::cloud_workspace_preview_link_create,
+            commands::cloud_workspace_preview_link_revoke,
             commands::cloud_schedules,
             commands::cloud_schedule,
             commands::cloud_schedule_estimate,
             commands::cloud_schedule_create,
+            commands::cloud_schedule_webhook_rotate,
             commands::cloud_schedule_set_active,
             commands::cloud_schedule_delete,
+            commands::cloud_schedule_run_now,
+            commands::cloud_schedule_edit,
+            commands::cloud_schedule_patch,
             commands::cloud_schedules_pause_all,
             commands::cloud_workspace_set_access,
             commands::phase2_desktop_contracts_available,
             commands::cloud_workspace_follow_put,
             commands::cloud_workspace_follow_delete,
             commands::cloud_workspace_reassign,
+            commands::cloud_workspace_mentions,
+            commands::team_artifacts_list,
+            commands::team_artifact_get,
+            commands::team_artifact_content,
+            commands::team_artifact_publish,
+            commands::team_artifact_delete,
+            commands::team_artifact_version_delete,
+            commands::team_artifact_pick_file,
+            commands::team_artifacts_publish_setting,
+            commands::team_artifacts_publish_set_setting,
+            commands::announcements_current,
+            commands::nudge_preference,
+            commands::shared_setups,
+            commands::nudge_preference_set,
+            mcp_servers::commands::mcp_servers,
+            mcp_servers::commands::mcp_server_save,
+            mcp_servers::commands::mcp_server_remove,
+            mcp_servers::commands::mcp_server_set_off,
+            mcp_servers::commands::mcp_server_add_shared,
+            mcp_servers::commands::mcp_server_check,
+            mcp_servers::commands::mcp_server_sign_in,
+            mcp_servers::commands::mcp_server_sign_out,
+            mcp_servers::commands::mcp_import_scan,
+            mcp_servers::commands::mcp_import,
+            commands::nudge_send,
+            nudge_overlay::nudge_overlay_show,
             commands::desktop_presence_put,
             commands::desktop_presence_read,
             commands::desktop_inbox,
@@ -787,6 +929,11 @@ pub fn run() {
             commands::cloud_workspace_read_marker,
             commands::cloud_workspace_restart,
             commands::cloud_workspace_details,
+            commands::cloud_workspace_agent_browser,
+            commands::cloud_workspace_precreate_usage,
+            commands::organization_billing,
+            commands::organization_billing_portal,
+            commands::cloud_workspace_start_progress,
             commands::cloud_workspace_idle_suspend,
             commands::cloud_workspace_set_idle_suspend,
             commands::cloud_workspace_operation,
@@ -797,14 +944,30 @@ pub fn run() {
             machines::connect::machines_reconnect,
             machines::connect::machines_remove,
             machines::connect::machines_rename,
+            editor_link::cloud_open_in_editor,
+            external_apps::external_apps_list,
+            external_apps::external_apps_open,
             cloud_remote::cloud_remote_send,
             cloud_remote::cloud_remote_activate,
             cloud_remote::cloud_remote_detach,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_prepare,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_finish,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_remove,
+            #[cfg(unix)]
+            cloud_remote::cloud_ssh_stream,
             cloud_remote::cloud_port_forward,
             cloud_remote::cloud_port_unforward,
             cloud_remote::cloud_port_forwards,
             cloud_remote::cloud_port_settings,
             cloud_remote::cloud_port_set_settings,
+            cloud_remote::cloud_port_active_workspaces,
+            cloud_remote::cloud_port_stop_workspace,
+            cloud_remote::port_forwarding_settings_get,
+            cloud_remote::port_forwarding_settings_set,
+            cloud_remote::port_forwarding_check_local_port,
             support_reports::support_report_preview,
             support_reports::support_report_submit,
             support_reports::support_report_local,
@@ -812,6 +975,11 @@ pub fn run() {
             cloud_diagnostics::commands::cloud_diagnostics,
             cloud_diagnostics::commands::cloud_connection_diagnostics,
             cloud_diagnostics::commands::cloud_diagnostics_export,
+            local_diagnostics::commands::local_diagnostics_report,
+            local_diagnostics::commands::local_diagnostics_export_json,
+            local_diagnostics::commands::local_diagnostics_save_export,
+            local_diagnostics::commands::local_diagnostics_open_logs_folder,
+            local_diagnostics::commands::local_diagnostics_send_feedback,
             startup::commands::startup_diagnostics_status,
             startup::commands::startup_diagnostics_policy,
             startup::commands::startup_diagnostics_probe,
@@ -867,6 +1035,8 @@ pub fn run() {
             commands::pairing_decline,
             commands::pairing_disconnect,
             commands::pairing_set_keep_awake,
+            commands::pairing_set_remote_control,
+            commands::pairing_set_guests_may_approve,
             commands::machine_name,
             commands::set_machine_name,
             commands::add_project,
@@ -1006,6 +1176,7 @@ pub fn run() {
             commands::branch_fetch,
             commands::branch_merge_into,
             commands::list_branches,
+            commands::list_remotes,
             commands::worktree_disposition,
             commands::sessions_sharing_worktree,
             commands::relocate_session,
@@ -1057,6 +1228,15 @@ pub fn run() {
             commands::count_files,
             commands::list_files,
             commands::list_slash_commands,
+            commands::mcp_status,
+            artifacts_commands::local_artifacts_list,
+            artifacts_commands::local_artifact_content,
+            artifacts_commands::local_artifact_publish_file,
+            artifacts_commands::local_artifact_publish_bytes,
+            artifacts_commands::local_artifact_delete,
+            artifacts_commands::local_artifact_open_in_browser,
+            artifacts_commands::local_artifact_reveal_file,
+            commands::read_subagent_transcript,
             commands::read_image_file,
             drag_text::dropped_text,
             drag_text::terminal_quote_style,
@@ -1085,6 +1265,17 @@ pub fn run() {
             commands::cloud_mirror_purge,
             commands::cloud_mirror_claim_owner,
             commands::cloud_mirror_note_unreadable,
+            commands::cloud_sync_watch_start,
+            commands::cloud_sync_watch_stop,
+            commands::cloud_sync_scan,
+            commands::cloud_sync_queue,
+            commands::cloud_sync_read_upload,
+            commands::cloud_sync_ack,
+            commands::cloud_mirror_set_writable,
+            commands::cloud_sync_conflicts,
+            commands::cloud_sync_record_conflict,
+            commands::cloud_sync_read_conflict_local,
+            commands::cloud_sync_resolve_conflict,
             commands::git_push,
             commands::branch_step_refresh,
             commands::branch_step_account,
@@ -1095,6 +1286,8 @@ pub fn run() {
             commands::gh_login_start,
             commands::gh_create_repository,
             commands::git_pull,
+            commands::git_remote_url,
+            commands::git_pull_rebase,
             commands::git_discard,
             commands::turn_checkpoint,
             commands::keep_turn,
@@ -1129,6 +1322,11 @@ pub fn run() {
             commands::pr_landed,
             commands::pr_create,
             commands::pr_merge,
+            commands::pr_set_auto_merge,
+            commands::pr_stack,
+            commands::pr_merge_stack,
+            commands::graphite_state,
+            commands::graphite_sync,
             commands::pr_delete_branch,
             commands::pr_ready,
             commands::pr_check_authority,
@@ -1146,6 +1344,13 @@ pub fn run() {
             commands::pty_rename,
             commands::pty_set_docked,
             commands::save_terminal_selection,
+            commands::dump_terminal_output,
+            commands::list_claude_subagents,
+            commands::add_tab_directory,
+            commands::remove_tab_directory,
+            commands::cycle_tab_permission_mode,
+            commands::set_tab_fast_mode,
+            commands::dismiss_tab_fast_mode_notice,
             commands::pty_busy,
             commands::listening_sessions,
             commands::pty_write,
@@ -1184,6 +1389,7 @@ pub fn run() {
             commands::search_text,
             commands::replace_text,
             commands::fork_session,
+            commands::fork_tab,
             commands::fork_turn,
             commands::dictation_available,
             commands::notification_permission,
@@ -1191,6 +1397,7 @@ pub fn run() {
             commands::dictation_stop,
             commands::update_project,
             commands::set_project_logo,
+            commands::detect_project_favicons,
             commands::list_workspaces,
             commands::repo_mirror_status,
             commands::repo_mirror_start,
@@ -1239,7 +1446,11 @@ pub fn run() {
             agent_config_commands::opencode_remove_model,
             agent_config_commands::opencode_open_logs,
             commands::set_read_only_commands,
+            commands::set_claude_output_style,
+            commands::set_codex_personality,
             commands::diagnostics_settings,
+            commands::terminal_settings,
+            commands::set_terminal_scrollback_mb,
             commands::set_recovery_incidents,
             commands::recovery_incidents_summary,
             commands::recovery_incidents_export,
@@ -1252,6 +1463,13 @@ pub fn run() {
             store::settings::file::update_user_preferences,
             store::settings::file::create_settings_file,
             store::settings::file::reset_user_setting,
+            commands::get_notifications_enabled,
+            commands::set_notifications_enabled,
+            keep_awake::keep_awake_status,
+            keep_awake::set_keep_awake_agents,
+            keep_awake::set_agents_working,
+            full_disk_access::full_disk_access_status,
+            full_disk_access::open_full_disk_access_settings,
             commands::set_experimental_settings,
             commands::orchestrator_settings,
             commands::set_orchestrator_settings,
@@ -1316,9 +1534,18 @@ pub fn run() {
             commands::issue_templates,
             commands::linear_status,
             commands::linear_set_api_key,
+            commands::linear_oauth_start,
+            commands::linear_oauth_paste_callback,
+            commands::linear_oauth_disconnect,
+            commands::linear_oauth_refresh,
+            commands::linear_oauth_cancel,
             commands::linear_teams,
             commands::github_repo,
             commands::github_identity,
+            commands::github_account_identity,
+            commands::github_pat_status,
+            commands::github_pat_set,
+            commands::github_pat_remove,
             transcription::commands::transcription_personalization_load,
             transcription::commands::transcription_detector,
             transcription::commands::transcription_personalization_save,
@@ -1361,6 +1588,7 @@ pub fn run() {
             browser::ui::browser_runtime_status,
             browser::ui::browser_install_browser,
             browser::ui::browser_profiles,
+            browser::ui::browser_element_at,
             installation::cli_tool_status,
             installation::install_cli_tool,
             installation::cli_skill_status,
@@ -1368,7 +1596,7 @@ pub fn run() {
             computer::computer_permission_status,
             computer::computer_open_permission,
             computer::computer_reset_permissions,
-        ])
+        ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
             if event.id().as_ref() == status::MENU_ID {
@@ -1388,6 +1616,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(drag) = event {
+                if let tauri::DragDropEvent::Drop { paths, .. } = drag {
+                    files::allow_explicit_paths(paths);
+                }
                 drag_text::on_drag_drop(drag);
             }
             // The floating window is a view, not the app: closing it puts it
@@ -1421,6 +1652,7 @@ pub fn run() {
                         state.runtime_supervisor.halt();
                         let_go_of_unresponsive_runtime(&state);
                         state.pairing.stop();
+                        state.keep_awake.stop();
                         if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                         for (label, secondary) in window.app_handle().webview_windows() {
                             if label == floating::LABEL || chat_windows::is_chat_window(&label) { let _ = secondary.destroy(); }
@@ -1463,8 +1695,171 @@ pub fn run() {
                 state.runtime_supervisor.halt();
                 let_go_of_unresponsive_runtime(&state);
                 state.pairing.stop();
+                state.keep_awake.stop();
                 if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                 state.browser.shutdown();
             }
         });
+}
+
+/// Only allow webviews to navigate to TerminalX's own app origin (plus the
+/// Vite dev server in debug builds). Blocks `javascript:`, `file:`, `data:`,
+/// `terminalx://`, and external `http:`/`https:` navigations from untrusted
+/// terminal links or injected markup.
+#[cfg(feature = "desktop")]
+pub(crate) fn is_allowed_webview_navigation(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" if url.host_str() == Some("tauri.localhost") => true,
+        #[cfg(debug_assertions)]
+        "http" if matches!(url.host_str(), Some("localhost" | "127.0.0.1")) && url.port() == Some(1420) => true,
+        _ => false,
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|webview, url| {
+            let allowed = is_allowed_webview_navigation(url);
+            if !allowed {
+                log::warn!("blocked webview navigation in {:?} to scheme {}", webview.label(), url.scheme());
+            }
+            allowed
+        })
+        .build()
+}
+
+/// Privileged commands enforced centrally at the Tauri invoke boundary so
+/// `floating` and `chat-*` windows cannot bypass `capabilities/floating.json`
+/// even for commands implemented in sub-modules.
+#[cfg(feature = "desktop")]
+pub(crate) fn is_main_window_only_command(command: &str) -> bool {
+    matches!(
+        command,
+        "app_update_check"
+            | "app_update_download"
+            | "app_update_apply"
+            | "reveal_app_in_finder"
+            | "local_runtime_restart"
+            | "local_runtime_restart_for_window"
+            | "local_runtime_replace"
+            | "local_runtime_plan_update"
+            | "local_runtime_hand_over_installed"
+            | "set_local_runtime_quit_behavior"
+            | "data_privacy_set"
+            | "open_local_path"
+            | "export_file"
+            | "save_attachment_copy"
+            | "configuration_write"
+            | "configuration_review"
+            | "open_settings_file"
+            | "update_user_preferences"
+            | "create_settings_file"
+            | "reset_user_setting"
+            | "set_notifications_enabled"
+            | "set_keep_awake_agents"
+            | "open_full_disk_access_settings"
+            | "pairing_set_remote_control"
+            | "pairing_set_guests_may_approve"
+            | "environment_save"
+            | "environment_delete"
+            | "agent_login_save_key"
+            | "agent_login_remove_key"
+            | "agent_login_set_mode"
+            | "agent_login_set_base_url"
+            | "agent_login_import_shell"
+            | "agent_accounts_add_start"
+            | "agent_accounts_add_key"
+            | "agent_accounts_remove"
+            | "agent_accounts_set_default"
+            | "set_agent_executable"
+            | "opencode_connect"
+            | "opencode_disconnect"
+            | "install_cli_tool"
+            | "install_cli_skill"
+            | "computer_open_permission"
+            | "computer_reset_permissions"
+            | "machines_set_allow_operating"
+            | "machines_set_listen"
+            | "machines_create_code"
+            | "machines_approve"
+            | "machines_decline"
+            | "machines_revoke"
+            | "machines_disconnect"
+            | "machines_remove"
+            | "cloud_agent_purge_workspace"
+    )
+}
+
+#[cfg(feature = "desktop")]
+fn wrap_invoke_handler<R, F>(inner: F) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static
+where
+    R: tauri::Runtime,
+    F: Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+{
+    move |invoke| {
+        let cmd = invoke.message.command();
+        if is_main_window_only_command(cmd)
+            && commands::require_main_window_label(invoke.message.webview().label()).is_err()
+        {
+            invoke
+                .resolver
+                .reject("This action is only allowed from the main TerminalX window.");
+            return true;
+        }
+        inner(invoke)
+    }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod navigation_guard_tests {
+    use super::{is_allowed_webview_navigation, is_main_window_only_command};
+
+    #[test]
+    fn webview_navigation_allows_only_app_origins() {
+        assert!(is_allowed_webview_navigation(&tauri::Url::parse("tauri://localhost/index.html").unwrap()));
+        assert!(is_allowed_webview_navigation(&tauri::Url::parse("https://tauri.localhost/index.html").unwrap()));
+        assert!(is_allowed_webview_navigation(&tauri::Url::parse("http://tauri.localhost/").unwrap()));
+        for blocked in [
+            "https://example.com/",
+            "http://127.0.0.1:8080/admin",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "terminalx://join/abc",
+            "data:text/html,<script>alert(1)</script>",
+            "tauri://evil.example/index.html",
+        ] {
+            let url = tauri::Url::parse(blocked).unwrap();
+            assert!(!is_allowed_webview_navigation(&url), "{blocked} must be blocked");
+        }
+    }
+
+    #[test]
+    fn floating_and_chat_windows_are_blocked_from_privileged_runtime_and_updater_commands() {
+        for privileged in [
+            "app_update_check",
+            "app_update_download",
+            "app_update_apply",
+            "local_runtime_restart",
+            "local_runtime_replace",
+            "export_file",
+            "open_local_path",
+            "data_privacy_set",
+            "configuration_write",
+        ] {
+            assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
+        }
+        // Quick-chat commands remain allowed from floating/chat-* windows.
+        for floating_ok in [
+            "send_message",
+            "list_sessions",
+            "create_quick_chat",
+            "floating_hide",
+            "floating_open_in_main",
+            "local_runtime_status",
+        ] {
+            assert!(!is_main_window_only_command(floating_ok), "{floating_ok} must remain available to floating windows");
+        }
+    }
 }

@@ -179,6 +179,7 @@ pub fn main() -> i32 {
     #[cfg(target_os = "linux")]
     if let Some(code) = crate::run_pty_supervisor() { return code; }
     if crate::startup::probe_cli() { return 0; }
+    if let Some(code) = crate::cloud_browser::run_stdio_cli() { return code; }
     #[cfg(unix)]
     if let Some(code) = crate::local_vm::attachment::run_stdio_cli() { return code; }
     #[cfg(unix)]
@@ -337,7 +338,7 @@ fn run(options: Options) -> Result<()> {
     // The identity comes first: nothing is served until the runtime knows
     // which workspace it is, and a rejected token stops here.
     let cloud = match options.runtime_kind {
-        RuntimeKind::CloudWorkspace => bootstrap_cloud_workspace(&data_dir)?,
+        RuntimeKind::CloudWorkspace => bootstrap_cloud_workspace(&data_dir, options.self_test)?,
         RuntimeKind::Local => None,
     };
     let tokio = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("start the async runtime")?;
@@ -368,6 +369,10 @@ fn run(options: Options) -> Result<()> {
     let mut runtime = start(&options, guest_mode, adopted, _owner.as_ref())?;
     if let (Some((cloud, origin)), false) = (&cloud, options.self_test) {
         report_activity(&runtime, cloud.clone(), origin);
+        // An organization route that stops applying moves its tabs to the
+        // next login between turns (PRO-310).
+        let manager = runtime.manager.clone();
+        crate::cloud_grants::on_organization_route_gone(move || manager.switch_organization_routes());
     }
     println!(
         "{}",
@@ -397,6 +402,10 @@ fn run(options: Options) -> Result<()> {
         (None, Some((cloud, origin))) => Some(Arc::new(crate::remote::bootstrap_link::BootstrapLink::new(cloud.clone(), origin))),
         (None, None) => None,
     };
+    #[cfg(target_os = "linux")]
+    if let (None, Some((cloud, origin)), false) = (&options.relay_link, &cloud, options.self_test) {
+        crate::workspace_ssh_updater::start(cloud.clone(), origin);
+    }
     // A local runtime hosts operating computers while the switch is on
     // (PRO-341): it opens nothing until then.
     if options.runtime_kind == RuntimeKind::Local && !options.self_test {
@@ -432,6 +441,13 @@ fn run(options: Options) -> Result<()> {
     // An archive asks for a final checkpoint before compute stops.
     if let (Some((cloud, origin)), false) = (&cloud, options.self_test) {
         crate::cloud_quiesce::spawn(cloud.clone(), origin, agents);
+        // Hosted preview outbound tunnel (PRO-132): connects outbound to the
+        // preview ingress using the runtime credential; opens zero inbound ports.
+        let preview_cloud = cloud.clone();
+        let preview_origin = origin.clone();
+        tokio.spawn(async move {
+            crate::preview_tunnel::spawn(preview_cloud, &preview_origin);
+        });
     }
     let outcome = if options.self_test {
         self_test(&runtime, &tokio)
@@ -490,7 +506,7 @@ fn run(options: Options) -> Result<()> {
 
 /// Redeem or refresh, then keep the session fresh in the background. The
 /// relay host registers with this session once the runtime is up.
-fn bootstrap_cloud_workspace(data_dir: &std::path::Path) -> Result<Option<(Arc<crate::cloud_bootstrap::Bootstrapped>, String)>> {
+fn bootstrap_cloud_workspace(data_dir: &std::path::Path, self_test: bool) -> Result<Option<(Arc<crate::cloud_bootstrap::Bootstrapped>, String)>> {
     use crate::cloud_bootstrap::{establish, Config, HttpApi, Policy};
     let Some(config) = Config::from_env(data_dir)? else {
         log::warn!("no cloud workspace bootstrap configured; serving without a cloud identity");
@@ -503,7 +519,9 @@ fn bootstrap_cloud_workspace(data_dir: &std::path::Path) -> Result<Option<(Arc<c
         log::info!("cloud workspace {} bootstrapped as relay host {}", session.workspace_id, session.relay_host_id);
     }
     cloud.record_memory_baseline();
-    cloud.clone().spawn_refresh_loop(api);
+    if !self_test {
+        cloud.clone().spawn_refresh_loop(api);
+    }
     Ok(Some((cloud, config.origin)))
 }
 
@@ -707,6 +725,9 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     }
     crate::workspace_setup::recover(&manager);
     let hooked = manager.clone();
+    // A cloud browser session never outlives its agent's CLI launch (PRO-209).
+    let launches = manager.clone();
+    crate::cloud_browser::set_liveness(move |session, tab, token| launches.cli_launch_alive(session, tab, token));
     let mut service = crate::control::ControlService::headless(
         sink.clone(),
         manager.clone(),

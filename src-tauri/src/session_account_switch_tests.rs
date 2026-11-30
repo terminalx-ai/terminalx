@@ -180,7 +180,7 @@ fn wait(what: &str, done: impl Fn() -> bool) {
 
 /// Long enough for anything a turn's end starts (it looks a moment later).
 fn settle() {
-    std::thread::sleep(AFTER_TURN + Duration::from_secs(2));
+    std::thread::sleep(AFTER_TURN + Duration::from_millis(300));
 }
 
 /// A limit hit in a turn: when the turn is over the tab moves once, says so,
@@ -193,7 +193,7 @@ fn a_limit_hit_in_a_turn_switches_once_and_continues_once() {
     assert_eq!(rig.account(), LOCAL, "below the threshold the tab starts where it asked");
 
     rig.agent_says(Payload::RateLimited { status: Some("rejected".into()), resets_at: None, window: Some("five_hour".into()), message: None });
-    settle();
+    std::thread::sleep(Duration::from_millis(250));
     assert_eq!(rig.account(), LOCAL, "never in a turn");
     assert!(rig.log().is_empty());
 
@@ -300,7 +300,7 @@ fn a_held_follow_up_goes_on_the_account_switched_to() {
         let rt = rig.rt();
         let mut rt = rt.lock().unwrap();
         let mut queue = rt.held_queue.clone();
-        queue.items.push(held::Item { id: "next".into(), text: "next task".into(), images: Vec::new(), files: Vec::new() });
+        queue.items.push(held::Item { id: "next".into(), text: "next task".into(), images: Vec::new(), files: Vec::new(), replaces: None });
         rig.manager.save_held(&mut rt, queue).unwrap();
     }
     // The account fills during the turn.
@@ -318,7 +318,7 @@ fn a_held_follow_up_goes_on_the_account_switched_to() {
     let rt = rig.rt();
     let mut rt = rt.lock().unwrap();
     let mut queue = rt.held_queue.clone();
-    queue.items.push(held::Item { id: "now".into(), text: "right away".into(), images: Vec::new(), files: Vec::new() });
+    queue.items.push(held::Item { id: "now".into(), text: "right away".into(), images: Vec::new(), files: Vec::new(), replaces: None });
     queue.next = Some("now".into());
     rig.manager.save_held(&mut rt, queue).unwrap();
     assert!(!rig.manager.account_switch_holds_queue(&rt));

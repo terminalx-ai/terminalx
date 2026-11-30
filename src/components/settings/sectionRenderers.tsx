@@ -1,25 +1,30 @@
+import { lazy, type ReactNode } from "react";
 import { OrchestratorTab } from "./OrchestratorSettings";
-import type { ReactNode } from "react";
 import type { SettingId, SettingsSection } from "./settingsRegistry";
 import { AccountTab } from "./AccountTab";
-import { DevicesTab } from "./DevicesTab";
 import { OrganizationsTab } from "./OrganizationsTab";
 import type { OrganizationPage } from "./OrganizationSettings";
 import { GeneralTab, AppearanceTab, AgentsTab, IntegrationsTab, AboutTab } from "./SettingsSections";
-import { TranscriptionTab } from "./TranscriptionTab";
-import { MergedCleanupSettings } from "./MergedCleanupSettings";
 import { RepositoriesTab, type ProjectPage } from "./RepositoriesTab";
-import { StorageTab } from "./StorageTab";
-import { RecoveryIncidentSettings } from "./RecoveryIncidentSettings";
-import { ShortcutsTab } from "./ShortcutsTab";
 import { ExperimentalTab } from "./ExperimentalSettings";
-import { AdvancedTab } from "./AdvancedSettings";
-import { EnvironmentSettings } from "./EnvironmentSettings";
 import { RegisteredSetting } from "./settingsRegistry";
-import { EnvironmentsTab } from "@/components/localVm/EnvironmentsTab";
-import { ProjectTemplatesSettings } from "./ProjectTemplatesSettings";
-import { MachinesSettings } from "@/components/machines/MachinesSettings";
-import { StatsUsageView } from "@/components/stats/StatsUsageView";
+
+const DevicesTab = lazy(() => import("./DevicesTab").then((m) => ({ default: m.DevicesTab })));
+const TranscriptionTab = lazy(() => import("./TranscriptionTab").then((m) => ({ default: m.TranscriptionTab })));
+const MergedCleanupSettings = lazy(() => import("./MergedCleanupSettings").then((m) => ({ default: m.MergedCleanupSettings })));
+const StorageTab = lazy(() => import("./StorageTab").then((m) => ({ default: m.StorageTab })));
+const RecoveryIncidentSettings = lazy(() => import("./RecoveryIncidentSettings").then((m) => ({ default: m.RecoveryIncidentSettings })));
+const ShortcutsTab = lazy(() => import("./ShortcutsTab").then((m) => ({ default: m.ShortcutsTab })));
+const AdvancedTab = lazy(() => import("./AdvancedSettings").then((m) => ({ default: m.AdvancedTab })));
+const GitSettingsTab = lazy(() => import("./GitSettingsTab").then((m) => ({ default: m.GitSettingsTab })));
+const EnvironmentSettings = lazy(() => import("./EnvironmentSettings").then((m) => ({ default: m.EnvironmentSettings })));
+const McpSettings = lazy(() => import("./McpSettings").then((m) => ({ default: m.McpSettings })));
+const EnvironmentsTab = lazy(() => import("@/components/localVm/EnvironmentsTab").then((m) => ({ default: m.EnvironmentsTab })));
+const ProjectTemplatesSettings = lazy(() => import("./ProjectTemplatesSettings").then((m) => ({ default: m.ProjectTemplatesSettings })));
+const MachinesSettings = lazy(() => import("@/components/machines/MachinesSettings").then((m) => ({ default: m.MachinesSettings })));
+const StatsUsageView = lazy(() => import("@/components/stats/StatsUsageView").then((m) => ({ default: m.StatsUsageView })));
+const DefaultModelsSettings = lazy(() => import("./DefaultModelsSettings").then((m) => ({ default: m.DefaultModelsSettings })));
+const PromptsSettings = lazy(() => import("./PromptsSettings").then((m) => ({ default: m.PromptsSettings })));
 
 interface SectionContext {
   onOpenSkills?: () => void;
@@ -44,16 +49,20 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   appearance: () => <AppearanceTab />,
   organizations: ({ organizationId, organizationPage, onOpenOrganization }) => <OrganizationsTab organizationId={organizationId} page={organizationPage} onOpenOrganization={onOpenOrganization} />,
   agents: ({ onOpenSkills }) => <AgentsTab onOpenSkills={onOpenSkills} showIntroduction={false} />,
+  defaultModels: () => <DefaultModelsSettings />,
+  prompts: () => <PromptsSettings />,
   orchestrator: () => <OrchestratorTab />,
   environment: () => <EnvironmentSettings />,
+  mcp: () => <McpSettings />,
   localVms: () => <RegisteredSetting setting="localVms.tasks"><section><EnvironmentsTab /></section></RegisteredSetting>,
   transcription: () => <TranscriptionTab />,
   integrations: () => <IntegrationsTab />,
+  git: () => <GitSettingsTab />,
   projects: () => <ProjectTemplatesSettings />,
   repositories: ({ projectPath, projectPage }) => <RepositoriesTab projectPath={projectPath} page={projectPage} />,
   storage: () => <><MergedCleanupSettings /><div className="mb-2 mt-6 text-xs font-medium uppercase tracking-wide text-faint">Leftovers</div><StorageTab /><RecoveryIncidentSettings /></>,
   shortcuts: () => <ShortcutsTab />,
   experimental: () => <ExperimentalTab />,
   advanced: () => <AdvancedTab />,
-  about: () => <AboutTab />,
+  about: ({ row }) => <AboutTab row={row} />,
 };

@@ -33,7 +33,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
   const folded = stdout.folded || stderr.folded;
   const failed = item.exitCode !== undefined && item.exitCode !== 0;
   return (
-    <div className="group/shell relative my-2 rounded-md bg-well font-mono text-[12px] leading-relaxed" data-testid="shell-block">
+    <div className="group/shell relative my-2 rounded-md bg-well font-mono text-xs leading-relaxed" data-testid="shell-block">
       <button
         type="button"
         aria-label={copied ? "Copied" : "Copy command and output"}

@@ -1,6 +1,7 @@
 import { useState, type HTMLAttributes } from "react";
 import { UserRound } from "@/icons";
 import { cn } from "@/lib/cn";
+import { PrivacyImage } from "./privacy-image";
 
 export type Presence = "online" | "away" | "offline" | "unknown";
 
@@ -48,10 +49,10 @@ export function Avatar({ name, photoUrl, initials, presence, decorative = false,
       aria-hidden={decorative || undefined}
       title={description}
       {...props}
-      className={cn("relative inline-flex shrink-0 items-center justify-center rounded-full bg-well font-medium text-foreground", size === "sm" ? "size-5 text-[9px]" : "size-8 text-xs", className)}
+      className={cn("relative inline-flex shrink-0 items-center justify-center rounded-full bg-well font-medium text-foreground", size === "sm" ? "size-5 text-3xs" : "size-8 text-xs", className)}
     >
       {photoUrl && photoUrl !== failedPhoto ? (
-        <img src={photoUrl} alt="" aria-hidden draggable={false} referrerPolicy="no-referrer" width={size === "sm" ? 20 : 32} height={size === "sm" ? 20 : 32} onError={() => setFailedPhoto(photoUrl)} className="size-full rounded-full object-cover" />
+        <PrivacyImage src={photoUrl} alt="" aria-hidden draggable={false} referrerPolicy="no-referrer" width={size === "sm" ? 20 : 32} height={size === "sm" ? 20 : 32} onError={() => setFailedPhoto(photoUrl)} className="size-full rounded-full object-cover" />
       ) : name.trim() ? <span aria-hidden>{initials ?? initial}</span> : <UserRound aria-hidden className="size-3" />}
       {presence && <span className="absolute -bottom-0.5 -right-0.5"><PresenceDot presence={presence} decorative /></span>}
     </span>
@@ -74,7 +75,7 @@ export function AvatarStack({ people, max = 3, label = "People", className }: { 
   return (
     <span role="img" aria-label={`${label}: ${names}`} title={names} className={cn("inline-flex shrink-0 items-center -space-x-1", className)}>
       {shown.map((person) => <Avatar key={person.id} name={person.name} photoUrl={person.photoUrl} presence={person.presence} decorative className="ring-2 ring-background" />)}
-      {people.length > shown.length && <span aria-hidden className="rounded-full bg-muted px-1 text-[11px] text-foreground ring-2 ring-background">+{people.length - shown.length}</span>}
+      {people.length > shown.length && <span aria-hidden className="rounded-full bg-muted px-1 text-2xs text-foreground ring-2 ring-background">+{people.length - shown.length}</span>}
     </span>
   );
 }

@@ -253,3 +253,23 @@ it("keeps the click authority through a delayed account answer and does only loc
   expect(mocks.invoke.mock.calls.filter(([name]) => name === "pr_check_authority")).toHaveLength(1);
   expect(await screen.findByText("Turned off by data privacy mode")).toBeTruthy();
 });
+
+it("offers Create PR with agent in the Create PR dialog and passes draft + extra instructions (PRO-253)", async () => {
+  current = { ...snapshot("noPr"), remoteUrl: "git@github.com:example/repo.git" };
+  approved = true;
+  render(<BranchGitButton session={session} tabId="t1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create PR" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByLabelText("Draft pull request"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Let agent write PR" }));
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  expect(calls()[0][1]).toMatchObject({
+    sessionId: "s1",
+    request: {
+      action: "createPr",
+      draft: true,
+      agentPrompt: true,
+      tabId: "t1",
+    },
+  });
+});

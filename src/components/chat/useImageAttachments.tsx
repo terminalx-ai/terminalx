@@ -10,6 +10,19 @@ import { announceAdmission } from "@/lib/attachmentNotices";
 import { showError } from "@/lib/errorToasts";
 import { registerWindowDraft } from "@/lib/windowDrafts";
 import { registerFileDropTarget } from "@/lib/fileDrop";
+import { getPrefs } from "@/lib/prefs";
+import { readClipboardFilePaths } from "@/lib/clipboard";
+import {
+  extractClipboardPaths,
+  formatPathMentions,
+  htmlTableToTsv,
+  LONG_PASTE_THRESHOLD,
+  longPasteLabel,
+  makeLongPasteFile,
+  reencodeImageIfNeeded,
+  reencodedLabel,
+  type ImageEncoder,
+} from "@/lib/smartPaste";
 
 /**
  * One file on the draft, drawn as a chip (PRO-290). Exactly one of `image`,
@@ -34,6 +47,8 @@ export interface Attachment {
   size?: number;
   /** A text file's first lines, its preview. */
   text?: string | null;
+  /** Optional smart-paste annotation shown on the card (e.g. re-encoded MB or pasted char count). */
+  note?: string;
   /** Stored with `attachments.store` on send; its `FileRef` goes with the message. */
   file?: FileInput;
   /** Why it was not attached. It takes no place in the 10. */
@@ -69,12 +84,10 @@ export interface Attachments {
   fileRef: RefObject<HTMLInputElement | null>;
   /** Queue browser `File`s (from paste, the DOM drop path, or the hidden picker). */
   addFiles: (list: File[], verb?: OfferVerb) => Promise<void>;
-  /**
-   * Queue files already read into memory, by the same rules as any other
-   * (a pull request's context file read on a runtime, #1329). On a composer
-   * that takes images only they are left out, and it says so.
-   */
-  addInputs: (list: FileInput[]) => Promise<void>;
+  /** Queue files already read into memory, by the same rules as any other */
+  addInputs: (list: FileInput[], notes?: readonly (string | undefined)[]) => Promise<void>;
+  /** Paste copied Finder/OS files as `@path` mentions at the caret (⌘⇧V, PRO-238). */
+  pasteCopiedPaths: () => Promise<boolean>;
   /** Open the native picker, or the hidden browser picker outside Tauri. */
   chooseFiles: () => Promise<void>;
   remove: (id: string) => void;
@@ -126,17 +139,31 @@ async function headText(f: File): Promise<string | null> {
 }
 
 /** A pasted or DOM-dropped `File`: its bytes go with it, as an image or as a file. */
-function browserCandidate(f: File): Candidate {
+function browserCandidate(f: File, note?: string, encoder?: ImageEncoder | null): Candidate {
   return {
     name: f.name,
     size: f.size,
     read: async () => {
-      const data = await readBase64(f);
-      if (takenAsImage(f.type, f.size)) return { image: { mediaType: f.type, data, name: f.name }, previewUrl: URL.createObjectURL(f) };
-      const file: FileInput = { name: f.name, data, ...(f.type ? { mediaType: f.type } : {}) };
-      if (f.type.startsWith("image/") || isDrawableImage(f.name)) return { file, previewUrl: URL.createObjectURL(f) };
-      if (hasTextPreview(f.name)) return { file, text: await headText(f) };
-      return { file };
+      const processed = await reencodeImageIfNeeded(f, encoder);
+      const actual = processed.file;
+      const resolvedNote = processed.reencoded ? reencodedLabel(processed.reencoded) : note;
+      const data = await readBase64(actual);
+      if (takenAsImage(actual.type, actual.size)) {
+        return {
+          image: { mediaType: actual.type, data, name: actual.name },
+          previewUrl: URL.createObjectURL(actual),
+          size: actual.size,
+          ...(resolvedNote ? { note: resolvedNote } : {}),
+        };
+      }
+      const file: FileInput = { name: actual.name, data, ...(actual.type ? { mediaType: actual.type } : {}) };
+      if (actual.type.startsWith("image/") || isDrawableImage(actual.name)) {
+        return { file, previewUrl: URL.createObjectURL(actual), size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
+      }
+      if (hasTextPreview(actual.name)) {
+        return { file, text: await headText(actual), size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
+      }
+      return { file, size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
     },
   };
 }
@@ -184,6 +211,30 @@ async function pathPreview(facts: FileFacts): Promise<Pick<Attachment, "previewU
   return {};
 }
 
+/** A session tab owns its queue while the chat composer is unmounted in terminal view. */
+export function useAttachmentDraft(protectWindow = true) {
+  const [attachments, setAttachmentState] = useState<Attachment[]>([]);
+  const current = useRef(attachments);
+  // Keep the preservation check and the count current even between an async
+  // file read and React's next render. Every queue edit goes through this.
+  const setAttachments = useCallback((change: (items: Attachment[]) => Attachment[]) => {
+    current.current = change(current.current);
+    setAttachmentState(current.current);
+  }, []);
+  const pendingInput = useRef(0);
+  // Places taken by files admitted but still being read, so two offers close together cannot both fill the last places.
+  const reading = useRef(0);
+  const [notAdded, setNotAdded] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const aside = useRef(0);
+  useLayoutEffect(() => protectWindow ? registerWindowDraft(() =>
+    current.current.some((a) => !a.refused) || aside.current > 0 || pendingInput.current > 0,
+  ) : undefined, [protectWindow]);
+  return { attachments, current, setAttachments, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice };
+}
+
+export type AttachmentDraft = ReturnType<typeof useAttachmentDraft>;
+
 /**
  * Everything a composer needs to carry files with a prompt (PRO-290): the
  * chips, the native and browser pickers, paste, and both drop paths. Any
@@ -205,12 +256,15 @@ async function pathPreview(facts: FileFacts): Promise<Pick<Attachment, "previewU
  * prompt of a session can carry files like every one after it.
  */
 export function useAttachments({
+  sharedDraft,
   textareaRef,
   draft,
   onDraftChange,
   mentionFiles = true,
   anyFile = mentionFiles,
+  imageEncoder,
 }: {
+  sharedDraft?: AttachmentDraft;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   onDraftChange: (v: string) => void;
@@ -226,26 +280,17 @@ export function useAttachments({
    * tab sets it without `mentionFiles`.
    */
   anyFile?: boolean;
+  /** Optional custom image encoder for re-encoding oversized images (used by tests). */
+  imageEncoder?: ImageEncoder | null;
 }): Attachments {
   const imagesOnly = !anyFile;
-  const [attachments, setAttachmentState] = useState<Attachment[]>([]);
-  const current = useRef(attachments);
-  // Keep the preservation check and the count current even between an async
-  // file read and React's next render. Every queue edit goes through this.
-  const setAttachments = useCallback((change: (items: Attachment[]) => Attachment[]) => {
-    current.current = change(current.current);
-    setAttachmentState(current.current);
-  }, []);
-  const pendingInput = useRef(0);
+  const localDraft = useAttachmentDraft(sharedDraft === undefined);
+  const { attachments, current, setAttachments, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice } = sharedDraft ?? localDraft;
   const readInput = useCallback(async (read: () => Promise<void>) => {
     pendingInput.current++;
     try { await read(); } finally { pendingInput.current--; }
-  }, []);
-  // Places taken by files admitted but still being read, so two offers close together cannot both fill the last places.
-  const reading = useRef(0);
-  const [notAdded, setNotAdded] = useState(0);
+  }, [pendingInput]);
   const [dragging, setDragging] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // The drop target is registered once, so it reads the draft through a ref
   // rather than taking it as a dependency — otherwise every keystroke tore
@@ -259,6 +304,33 @@ export function useAttachments({
     const sep = now && !/\s$/.test(now) ? " " : "";
     change(now + sep + paths.map((p) => `@${p}`).join(" ") + " ");
   }, []);
+
+  const insertAtCaret = useCallback((text: string) => {
+    const el = textareaRef.current;
+    const { draft: now, onDraftChange: change } = latest.current;
+    const start = el?.selectionStart ?? now.length;
+    const end = el?.selectionEnd ?? start;
+    const next = now.slice(0, start) + text + now.slice(end);
+    change(next);
+    const pos = start + text.length;
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(pos, pos);
+    });
+  }, [textareaRef]);
+
+  const pasteCopiedPaths = useCallback(async (): Promise<boolean> => {
+    const paths = await readClipboardFilePaths();
+    if (!paths.length) return false;
+    const formatted = formatPathMentions(paths);
+    if (!formatted) return false;
+    const { draft: now } = latest.current;
+    const start = textareaRef.current?.selectionStart ?? now.length;
+    const needsLeadingSpace = start > 0 && !/\s$/.test(now.slice(0, start));
+    insertAtCaret(`${needsLeadingSpace ? " " : ""}${formatted} `);
+    return true;
+  }, [insertAtCaret, textareaRef]);
 
   /** Admit an offer by the rules, read what was admitted, and put every chip up in the order offered. */
   const offer = useCallback(async (items: Candidate[], verb: OfferVerb) => {
@@ -287,33 +359,81 @@ export function useAttachments({
       else if (body) added.push({ id: nextId(), name: item.name, size: item.size, ...body });
     }
     if (added.length) setAttachments((list) => [...list, ...added]);
-  }, [setAttachments]);
+  }, [current, reading, setAttachments, setNotAdded]);
 
   // A cloud tab takes images and nothing else, and says why it left a file out.
   const addCloudImages = useCallback(async (images: (Omit<Attachment, "id"> | null)[], skipped: string[]) => {
     const kept = images.filter((a): a is Omit<Attachment, "id"> => !!a);
     if (kept.length) setAttachments((list) => [...list, ...kept.map((a) => ({ ...a, id: nextId() }))]);
     setNotice(skipped.length ? notAttached(skipped) : null);
-  }, [setAttachments]);
+  }, [setAttachments, setNotice]);
 
-  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped") => readInput(async () => {
-    if (!imagesOnly) return offer(list.map(browserCandidate), verb);
+  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped", notes?: readonly (string | undefined)[]) => readInput(async () => {
+    if (!imagesOnly) return offer(list.map((f, index) => browserCandidate(f, notes?.[index], imageEncoder)), verb);
     const skipped: string[] = [];
     const images: Omit<Attachment, "id">[] = [];
     for (const f of list) {
-      if (!f.type.startsWith("image/") || f.size > MAX_IMAGE_BYTES) {
+      if (!f.type.startsWith("image/")) {
         skipped.push(f.name);
         continue;
       }
-      const data = await readBase64(f);
-      images.push({ name: f.name, size: f.size, image: { mediaType: f.type, data, name: f.name }, previewUrl: URL.createObjectURL(f) });
+      const processed = await reencodeImageIfNeeded(f, imageEncoder);
+      const actual = processed.file;
+      if (actual.size > MAX_IMAGE_BYTES) {
+        skipped.push(f.name);
+        continue;
+      }
+      const data = await readBase64(actual);
+      images.push({
+        name: actual.name,
+        size: actual.size,
+        image: { mediaType: actual.type, data, name: actual.name },
+        previewUrl: URL.createObjectURL(actual),
+        ...(processed.reencoded ? { note: reencodedLabel(processed.reencoded) } : {}),
+      });
     }
     await addCloudImages(images, skipped);
-  }), [imagesOnly, offer, addCloudImages, readInput]);
+  }), [imagesOnly, offer, addCloudImages, readInput, imageEncoder]);
 
-  const addInputs = useCallback((list: FileInput[]) => readInput(async () => {
-    if (imagesOnly) return addCloudImages([], list.map((file) => file.name));
-    await offer(list.map((file): Candidate => ({ name: file.name, size: base64Bytes(file.data ?? ""), read: async () => ({ file }) })), "picked");
+  const addInputs = useCallback((list: FileInput[], notes?: readonly (string | undefined)[]) => readInput(async () => {
+    if (imagesOnly) {
+      const skipped: string[] = [];
+      const images: Omit<Attachment, "id">[] = [];
+      for (let index = 0; index < list.length; index++) {
+        const file = list[index];
+        const size = base64Bytes(file.data ?? "");
+        if (file.data && takenAsImage(file.mediaType, size)) {
+          images.push({
+            name: file.name,
+            size,
+            image: { mediaType: file.mediaType!, data: file.data, name: file.name },
+            previewUrl: `data:${file.mediaType};base64,${file.data}`,
+            ...(notes?.[index] ? { note: notes[index] } : {}),
+          });
+        } else {
+          skipped.push(file.name);
+        }
+      }
+      await addCloudImages(images, skipped);
+      return;
+    }
+    await offer(list.map((file, index): Candidate => {
+      const size = base64Bytes(file.data ?? "");
+      return {
+        name: file.name,
+        size,
+        read: async () => {
+          if (file.data && takenAsImage(file.mediaType, size)) {
+            return {
+              image: { mediaType: file.mediaType!, data: file.data, name: file.name },
+              previewUrl: `data:${file.mediaType};base64,${file.data}`,
+              ...(notes?.[index] ? { note: notes[index] } : {}),
+            };
+          }
+          return { file, ...(notes?.[index] ? { note: notes[index] } : {}) };
+        },
+      };
+    }), "picked");
   }), [imagesOnly, offer, addCloudImages, readInput]);
 
   const addPaths = useCallback(
@@ -344,7 +464,7 @@ export function useAttachments({
       }
       textareaRef.current?.focus();
     }),
-    [textareaRef, imagesOnly, mentionFiles, mention, offer, addCloudImages, readInput],
+    [textareaRef, imagesOnly, mentionFiles, mention, offer, addCloudImages, readInput, setNotice],
   );
 
   const chooseFiles = useCallback(() => readInput(async () => {
@@ -373,7 +493,7 @@ export function useAttachments({
       if (removed) release(removed);
       return list.filter((item) => item.id !== id);
     });
-  }, [setAttachments]);
+  }, [setAttachments, setNotAdded]);
 
   const clear = useCallback(() => {
     setNotice(null);
@@ -383,7 +503,7 @@ export function useAttachments({
       return [];
     });
     if (fileRef.current) fileRef.current.value = "";
-  }, [setAttachments]);
+  }, [setAttachments, setNotAdded, setNotice]);
 
   // Dropped paths arrive from the window, not the DOM, through the one
   // router every drop target shares (`fileDrop.ts`). A composer takes what
@@ -406,10 +526,6 @@ export function useAttachments({
   const images = useMemo(() => sendable.flatMap((a) => (a.image ? [a.image] : [])), [sendable]);
   const files = useMemo(() => sendable.flatMap((a) => (a.file ? [a.file] : [])), [sendable]);
 
-  const aside = useRef(0);
-  useLayoutEffect(() => registerWindowDraft(() =>
-    current.current.some((a) => !a.refused) || aside.current > 0 || pendingInput.current > 0,
-  ), []);
   const setAside = useCallback((): SetAside => {
     const taken = current.current.filter((a) => !a.refused);
     // A refused chip was about this message: it goes once the message has.
@@ -436,15 +552,55 @@ export function useAttachments({
         }
       },
     };
-  }, [setAttachments]);
+  }, [aside, current, setAttachments, setNotAdded]);
+
+  const pasteCount = useRef(0);
+  const attachLongText = useCallback((text: string) => {
+    pasteCount.current += 1;
+    const file = makeLongPasteFile(text, pasteCount.current);
+    const note = longPasteLabel(text.length);
+    void addFiles([file], "pasted", [note]);
+    const { draft: now } = latest.current;
+    const start = textareaRef.current?.selectionStart ?? now.length;
+    const needsLeadingSpace = start > 0 && !/\s$/.test(now.slice(0, start));
+    insertAtCaret(`${needsLeadingSpace ? " " : ""}@${file.name} `);
+  }, [addFiles, insertAtCaret, textareaRef]);
 
   const dropZoneProps = useMemo<Attachments["dropZoneProps"]>(
     () => ({
       onPaste: (e) => {
+        if (e.defaultPrevented) return;
         const list = [...e.clipboardData.files];
         if (list.length) {
           e.preventDefault();
           void addFiles(list, "pasted");
+          return;
+        }
+        const html = e.clipboardData.getData?.("text/html") ?? "";
+        const plain = e.clipboardData.getData?.("text/plain") ?? "";
+        const tsv = html ? htmlTableToTsv(html) : null;
+        if (tsv !== null) {
+          e.preventDefault();
+          if (!imagesOnly && getPrefs().longPasteAsAttachment && tsv.length > LONG_PASTE_THRESHOLD) {
+            attachLongText(tsv);
+          } else {
+            insertAtCaret(tsv);
+          }
+          return;
+        }
+        if (!imagesOnly && getPrefs().longPasteAsAttachment && plain.length > LONG_PASTE_THRESHOLD) {
+          e.preventDefault();
+          attachLongText(plain);
+          return;
+        }
+        // Fallback: if clipboard carries file URIs without plain text, paste them as `@path`s.
+        if (!plain) {
+          const uriPaths = extractClipboardPaths(e.clipboardData);
+          if (uriPaths.length) {
+            e.preventDefault();
+            const formatted = formatPathMentions(uriPaths);
+            if (formatted) insertAtCaret(`${formatted} `);
+          }
         }
       },
       onDragEnter: (e) => {
@@ -470,14 +626,14 @@ export function useAttachments({
         void addFiles(list, "dropped");
       },
     }),
-    [addFiles],
+    [addFiles, attachLongText, imagesOnly, insertAtCaret],
   );
 
   // One stable object per change, so a composer's send callback can list it
   // as a dependency without being rebuilt on every render.
   return useMemo(
-    () => ({ attachments, notAdded, imagesOnly, dragging, fileRef, addFiles, addInputs, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps }),
-    [attachments, notAdded, imagesOnly, dragging, addFiles, addInputs, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps],
+    () => ({ attachments, notAdded, imagesOnly, dragging, fileRef, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps }),
+    [attachments, notAdded, imagesOnly, dragging, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps],
   );
 }
 
@@ -504,7 +660,7 @@ export function DropHint({ dragging, mentionFiles = true }: { dragging: boolean;
 }
 
 /** The attach button and the hidden browser picker behind it. */
-export function AttachButton({ attach, disabled = false }: { attach: Attachments; disabled?: boolean }) {
+export function AttachButton({ attach, disabled = false, hideButton = false }: { attach: Attachments; disabled?: boolean; hideButton?: boolean }) {
   return (
     <>
       <input
@@ -522,11 +678,13 @@ export function AttachButton({ attach, disabled = false }: { attach: Attachments
           if (list.length) void attach.addFiles(list, "picked");
         }}
       />
-      <WithTooltip label="Attach files">
-        <Button variant="ghost" size="icon-sm" aria-label="Attach files" className="shrink-0" disabled={disabled} onClick={() => void attach.chooseFiles()}>
-          <Paperclip />
-        </Button>
-      </WithTooltip>
+      {!hideButton && (
+        <WithTooltip label="Attach files">
+          <Button variant="ghost" size="icon-sm" aria-label="Attach files" className="shrink-0" disabled={disabled} onClick={() => void attach.chooseFiles()}>
+            <Paperclip />
+          </Button>
+        </WithTooltip>
+      )}
     </>
   );
 }

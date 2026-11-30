@@ -2,13 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CloudWorkspaceListItem } from "@/lib/api";
 const m = vi.hoisted(() => ({
-  openUrl: vi.fn(), invoke: vi.fn(), details: vi.fn(), copy: vi.fn(), ready: vi.fn(), client: {} as object | null, generation: 1,
+  openUrl: vi.fn(), invoke: vi.fn(), details: vi.fn(), copy: vi.fn(), client: {} as object | null, generation: 1,
   listeners: new Set<() => void>(), accountListeners: new Set<() => void>(), resources: vi.fn(),
-  status: { state: "signed-in", context: { account: "me", scope: "org", revision: "1" }, identity: { email: "me", organizationId: "org" } },
+  status: { state: "signed-in", context: { account: "me", scope: "org", revision: "1" }, identity: { email: "me", organizationId: "org" }, phase2Readiness: {} as Record<string, string[]> },
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: m.openUrl }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: m.invoke }));
-vi.mock("@/lib/api", async (original) => ({ ...(await original<any>()), api: { cloudWorkspaceDetails: m.details, phase2DesktopContractsAvailable: m.ready, cloudWorkspaceRestart: vi.fn(), cloudWorkspaceOperationDto: vi.fn() }, projectCloudWorkspaceSnapshot: vi.fn() }));
+vi.mock("@/lib/api", async (original) => ({ ...(await original<any>()), api: { cloudWorkspaceDetails: m.details, cloudWorkspaceRestart: vi.fn(), cloudWorkspaceOperationDto: vi.fn() }, projectCloudWorkspaceSnapshot: vi.fn() }));
 vi.mock("@/lib/account", () => ({ useAccount: () => ({ status: m.status }), getAccount: () => ({ status: m.status }), subscribeAccount: (cb: () => void) => { m.accountListeners.add(cb); return () => m.accountListeners.delete(cb); } }));
 vi.mock("@/lib/clipboard", () => ({ copyText: m.copy }));
 vi.mock("@/lib/cloudConnections", () => ({ connectedCloudClient: () => m.client, cloudConnectionInfo: () => ({ connects: m.generation }), subscribeCloudConnections: (cb: () => void) => { m.listeners.add(cb); return () => m.listeners.delete(cb); } }));
@@ -16,11 +16,10 @@ vi.mock("@terminalx/portable/workspaceGit", async (original) => ({ ...(await ori
 import { CloudWorkspaceDetails, CloudWorkspaceDetailsCard } from "./CloudWorkspaceDetails";
 const item = { workspace: { id: "ws", orgId: "org", name: "Docs", state: "ready", createdAt: 1700000000000 }, latestOperation: null } as CloudWorkspaceListItem;
 const response = { workspace: item.workspace, details: { workspaceId: "ws", organizationId: "org", createdBy: "creator", provider: "machine0", machineId: "machine", environmentVersion: { id: "env", versionNumber: 3, toolchainVersion: 8 }, repositories: [{ fullName: "org/repo", ref: "main", cloneUrl: "secret" }], runtime: { sha256: "artifact-sha", installedAt: 1700000000000, protocol: 1 }, provisioningLog: null } };
-beforeEach(() => { vi.clearAllMocks(); m.client = {}; m.generation = 1; m.status.context.account = "me"; m.ready.mockResolvedValue(false); m.details.mockResolvedValue(response); m.copy.mockResolvedValue(undefined); m.resources.mockImplementation(async () => ({ v: 1, memory: { totalBytes: 1024 ** 3, availableBytes: 512 * 1024 ** 2 }, storage: null, observedAt: Date.now() })); });
+beforeEach(() => { vi.clearAllMocks(); m.client = {}; m.generation = 1; m.status.context.account = "me"; m.status.phase2Readiness = {}; m.details.mockResolvedValue(response); m.copy.mockResolvedValue(undefined); m.resources.mockImplementation(async () => ({ v: 1, memory: { totalBytes: 1024 ** 3, availableBytes: 512 * 1024 ** 2 }, storage: null, observedAt: Date.now() })); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 it("hides the production entrypoint under the native activation hold", async () => {
   render(<CloudWorkspaceDetails item={item} />);
-  await waitFor(() => expect(m.ready).toHaveBeenCalled());
   expect(screen.queryByRole("button", { name: "Workspace details" })).toBeNull();
   expect(m.details).not.toHaveBeenCalled(); expect(m.resources).not.toHaveBeenCalled();
 });
@@ -28,11 +27,13 @@ it("renders original pinned metadata and unavailable CPU/disk, and safely falls 
   m.copy.mockRejectedValue(new Error("clipboard denied"));
   render(<CloudWorkspaceDetailsCard item={item} />);
   await screen.findByText("artifact-sha");
-  expect(screen.getByText("8")).toBeTruthy(); expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText("Version 3 · Toolchain 8")).toBeTruthy(); expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
   expect(screen.queryByText("secret")).toBeNull();
+  expect(screen.queryByText("creator")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open provisioning log" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Copy machine ID" }));
   expect(await screen.findByLabelText("Text to copy")).toHaveProperty("value", "machine");
-  expect(screen.queryByText("Copied.")).toBeNull();
+  expect(screen.queryByText("Copied machine ID")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Copy workspace info" }));
   await waitFor(() => expect((screen.getByLabelText("Text to copy") as HTMLTextAreaElement).value).toContain("Runtime SHA256: artifact-sha"));
   expect(m.copy).toHaveBeenCalledTimes(2);
@@ -60,6 +61,39 @@ it("samples connected runtime at 10s only while mounted, drops readings on disco
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect(m.resources).toHaveBeenCalledTimes(3);
 });
+it("renders CPU capacity and keeps first, zero, and stale usage distinct", async () => {
+  vi.useFakeTimers();
+  const resource = (usage: number | null) => ({ v: 1, cpu: { cores: 4, usage }, memory: null, storage: null, observedAt: Date.now() });
+  m.resources.mockImplementationOnce(async () => resource(null))
+    .mockImplementationOnce(async () => resource(0))
+    .mockImplementationOnce(async () => resource(0.375))
+    .mockImplementation(async () => new Promise(() => {}));
+  render(<CloudWorkspaceDetailsCard item={item} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByText("4 cores · Usage unavailable")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(screen.getByText("4 cores · 0% used")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(screen.getByText("4 cores · 38% used")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_001); });
+  expect(screen.queryByText(/4 cores/)).toBeNull();
+});
+
+it("shows Restarting only for an open restart when readiness is enabled", () => {
+  const operation = { action: "resume", transportAction: "restart", state: "running" } as NonNullable<CloudWorkspaceListItem["latestOperation"]>;
+  const row = { ...item, latestOperation: operation };
+  const view = render(<CloudWorkspaceDetails item={row} />);
+  expect(screen.queryByText("Restarting")).toBeNull();
+  m.status.phase2Readiness = { org: ["cloud.workspaces.restart-details.v1"] };
+  view.rerender(<CloudWorkspaceDetails item={row} />);
+  expect(screen.getByText("Restarting")).toBeTruthy();
+  view.rerender(<CloudWorkspaceDetails item={{ ...row, latestOperation: { ...operation, state: "succeeded" } }} />);
+  expect(screen.queryByText("Restarting")).toBeNull();
+  view.rerender(<CloudWorkspaceDetails item={{ ...row, latestOperation: { ...operation, transportAction: undefined } }} />);
+  expect(screen.queryByText("Restarting")).toBeNull();
+  expect(m.details).not.toHaveBeenCalled();
+});
+
 it("discards an outstanding old-generation reading after reconnect", async () => {
   let resolve!: (value: unknown) => void;
   m.resources.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
@@ -135,9 +169,9 @@ it.each([false, true])("uses the real native-first clipboard helper with browser
     expect(m.invoke).toHaveBeenCalledExactlyOnceWith("copy_text", { text: "machine" });
     if (browserFails) {
       expect(await screen.findByLabelText("Text to copy")).toHaveProperty("value", "machine");
-      expect(screen.queryByText("Copied.")).toBeNull();
+      expect(screen.queryByText("Copied machine ID")).toBeNull();
     } else {
-      expect(await screen.findByText("Copied.")).toBeTruthy();
+      expect(await screen.findByText("Copied machine ID")).toBeTruthy();
       expect(screen.queryByLabelText("Text to copy")).toBeNull();
     }
   } finally {
@@ -147,7 +181,7 @@ it.each([false, true])("uses the real native-first clipboard helper with browser
 });
 
 it("mounts metadata/resources only while the fixture-enabled popover is open", async () => {
-  m.ready.mockResolvedValue(true);
+  m.status.phase2Readiness = { org: ["cloud.workspaces.restart-details.v1"] };
   render(<CloudWorkspaceDetails item={item} />);
   fireEvent.click(await screen.findByRole("button", { name: "Workspace details" }));
   await screen.findByText("artifact-sha");

@@ -39,7 +39,8 @@ import {
   useCloudSidebarSections,
 } from "@/lib/cloudSidebarSections";
 import { mayStartCloudSessions } from "@/lib/multiOrg";
-import { organizationName, organizationRunningCount, setOrganizationHidden, useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { organizationName, organizationRunningCount, setOrganizationHidden, switchOrganization, useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { setPrefs, usePrefs, type CloudSidebarSection } from "@/lib/prefs";
 import { bootCloudPins, useCloudPins, useCloudPinsError } from "@/lib/cloudPins";
 import { workspaceUsage } from "@/lib/runningLimit";
@@ -49,6 +50,7 @@ import { parseCloudWorkspaceKey, type CloudProject } from "@/types/target";
 import { AddRepositoryDialog, NewBlankProjectDialog } from "./cloud/AddCloudProject";
 import { ArchivedWorkspaces } from "./cloud/CloudProjectRows";
 import { ListSection } from "./SessionSidebar";
+import { SsoSignInModal } from "@/components/account/SsoSignInModal";
 
 /**
  * The cloud organizations under the local projects, drawn as the sidebar draws
@@ -77,11 +79,12 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
   const catalog = useCloudCatalog();
   const [dialog, setDialog] = useState<LifecycleRequest | null>(null);
   const [adding, setAdding] = useState<AddDialog | null>(null);
+  const [ssoOrg, setSsoOrg] = useState<OrganizationSummary | null>(null);
   // Live session lists follow the connections other surfaces open; a local mirror (PRO-25) too. Neither opens one.
   useEffect(() => bootCloudSessions(), []);
   useEffect(() => bootCloudMirrors(), []);
   if (privacy.enabled) return <PrivacyEmptyState />;
-  if (!cloud.all.length) return null;
+  if (!cloud.all.length && !cloud.orgs.length) return null;
   const hiddenRunning = cloud.hidden.reduce((count, org) => count + organizationRunningCount(org.id, catalog), 0);
   return (
     <>
@@ -93,10 +96,11 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
           isDefault={org.id === cloud.defaultOrg}
           live={cloud.live.has(org.id)}
           temporary={org.id === cloud.temporaryOrganization}
-          organizations={cloud.all}
+          organizations={cloud.choices}
           selectedOrganization={cloud.selectedOrganization}
           onLifecycle={setDialog}
           onAdd={(kind) => setAdding({ orgId: org.id, orgName: sectionName(org), kind })}
+          onOpenSso={setSsoOrg}
         />
       ))}
       {cloud.hidden.length > 0 && (
@@ -104,7 +108,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
           type="button"
           onClick={onOpenOrganizations}
           aria-label={`${cloud.hidden.length} organization${cloud.hidden.length === 1 ? "" : "s"} hidden${hiddenRunning ? `, ${hiddenRunning} running workspaces` : ""}`}
-          className="mb-3 flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-[12px] text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="mb-3 flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           data-testid="hidden-organizations"
         >
           <EyeOff className="size-3 shrink-0" aria-hidden />
@@ -122,6 +126,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
       {dialog && <WorkspaceLifecycleDialog request={dialog} onClose={() => setDialog(null)} />}
       {adding?.kind === "repository" && <AddRepositoryDialog orgId={adding.orgId} orgName={adding.orgName} onClose={() => setAdding(null)} />}
       {adding?.kind === "blank" && <NewBlankProjectDialog orgId={adding.orgId} orgName={adding.orgName} onClose={() => setAdding(null)} />}
+      <SsoSignInModal organization={ssoOrg} onClose={() => setSsoOrg(null)} />
     </>
   );
 }
@@ -160,6 +165,7 @@ function OrganizationSection({
   selectedOrganization,
   onLifecycle,
   onAdd,
+  onOpenSso,
 }: {
   org: OrganizationSummary;
   isDefault: boolean;
@@ -171,9 +177,12 @@ function OrganizationSection({
   selectedOrganization: string | null;
   onLifecycle: (request: LifecycleRequest) => void;
   onAdd: (kind: AddDialog["kind"]) => void;
+  onOpenSso: (org: OrganizationSummary) => void;
 }) {
   const catalog = useCloudCatalog();
   const prefs = usePrefs();
+  const switchingEnabled = useOrganizationSwitchingEnabled();
+  const cloudEnabled = org.cloud?.enabled === true;
   const cloudPins = useCloudPins();
   const pinsError = useCloudPinsError();
   const store = useSessionStore();
@@ -230,11 +239,11 @@ function OrganizationSection({
     >
       cloud · {usage.used} running
     </span>
-  ) : "cloud";
+  ) : cloudEnabled ? "cloud" : "Cloud workspaces unavailable";
 
   const actions = (
     <>
-      <OrganizationPresenceCount orgId={org.id} />
+      {cloudEnabled && <OrganizationPresenceCount orgId={org.id} />}
       <RowActions persistent className={anyMenuOpen ? "not-sr-only" : undefined}>
         {/* Adding a repository only pins it to this sidebar, so a member may; a new project is created with its first session, so it says who can. */}
         {live && mayCreate !== null && (
@@ -252,7 +261,7 @@ function OrganizationSection({
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onAdd("blank")} disabled={!mayCreate} title={mayCreate ? undefined : NEW_SESSION_ADMIN_REASON} data-testid="cloud-add-blank-project">
                 <Folder /> New project…
-                {!mayCreate && <span className="ml-auto pl-3 text-[10px] text-faint">admins only</span>}
+                {!mayCreate && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -283,11 +292,11 @@ function OrganizationSection({
                 {isDefault && mayCreate !== null && (
                   <DropdownMenuItem onSelect={() => openNewCloudWorkspace()} disabled={!mayCreate} title={mayCreate ? undefined : NEW_WORKSPACE_ADMIN_REASON} data-testid="cloud-new-workspace">
                     <Plus /> New cloud workspace…
-                    {!mayCreate && <span className="ml-auto pl-3 text-[10px] text-faint">admins only</span>}
+                    {!mayCreate && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
                   </DropdownMenuItem>
                 )}
               </>
-            ) : (
+            ) : cloudEnabled && (
               <DropdownMenuItem onSelect={() => void switchOrg()}>
                 <ArrowLeftRight /> Switch to show cloud sessions
               </DropdownMenuItem>
@@ -309,6 +318,14 @@ function OrganizationSection({
                       role="menuitemradio"
                       aria-checked={choice.id === selectedOrganization}
                       onSelect={() => {
+                        if (choice.sso?.enabled && choice.sso.required && !choice.sso.canBypass && status.identity?.authMethod !== "sso") {
+                          onOpenSso(choice);
+                          return;
+                        }
+                        if (switchingEnabled) {
+                          switchOrganization(choice.id);
+                          return;
+                        }
                         setPrefs({ selectedOrganization: choice.id });
                         // Leaving an organization also leaves a session of it that was shown only while selected.
                         const selected = store.selectedSessionId ? parseCloudWorkspaceKey(store.selectedSessionId) : null;
@@ -332,20 +349,41 @@ function OrganizationSection({
     </>
   );
 
+  const ssoPending = org.sso?.enabled === true && status.identity?.authMethod !== "sso";
+  const ssoBlocked = ssoPending && org.sso?.required === true && org.sso?.canBypass !== true;
+
   const notes = (
     <>
-      {switchError && <p className="px-2 text-[11px] text-destructive">{switchError}</p>}
+      {ssoPending && (
+        <div
+          className="flex min-w-0 items-center justify-between gap-2 px-2 py-1 text-2xs"
+          data-testid={ssoBlocked ? "cloud-org-sso-required" : "cloud-org-sso-available"}
+        >
+          <span className={cn("min-w-0 truncate", ssoBlocked ? "font-medium text-warning" : "text-muted-foreground")}>
+            {ssoBlocked ? "Requires single sign-on" : `SSO available (${org.sso?.providerName})`}
+          </span>
+          <button
+            type="button"
+            onClick={() => onOpenSso(org)}
+            className="shrink-0 rounded-sm font-medium text-accent underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            data-testid={`cloud-org-sso-btn-${org.id}`}
+          >
+            Sign in with SSO
+          </button>
+        </div>
+      )}
+      {switchError && <p className="px-2 text-2xs text-destructive">{switchError}</p>}
       {/* Unread, the pins are not shown, and every project reads as unpinned: say so, rather than drop them silently. */}
       {live && pinsError && (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-[11px] text-destructive" title={pinsError} data-testid="cloud-pins-error">
+        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-2xs text-destructive" title={pinsError} data-testid="cloud-pins-error">
           <span className="min-w-0 flex-1 truncate">Pinned projects could not be read.</span>
           <button type="button" onClick={() => void bootCloudPins()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="cloud-pins-retry">
             Try again
           </button>
         </div>
       )}
-      {!live && (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-[12px] text-faint" title={HINT} data-testid="cloud-org-not-live">
+      {cloudEnabled && !live && (
+        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs text-faint" title={HINT} data-testid="cloud-org-not-live">
           <span className="min-w-0 flex-1 truncate">Its cloud sessions show when it is the default organization.</span>
           <button type="button" onClick={() => void switchOrg()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="cloud-org-switch">
             Switch
@@ -353,7 +391,7 @@ function OrganizationSection({
         </div>
       )}
       {offline && (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-[11px] text-faint" data-testid="cloud-org-offline" title={catalogErrorText(cached!.error!)}>
+        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-2xs text-faint" data-testid="cloud-org-offline" title={catalogErrorText(cached!.error!)}>
           <span className="min-w-0 truncate">Offline · last known {timeText(cached!.fetchedAt!)}</span>
           <RetryButton orgId={org.id} name={name} />
         </div>
@@ -366,7 +404,7 @@ function OrganizationSection({
     <ListSection
       id={`org:${org.id}`}
       label={name}
-      mark={<OrgMark name={name} />}
+      mark={<OrgMark name={name} avatarUrl={org.avatarUrl} />}
       note={note}
       description={usage?.card.replace(/\n/g, " · ")}
       title={temporary ? "Shown while selected; your sidebar preference is unchanged" : org.isPersonal ? `${org.name} (personal)` : org.name}
@@ -411,8 +449,8 @@ function OrgProjects({
   const projects = filtered ? all.filter((project) => filter.showsProject(project.key)) : all;
   const visibleArchived = filter.filter === "all" ? archived.filter((node) => filter.showsWorkspace(node.key)) : [];
   return <>
-    {filtered && !projects.length && !visibleArchived.length && <p className="px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-filtered-empty">{empty}</p>}
-    {!all.length && !archived.length && <p className="px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-empty">{emptyOrgText(mayCreate)}</p>}
+    {filtered && !projects.length && !visibleArchived.length && <p className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-filtered-empty">{empty}</p>}
+    {!all.length && !archived.length && <p className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-empty">{emptyOrgText(mayCreate)}</p>}
     <CloudWorkspaceSections orgId={orgId} projects={all} sections={sections} filtered={filtered} onLifecycle={onLifecycle} />
     {visibleArchived.length > 0 && <ArchivedWorkspaces orgId={orgId} nodes={visibleArchived} onLifecycle={onLifecycle} />}
   </>;
@@ -426,14 +464,14 @@ function OrgProjects({
 function OrgLoadState({ orgId, name, error }: { orgId: string; name: string; error: string | null }) {
   if (!error) {
     return (
-      <div role="status" className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-loading">
+      <div role="status" className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint" data-testid="cloud-org-loading">
         <Loader2 className="size-3 animate-spin" aria-hidden />
         Loading cloud projects…
       </div>
     );
   }
   return (
-    <div role="status" className="px-2 py-1 text-[12px] text-faint" data-testid="cloud-org-failed">
+    <div role="status" className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-failed">
       <p>
         Couldn’t load cloud projects. <span data-testid="cloud-org-failed-reason">{catalogErrorText(error)}</span>
       </p>
@@ -470,7 +508,7 @@ function PurgeNotices() {
   return (
     <div className="mb-3 flex min-w-0 flex-col gap-1">
       {notices.map((notice) => (
-        <div key={notice.workspaceId} className="flex min-w-0 items-start gap-1.5 rounded-md bg-well px-2 py-1.5 text-[11px] text-muted-foreground" role="status" data-testid="cloud-tombstone-notice">
+        <div key={notice.workspaceId} className="flex min-w-0 items-start gap-1.5 rounded-md bg-well px-2 py-1.5 text-2xs text-muted-foreground" role="status" data-testid="cloud-tombstone-notice">
           <Trash2 className="mt-0.5 size-3 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1">{purgeNoticeText(notice)}</span>
           <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={() => dismissCloudNotice(notice)}>

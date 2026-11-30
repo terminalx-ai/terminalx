@@ -1,5 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import type { AgentEvent, Payload } from "@/types/events";
 import type { AgentTabInfo, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CachedTab, Checkpoint, OutboxEntry } from "@/lib/cloudAgentApi";
@@ -373,6 +383,15 @@ describe("a workspace's agent sessions (#1289)", () => {
     const cursor = { harness: "cursor-agent", signIn: { provider: "cursor", state: "sign-in-required", reason: null } };
     expect(signInAgain(cursor, true)).toBeNull();
     expect(signInMessage(cursor, true)).toContain("Connect it again in Settings → Organizations → Agent logins");
+    // PRO-310: the organization route its sessions ran on went, with no other login: "Sign in to continue".
+    const removed = { provider: "codex", state: "not-connected", reason: "organization-route-removed" };
+    expect(signInMessage(info(removed), true, "Acme")).toBe(
+      "Sign in to continue: Acme’s Codex route no longer applies to this workspace, and there is no other Codex login here. Connect a Codex login in Settings → Organizations → Agent logins, then send again.",
+    );
+    expect(signInMessage(info(removed), false)).toBe(
+      "Sign in to continue: the organization’s Codex route no longer applies to this workspace, and there is no other Codex login here. Ask an owner or admin to connect a Codex login, then send again.",
+    );
+    expect(signInAgain(info(removed), true)).toBeNull();
     // A state word this app does not know is not printed.
     const unknown = signInMessage(info({ provider: "codex", state: "quarantined_v2" }), true)!;
     expect(unknown).toContain("Codex login is not available");

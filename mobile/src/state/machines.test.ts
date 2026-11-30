@@ -138,9 +138,9 @@ describe("machine states", () => {
 
   it("says the machine in use in the words every screen uses (#983)", () => {
     const one = (connection: ConnectionState) => machineList(input({ hosts: [stored("a")], activeHostId: "a", connection })).paired[0]!;
-    const states: ConnectionState[] = ["connecting", "updating", "connected", "waiting", "offline", "held"];
-    expect(states.map((state) => one(state).state)).toEqual(["Connecting…", "Updating…", "Connected", "Waiting for Mac…", "No internet", "Disconnected on your computer · tap to reconnect"]);
-    expect(states.map((state) => one(state).tone)).toEqual(["unknown", "connected", "connected", "attention", "unknown", "attention"]);
+    const states: ConnectionState[] = ["connecting", "connected", "waiting", "offline", "held"];
+    expect(states.map((state) => one(state).state)).toEqual(["Connecting…", "Connected", "Waiting for Mac…", "No internet", "Disconnected on your computer · tap to reconnect"]);
+    expect(states.map((state) => one(state).tone)).toEqual(["unknown", "connected", "attention", "unknown", "attention"]);
     // None of the old words: attempt counts, "Can’t connect", "Reconnecting".
     for (const state of states) expect(one(state).state).not.toMatch(/attempt|Can’t|Reconnecting|retrying/);
   });

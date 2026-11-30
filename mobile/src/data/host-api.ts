@@ -1,7 +1,7 @@
 import * as Crypto from "expo-crypto";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { ContinuationContext } from "@terminalx/portable/continuation";
-import { mergeAgentEvents, type AgentEvent } from "@terminalx/portable/events";
+import { mergeAgentEvents, type AgentEvent, type HeldQueue } from "@terminalx/portable/events";
 import { isAgentEvent, isSyncCursor, type SyncCursor } from "./transcript-cache";
 import type { HostConnection } from "../transport/connection";
 import { recordStartedSessionOn } from "../notifications/store";
@@ -62,6 +62,8 @@ export interface NotePromotion { tabId: string; seq: number }
 export interface ChatNote { id: string; body: string; createdAt: number; author: { userId: string; displayName?: string }; promotedTo?: NotePromotion[] }
 export type PostNoteResult = { sent: true; note: ChatNote } | { sent: false; message: string };
 /** `code`: the Mac's refusal code, when it refused (for the connection log). */
+export interface QueuedMessage { id: string; text: string }
+export interface MessageQueue { seq: number; held: HeldQueue; phone: QueuedMessage[] }
 export type SendResult = { sent: true; queued: boolean } | { sent: false; message: string; code?: string };
 export interface AttachmentInput { mediaType: string; data: string; name?: string }
 /**
@@ -77,7 +79,7 @@ export interface AttachmentInput { mediaType: string; data: string; name?: strin
  * `pin`: `sessions.pin`, `cloud.pins` and `cloud.pin` read and set the Mac's pinned sessions and cloud projects (#1403).
  * Without it the Pinned section still shows what the Mac pinned, with no Pin or Unpin and no cloud rows.
  */
-export interface HostFeatures { promptImages?: number; transcript?: number; conditionalLists?: number; sendIds?: number; sessionControls?: number; sessionCreate?: number; macSettings?: number; terminal?: number; closeTab?: number; layeredConfiguration?: number; questions?: number; prefetch?: number; prefetchOpen?: number; prefetchTargets?: number; bots?: number; pin?: number }
+export interface HostFeatures { messageQueue?: number; promptImages?: number; transcript?: number; conditionalLists?: number; sendIds?: number; sessionControls?: number; sessionCreate?: number; macSettings?: number; terminal?: number; closeTab?: number; layeredConfiguration?: number; questions?: number; prefetch?: number; prefetchOpen?: number; prefetchTargets?: number; bots?: number; pin?: number }
 /** A terminal observation: retained output first, then live output, and the pane's size when it changes; `error` when the Mac refused or ended it. */
 export interface TerminalPacket { type: string; chunk?: string; serialized?: string; cols?: number; rows?: number; message?: string }
 /** What a tab runs, and what it was asked to switch to and has not yet: the desktop's pickers read the same. */
@@ -99,8 +101,23 @@ export type ControlResult = { done: true } | { done: false; message: string; cod
 /** "Continue in new session": the tab exists once `started`, whether or not the handoff was confirmed. */
 export type ContinueResult = { started: true; tabId: string; delivered: boolean; inInput: boolean; message?: string } | { started: false; message: string; code?: string };
 
+export type MobileProjectIcon =
+  | { kind: "icon"; id: string }
+  | { kind: "emoji"; value: string }
+  | { kind: "github"; owner: string };
+
 /** A project on the Mac, named by an id that is not its path. */
-export interface NewSessionProject { id: string; name: string; git: boolean; lastUsed: boolean; repositorySettings?: { filesToCopy: string[] } }
+export interface NewSessionProject {
+  id: string;
+  name: string;
+  git: boolean;
+  lastUsed: boolean;
+  repositorySettings?: { filesToCopy: string[] };
+  icon?: MobileProjectIcon;
+  color?: string;
+  mascot?: string;
+  logoDataUrl?: string;
+}
 export interface NewSessionModel { id: string; label: string; isDefault: boolean; efforts: string[]; defaultEffort?: string | null }
 /** One of an agent's accounts on the Mac (#980): its id, label and agent, never a token. */
 export interface NewSessionAccount { id: string; label: string; agent: string }
@@ -143,7 +160,8 @@ export class HostApi {
   private botListeners = new Set<() => void>();
   private settingsListeners = new Set<() => void>();
   private lists = new Map<string, { version: string; value: unknown }>();
-  private pendingLists = new Map<string, Promise<unknown>>();
+  private pendingLists = new Map<string, Promise<{ value: unknown; notModified: boolean }>>();
+  private cachedSummaries: { source: unknown; value: SessionSummary[] } | null = null;
 
   constructor(private readonly connection: HostConnection) {
     // What the Mac offers comes from its background runtime, which an update
@@ -161,7 +179,7 @@ export class HostApi {
   }
 
   resetConnection(hostChanged = false): void {
-    if (hostChanged) { this.lists = new Map(); this.pendingLists = new Map(); }
+    if (hostChanged) { this.lists = new Map(); this.pendingLists = new Map(); this.cachedSummaries = null; }
     this.featuresChanged();
   }
 
@@ -200,24 +218,28 @@ export class HostApi {
     return pending;
   }
 
-  private async list(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  private async listWithStatus(method: string, params: Record<string, unknown> = {}): Promise<{ value: unknown; notModified: boolean }> {
     const key = JSON.stringify([method, params]);
     const pending = this.pendingLists.get(key);
     if (pending) return pending;
     const cache = this.lists;
     const requests = this.pendingLists;
-    const task = (async () => {
+    const task = (async (): Promise<{ value: unknown; notModified: boolean }> => {
       const supported = (await this.features()).conditionalLists === 1;
-      if (cache !== this.lists) return null;
+      if (cache !== this.lists) return { value: null, notModified: false };
       const previous = cache.get(key);
       const result = await this.connection.request<Record<string, unknown>>(method, supported && previous ? { ...params, version: previous.version } : params);
-      if (!result.ok) return null;
-      if (result.value.notModified === true) return previous?.value ?? null;
+      if (!result.ok) return { value: null, notModified: false };
+      if (result.value.notModified === true) return { value: previous?.value ?? null, notModified: true };
       if (supported && typeof result.value.version === "string") cache.set(key, { version: result.value.version, value: result.value });
-      return result.value;
+      return { value: result.value, notModified: false };
     })();
     requests.set(key, task);
     try { return await task; } finally { requests.delete(key); }
+  }
+
+  private async list(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    return (await this.listWithStatus(method, params)).value;
   }
 
   /**
@@ -235,7 +257,13 @@ export class HostApi {
    */
   rememberList(method: string, params: Record<string, unknown>, version: string, value: Record<string, unknown>): void {
     const key = JSON.stringify([method, params]);
-    if (!this.lists.has(key)) this.lists.set(key, { version, value: { ...value, version } });
+    if (!this.lists.has(key)) {
+      const stored = { ...value, version };
+      this.lists.set(key, { version, value: stored });
+      if (method === "sessions.summaries" && Array.isArray(value.sessions) && value.sessions.every(isSessionSummary)) {
+        this.cachedSummaries = { source: stored, value: value.sessions };
+      }
+    }
   }
 
   async syncTranscript(sessionId: string, tabId: string, cursor?: SyncCursor): Promise<SyncPage> {
@@ -320,9 +348,24 @@ export class HostApi {
     return result.ok && (result.value as { forgotten?: unknown } | null)?.forgotten === true;
   }
 
+  private parseSummaries(value: unknown): SessionSummary[] | null {
+    if (!value || typeof value !== "object") return null;
+    if (this.cachedSummaries && this.cachedSummaries.source === value) return this.cachedSummaries.value;
+    const raw = (value as { sessions?: unknown }).sessions;
+    if (!Array.isArray(raw)) return null;
+    const parsed = raw.filter(isSessionSummary);
+    this.cachedSummaries = { source: value, value: parsed };
+    return parsed;
+  }
+
   async summaries(): Promise<SessionSummary[] | null> {
-    const value = await this.list("sessions.summaries") as { sessions?: unknown } | null;
-    return Array.isArray(value?.sessions) ? value.sessions.filter(isSessionSummary) : null;
+    return this.parseSummaries(await this.list("sessions.summaries"));
+  }
+
+  /** Like `summaries()`, plus whether the host answered `{ notModified: true }`. */
+  async summariesWithStatus(): Promise<{ notModified: true; sessions: SessionSummary[] | null } | { notModified: false; sessions: SessionSummary[] | null }> {
+    const { value, notModified } = await this.listWithStatus("sessions.summaries");
+    return { notModified, sessions: this.parseSummaries(value) };
   }
 
   async tail(sessionId: string, tabId: string, before?: number): Promise<{ events: AgentEvent[]; hasMore: boolean }> {
@@ -339,6 +382,12 @@ export class HostApi {
       throw new Error("The computer returned an invalid transcript page. Try loading it again.");
     }
     return { events: value.events, hasMore: value.hasMore };
+  }
+
+  async messageQueue(sessionId: string, tabId: string): Promise<MessageQueue> {
+    const result = await this.connection.request<MessageQueue>("session.messageQueue", { sessionId, tabId });
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code);
+    return result.value;
   }
 
   async markRead(sessionId: string, tabId: string): Promise<void> {

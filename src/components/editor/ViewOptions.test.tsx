@@ -90,7 +90,7 @@ it("wraps lines and shows whitespace at once, and the next file opens the same w
   expect(getPrefs().diffWrap).toBe(true);
 });
 
-it("copies the buffer, unsaved edits included, from the menu and with ⌥⌘C", async () => {
+it("copies the buffer, unsaved edits included, from the menu and with ⌥⇧⌘C", async () => {
   const { container } = await mount();
   act(() => view(container).dispatch({ changes: { from: 0, insert: "new " } }));
   fireEvent.click(within(openMenu()).getByRole("menuitem", { name: /Copy file contents/ }));
@@ -100,7 +100,7 @@ it("copies the buffer, unsaved edits included, from the menu and with ⌥⌘C", 
   vi.mocked(copyText).mockClear();
   view(container).focus();
   // Mod is Ctrl off macOS, as in jsdom.
-  fireEvent.keyDown(view(container).contentDOM, { key: "c", code: "KeyC", altKey: true, ctrlKey: true });
+  fireEvent.keyDown(view(container).contentDOM, { key: "c", code: "KeyC", altKey: true, shiftKey: true, ctrlKey: true });
   await waitFor(() => expect(copyText).toHaveBeenCalledWith(`new ${TEXT}`));
 });
 

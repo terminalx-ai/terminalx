@@ -26,6 +26,7 @@ export interface SettingsSaveFailure {
 }
 let state: { file: SettingsFileStatus | null; error: string | null; revision: number; saveFailure: SettingsSaveFailure | null } = { file: null, error: null, revision: 0, saveFailure: null };
 const listeners = new Set<() => void>();
+const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const pending: Record<string, unknown>[] = [];
 let connected = false;
 let queue: Promise<void> = Promise.resolve();
@@ -56,6 +57,7 @@ function enqueue(work: () => Promise<void>) {
 
 function save(patch: Record<string, unknown>): Promise<void> {
   pending.push(patch);
+  let failure: unknown = null;
   return enqueue(async () => {
     try {
       const file = await invoke<SettingsFileStatus>("update_user_preferences", { patch, migrate: false });
@@ -63,6 +65,7 @@ function save(patch: Record<string, unknown>): Promise<void> {
       apply(file);
     } catch (error) {
       pending.splice(pending.indexOf(patch), 1);
+      failure = error ?? "Couldn’t save settings";
       // Read the file again so the toast can name the line that stopped the save.
       let latest = state.file;
       try { latest = await invoke<SettingsFileStatus>("settings_file_status"); } catch { /* keep the last view */ }
@@ -70,6 +73,8 @@ function save(patch: Record<string, unknown>): Promise<void> {
       publish(state.file, state.error, { id: state.revision + 1, cause: String(error), keys: Object.keys(patch) });
       throw error;
     }
+  }).then(() => {
+    if (failure !== null) throw failure;
   });
 }
 
@@ -93,15 +98,19 @@ export function resetUserSetting(key: string): Promise<void> {
 async function refresh() {
   let file = await invoke<SettingsFileStatus>("settings_file_status");
   if (!connected && !file.error) {
-    try {
-      file = await invoke<SettingsFileStatus>("update_user_preferences", {
-        patch: { ...legacyUserPreferences(), ...legacyThemePreferences() }, migrate: true,
-      });
-    } catch (error) {
-      // A rejected legacy choice is not a corrupt settings file. Still show
-      // its valid values and path, and keep legacy storage available to retry.
-      apply(file);
-      throw error;
+    const legacyPatch = { ...legacyUserPreferences(), ...legacyThemePreferences() };
+    // Skip redundant migration writes on every boot once legacy localStorage keys are already gone.
+    if (Object.keys(legacyPatch).length > 0) {
+      try {
+        file = await invoke<SettingsFileStatus>("update_user_preferences", {
+          patch: legacyPatch, migrate: true,
+        });
+      } catch (error) {
+        // A rejected legacy choice is not a corrupt settings file. Still show
+        // its valid values and path, and keep legacy storage available to retry.
+        apply(file);
+        throw error;
+      }
     }
     connected = true;
     connectPreferenceFile(save);
@@ -127,14 +136,16 @@ function unfoldToolCallsOnce(file: SettingsFileStatus) {
   const done = () => { try { localStorage.setItem(UNFOLDED, "1"); } catch { /* storage unavailable */ } };
   if (file.preferences?.foldToolCalls !== true) return done();
   // Marked done only once the file says so: a save that failed is tried again at the next start.
-  void save({ foldToolCalls: false }).then(() => { if (state.file?.preferences?.foldToolCalls === false) done(); });
+  void save({ foldToolCalls: false }).then(() => { if (state.file?.preferences?.foldToolCalls === false) done(); }).catch(() => {});
 }
 
 /** Subscribe before reading so edits during startup cannot be missed. */
 export function bootSettingsFile(): Promise<void> {
   return boot ??= (async () => {
-    await listen("settings_file_changed", () => { void enqueue(refresh); });
-    await listen("local_runtime_reattached", () => { void enqueue(refresh); });
+    await Promise.all([
+      listen("settings_file_changed", () => { void enqueue(refresh); }),
+      listen("local_runtime_reattached", () => { void enqueue(refresh); }),
+    ]);
     await enqueue(refresh);
   })().catch((error: unknown) => { publish(state.file, String(error)); });
 }
@@ -143,6 +154,10 @@ export function createSettingsFile(): Promise<void> {
   return enqueue(async () => { apply(await invoke<SettingsFileStatus>("create_settings_file")); });
 }
 
+export function getSettingsFileState() {
+  return state;
+}
+
 export function useSettingsFile() {
-  return useSyncExternalStore((listener) => { listeners.add(listener); return () => listeners.delete(listener); }, () => state, () => state);
+  return useSyncExternalStore(__subscribe_listeners, () => state, () => state);
 }

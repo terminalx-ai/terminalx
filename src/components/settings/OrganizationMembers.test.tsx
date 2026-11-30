@@ -1,6 +1,16 @@
 import { refreshRosterFlags } from "@/test/rosterFlags";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import { organizationMembers, type OrganizationRoster } from "@/lib/organizationMembers";
 import { resetPeople } from "@/lib/cloudPeople";
 import { OrganizationMembers } from "./OrganizationMembers";
@@ -17,6 +27,12 @@ vi.mock("@/lib/organizationMembers", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/account", async () => (await import("@/test/rosterFlags")).rosterFlagAccountMock);
+
+const privacy = vi.hoisted(() => ({ ready: true, enabled: false, managed: false }));
+vi.mock("@/lib/dataPrivacy", async (original) => ({
+  ...await original<typeof import("@/lib/dataPrivacy")>(),
+  useDataPrivacy: () => privacy,
+}));
 
 const api = vi.mocked(organizationMembers);
 
@@ -44,6 +60,7 @@ const renderAs = async (email = "admin@example.com", contextRevision = "account-
 
 beforeEach(() => {
   vi.resetAllMocks();
+  privacy.enabled = false;
   refreshRosterFlags();
   api.list.mockResolvedValue(roster());
 });
@@ -57,6 +74,28 @@ it("lists members and pending invitations with their status", async () => {
   const invites = screen.getByRole("list", { name: "Pending invitations" });
   expect(within(invites).getByRole("listitem", { name: "pending@example.com" }).textContent).toContain("Pending");
   expect(within(invites).getByRole("listitem", { name: "stale@example.com" }).textContent).toContain("Expired");
+});
+
+it("shows only the server-projected Teams seat usage", async () => {
+  const props = { accountEmail: "admin@example.com", contextRevision: "account-1" };
+  const page = <OrganizationMembers {...props} plan={{
+    plan: "teams", seatsUsed: 4, memberLimit: 7, upgradeTarget: "plans",
+    catalog: { teams: { currency: "USD", unitAmountMinor: 2300, interval: "month", memberLimit: 7 } },
+  }} />;
+  const view = render(page);
+  await screen.findByText("4 of 7 seats used on Teams");
+  expect(screen.getByText("1 pending invite takes a seat when accepted")).toBeTruthy();
+  privacy.enabled = true;
+  view.rerender(<OrganizationMembers {...page.props} />);
+  expect(screen.queryByText(/seats used on Teams/)).toBeNull();
+});
+
+it("shows a clear message when the organization has reached its member limit", async () => {
+  api.invite.mockRejectedValue({ status: 409, code: "organization_member_limit_reached" });
+  await renderAs();
+  fireEvent.change(screen.getByRole("textbox", { name: "Invite email" }), { target: { value: "new@example.com" } });
+  fireEvent.click(screen.getByRole("button", { name: "Invite" }));
+  await screen.findByText("This organization has reached its member limit.");
 });
 
 it("never offers controls for the owner or the viewer's own row", async () => {

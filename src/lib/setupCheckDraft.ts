@@ -39,6 +39,7 @@ function load(): Entry[] {
 
 let entries = load();
 const listeners = new Set<() => void>();
+const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 function store(next: Entry[]) {
   entries = next.filter((entry) => entry.tabId !== null || Date.now() - entry.createdAt < MAX_AGE_MS);
@@ -99,18 +100,21 @@ function boot() {
   for (const entry of entries) if (!entry.tabId) follow(entry, false);
 }
 
+/** Permanently dismiss the setup-check coach mark for `tabId` (mouse or keyboard send). */
+export function dismissSetupCheckCoach(tabId: string): void {
+  if (!entries.some((item) => item.tabId === tabId && !item.coachDismissed)) return;
+  store(entries.map((item) => (item.tabId === tabId ? { ...item, coachDismissed: true } : item)));
+}
+
 /** Whether `tabId`'s composer shows the "Send this to check your new computer" coach mark. */
 export function useSetupCheckCoach(tabId: string): { show: boolean; dismiss: () => void } {
   boot();
   const entry = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    __subscribe_listeners,
     () => entries.find((item) => item.tabId === tabId) ?? null,
   );
   return {
     show: Boolean(entry && !entry.coachDismissed),
-    dismiss: () => store(entries.map((item) => (item.tabId === tabId ? { ...item, coachDismissed: true } : item))),
+    dismiss: () => dismissSetupCheckCoach(tabId),
   };
 }

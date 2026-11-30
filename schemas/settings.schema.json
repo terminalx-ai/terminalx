@@ -10,6 +10,26 @@
     "agents": {
       "additionalProperties": false,
       "properties": {
+        "claudeOutputStyle": {
+          "description": "Passed to new Claude Code chats via --settings outputStyle.",
+          "enum": [
+            "default",
+            "proactive",
+            "concise",
+            "explanatory",
+            "learning"
+          ],
+          "type": "string"
+        },
+        "codexPersonality": {
+          "description": "Passed to new Codex chats via -c personality.",
+          "enum": [
+            "pragmatic",
+            "friendly",
+            "none"
+          ],
+          "type": "string"
+        },
         "executables": {
           "additionalProperties": {
             "type": "string"
@@ -30,6 +50,10 @@
           ],
           "type": "integer"
         },
+        "keepAwake": {
+          "description": "Prevent idle sleep while an agent turn is running. Automatically releases if battery drops below 10%.",
+          "type": "boolean"
+        },
         "readOnlyCommands": {
           "description": "Run common discovery commands without an approval card: ls, cat, rg, grep, pwd, and git status, diff and log. Every command in a chain or pipe must qualify. Redirects, shell expansions, unknown options and commands that can run helpers still ask. Turn this off to ask for every command. Commands you explicitly allow for a session keep that allowance in the approved directory until TerminalX restarts.",
           "type": "boolean"
@@ -38,6 +62,7 @@
       "type": "object"
     },
     "branchPrefix": {
+      "description": "Default prefix placed in front of new workspace branches unless a repository overrides it.",
       "type": "string"
     },
     "conversations": {
@@ -71,12 +96,24 @@
     "experimental": {
       "additionalProperties": false,
       "properties": {
+        "agentToolsMcp": {
+          "description": "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+          "type": "boolean"
+        },
         "bots": {
           "description": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
           "type": "boolean"
         },
+        "graphiteStacks": {
+          "description": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
+          "type": "boolean"
+        },
         "localVmTasks": {
           "description": "Settings → Local VMs, picking the computer a tab’s agent uses, and Local VM task cards in a conversation.",
+          "type": "boolean"
+        },
+        "matrixWorkingIndicator": {
+          "description": "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
           "type": "boolean"
         },
         "nativeCodex": {
@@ -128,7 +165,7 @@
       "type": "object"
     },
     "linearApiKey": {
-      "description": "Connect a personal API key for Linear issues.",
+      "description": "Connect Linear with OAuth or a personal API key for Linear issues.",
       "type": [
         "string",
         "null"
@@ -210,6 +247,7 @@
       "type": "object"
     },
     "notifications": {
+      "description": "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
       "type": "boolean"
     },
     "orchestrator": {
@@ -458,8 +496,77 @@
     "pairing": {
       "additionalProperties": false,
       "properties": {
-        "keepAwake": {
+        "guestsMayApprovePermissions": {
+          "description": "Off by default.",
           "type": "boolean"
+        },
+        "keepAwake": {
+          "description": "Only while this Mac is plugged in.",
+          "type": "boolean"
+        },
+        "remoteControl": {
+          "description": "Paired phones can control this Mac. Connections are end-to-end encrypted; the relay only passes sealed messages.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "portForwarding": {
+      "additionalProperties": false,
+      "properties": {
+        "fixedMappings": {
+          "description": "Pin specific remote ports to fixed local ports on this computer every time they are forwarded.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "localPort": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "note": {
+                "type": "string"
+              },
+              "remotePort": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "remotePort",
+              "localPort"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "oneWorkspaceAtATime": {
+          "description": "Forwarding a cloud workspace’s ports stops forwarding for any other workspace after confirmation.",
+          "type": "boolean"
+        },
+        "rangeFrom": {
+          "description": "Inclusive local port range used when allocating ports or falling back from a busy port.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rangeTo": {
+          "description": "Inclusive local port range used when allocating ports or falling back from a busy port.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "strategy": {
+          "description": "Try the same port as the remote and fall back to the local range when busy, or always allocate from the range.",
+          "enum": [
+            "same",
+            "range"
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -467,6 +574,20 @@
     "preferences": {
       "additionalProperties": false,
       "properties": {
+        "accent": {
+          "description": "Buttons, focus rings and the working indicator.",
+          "enum": [
+            "default",
+            "amber",
+            "blue",
+            "emerald",
+            "coral",
+            "violet",
+            "teal",
+            "rose"
+          ],
+          "type": "string"
+        },
         "aiEditor": {
           "description": "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
           "type": "boolean"
@@ -474,6 +595,12 @@
         "animations": {
           "description": "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
           "type": "boolean"
+        },
+        "appZoom": {
+          "description": "Scales every window. Window controls stay where they are.",
+          "maximum": 300,
+          "minimum": 50,
+          "type": "integer"
         },
         "autocorrect": {
           "description": "Your keyboard's spelling correction, smart quotes and dashes, and text replacements apply in prompts, answers to an agent's questions, and notes. Off leaves what you type exactly as typed.",
@@ -485,6 +612,65 @@
             "tabs",
             "sidebar"
           ],
+          "type": "string"
+        },
+        "codeFont": {
+          "description": "Monospace font for editors, diffs and code blocks.",
+          "enum": [
+            "geist-mono",
+            "ia-writer-mono",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "codeFontCustom": {
+          "description": "Monospace font for editors, diffs and code blocks.",
+          "type": "string"
+        },
+        "codeLigatures": {
+          "description": "Join character pairs such as => and != in editors and diffs. Needs a font with ligatures.",
+          "type": "boolean"
+        },
+        "codeTheme": {
+          "description": "Syntax highlighting palette for editors, diffs and chat code blocks.",
+          "enum": [
+            "den",
+            "catppuccin-mocha",
+            "dracula",
+            "nord",
+            "tokyo-night",
+            "gruvbox-dark",
+            "solarized-dark",
+            "catppuccin-latte",
+            "github-light"
+          ],
+          "type": "string"
+        },
+        "colourVision": {
+          "description": "Remaps additions, removals, success and warning colours, including diffs.",
+          "enum": [
+            "default",
+            "red-green",
+            "blue-yellow"
+          ],
+          "type": "string"
+        },
+        "completionSound": {
+          "enum": [
+            "none",
+            "soft-chime",
+            "two-tone",
+            "glass-tap",
+            "typewriter-bell",
+            "shutter-click",
+            "raccoon-chirp",
+            "bubble-pop",
+            "wood-block"
+          ],
+          "type": "string"
+        },
+        "createPrInstructions": {
+          "description": "Extra instructions appended when the agent writes a pull request title and description.",
           "type": "string"
         },
         "foldToolCalls": {
@@ -507,6 +693,10 @@
           },
           "type": "array"
         },
+        "hideSycophanticOpener": {
+          "description": "Hide the stock “You’re absolutely right!” opener at the start of agent replies.",
+          "type": "boolean"
+        },
         "linkActions": {
           "description": "Show both browser destinations in the link action menu.",
           "type": "boolean"
@@ -524,12 +714,45 @@
           "description": "Choose a browser for website links, or ask each time.",
           "type": "boolean"
         },
+        "longPasteAsAttachment": {
+          "description": "Text pasted over 5,000 characters becomes a session attachment with an @path mention instead of filling the composer.",
+          "type": "boolean"
+        },
+        "lowContrast": {
+          "description": "Softer text and borders in dark palettes.",
+          "type": "boolean"
+        },
+        "markdownStyle": {
+          "description": "How markdown file previews render. Chat transcripts stay in the default style.",
+          "enum": [
+            "default",
+            "tufte"
+          ],
+          "type": "string"
+        },
+        "mentionNotifications": {
+          "description": "When a teammate @mentions you in a shared session.",
+          "type": "boolean"
+        },
         "mode": {
           "description": "System follows macOS and switches with it.",
           "enum": [
             "system",
             "light",
             "dark"
+          ],
+          "type": "string"
+        },
+        "nameBranchesFromFirstMessage": {
+          "description": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+          "type": "boolean"
+        },
+        "openPrIn": {
+          "description": "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
+          "enum": [
+            "github",
+            "linear",
+            "graphite"
           ],
           "type": "string"
         },
@@ -549,6 +772,18 @@
           "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
           "type": "boolean"
         },
+        "renameSessionWithBranch": {
+          "description": "Also update an unpinned session title when its placeholder branch is automatically named.",
+          "type": "boolean"
+        },
+        "restartToUpdateWhenIdle": {
+          "description": "Install a downloaded update once no tab is working or holding a queued message.",
+          "type": "boolean"
+        },
+        "richComposer": {
+          "description": "Show file mentions, slash commands, skills and linked folders as inline chips in the composer. Off uses a plain text box.",
+          "type": "boolean"
+        },
         "secondOpinionButton": {
           "description": "Show a Second opinion button under each finished turn to ask another agent to review it. Off by default. You can also ask for a second opinion from the turn’s … menu.",
           "type": "boolean"
@@ -559,6 +794,14 @@
             "string",
             "null"
           ]
+        },
+        "sendKey": {
+          "description": "Choose whether Enter or Command-Enter sends a message in every composer.",
+          "enum": [
+            "enter",
+            "mod+enter"
+          ],
+          "type": "string"
         },
         "shortcuts": {
           "additionalProperties": {
@@ -575,6 +818,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "showAutomergeButton": {
+          "description": "Show a GitHub Automerge toggle on open pull requests in the PR tab.",
+          "type": "boolean"
+        },
         "sidebarLayout": {
           "enum": [
             "simple",
@@ -587,9 +834,23 @@
           "description": "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
           "type": "boolean"
         },
+        "syncFilesInNewCloudWorkspaces": {
+          "description": "Start syncing files to this computer when opening a local terminal or running a local task in a new cloud workspace. Gitignored files and secrets stay out.",
+          "type": "boolean"
+        },
         "tabStrip": {
           "description": "A session's agents, terminals and browser pages as a row of tabs under the title bar, in the same order as the sidebar. Off leaves them in the sidebar only.",
           "type": "boolean"
+        },
+        "terminalFont": {
+          "description": "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
+          "type": "string"
+        },
+        "terminalFontSize": {
+          "description": "Font size inside every terminal tab, from 10 to 20 px.",
+          "maximum": 20,
+          "minimum": 10,
+          "type": "integer"
         },
         "theme": {
           "description": "Choose the application color palette.",
@@ -609,6 +870,10 @@
           ],
           "type": "string"
         },
+        "treatOptionalChecksAsBlocking": {
+          "description": "Hide Merge while any check has failed, including ones GitHub calls optional.",
+          "type": "boolean"
+        },
         "turnChanges": {
           "description": "Under each finished turn, the files the agent changed with the lines it added and removed. Click a file to open it.",
           "type": "boolean"
@@ -620,6 +885,10 @@
             "beta"
           ],
           "type": "string"
+        },
+        "useStackedPrs": {
+          "description": "Tell agents they may use gh stack to split work into stacked PRs.",
+          "type": "boolean"
         },
         "useWorktree": {
           "description": "Each session gets its own git worktree so agents never step on each other. Off runs sessions in the project's own checkout.",
@@ -640,6 +909,15 @@
         "string",
         "null"
       ]
+    },
+    "removeWorkspaceBehavior": {
+      "description": "The default in the remove dialog. Unpushed commits and open PRs still ask first.",
+      "enum": [
+        "ask",
+        "keep",
+        "delete"
+      ],
+      "type": "string"
     },
     "statusBar": {
       "additionalProperties": false,
@@ -685,6 +963,18 @@
       },
       "type": "object"
     },
+    "terminal": {
+      "additionalProperties": false,
+      "properties": {
+        "scrollbackMb": {
+          "description": "Maximum output kept per terminal tab (1–64 MB, default 10 MB), with a total memory guard across panes.",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "transcriptionInputDevice": {
       "description": "Choose the microphone used for dictation.",
       "type": [
@@ -711,6 +1001,7 @@
       "type": "object"
     },
     "worktreeDir": {
+      "description": "Where new workspaces go unless a project sets its own. Applies to new worktrees only.",
       "type": "string"
     }
   },

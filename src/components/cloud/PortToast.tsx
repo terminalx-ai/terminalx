@@ -31,7 +31,7 @@ function PortToastCard({ toast, where }: { toast: PortToast; where: string }) {
     <div role="status" className="pointer-events-auto flex gap-2.5 rounded-lg bg-popover px-3.5 py-3 shadow-surface hairline animate-fade-in" data-testid="port-toast">
       <PlugZap className="mt-px size-4 shrink-0 text-add" aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-foreground">
+        <div className="text-xs font-medium text-foreground">
           Port {port} forwarded to <span className="font-mono">{forwardAddress(localPort)}</span>
         </div>
         <div className="mt-0.5 truncate text-xs text-muted-foreground">{note ?? (label ? `${label} ${where}` : `Listening ${where}`)}</div>

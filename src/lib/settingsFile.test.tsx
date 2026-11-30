@@ -94,8 +94,13 @@ describe("user preference files", () => {
 
   it("keeps every bundled default consistent with the existing preference defaults", async () => {
     const { getPrefs } = await import("./prefs");
+    const { getTheme } = await import("./theme");
+    const themeOwned = new Set(["theme", "mode", "accent", "colourVision", "lowContrast"]);
     for (const [key, value] of Object.entries(defaults)) {
-      if (key === "theme" || key === "mode") continue;
+      if (themeOwned.has(key)) {
+        expect(getTheme()[key as keyof ReturnType<typeof getTheme>], key).toEqual(value);
+        continue;
+      }
       expect(getPrefs()[key as keyof ReturnType<typeof getPrefs>], key).toEqual(value);
     }
   });
@@ -254,5 +259,13 @@ describe("user preference files", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create settings file" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Create settings file" })).toBeNull());
     expect(screen.getByText("Reloads when edited")).toBeTruthy();
+  });
+
+  it("skips redundant update_user_preferences migration IPC on boot when no legacy storage exists", async () => {
+    file.exists = true;
+    file.preferences = { sounds: true };
+    const settings = await import("./settingsFile");
+    await settings.bootSettingsFile();
+    expect(mocks.invoke.mock.calls.filter(([command, args]) => command === "update_user_preferences" && args?.migrate)).toHaveLength(0);
   });
 });

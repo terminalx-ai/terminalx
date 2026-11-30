@@ -99,6 +99,7 @@ try {
         + `document.addEventListener('DOMContentLoaded', () => { document.documentElement.setAttribute('data-theme', 'den'); document.documentElement.setAttribute('data-mode', ${JSON.stringify(scheme)}); });`);
       await page.goto(`http://127.0.0.1:${port}/controls-page?case=${which}`);
       await page.locator("[data-composer-box]").waitFor();
+      await page.getByText("12%", { exact: true }).waitFor();
       await page.evaluate(() => document.fonts.ready);
       return { page, errors };
     };
@@ -113,7 +114,6 @@ try {
     {
       const { page, errors } = await open("chat");
       await page.getByTestId("model-picker").filter({ hasText: "Opus 5.5" }).waitFor();
-      await page.locator('[data-testid="context-percent"]').waitFor();
       // A draft, so Send is live and takes the pointer.
       await page.locator("textarea").fill("Which device fails first?");
       const row = await page.evaluate(() => {
@@ -122,19 +122,18 @@ try {
           const r = button.getBoundingClientRect();
           return { name: button.getAttribute("data-testid") ?? button.getAttribute("aria-label"), text: button.textContent, rect: r.toJSON(), hit: button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) };
         });
-        const percent = document.querySelector('[data-testid="context-percent"]').getBoundingClientRect().toJSON();
-        return { box, buttons, percent, options: !!document.querySelector('[aria-label="More options"]'), overflow: document.documentElement.scrollWidth - innerWidth };
+        return { box, buttons, options: !!document.querySelector('[aria-label="More options"]'), overflow: document.documentElement.scrollWidth - innerWidth };
       });
       const names = row.buttons.map((b) => b.name);
-      assert.deepEqual(names, ["model-picker", "permission-mode", "Context 12% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "Send"].filter((n) => n !== "Dictate" || names.includes("Dictate")), `${scheme}: toolbar order ${JSON.stringify(names)}`);
+      assert.deepEqual(names, ["model-picker", "permission-mode", "Context 12% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-options-menu", "Send"].filter((n) => n !== "Dictate" || names.includes("Dictate")), `${scheme}: toolbar order ${JSON.stringify(names)}`);
       assert.ok(!row.options, `${scheme}: no More options menu`);
-      const [modelChip, modeChip] = row.buttons;
+      const [modelChip, modeChip, contextButton] = row.buttons;
       assert.equal(modelChip.text, "Opus 5.5High", `${scheme}: model chip reads 'Opus 5.5 High'`);
       assert.equal(modeChip.text, "Ask", `${scheme}: permission chip reads 'Ask'`);
       const mid = (row.box.left + row.box.right) / 2;
       assert.ok(modelChip.rect.right <= modeChip.rect.left + 0.5 && modeChip.rect.right < mid, `${scheme}: both chips at the left`);
       assert.ok(row.buttons.slice(2).every((b) => b.rect.left > mid), `${scheme}: ring, mention, attach, mic, Send at the right`);
-      assert.ok(row.percent.left > mid && !row.buttons.some((b) => overlaps(b.rect, row.percent)), `${scheme}: the percentage sits with the ring`);
+      assert.equal(contextButton.text, "12%", `${scheme}: the ring button shows the percentage`);
       assert.ok(row.buttons.every((b) => inside(b.rect, row.box) && b.rect.height >= 24 && b.hit), `${scheme}: every control inside the composer and clickable ${JSON.stringify(row.buttons)}`);
       assert.ok(row.buttons.every((a, i) => row.buttons.slice(i + 1).every((b) => !overlaps(a.rect, b.rect))), `${scheme}: no two controls overlap`);
       const centre = (b) => b.rect.top + b.rect.height / 2;

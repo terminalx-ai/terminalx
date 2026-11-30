@@ -84,7 +84,7 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
           </DropdownMenuSubContent></DropdownMenuSub>
         </WorkspaceEntry>)}
       </SortableContext>
-      {!visible.length && <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border px-2 py-2 text-[11px] text-faint">Drag a workspace here</p>}
+      {!visible.length && <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border px-2 py-2 text-2xs text-faint">Drag a workspace here</p>}
     </WorkspaceSection>;
   };
   return <DndContext key={scope} sensors={sensors} collisionDetection={sectionCollision} accessibility={{ announcements: { onDragStart: ({ active }) => `Picked up ${active.data.current?.name ?? "workspace"}. Use arrow keys to choose a section.`, onDragOver: ({ over }) => over ? `Over ${over.data.current?.name ?? "section"}` : "Outside a section", onDragEnd: ({ over }) => over ? "Workspace layout updated" : "Move canceled", onDragCancel: () => "Move canceled" } }} onDragEnd={({ active, over }) => {
@@ -114,8 +114,8 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
       {renaming ? <SectionNameInput creating={creating} name={creating ? "" : section.name} onDone={(name) => { if (creating && (name === null || !name.trim())) deleteCloudSection(orgId, section.id); else if (name !== null) renameCloudSection(orgId, section.id, name); setCreating(false); setRenaming(false); }} /> : <button type="button" aria-expanded={open} aria-label={`${section.name} section`} onClick={toggle} onDoubleClick={() => { if (!builtIn) setRenaming(true); }} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint", !open && "-rotate-90")} />
         {section.icon ? <span aria-hidden className="shrink-0 text-xs">{section.icon}</span> : !builtIn && <Folder aria-hidden className="size-3 shrink-0 text-faint" />}
-        <span data-testid="cloud-section-name" className={cn("min-w-0 flex-1 truncate text-muted-foreground", builtIn ? "text-[10px] uppercase tracking-wide" : "text-[12px] font-medium")}>{section.name}</span>
-        <span className="shrink-0 text-[11px] tabular-nums text-faint" aria-label={count === null ? "Workspace ownership unavailable" : `${count} workspaces`}>{count ?? "—"}</span>
+        <span data-testid="cloud-section-name" className={cn("min-w-0 flex-1 truncate text-muted-foreground", builtIn ? "text-2xs uppercase tracking-wide" : "text-xs font-medium")}>{section.name}</span>
+        <span className="shrink-0 text-2xs tabular-nums text-faint" aria-label={count === null ? "Workspace ownership unavailable" : `${count} workspaces`}>{count ?? "—"}</span>
       </button>}
       {!renaming && <RowActions persistent className={menu.open ? "not-sr-only" : undefined}><DropdownMenu {...menu.root}>
         <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><Ellipsis /></Button></DropdownMenuTrigger>
@@ -135,7 +135,7 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
             <DropdownMenuItem disabled={index === personal.length - 1} onSelect={() => moveCloudSection(orgId, section.id, 1)}><ArrowDown />Move down</DropdownMenuItem>
           </>}
           <DropdownMenuSeparator /><DropdownMenuItem disabled={builtIn} destructive onSelect={() => deleteCloudSection(orgId, section.id)}><Trash2 />Delete section</DropdownMenuItem>
-          {builtIn && <p className="px-2 py-1 text-[11px] text-faint">Built-in sections can't be deleted</p>}
+          {builtIn && <p className="px-2 py-1 text-2xs text-faint">Built-in sections can't be deleted</p>}
         </DropdownMenuContent>
       </DropdownMenu></RowActions>}
     </div>

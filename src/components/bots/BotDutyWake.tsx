@@ -6,9 +6,9 @@ import type { AutomationEventTrigger } from "@/types/automations";
 import type { Bot } from "@/types/bots";
 import type { BotMessageKind, BotWakeKind, BotWakeSource, DutyWake } from "@/types/botDuties";
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-[13px] outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
+const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
 const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-const NOTE = "col-span-2 rounded-lg border border-hairline bg-well px-3 py-2 text-[11px] leading-relaxed text-muted-foreground";
+const NOTE = "col-span-2 rounded-lg border border-hairline bg-well px-3 py-2 text-2xs leading-relaxed text-muted-foreground";
 
 /** What wakes a duty, as the editor and the "Add a duty that wakes on" tiles group it. */
 export type WakeGroup = "schedule" | "github" | "linear" | "bot" | "watch";
@@ -148,7 +148,7 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
         <label className={LABEL}>
           Mentioned as
           <span className="relative">
-            <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[13px] text-faint">@</span>
+            <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-faint">@</span>
             <input value={(source.handle ?? "").replace(/^@/, "")} onChange={(event) => patch({ handle: event.target.value.replace(/^@/, "") })} className={`${INPUT} pl-6 font-mono`} placeholder={bot.slug} spellCheck={false} />
           </span>
         </label>

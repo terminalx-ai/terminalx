@@ -97,6 +97,12 @@ pub struct AgentTabInfo {
     /// configuration sets no key. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<crate::cloud_grants::SignInRequired>,
+    /// Which login the tab's agent started with: `organization` (the
+    /// organization's agent login) or `route` (the creator's own model
+    /// access), PRO-200. Absent when it started with neither, or has not
+    /// started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<&'static str>,
     pub last_seq: u64,
     pub created: String,
     pub modified: String,
@@ -177,7 +183,7 @@ pub enum DecisionError {
 pub trait AgentOps: Send + Sync {
     /// A raw current engine witness, not a launch setting or approval count.
     /// Until ManagerOps and its final writers carry this atomically, Everyone
-    /// driving fails closed and collaboration-v2 must remain unadvertised.
+    /// driving fails closed for that tab.
     #[allow(private_interfaces)] // Dormant v2 witness stays internal, not a public capability.
     fn collaboration_v2_witness(&self, _session_id: &str, _tab_id: &str) -> Option<collab::v2::TabWitness> {
         None
@@ -203,6 +209,14 @@ pub trait AgentOps: Send + Sync {
             return self.send_with_images(session_id, tab_id, text, images);
         }
         anyhow::bail!("this runtime cannot send files to an agent")
+    }
+    /// [`Self::send_attached`] for a member's command (PRO-141): the
+    /// transcript records `actor_id`, the leased command's verified sender,
+    /// as the message's author. An agent host with no transcript of its own
+    /// sends it as any other.
+    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str) -> Result<()> {
+        let _ = actor_id;
+        self.send_attached(session_id, tab_id, text, images, files)
     }
     fn stop(&self, session_id: &str, tab_id: &str) -> Result<()>;
     /// Escape for the tab's running turn (#427): the turn is interrupted, the
@@ -359,6 +373,7 @@ impl AgentOps for ManagerOps {
                     follow_ups: Vec::new(),
                     lease: None,
                     sign_in: self.manager.sign_in_required(&entry.id, &tab.id, &tab.harness),
+                    login: self.manager.agent_login(&entry.id, &tab.id),
                     last_seq,
                     created: tab.created.clone(),
                     modified: tab.modified.clone(),
@@ -390,7 +405,10 @@ impl AgentOps for ManagerOps {
         // Nor is a native Codex, ACP or OpenCode tab still running whose turn
         // ended on a failure it shows, a refused sign-in say (#644): nothing
         // would end that wait, and what was queued behind it never went.
+        // Moving off an organization route (PRO-310), or about to: the next
+        // message waits for the agent on the next login.
         self.manager.turn_open(session_id, tab_id)
+            || self.manager.switching_route(session_id, tab_id)
             || (self.manager.is_running(session_id, tab_id)
                 && matches!(self.manager.status_of(session_id, tab_id), TabStatus::InProgress | TabStatus::Waiting)
                 && !self.manager.waits_only_on_recovery(session_id, tab_id))
@@ -406,6 +424,14 @@ impl AgentOps for ManagerOps {
 
     fn send_attached(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>) -> Result<()> {
         self.manager.send_pressed(session_id, tab_id, text.to_string(), images, None, files).map(|_| ())
+    }
+
+    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str) -> Result<()> {
+        // A paired computer's live command names no person.
+        if actor_id.is_empty() {
+            return self.send_attached(session_id, tab_id, text, images, files);
+        }
+        self.manager.send_from_member(session_id, tab_id, text.to_string(), images, files, actor_id).map(|_| ())
     }
 
     fn interrupt(&self, session_id: &str, tab_id: &str) -> Result<bool> {
@@ -896,7 +922,7 @@ impl CloudAgents {
                     let permit = self.collab.get().map(|collab| collab::v2::Permit::new(collab.clone(), &follow_up.actor_id, follow_up.policy_stamp.clone(), collab::v2::Action::Drive));
                     match self.attachments.load(&follow_up.actor_id, &follow_up.images) {
                         Ok(images) => {
-                            let send = || self.ops.send_attached(&follow_up.session_id, &tab_id, &follow_up.text, images, follow_up.files.clone());
+                            let send = || self.ops.send_attached_by(&follow_up.session_id, &tab_id, &follow_up.text, images, follow_up.files.clone(), &follow_up.actor_id);
                             let result = match permit { Some(permit) => permit.with(send), None => send() };
                             if let Err(error) = result {
                                 log::warn!("send follow-up {}: {error:#}", follow_up.client_command_id);

@@ -45,7 +45,7 @@ try {
         const result = await page.evaluate(({ text, code }) => {
           // Workspace panes keep inactive tabs laid out but hidden (PRO-263): measure the chat on screen.
           const root = [...document.querySelectorAll("[data-chat-scroller]")].find((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).visibility === "visible");
-          const readers = [...root.querySelectorAll('[data-testid="reader-message"] > div')];
+          const readers = [...root.querySelectorAll('[data-testid="reader-message"] > div.whitespace-pre-wrap')];
           const queued = root.querySelector('[data-testid="queued-message"]');
           // A message taken mid-turn keeps its time inside the bubble, after the text (PRO-380).
           const targets = [...readers.map((bubble) => ({ bubble, content: bubble.lastElementChild.matches("time") ? bubble.lastElementChild.previousElementSibling : bubble.lastElementChild })), { bubble: queued, content: queued.querySelector('.whitespace-pre-wrap') }];
@@ -104,7 +104,7 @@ try {
           for (let index = 0; index < 3; index++) {
             await page.evaluate((index) => {
               const root = [...document.querySelectorAll('[data-chat-scroller]')].find((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).visibility === "visible");
-              const contents = [...root.querySelectorAll('[data-testid="reader-message"] > div')].map((bubble) => bubble.lastElementChild);
+              const contents = [...root.querySelectorAll('[data-testid="reader-message"] > div.whitespace-pre-wrap')].map((bubble) => bubble.lastElementChild.matches("time") ? bubble.lastElementChild.previousElementSibling : bubble.lastElementChild);
               contents.push(root.querySelector('[data-testid="queued-message"] .whitespace-pre-wrap'));
               contents[index].scrollIntoView();
               const range = document.createRange();

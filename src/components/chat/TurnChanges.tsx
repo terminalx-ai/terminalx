@@ -155,11 +155,11 @@ function Chip({ icon, name, added, removed, deleted, title, onClick }: { title?:
       onClick={onClick}
       title={title}
       disabled={!onClick}
-      className="flex h-7 max-w-[16rem] items-center gap-1.5 rounded-md px-2 text-[12.5px] ring-1 ring-hairline-strong transition-colors enabled:hover:bg-veil-raised disabled:cursor-default"
+      className="flex h-7 max-w-[16rem] items-center gap-1.5 rounded-md px-2 text-xs ring-1 ring-hairline-strong transition-colors enabled:hover:bg-veil-raised disabled:cursor-default"
     >
       {icon}
       <span className={deleted ? "min-w-0 truncate text-muted-foreground line-through" : "min-w-0 truncate text-muted-foreground"}>{name}</span>
-      <span className="shrink-0 font-mono text-[11.5px] tabular-nums">
+      <span className="shrink-0 font-mono text-xs tabular-nums">
         {added > 0 && <span className="text-add">+{added}</span>}
         {added > 0 && removed > 0 && " "}
         {removed > 0 && <span className="text-destructive">−{removed}</span>}

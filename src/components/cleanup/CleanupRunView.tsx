@@ -112,12 +112,12 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-2">
                     <span className="truncate text-foreground">{current.name}</span>
-                    <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                    <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
                       {current.hostKind === "cloud" ? <Cloud aria-hidden className="size-3" /> : <Monitor aria-hidden className="size-3" />}
                       on {current.hostName}
                     </span>
                   </span>
-                  <span className="block truncate font-mono text-[11px] text-faint">{current.path}</span>
+                  <span className="block truncate font-mono text-2xs text-faint">{current.path}</span>
                 </span>
                 <span className="shrink-0 text-muted-foreground">{run.current?.step ? STEP_LABEL[run.current.step] : "Working"}…</span>
               </>
@@ -126,7 +126,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
             )}
           </div>
           {run.stopping && (
-            <p role="status" className="mt-2 text-[11px] text-muted-foreground">
+            <p role="status" className="mt-2 text-2xs text-muted-foreground">
               Stopping. The worktree being removed is finished first; the rest are left as they are.
             </p>
           )}
@@ -150,7 +150,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
           follow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 32;
         }}
       >
-        {running && run.outcomes.length === 0 && <p className="rounded-lg bg-well px-3 py-2 text-[11px] text-muted-foreground">Each worktree is listed here as soon as it is done.</p>}
+        {running && run.outcomes.length === 0 && <p className="rounded-lg bg-well px-3 py-2 text-2xs text-muted-foreground">Each worktree is listed here as soon as it is done.</p>}
         <ul aria-label="Results" className="flex flex-col divide-y divide-hairline rounded-lg bg-well">
           {run.outcomes.map((outcome) => {
             const key = candidateKey(outcome.hostId, outcome.path);
@@ -161,7 +161,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
                 <div className="flex items-baseline gap-2">
                   <span className={`shrink-0 text-xs ${good ? "text-foreground" : outcome.outcome === "skipped" ? "text-warning" : "text-destructive"}`}>{OUTCOME_LABEL[outcome.outcome]}</span>
                   <span className="truncate text-xs text-foreground">{row?.name ?? outcome.path}</span>
-                  {row && <span className="shrink-0 text-[11px] text-muted-foreground">on {row.hostName}</span>}
+                  {row && <span className="shrink-0 text-2xs text-muted-foreground">on {row.hostName}</span>}
                   {outcome.freedBytes > 0 && (
                     <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
                       {outcome.freedEstimated ? "about " : ""}
@@ -169,11 +169,11 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
                     </span>
                   )}
                 </div>
-                {outcome.reason && <div className="text-[11px] text-muted-foreground">{outcome.reason}</div>}
-                {outcome.archiveFailure?.detail && !outcome.archiveFailure.timedOut && <div className="wrap-anywhere text-[11px] text-muted-foreground">It printed “{outcome.archiveFailure.detail}”.</div>}
+                {outcome.reason && <div className="text-2xs text-muted-foreground">{outcome.reason}</div>}
+                {outcome.archiveFailure?.detail && !outcome.archiveFailure.timedOut && <div className="wrap-anywhere text-2xs text-muted-foreground">It printed “{outcome.archiveFailure.detail}”.</div>}
                 {outcome.hostId === "local" && outcome.archiveFailure && <Button variant="outline" size="xs" onClick={() => setLog(outcome.archiveFailure!)}>Open log</Button>}
                 {good && (
-                  <div className="text-[11px] text-muted-foreground">
+                  <div className="text-2xs text-muted-foreground">
                     {[
                       outcome.keptBranch && `Branch ${outcome.keptBranch} kept`,
                       outcome.sessionsKept.length > 0 && `${plural(outcome.sessionsKept.length, "conversation", "conversations")} kept`,

@@ -3,12 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { Switch } from "@/components/ui/controls";
 import { automationsApi, errorMessage, issues as issuesApi, type IssueTeam } from "@/lib/api";
 import { issueOps, type IssueUser, type WorkflowState } from "@/lib/issueOps";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import type { AutomationEventTrigger, LinearIssueReport, LinearIssueSource, PullRequestEvent, PullRequestSource, SourceMatch } from "@/types/automations";
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-[13px] outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
+const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
 const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-const WARNING_NOTE = "col-span-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground";
+const WARNING_NOTE = "col-span-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-2xs leading-relaxed text-muted-foreground";
 
 const PR_EVENTS: { value: PullRequestEvent; label: string }[] = [
   { value: "opened", label: "Opened" },
@@ -121,7 +121,7 @@ export function RunsPerDayField({ value, onChange }: { value: number | undefined
           }}
         />
       </label>
-      <div className={`self-end pb-1.5 text-[11px] leading-snug ${valid ? "text-faint" : "text-destructive"}`} role={valid ? undefined : "alert"}>
+      <div className={`self-end pb-1.5 text-2xs leading-snug ${valid ? "text-faint" : "text-destructive"}`} role={valid ? undefined : "alert"}>
         {valid
           ? `In any 24 hours, across everything it wakes on; empty is ${RUNS_PER_DAY}. Past that, what it reads waits until a run leaves the day.`
           : `Runs a day is a whole number from 1 to ${MAX_RUNS_PER_DAY}, or empty for ${RUNS_PER_DAY}.`}
@@ -226,17 +226,17 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
         {source.kind === "githubPullRequest" && <div className="mt-1">One pull request starts at most 4 runs an hour and 12 a day; past that its events wait their turn.</div>}
       </div>
       <div className="col-span-2 rounded-lg bg-well p-2" aria-label="Matching now">
-        <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-[11px] text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
           <span>{previewing ? "Checking matches…" : `${preview.length} matching ${noun}${preview.length === 1 ? "" : "s"} now`}</span>
           {previewError && <span className="min-w-0 truncate text-destructive">{previewError}</span>}
         </div>
         {preview.length > 0 && (
           <div className="max-h-40 overflow-y-auto scrollbar-thin">
             {preview.map((match) => (
-              <button key={match.id} type="button" onClick={() => void openUrl(match.url)} className="flex w-full min-w-0 items-center gap-2 rounded px-1 py-1 text-left text-xs hover:bg-selected/30">
+              <button key={match.id} type="button" onClick={() => void openExternalWebUrl(match.url)} className="flex w-full min-w-0 items-center gap-2 rounded px-1 py-1 text-left text-xs hover:bg-selected/30">
                 <span className="shrink-0 font-mono text-muted-foreground">{match.identifier}</span>
                 <span className="min-w-0 flex-1 truncate">{match.title}</span>
-                <span className="shrink-0 truncate text-[11px] text-faint">{match.detail}</span>
+                <span className="shrink-0 truncate text-2xs text-faint">{match.detail}</span>
               </button>
             ))}
           </div>
@@ -291,7 +291,7 @@ function LinearFields({ projectPath, source, onChange, report = true }: { projec
           {source.teamId && !teams.some((team) => team.id === source.teamId) && <option value={source.teamId}>{source.teamName ?? source.teamId}</option>}
           {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
         </select>
-        {teamsError && <span className="text-[11px] font-normal text-destructive">{teamsError}</span>}
+        {teamsError && <span className="text-2xs font-normal text-destructive">{teamsError}</span>}
       </label>
       <label className={LABEL}>
         State

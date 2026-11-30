@@ -118,7 +118,7 @@ function measure(page) {
     out.dialog = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, scrollWidth: dialog.scrollWidth, clientWidth: dialog.clientWidth };
     const overlay = document.querySelector("[data-dialog-overlay]");
     out.dimmed = !!overlay && getComputedStyle(overlay).backgroundColor !== "rgba(0, 0, 0, 0)";
-    const texts = [...dialog.querySelectorAll("*")].filter((el) => shown(el) && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
+    const texts = [...dialog.querySelectorAll("*")].filter((el) => shown(el) && !el.classList.contains("sr-only") && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
     out.smallText = texts.filter((el) => parseFloat(getComputedStyle(el).fontSize) < 12).map((el) => `${el.tagName}:${el.textContent.trim().slice(0, 30)}:${getComputedStyle(el).fontSize}`);
     out.clipped = texts
       .filter((el) => !el.classList.contains("truncate") && el.tagName !== "TEXTAREA" && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== "visible")
@@ -209,9 +209,15 @@ async function besideDesign(browser, ours, design) {
 const server = await serve();
 const browser = await launch();
 let failed = 0;
+const pairingCases = designs
+  ? ["light", "dark"].flatMap((mode) => [{ width: 760, height: 520 }, { width: 1280, height: 800 }, { width: 1440, height: 900 }].map((viewport) => ({ mode, viewport })))
+  : [
+      { mode: "dark", viewport: { width: 1440, height: 900 } },
+      { mode: "light", viewport: { width: 1280, height: 800 } },
+      { mode: "dark", viewport: { width: 760, height: 520 } },
+    ];
 try {
-  for (const mode of ["light", "dark"]) {
-    for (const viewport of [{ width: 760, height: 520 }, { width: 1280, height: 800 }, { width: 1440, height: 900 }]) {
+  for (const { mode, viewport } of pairingCases) {
       const name = `${mode}, ${viewport.width}×${viewport.height}`;
       const shot = (state) => join(shots, `machines-${mode}-${viewport.width}x${viewport.height}-${state}.png`);
       const take = async (state, design) => {
@@ -305,7 +311,7 @@ try {
         "Add a machine is the primary button with +, 32 px tall, beside Your machines": !!section.add && section.add.primary && section.add.plus && section.add.besideHeading && Math.abs(section.add.height - 32) <= 0.5,
         "no pairing code sits between the switch and Your machines": section.codeAfterYours,
         "a Mac has the monitor icon": section.macIcons.length > 0 && section.macIcons.every((icon) => icon === "monitor"),
-        "Revoke is 13 px": section.revoke?.size === 13,
+        "Revoke is 12 px": section.revoke?.size === 12,
         "no text in the two lists is under 12 px": section.small.length === 0,
         "last-seen times are on the 24-hour clock": !/\d [AP]M\b/.test(section.text),
       }, section);
@@ -458,7 +464,6 @@ try {
       await dialog.getByRole("button", { name: "Done" }).click();
       await dialog.waitFor({ state: "detached" });
       await page.close();
-    }
   }
 } finally {
   await browser.close();

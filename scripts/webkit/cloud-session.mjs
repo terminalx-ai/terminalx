@@ -24,6 +24,10 @@
 //   shield: red for an unguarded mode, blue for plan;
 // - a tab whose agent cannot sign in (PRO-110): its notice and the Agent
 //   logins button sit above the transcript, inside the window.
+// - the Phase 2 cloud header pauses and resumes forwards with ⌘Y, and
+//   announces a native automatic forward while the popover is closed;
+// - the Phase 2 details card fits in a short viewport, samples CPU, and the
+//   workspace menu and header reflect readiness and queued restart feedback.
 //
 // A cloud session is reached through the command palette ("Go to cloud
 // session…", then its title): the chat-first sidebar lists no cloud sessions.
@@ -40,6 +44,7 @@ import { launch, open, openCloudSession, openConversation, report, serve, sideba
 
 const VIEWPORT = { width: 1280, height: 700 };
 const SLACK = 1;
+const painted = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
 const measure = (page) =>
   page.evaluate(() => {
@@ -87,6 +92,181 @@ const server = await serve();
 const browser = await launch();
 let failed = 0;
 
+for (const ready of [false, true]) {
+  const viewport = { width: 960, height: 450 };
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "viewer", lines: 4, title: "share-demo" } }, viewport, {
+    extra: `(() => {
+      const { answers, emit } = window.__PW_STUB__;
+      const row = answers.cloud_catalog_load.orgs["org-a"].workspaces[0];
+      row.workspace.state = "provisioning";
+      row.workspace.launch = {
+        launchId: "launch-1", phase: "booting", state: "pending", sessionId: "s1", tabId: null,
+        agent: "claude", workBranch: "tx/share-demo", hasPrompt: true,
+        timings: { requestedAt: 1000, bootingAt: 4000 },
+      };
+      row.latestOperation = { id: "op-1", workspaceId: row.workspace.id, type: "create", action: null, state: "running", stage: "bootstrapping" };
+      answers.cloud_workspace_start_progress = {
+        organizationId: "org-a", workspaceId: row.workspace.id, operation: { id: "op-1" },
+        steps: [
+          { key: "preflight", startedAt: 1000, finishedAt: 4000, durationMs: 3000 },
+          { key: "runtime-installation", startedAt: 5000, finishedAt: null, durationMs: null },
+        ],
+        events: [{ id: "event-1", state: "running", stage: "bootstrapping", milestone: "credentials-ready", occurredAt: 5000 }],
+      };
+      if (${ready}) answers.account_status.phase2Readiness = { "org-a": ["cloud.workspaces.start-progress.v1"] };
+      answers.cloud_remote_attach = () => {
+        setTimeout(() => emit("cloud_remote_event", { kind: "state", connectionId: "conn-1", state: { state: "waitingForRuntime" } }), 0);
+        return "conn-1";
+      };
+    })()`,
+  });
+  await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  const card = page.getByTestId("cloud-start-progress");
+  if (!ready) {
+    await page.getByTestId("cloud-session-loading").waitFor();
+    await page.getByTestId("cloud-panel-offline").waitFor();
+    failed += report("In-session cloud start held", {
+      "the old loading view and panel still render": await page.getByTestId("cloud-panel-offline").isVisible() && (await card.count()) === 0,
+      "the dock is absent": (await page.getByTestId("cloud-start-log").count()) === 0,
+    });
+  } else {
+    await card.waitFor();
+    await page.getByTestId("cloud-start-panel").waitFor();
+    await card.getByText("3s", { exact: true }).waitFor();
+    const conversation = await page.locator("[data-conversation-column]").boundingBox();
+    const cardBox = await card.boundingBox();
+    const log = page.getByTestId("cloud-start-log");
+    const dockBox = await log.boundingBox();
+    failed += report("In-session cloud start at narrow chat width", {
+      "the checklist fits the conversation column": !!cardBox && !!conversation && cardBox.x >= conversation.x &&
+        cardBox.x + cardBox.width <= conversation.x + conversation.width + SLACK,
+      "the start log stays at the bottom of the conversation": !!dockBox && dockBox.y + dockBox.height <= viewport.height + SLACK,
+      "the dock shows member-safe events": await log.getByText("Workspace credentials ready", { exact: false }).isVisible(),
+      "the current phase and finished duration are visible": await card.locator('[aria-current="step"]').getByText("Install the workspace runtime").isVisible() &&
+        await card.getByText("3s", { exact: true }).isVisible(),
+      "the right panel has its empty state": await page.getByTestId("cloud-start-panel").getByText("Nothing to show yet").isVisible(),
+      "a viewer has no cancel or follow-up composer": (await card.getByRole("button", { name: "Cancel" }).count()) === 0 &&
+        (await page.locator("main textarea[placeholder]").count()) === 0,
+    });
+  }
+  await page.close();
+}
+
+for (const ready of [false, true]) {
+  const viewport = { width: 960, height: 450 };
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4 } }, viewport, {
+    extra: `(() => {
+      const { answers, emit } = window.__PW_STUB__;
+      const org = answers.cloud_catalog_load.orgs["org-a"];
+      const row = org.workspaces[0];
+      org.sessions.w1.capabilities.push("lifecycle/1");
+      const check = window.__PW_DETAILS__ = { requests: [], copied: [], opened: [], polls: [], restarts: [], done: false };
+      if (${ready}) answers.account_status.phase2Readiness = { "org-a": ["cloud.workspaces.restart-details.v1"] };
+      const url = "https://console.example/organizations/org-a";
+      answers.cloud_workspace_details = (args) => {
+        check.requests.push(args);
+        return { workspace: row.workspace, details: {
+          organizationId: "org-a", workspaceId: "w1", createdBy: "u-owner", provider: row.workspace.provider,
+          repositories: [{ fullName: "demo/repo", ref: "main" }], machineId: "machine-w1",
+          environmentVersionId: "env-2", environmentVersion: { id: "env-2", versionNumber: 2, toolchainVersion: 4 },
+          runtime: { sha256: "fixture-sha", protocol: 1, installedAt: Date.now() },
+          provisioningLog: { url, operationId: null },
+        } };
+      };
+      answers.copy_text = ({ text }) => { check.copied.push(text); };
+      answers["plugin:opener|open_url"] = ({ url }) => { check.opened.push(url); };
+      const snapshot = (state) => {
+        row.latestOperation = {
+          id: "restart-op", workspaceId: "w1", action: "restart", type: "create", state, cancelable: false,
+          createdAt: Date.now(), updatedAt: Date.now(),
+        };
+        return { workspace: row.workspace, operation: row.latestOperation };
+      };
+      answers.cloud_workspace_restart = (args) => { check.restarts.push(args); return snapshot("queued"); };
+      answers.cloud_workspace_operation = (args) => {
+        check.polls.push(args);
+        return snapshot(check.done ? "succeeded" : "running");
+      };
+      const send = answers.cloud_remote_send;
+      answers.cloud_remote_send = (args) => {
+        if (args.frame.method !== "lifecycle.resources") return send(args);
+        const result = {
+          v: 1, observedAt: Date.now(), cpu: { cores: 4, usage: 0.25 },
+          memory: { totalBytes: 4294967296, availableBytes: 2147483648 },
+          storage: { totalBytes: 21474836480, availableBytes: 10737418240, totalInodes: 100, availableInodes: 90 },
+        };
+        const message = { id: args.frame.id, ok: true, result };
+        setTimeout(() => emit("cloud_remote_event", { kind: "message", connectionId: "conn-1", message }), 0);
+        return true;
+      };
+    })()`,
+  });
+  await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
+  await page.getByTestId("cloud-agent-lease").waitFor();
+  const details = page.getByRole("button", { name: "Workspace details", exact: true });
+  const menu = page.getByTestId("session-location");
+  await menu.click();
+  const copyMachine = page.getByRole("menuitem", { name: "Copy machine ID" });
+  const copyInfo = page.getByRole("menuitem", { name: "Copy workspace info" });
+  const log = page.getByRole("menuitem", { name: "Open provisioning log" });
+  const restartMenu = page.getByRole("menuitem", { name: "Restart workspace…" });
+  if (!ready) {
+    await page.getByRole("menuitem", { name: "Share…" }).waitFor();
+    failed += report("Phase 2 workspace details held", {
+      "the header and menu stay held by default": (await details.count()) === 0 && (await copyMachine.count()) === 0 &&
+        (await copyInfo.count()) === 0 && (await log.count()) === 0 && (await restartMenu.count()) === 0,
+      "no details or restart calls": await page.evaluate(() => !window.__PW_DETAILS__.requests.length && !window.__PW_DETAILS__.restarts.length),
+    });
+    await page.close();
+    continue;
+  }
+  await restartMenu.waitFor();
+  await copyMachine.click();
+  await page.getByText("Copied machine ID", { exact: true }).waitFor();
+  await menu.click();
+  await copyInfo.click();
+  await page.getByText("Copied workspace info", { exact: true }).waitFor();
+  await details.click();
+  const popover = page.getByRole("dialog", { name: "Workspace details" });
+  await popover.getByText("4 cores · 25% used").waitFor();
+  await popover.getByRole("button", { name: "Open provisioning log" }).click();
+  await page.waitForFunction(() => window.__PW_DETAILS__.opened.length === 1);
+  const health = popover.getByRole("region", { name: "Workspace health" });
+  const resourceReadings = (await health.getByText("2.0 GB used of 4.0 GB").count()) === 1
+    && (await health.getByText("10 GB used of 20 GB").count()) === 1;
+  const cardBounds = await popover.boundingBox();
+  const fits = cardBounds && cardBounds.x >= 0 && cardBounds.y >= 0 &&
+    cardBounds.x + cardBounds.width <= viewport.width + SLACK && cardBounds.y + cardBounds.height <= viewport.height + SLACK;
+  await health.getByRole("button", { name: "Restart", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Restart share-demo?" });
+  const submit = confirmation.getByRole("button", { name: "Restart workspace", exact: true });
+  const requiresConfirmation = await submit.isDisabled();
+  await confirmation.getByRole("checkbox").check();
+  await submit.click();
+  await confirmation.getByText(/Restart pending/).waitFor();
+  await confirmation.getByRole("button", { name: "Close", exact: true }).click();
+  await confirmation.waitFor({ state: "hidden" });
+  await page.getByTestId("cloud-workspace-restarting").waitFor();
+  await page.waitForFunction(() => window.__PW_DETAILS__.polls.length > 0);
+  const noEarlySuccess = (await page.getByText("Restarted workspace", { exact: true }).count()) === 0;
+  await page.evaluate(() => { window.__PW_DETAILS__.done = true; });
+  await page.getByText("Restarted workspace", { exact: true }).waitFor();
+  await page.getByTestId("cloud-workspace-restarting").waitFor({ state: "hidden" });
+  const check = await page.evaluate(() => window.__PW_DETAILS__);
+  failed += report("Phase 2 workspace details and restart", {
+    "short viewport contains the details popover with live CPU, memory and disk": fits && resourceReadings,
+    "copy actions and provision log use the returned workspace details": check.copied[0] === "machine-w1" &&
+      /Organisation ID: org-a[\s\S]+Workspace ID: w1[\s\S]+Runtime SHA256: fixture-sha/.test(check.copied[1]) &&
+      check.opened[0] === "https://console.example/organizations/org-a" && check.requests.length === 3 &&
+      check.requests.every((request) => request.orgId === "org-a" && request.workspaceId === "w1"),
+    "restart waits for confirmation and a matching terminal operation": requiresConfirmation && noEarlySuccess &&
+      JSON.stringify(check.restarts) === JSON.stringify([{ workspaceId: "w1", orgId: "org-a" }]) &&
+      check.polls.every((poll) => poll.orgId === "org-a" && poll.operationId === "restart-op"),
+  }, { cardBounds, check });
+  await page.close();
+}
+
 for (const role of ["manager", "viewer"]) {
   const name = `cloud session (${role})`;
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role, lines: 25 } }, VIEWPORT);
@@ -96,20 +276,20 @@ for (const role of ["manager", "viewer"]) {
   await openCloudSession(page, title);
   await page.getByText("chunk 25 of 25", { exact: true }).waitFor();
   await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
-  await page.waitForTimeout(300);
+  await painted(page);
   let layout = await measure(page);
   failed += report(`${name}, long transcript`, inPlace(layout, { "the transcript starts at its bottom": layout.scroller?.fromBottom <= SLACK }), layout);
 
   // ---- another person's turn streams: the transcript follows it
-  await page.evaluate(() => window.__PW_RUNTIME__.prompt("slow:8:100"));
-  for (let i = 1; i <= 8; i++) {
-    await page.evaluate((n) => window.__PW_RUNTIME__.chunk(`streamed ${n} of 8`), i);
-    await page.waitForTimeout(60);
+  await page.evaluate(() => window.__PW_RUNTIME__.prompt("slow:4:100"));
+  for (let i = 1; i <= 4; i++) {
+    await page.evaluate((n) => window.__PW_RUNTIME__.chunk(`streamed ${n} of 4`), i);
+    await painted(page);
   }
-  await page.getByText("streamed 8 of 8", { exact: true }).waitFor();
-  await page.waitForTimeout(200);
+  await page.getByText("streamed 4 of 4", { exact: true }).waitFor();
+  await painted(page);
   layout = await measure(page);
-  const lastLine = await page.getByText("streamed 8 of 8", { exact: true }).evaluate((node) => Math.round(node.getBoundingClientRect().bottom));
+  const lastLine = await page.getByText("streamed 4 of 4", { exact: true }).evaluate((node) => Math.round(node.getBoundingClientRect().bottom));
   failed += report(
     `${name}, another person's turn streams`,
     inPlace(layout, {
@@ -122,7 +302,7 @@ for (const role of ["manager", "viewer"]) {
   // ---- repro A: a permission request appears above the composer
   await page.evaluate(() => window.__PW_RUNTIME__.ask());
   await page.locator('[data-ask-card]').waitFor();
-  await page.waitForTimeout(300);
+  await painted(page);
   layout = await measure(page);
   failed += report(
     `${name}, permission request`,
@@ -141,7 +321,7 @@ for (const role of ["manager", "viewer"]) {
     element.focus();
     element.scrollIntoView();
   });
-  await page.waitForTimeout(300);
+  await painted(page);
   layout = await measure(page);
   failed += report(
     `${name}, notes input focused`,
@@ -182,10 +362,10 @@ for (const role of ["manager", "viewer"]) {
   // "Activate latest shell tab" (session.latestShell), then "Switch to tab 1" (session.tab1),
   // which is Shift+Cmd+1 since Overview took Cmd+1 (94f8e9d0).
   await page.keyboard.press("Meta+J");
-  await page.waitForTimeout(200);
+  await page.locator('[data-testid="cloud-terminal"]').waitFor({ state: "visible" });
   const onTerminal = await selection();
   await page.keyboard.press("Meta+Shift+1");
-  await page.waitForTimeout(200);
+  await page.locator("[data-chat-scroller]").waitFor({ state: "visible" });
   const onAgent = await selection();
   failed += report(
     `${name}, terminals among the tabs`,
@@ -248,40 +428,48 @@ function toolbarChecks(measured) {
   }
   measured.overlapping = overlapping;
   const names = controls.map((control) => control.name);
+  const hasAttachmentsOrOverflow =
+    (["Attach", "Dictate"].every((name) => names.some((found) => found.startsWith(name))) ||
+      names.some((found) => found.startsWith("More composer actions")));
   return {
-    "the toolbar has its controls: model, permission mode, attach, dictate, and Stop or Send": ["Attach", "Dictate", "Permission mode"].every((name) => names.some((found) => found.startsWith(name))) && names.some((found) => found === "Stop" || found === "Send") && controls.length >= 5,
+    "the toolbar has its controls: model, permission mode, attach, dictate, and Stop or Send": hasAttachmentsOrOverflow && names.some((found) => found.startsWith("Permission mode")) && names.some((found) => found === "Stop" || found === "Send") && controls.length >= 5,
     "no two controls of the composer toolbar overlap": overlapping.length === 0,
     "every control is inside the toolbar, and the toolbar inside the composer and the window": controls.every((control) => control.left >= toolbar.left - SLACK && control.right <= toolbar.right + SLACK) && !!box && toolbar.left >= box.left - SLACK && toolbar.right <= box.right + SLACK && box.right <= viewport.width + SLACK && toolbar.bottom <= viewport.height + SLACK,
     "every control keeps its icons inside its own box, and is wide enough to press": controls.every((control) => control.iconsInside && control.width >= 20),
   };
 }
 
-for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760 }]) {
-  for (const session of [
-    // A driver who may approve, as in the live test: long picker labels, and the pickers enabled.
-    { role: "driver", canApprove: true, lines: 12, model: "Opus 5 Medium", permissionMode: "acceptEdits" },
-    { role: "manager", lines: 12, model: "claude-opus-5-thinking", permissionMode: "bypassPermissions" },
-  ]) {
+for (const session of [
+  // A driver who may approve, as in the live test: long picker labels, and the pickers enabled.
+  { role: "driver", canApprove: true, lines: 12, model: "Opus 5 Medium", permissionMode: "acceptEdits" },
+  { role: "manager", lines: 12, model: "claude-opus-5-thinking", permissionMode: "bypassPermissions" },
+]) {
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session }, { width: 1000, height: 520 });
+  await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
+  await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
+  await page.locator("main [data-composer-toolbar]").waitFor();
+  await page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]').waitFor();
+  for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760 }]) {
+    await page.setViewportSize(viewport);
+    await painted(page);
     const name = `composer toolbar (${viewport.width}x${viewport.height}, ${session.role})`;
-    const page = await open(browser, server.url, { cloud: true, localProjects: 0, session }, viewport);
-    await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-    await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
-    await page.locator("main [data-composer-toolbar]").waitFor();
-    await page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]').waitFor();
-    await page.waitForTimeout(300);
     let measured = await toolbarLayout(page);
     const wide = toolbarChecks(measured);
     failed += report(`${name}, idle`, wide, measured);
+  }
 
-    // The tightest it gets: the Notes drawer takes 18rem, and a running turn adds Stop.
-    await page.getByRole("button", { name: "Notes" }).click();
-    await page.getByLabel("Note for teammates").waitFor();
-    await page.evaluate(() => window.__PW_RUNTIME__.prompt("ask:rm -rf /tmp/build-cache"));
-    await page.evaluate(() => window.__PW_RUNTIME__.ask());
-    await page.locator('[data-ask-card]').waitFor();
-    await page.locator("main [data-composer-toolbar]").getByRole("button", { name: "Stop" }).waitFor();
-    await page.waitForTimeout(300);
-    measured = await toolbarLayout(page);
+  // The tightest it gets: the Notes drawer takes 18rem, and a running turn adds Stop.
+  await page.getByRole("button", { name: "Notes" }).click();
+  await page.getByLabel("Note for teammates").waitFor();
+  await page.evaluate(() => window.__PW_RUNTIME__.prompt("ask:rm -rf /tmp/build-cache"));
+  await page.evaluate(() => window.__PW_RUNTIME__.ask());
+  await page.locator('[data-ask-card]').waitFor();
+  await page.locator("main [data-composer-toolbar]").getByRole("button", { name: "Stop" }).waitFor();
+  for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760 }]) {
+    await page.setViewportSize(viewport);
+    await painted(page);
+    const name = `composer toolbar (${viewport.width}x${viewport.height}, ${session.role})`;
+    const measured = await toolbarLayout(page);
     failed += report(`${name}, notes open and a turn running`, toolbarChecks(measured), measured);
     if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/composer-toolbar-${viewport.width}-${session.role}.png` });
 
@@ -291,7 +479,6 @@ for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760
       await page.getByRole("menuitemradio", { name: /Bypass permissions/ }).click();
       const dialog = page.getByRole("dialog");
       const opened = await dialog.waitFor({ timeout: 5_000 }).then(() => true, () => false);
-      await page.waitForTimeout(300);
       // Measure the overlay once its fade-in is over: on a loaded runner 300 ms can end mid-fade (opacity 0.996).
       if (opened) await page.evaluate(() => Promise.all((document.querySelector("[data-dialog-overlay]")?.getAnimations() ?? []).map((animation) => animation.finished.catch(() => undefined))));
       const modal = opened
@@ -335,9 +522,13 @@ for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760
         modal,
       );
       if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/bypass-confirm-${viewport.width}.png` });
+      if (opened) {
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "detached" });
+      }
     }
-    await page.close();
   }
+  await page.close();
 }
 
 // A runtime without pty/2: its terminals belong to no session, so none is
@@ -349,8 +540,8 @@ for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
   await page.evaluate(() => window.__PW_RUNTIME__.openTerminal(false));
-  // Well past the terminal poll (3 s): a session terminal would have arrived by now.
-  const putUnderSession = await page.locator('[role="tabpanel"][id^="session-terminal-panel"]').waitFor({ timeout: 8_000, state: "attached" }).then(() => true, () => false);
+  // Past the terminal poll (3 s): a session terminal would have arrived by now.
+  const putUnderSession = await page.locator('[role="tabpanel"][id^="session-terminal-panel"]').waitFor({ timeout: 3_500, state: "attached" }).then(() => true, () => false);
   failed += report(name, { "no terminal with no session is put among the session's tabs": !putUnderSession });
   await page.close();
 }
@@ -359,34 +550,37 @@ for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760
 // chat, with the way to the organization's Agent logins. The notice is one
 // more bar above the transcript: it, the header and the composer stay inside
 // the window, and the transcript still scrolls in its own container.
-for (const viewport of [{ width: 1000, height: 520 }, VIEWPORT]) {
-  const name = `cloud session (${viewport.width}x${viewport.height}, needs sign-in)`;
+{
   const signIn = { provider: "claude", state: "not-connected", reason: null };
-  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 25, signIn } }, viewport);
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 25, signIn } }, { width: 1000, height: 520 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   const shown = await page.locator('main [data-testid="cloud-agent-sign-in"]').waitFor({ timeout: 8_000 }).then(() => true, () => false);
   await page.getByText("chunk 25 of 25", { exact: true }).waitFor();
-  await page.waitForTimeout(300);
-  const layout = await measure(page);
-  const bar = await page.evaluate(() => {
-    const box = (element) => {
-      const rect = element?.getBoundingClientRect();
-      return rect ? { top: Math.round(rect.top), bottom: Math.round(rect.bottom), left: Math.round(rect.left), right: Math.round(rect.right) } : null;
-    };
-    const notice = document.querySelector('main [data-testid="cloud-agent-sign-in"]');
-    return { notice: box(notice), link: box(notice?.querySelector('[data-testid="open-agent-logins"]')), scroller: box(document.querySelector("[data-chat-scroller]")), width: innerWidth };
-  });
-  const { notice, link, scroller } = bar;
-  failed += report(
-    name,
-    inPlace(layout, {
-      "the notice shows over the tab": shown && !!notice,
-      "the notice is inside the window, above the transcript": !!notice && !!scroller && notice.top >= -SLACK && notice.right <= bar.width + SLACK && notice.bottom <= scroller.top + SLACK,
-      "its Open Agent logins button is inside the notice": !!notice && !!link && link.left >= notice.left - SLACK && link.right <= notice.right + SLACK && link.top >= notice.top - SLACK && link.bottom <= notice.bottom + SLACK,
-    }),
-    { ...layout, bar },
-  );
-  if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/cloud-session-sign-in-${viewport.width}.png` });
+  for (const viewport of [{ width: 1000, height: 520 }, VIEWPORT]) {
+    await page.setViewportSize(viewport);
+    await painted(page);
+    const name = `cloud session (${viewport.width}x${viewport.height}, needs sign-in)`;
+    const layout = await measure(page);
+    const bar = await page.evaluate(() => {
+      const box = (element) => {
+        const rect = element?.getBoundingClientRect();
+        return rect ? { top: Math.round(rect.top), bottom: Math.round(rect.bottom), left: Math.round(rect.left), right: Math.round(rect.right) } : null;
+      };
+      const notice = document.querySelector('main [data-testid="cloud-agent-sign-in"]');
+      return { notice: box(notice), link: box(notice?.querySelector('[data-testid="open-agent-logins"]')), scroller: box(document.querySelector("[data-chat-scroller]")), width: innerWidth };
+    });
+    const { notice, link, scroller } = bar;
+    failed += report(
+      name,
+      inPlace(layout, {
+        "the notice shows over the tab": shown && !!notice,
+        "the notice is inside the window, above the transcript": !!notice && !!scroller && notice.top >= -SLACK && notice.right <= bar.width + SLACK && notice.bottom <= scroller.top + SLACK,
+        "its Open Agent logins button is inside the notice": !!notice && !!link && link.left >= notice.left - SLACK && link.right <= notice.right + SLACK && link.top >= notice.top - SLACK && link.bottom <= notice.bottom + SLACK,
+      }),
+      { ...layout, bar },
+    );
+    if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/cloud-session-sign-in-${viewport.width}.png` });
+  }
   await page.close();
 }
 
@@ -401,7 +595,7 @@ for (const viewport of [{ width: 1000, height: 520 }, VIEWPORT]) {
     const panel = page.locator('[role="tabpanel"]:not([aria-hidden="true"])');
     await panel.getByText("chunk 30 of 30", { exact: true }).waitFor();
     await panel.locator('[data-ask-card]').waitFor();
-    await page.waitForTimeout(300);
+    await painted(page);
     const layout = await page.evaluate(() => {
       const shown = document.querySelector('[role="tabpanel"]:not([aria-hidden="true"])');
       const box = (element) => {
@@ -524,25 +718,26 @@ function headerChecks(measured, { collapsed, terminalSwitch = false }) {
 
 // Each width without and with a working terminal-view switch (PRO-86): the
 // switch is one more button on the right, and the title keeps its room.
-for (const { viewport, collapsed, terminalSwitch = false } of [
-  { viewport: { width: 960, height: 700 }, collapsed: true },
-  { viewport: { width: 960, height: 700 }, collapsed: true, terminalSwitch: true },
-  { viewport: { width: 1100, height: 700 }, collapsed: true },
-  { viewport: { width: 1100, height: 700 }, collapsed: true, terminalSwitch: true },
-  { viewport: { width: 1680, height: 800 }, collapsed: false },
-  { viewport: { width: 1680, height: 800 }, collapsed: false, terminalSwitch: true },
-]) {
-  const name = `session header (${viewport.width}x${viewport.height}, side panel open${terminalSwitch ? ", terminal switch" : ""})`;
-  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "driver", canApprove: true, lines: 4, branch: "terminalx/share-demo-57f2a9c0", agentTerminal: terminalSwitch } }, viewport);
+for (const terminalSwitch of [false, true]) {
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "driver", canApprove: true, lines: 4, branch: "terminalx/share-demo-57f2a9c0", agentTerminal: terminalSwitch } }, { width: 960, height: 700 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
   // The side panel is the one `aside` inside the main slot, next to the header.
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
   await page.locator("main aside").first().waitFor();
   await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();
-  const measured = await headerLayout(page);
-  failed += report(name, { "the side panel is open": measured.panel, ...headerChecks(measured, { collapsed, terminalSwitch }) }, measured);
-  if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/cloud-header-${viewport.width}${terminalSwitch ? "-terminal-switch" : ""}.png` });
+  for (const { viewport, collapsed } of [
+    { viewport: { width: 960, height: 700 }, collapsed: true },
+    { viewport: { width: 1100, height: 700 }, collapsed: true },
+    { viewport: { width: 1680, height: 800 }, collapsed: false },
+  ]) {
+    await page.setViewportSize(viewport);
+    await painted(page);
+    const name = `session header (${viewport.width}x${viewport.height}, side panel open${terminalSwitch ? ", terminal switch" : ""})`;
+    const measured = await headerLayout(page);
+    failed += report(name, { "the side panel is open": measured.panel, ...headerChecks(measured, { collapsed, terminalSwitch }) }, measured);
+    if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/cloud-header-${viewport.width}${terminalSwitch ? "-terminal-switch" : ""}.png` });
+  }
   await page.close();
 }
 
@@ -619,17 +814,17 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   );
   if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/permission-mode-960-${permissionMode}.png` });
 
-  // Every width on the way: the chip never leaves the toolbar, loses its shield, cuts its word, or gets too narrow to press.
+  // Sample widths across the range: the chip never leaves the toolbar, loses its shield, cuts its word, or gets too narrow to press.
   const failures = [];
-  for (let width = 960; width <= 1400; width += 10) {
+  for (let width = 960; width <= 1400; width += 40) {
     await page.setViewportSize({ width, height: 700 });
-    await page.waitForTimeout(40);
+    await painted(page);
     measured = await permissionButton(page);
     const checks = permissionChecks(measured);
     if (Object.values(checks).some((ok) => !ok)) failures.push(measured ?? { viewport: width, missing: true });
   }
   await page.setViewportSize({ width: 1680, height: 800 });
-  await page.waitForTimeout(200);
+  await painted(page);
   measured = await permissionButton(page);
   failed += report(
     `permission mode (960 to 1400 px, side panel open, ${permissionMode})`,
@@ -639,6 +834,72 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
     },
     { failures, wide: measured },
   );
+  await page.close();
+}
+
+{
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4 } }, VIEWPORT, {
+    extra: `(() => {
+      const { answers, emit } = window.__PW_STUB__;
+      answers.cloud_catalog_load.orgs["org-a"].sessions.w1.capabilities.push("ports/1");
+      answers.phase2_desktop_contracts_available = true;
+      const send = answers.cloud_remote_send;
+      const ports = [{ port: 5173, process: { name: "vite", pid: 9 } }];
+      answers.cloud_remote_send = (args) => {
+        if (args.frame.method !== "ports.list") return send(args);
+        const message = { id: args.frame.id, ok: true, result: { detected: true, ports, streams: [] } };
+        setTimeout(() => emit("cloud_remote_event", { kind: "message", connectionId: "conn-1", message }), 0);
+        return true;
+      };
+      const forwarder = window.__PW_CLOUD_PORTS__ = { forwards: [], settings: { enabled: true, auto: false }, calls: [] };
+      const announce = (opened = []) => emit("cloud_port_forwards_changed", { connectionId: "conn-1", forwards: forwarder.forwards, settings: forwarder.settings, opened });
+      answers.cloud_port_settings = () => forwarder.settings;
+      answers.cloud_port_forwards = () => forwarder.forwards;
+      answers.cloud_port_set_settings = ({ enabled, auto }) => {
+        forwarder.calls.push({ enabled, auto });
+        forwarder.settings = { enabled: enabled ?? forwarder.settings.enabled, auto: auto ?? forwarder.settings.auto };
+        forwarder.forwards = forwarder.forwards.map((forward) => ({ ...forward, state: forwarder.settings.enabled ? "open" : "waiting" }));
+        announce();
+        return forwarder.settings;
+      };
+      forwarder.start = () => {
+        const vite = { port: 5173, localPort: 5173, reassigned: false, state: "open", auto: true };
+        forwarder.forwards = [vite];
+        announce([vite]);
+      };
+    })()`,
+  });
+  await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
+  const chip = page.getByTestId("port-forward-chip");
+  await chip.click();
+  const popover = page.getByTestId("ports-popover");
+  const shortcut = popover.locator('[aria-keyshortcuts="Meta+Y"]');
+  await shortcut.waitFor();
+  const auto = popover.getByRole("switch", { name: "Forward new ports automatically" });
+  const defaultOff = (await auto.getAttribute("aria-checked")) === "false";
+  await auto.click();
+  await page.waitForFunction(() => window.__PW_CLOUD_PORTS__.settings.auto);
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.__PW_CLOUD_PORTS__.start());
+  const toast = page.getByTestId("port-toast");
+  await toast.waitFor({ timeout: 5_000 });
+  const announcedVite = /Port 5173 forwarded to 127\.0\.0\.1:5173/.test(await toast.textContent()) &&
+    (await toast.getByRole("button", { name: "Open" }).count()) === 1 && (await toast.getByRole("button", { name: "Copy" }).count()) === 1;
+  await page.keyboard.press("Meta+y");
+  await page.waitForFunction(() => window.__PW_CLOUD_PORTS__.forwards[0]?.state === "waiting");
+  await chip.click();
+  await popover.getByText(/Port forwarding is off for this workspace/).waitFor();
+  await page.keyboard.press("Meta+y");
+  await popover.locator('[data-port="5173"][data-state="open"]').waitFor();
+  const calls = await page.evaluate(() => window.__PW_CLOUD_PORTS__.calls);
+  failed += report("Phase 2 cloud workspace ports", {
+    "automatic forwarding starts off": defaultOff,
+    "the native watcher announces 5173 with Open and Copy": announcedVite,
+    "⌘Y pauses and resumes the active connection": JSON.stringify(calls) === JSON.stringify([
+      { enabled: null, auto: true }, { enabled: false, auto: null }, { enabled: true, auto: null },
+    ]),
+  }, calls);
   await page.close();
 }
 

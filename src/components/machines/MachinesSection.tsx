@@ -88,15 +88,15 @@ function MachineSection({ machine, state, attachError, selected }: { machine: Pa
           >
             <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />
             {/* The name keeps its room; a long state ("Offline · seen 14:02") gives way first. */}
-            <span className="min-w-0 max-w-[60%] shrink-0 truncate text-[13px] font-medium text-foreground">{machine.name}</span>
+            <span className="min-w-0 max-w-[60%] shrink-0 truncate text-xs font-medium text-foreground">{machine.name}</span>
             <MachineStateMark state={state} className="ml-0.5" />
-            <span className="min-w-0 shrink truncate text-[12px] text-faint" data-testid="machine-state-label">
+            <span className="min-w-0 shrink truncate text-xs text-faint" data-testid="machine-state-label">
               {label}
             </span>
           </button>
         </div>
         {attachError && (
-          <p className="truncate px-2 pt-0.5 text-[12px] text-destructive" role="alert" title={attachError}>
+          <p className="truncate px-2 pt-0.5 text-xs text-destructive" role="alert" title={attachError}>
             Could not connect: {attachError}
           </p>
         )}
@@ -201,11 +201,11 @@ export function MachineAwayCard({ machine, state }: { machine: PairedMachine; st
   );
   return (
     <div className="mx-1 mt-1.5 grid gap-1.5 rounded-lg border border-hairline p-3" role="status" data-testid="machine-away-card" data-state={state.state}>
-      <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-foreground">
+      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
         <Icon className="size-3.5 shrink-0 text-destructive" aria-hidden />
         <span className="min-w-0 truncate">{title}</span>
       </div>
-      <p className="text-[12px] leading-[18px] text-muted-foreground">{detail}</p>
+      <p className="text-xs leading-[18px] text-muted-foreground">{detail}</p>
       <div className="mt-1 flex flex-wrap items-center gap-2">
         {removed ? (
           <Button size="sm" onClick={() => setPairing(true)}>

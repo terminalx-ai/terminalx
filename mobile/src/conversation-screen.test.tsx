@@ -2,11 +2,13 @@
 import { act, useEffect, useImperativeHandle, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const waitFor = <T,>(cb: () => T | Promise<T>, opts?: { timeout?: number; interval?: number }) => vi.waitFor(cb, { interval: 1, ...opts });
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import type { AgentEvent } from "@terminalx/portable/events";
 import SessionScreen from "../app/session/[sessionId]";
 import SessionsScreen from "../app/(tabs)/sessions";
+import { openLocalString } from "@mobile/data/local-crypto";
 import { forgetConversationState, sendHeldMessages } from "@mobile/state/conversation-state";
 import { RelayOuterError } from "./transport/relay-client";
 
@@ -61,6 +63,7 @@ vi.mock("@mobile/ui/choices", () => ({
 vi.mock("react-native", () => {
   const Box = ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => <div role={accessibilityRole === "link" ? "link" : undefined}>{children}</div>;
   return {
+    useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
     AppState: { currentState: "active" },
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove: () => undefined }) },
     Animated: { View: Box, Value: class { setValue() {} interpolate() { return "0deg"; } }, loop: () => ({ start: () => undefined, stop: () => undefined }), timing: () => ({}) },
@@ -134,7 +137,7 @@ beforeEach(() => {
     sessions: [{ id: "worktree", title: "Create a new issue", project: "TerminalX", worktree: "issue-132", modified: "today", tabs: [
       { id: "claude", harness: "claude", status: "waiting" }, { id: "codex", harness: "codex", status: "in_progress" },
     ] }],
-    connection: { onEvent: () => () => {}, reportError: vi.fn(), retryNow: vi.fn() },
+    connection: { onEvent: () => () => {}, reportError: vi.fn(), note: vi.fn(), retryNow: vi.fn() },
     retryConnection: vi.fn(),
     api: {
       features: async () => ({}),
@@ -248,6 +251,28 @@ describe("mobile transcript ordering (#384)", () => {
     : item.row.kind === "work" ? item.row.item.text
       : item.row.kind === "markdown" ? item.row.token.text : item.row.text);
 
+  it("shows the desktop's held follow-ups in queue order until the agent takes them (#1686)", async () => {
+    const first = { id: "first", text: "Run the tests", images: [] };
+    const second = { id: "second", text: "Check the logs", images: [] };
+    const ts = "2026-10-03T10:00:00Z";
+    const held = (seq: number, items: typeof first[], sending: string | null = null) =>
+      at(seq, ts, { type: "held_queue", queue: { items, sending, next: null, paused: false, error: null } });
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Working"), held(2, [first, second])], hasMore: false });
+    await render();
+    expect(messages()).toEqual(["Working", first.text, second.text]);
+    expect(container.textContent?.match(/Queued/g)).toHaveLength(2);
+
+    const publish = (next: AgentEvent) => act(async () => mocks.sessionListeners.get("claude")!(next));
+    await publish(held(3, [second, first], second.id));
+    expect(messages()).toEqual(["Working", second.text, first.text]);
+    await publish(at(4, ts, { type: "user_message", text: second.text, queued: false }));
+    expect(messages()).toEqual(["Working", second.text, first.text]);
+    expect(container.textContent?.match(/Queued/g)).toHaveLength(1);
+    await publish(held(5, []));
+    expect(messages()).toEqual(["Working", second.text]);
+    expect(container.textContent).not.toContain("Queued");
+  });
+
   it("keeps an old completed exchange before promptless work and queued follow-ups", async () => {
     const old = "2026-10-03T10:35:00Z";
     const recent = "2026-10-04T21:00:00Z";
@@ -271,6 +296,35 @@ describe("mobile transcript ordering (#384)", () => {
     mocks.app.connectionStage = "reconnecting";
     await render();
     expect(messages()).toEqual([...expected, "Newest message"]);
+  });
+
+  it("shows a send queued from the phone and removes only its own preview on delivery (#1686)", async () => {
+    const held = { items: [], sending: null, next: null, paused: false, error: null };
+    const desktop = { id: "01", text: "Held before the transcript page", images: [] };
+    let phone: { id: string; text: string }[] = [];
+    const listeners = new Set<(message: unknown) => void>();
+    const changed = () => listeners.forEach((listener) => listener({ method: "session.queueChanged" }));
+    mocks.app.connection.onEvent = (listener: (message: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener); };
+    mocks.app.api.features = async () => ({ messageQueue: 1 });
+    mocks.app.api.messageQueue = vi.fn(async () => ({ seq: 1, held: { ...held, items: [desktop] }, phone }));
+    mocks.app.api.sendSession.mockImplementation(async (_tab: string, text: string) => {
+      phone = [...phone, { id: String(phone.length + 2), text }];
+      changed();
+      return { sent: true, queued: true };
+    });
+    await render();
+    await type("Same words"); await click("Send");
+    await type("Same words"); await click("Send");
+    expect(input().value).toBe("");
+    expect(messages()).toEqual(["claude transcript", desktop.text, "Same words", "Same words"]);
+    expect(container.textContent?.match(/Queued/g)).toHaveLength(3);
+
+    await act(async () => mocks.sessionListeners.get("claude")!({ ...event("claude", "Same words", 2), promptRequestId: "2" }));
+    expect(messages()).toEqual(["claude transcript", "Same words", desktop.text, "Same words"]);
+    // The second copy was dropped from the runtime queue, e.g. after a stop.
+    phone = [];
+    await act(async () => changed());
+    expect(messages()).toEqual(["claude transcript", "Same words", desktop.text]);
   });
 
   it("places notes around a promptless turn using its first event, even after completion", async () => {
@@ -484,9 +538,8 @@ describe("messages for the agent and worktree notes (#541)", () => {
     await publish("Ship it");
     await act(async () => {
       for (const listener of listeners) listener({ method: "chat.changed", params: { worktreeId: "worktree" } });
-      await new Promise((resolve) => setTimeout(resolve, 200));
     });
-    expect(shown("Ship it")).toEqual([expect.objectContaining({ kind: "turn", row: expect.objectContaining({ kind: "prompt" }) })]);
+    await waitFor(() => expect(shown("Ship it")).toEqual([expect.objectContaining({ kind: "turn", row: expect.objectContaining({ kind: "prompt" }) })]));
   });
 
   it("hides the note an older phone saved just before sending it, but not one added long before", async () => {
@@ -692,10 +745,14 @@ describe("mobile conversation navigation", () => {
     expect(mocks.app.api.respondPermission).toHaveBeenLastCalledWith("worktree", "claude", "claude-ask", "allow");
     await select("codex"); await click("Allow");
     expect(mocks.app.api.respondPermission).toHaveBeenLastCalledWith("worktree", "codex", "codex-ask", "allow");
+    await type("Draft before deletion");
     mocks.app.sessions[0].tabs = [mocks.app.sessions[0].tabs[0]];
     await render();
     expect(container.textContent).toContain("no longer available");
     expect(button("Allow").disabled).toBe(true);
+    // U-59: unavailable/deleted session disables Send and never claims "Sends when connected."
+    expect(button("Send").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Sends when connected.");
     expect(mocks.params.tabId).toBe("codex");
   });
 
@@ -925,9 +982,8 @@ describe("mobile conversation navigation", () => {
     mocks.app.api.syncTranscript.mockResolvedValueOnce(page(11));
     await act(async () => {
       mocks.sessionListeners.get("claude")!(event("claude", "live", 11));
-      await new Promise((resolve) => setTimeout(resolve, 120));
     });
-    expect(container.textContent).toContain("synced 11");
+    await waitFor(() => expect(container.textContent).toContain("synced 11"));
     mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "oldest", 1)], hasMore: false });
     await click("Load earlier");
     expect(mocks.app.api.tail).toHaveBeenLastCalledWith("worktree", "claude", 5);
@@ -1081,8 +1137,22 @@ describe("the phone's terminal view, as on the desktop", () => {
   const openTerminalView = async () => {
     await render();
     await click("Terminal");
-    await vi.waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
+    await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
   };
+
+  it("keeps an unsent screenshot when returning to chat", async () => {
+    terminalMac();
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [
+      { uri: "file:///screen.png", name: "screen.png", mimeType: "image/png", size: 3, base64: "cG5n", lastModified: 1 },
+    ] });
+    await render();
+    await click("Add attachment");
+    await click("Terminal");
+    await click("Chat");
+    expect(button("Remove screen.png")).toBeDefined();
+    await click("Send");
+    expect(mocks.app.api.sendSession).toHaveBeenCalledWith("claude", "", [{ mediaType: "image/png", data: "cG5n", name: "screen.png" }], expect.any(String));
+  });
 
   it("opens the tab's terminal on the computer before watching it, and draws the agent's screen", async () => {
     terminalMac();
@@ -1091,11 +1161,11 @@ describe("the phone's terminal view, as on the desktop", () => {
     expect(mocks.app.api.openTerminal.mock.invocationCallOrder[0]).toBeLessThan(mocks.app.api.subscribeTerminal.mock.invocationCallOrder[0]);
     // The chat's transcript requests stop: only the terminal is shown.
     await show({ type: "scrollback", serialized: "\x1b[?1049h\x1b[2J\x1b[1;1H\x1b[1mCodex\x1b[0m ready\x1b[3;1H› ", cols: 40, rows: 4 });
-    await vi.waitFor(() => expect(container.textContent).toContain("Codex ready"));
+    await waitFor(() => expect(container.textContent).toContain("Codex ready"));
     expect(container.textContent).not.toContain("\x1b[");
     await show({ type: "resized", cols: 60, rows: 6 });
     await show({ type: "data", chunk: "\x1b[2J\x1b[1;1Hredrawn at 60 columns" });
-    await vi.waitFor(() => expect(container.textContent).toContain("redrawn at 60 columns"));
+    await waitFor(() => expect(container.textContent).toContain("redrawn at 60 columns"));
     expect(container.textContent).not.toContain("Codex ready");
   });
 
@@ -1103,14 +1173,14 @@ describe("the phone's terminal view, as on the desktop", () => {
     terminalMac();
     await openTerminalView();
     await show({ type: "scrollback", serialized: "$ ", cols: 40, rows: 4 });
-    await vi.waitFor(() => expect(button("Escape").disabled).toBe(false));
+    await waitFor(() => expect(button("Escape").disabled).toBe(false));
     await type("l");
     await click("Escape");
     await click("Up");
     await click("Control"); await type("c");
     // A full-screen program turns on application cursor keys and bracketed paste.
     await show({ type: "data", chunk: "\x1b[?1h\x1b[?2004h" });
-    await vi.waitFor(async () => { await click("Up"); expect(sent().at(-1)).toBe("\x1bOA"); });
+    await waitFor(async () => { await click("Up"); expect(sent().at(-1)).toBe("\x1bOA"); });
     // Sent whole as a paste (line breaks to Enter is `pasteSequence`'s, in keys.test.ts).
     await click("Buffered");
     await type("git status");
@@ -1125,7 +1195,7 @@ describe("the phone's terminal view, as on the desktop", () => {
     mocks.app.api.openTerminal.mockResolvedValueOnce({ opened: false, message: "Wait for Codex to finish this turn, or interrupt it, before opening its terminal." });
     await render();
     await click("Terminal");
-    await vi.waitFor(() => expect(container.textContent).toContain("Wait for Codex to finish this turn"));
+    await waitFor(() => expect(container.textContent).toContain("Wait for Codex to finish this turn"));
     expect(mocks.app.api.subscribeTerminal).not.toHaveBeenCalled();
     expect(button("Escape").disabled).toBe(true);
     let finish!: (value: { opened: boolean }) => void;
@@ -1134,7 +1204,7 @@ describe("the phone's terminal view, as on the desktop", () => {
     expect(container.textContent).toContain("Opening…");
     expect(container.textContent).not.toContain("Wait for Codex to finish this turn");
     await act(async () => finish({ opened: true }));
-    await vi.waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
+    await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
     expect(mocks.app.api.openTerminal).toHaveBeenCalledTimes(2);
   });
 
@@ -1143,7 +1213,7 @@ describe("the phone's terminal view, as on the desktop", () => {
     mocks.app.api.queueInput.mockResolvedValueOnce({ accepted: false, message: "Another mobile client or terminal instance owns this driver lease." });
     await openTerminalView();
     await show({ type: "scrollback", serialized: "$ ", cols: 40, rows: 4 });
-    await vi.waitFor(() => expect(button("Escape").disabled).toBe(false));
+    await waitFor(() => expect(button("Escape").disabled).toBe(false));
     await click("Escape");
     expect(container.textContent).toContain("owns this driver lease");
     await click("Tab");
@@ -1168,14 +1238,14 @@ describe("the phone's terminal view, as on the desktop", () => {
     expect(labels()).not.toContain("Terminal");
     mocks.app.api.features = async () => ({ terminal: 1 });
     await act(async () => { for (const listener of mocks.featureListeners) listener(); });
-    await vi.waitFor(() => expect(labels()).toContain("Terminal"));
+    await waitFor(() => expect(labels()).toContain("Terminal"));
     await click("Terminal");
-    await vi.waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
+    await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
     // And it goes again with a runtime that does not serve it: the chat is shown.
     mocks.app.api.features = async () => ({});
     await act(async () => { for (const listener of mocks.featureListeners) listener(); });
-    await vi.waitFor(() => expect(labels()).not.toContain("Terminal"));
-    await vi.waitFor(() => expect(container.textContent).toContain("claude transcript"));
+    await waitFor(() => expect(labels()).not.toContain("Terminal"));
+    await waitFor(() => expect(container.textContent).toContain("claude transcript"));
     expect(mocks.terminalListeners.has("claude")).toBe(false);
   });
 
@@ -1185,14 +1255,14 @@ describe("the phone's terminal view, as on the desktop", () => {
     mocks.app.api.openTerminal.mockResolvedValue({ opened: false, message: "TerminalX on your computer needs updating or restarting to do this." });
     await render();
     await click("Terminal");
-    await vi.waitFor(() => expect(container.textContent).toContain("The terminal isn't available"));
+    await waitFor(() => expect(container.textContent).toContain("The terminal isn't available"));
     expect(container.textContent).toContain("TerminalX on your computer needs updating or restarting to do this.");
     expect(container.textContent).not.toContain("Unsupported paired-device owner operation");
     await click("Chat");
-    await vi.waitFor(() => expect(container.textContent).toContain("claude transcript"));
+    await waitFor(() => expect(container.textContent).toContain("claude transcript"));
     await type("still here");
     await click("Send");
-    await vi.waitFor(() => expect(mocks.app.api.sendSession).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.app.api.sendSession).toHaveBeenCalled());
   });
 });
 
@@ -1224,7 +1294,7 @@ describe("a compaction on the paired Mac, as the desktop shows it (#644)", () =>
   it("says compacted once it ended", async () => {
     mocks.app.api.tail.mockResolvedValue({ events: [...started, lifecycle(4, { type: "item_completed", turnId: "turn", itemId: "item" })], hasMore: false });
     await render();
-    await vi.waitFor(() => expect(container.textContent).toContain("Context compacted"));
+    await waitFor(() => expect(container.textContent).toContain("Context compacted"));
     expect(container.textContent).not.toContain("Compacting context…");
   });
 });
@@ -1550,13 +1620,8 @@ describe("one quiet connection state in a session (#983)", () => {
     quiet();
     expect(container.textContent).toContain("saved on this phone");
     expect(container.textContent).toContain("Connecting…");
-    mocks.app = { ...mocks.app, connectionStage: "connected", connectionEpoch: 1, updating: true };
+    mocks.app = { ...mocks.app, connectionStage: "connected", connectionEpoch: 1 };
     await render();
-    quiet();
-    expect(container.textContent).toContain("Updating…");
-    mocks.app = { ...mocks.app, updating: false };
-    await render();
-    await act(async () => { await Promise.resolve(); });
     quiet();
     expect(container.textContent).toContain("claude transcript");
     // Connected is the absence of a message: the subtitle is the project again.
@@ -1565,16 +1630,19 @@ describe("one quiet connection state in a session (#983)", () => {
     expect(container.textContent).toContain("TerminalX");
   });
 
-  it("says Catching up only while the transcript is read, through the app's one state", async () => {
-    const ends: ReturnType<typeof vi.fn>[] = [];
-    mocks.app.beginUpdate = vi.fn(() => { const end = vi.fn(); ends.push(end); return end; });
+  it("lets the reader send from saved history while the new transcript is pending", async () => {
+    mocks.storage.set(`terminalx:transcript:${mocks.params.hostId}:worktree:claude`, JSON.stringify([event("claude", "saved message")]));
     let resolve!: (value: unknown) => void;
     mocks.app.api.tail.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     await render();
-    expect(mocks.app.beginUpdate).toHaveBeenCalledTimes(1);
-    expect(ends[0]).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("saved message");
+    expect(container.textContent).not.toContain("Updating…");
+    await type("Continue here");
+    await click("Send");
+    expect(mocks.app.api.sendSession).toHaveBeenCalledTimes(1);
     await act(async () => resolve({ events: [event("claude", "caught up")], hasMore: false }));
-    expect(ends[0]).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("caught up");
+    expect(mocks.app.connection.note).toHaveBeenCalledWith("info", "Transcript first page", expect.stringMatching(/^\d+ ms$/));
   });
 
   it("holds a message typed while connecting and sends it once on connect, never twice", async () => {
@@ -1683,5 +1751,33 @@ describe("one quiet connection state in a session (#983)", () => {
     mocks.app = { ...mocks.app, connectionStage: "connected", connectionEpoch: 1 };
     await render();
     expect(strip()).toEqual([false, false]);
+  });
+
+  it("debounces draft AsyncStorage writes while typing and isolates composer input from TranscriptList (P-45)", async () => {
+    vi.useFakeTimers();
+    try {
+      await render();
+      const draftKey = `terminalx:draft:${mocks.params.hostId}:worktree:claude`;
+      const initialData = mocks.listProps.data;
+
+      await type("h");
+      await type("he");
+      await type("hel");
+      await type("hell");
+      await type("hello");
+
+      // Typing must not write to AsyncStorage synchronously on every keystroke, and TranscriptList data reference stays untouched.
+      expect(mocks.storage.has(draftKey)).toBe(false);
+      expect(mocks.listProps.data).toBe(initialData);
+
+      // Once the debounce interval elapses, the latest draft is persisted in one encrypted write (P-45, S-48).
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      const stored = mocks.storage.get(draftKey);
+      expect(stored).toBeDefined();
+      expect(stored).not.toContain("hello");
+      expect(await openLocalString(stored!, draftKey)).toBe("hello");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

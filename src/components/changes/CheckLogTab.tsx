@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { CircleCheck, CircleX, Copy, ExternalLink, Loader2, RotateCcw, Search, Wrench } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -9,10 +9,12 @@ import { showRerunFailed } from "@/lib/checkToasts";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import type { CheckLogEditorEntry } from "@/lib/editors";
+import { showError } from "@/lib/errorToasts";
 import { requestFixErrors } from "@/lib/fixCheckErrors";
 import { localGitSource } from "@/lib/gitSource";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { bindingText, joinKeycaps } from "@/lib/shortcuts";
+import { useTheme } from "@/lib/theme";
 import { ansiSpans, plainLog } from "./AnsiLog";
 import { webUrl } from "./PrChecks";
 
@@ -131,14 +133,14 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
   return <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown} data-testid="check-log-tab" aria-label={`Log for ${check.name}`}>
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3">
       {failed ? <CircleX className="size-3.5 shrink-0 text-destructive" aria-hidden /> : <CircleCheck className="size-3.5 shrink-0 text-add" aria-hidden />}
-      <span className="min-w-0 truncate text-[13px] font-medium">{check.name}</span>
+      <span className="min-w-0 truncate text-xs font-medium">{check.name}</span>
       <span className="min-w-0 truncate text-xs text-faint" data-testid="check-log-details">{said}</span>
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         <Button size="sm" variant="outline" disabled={!log?.text} onClick={() => void copy()}><Copy />Copy log</Button>
         {source.rerunCheck && <Button size="sm" variant="outline" disabled={rerunning || running} onClick={() => void rerun()} title={failed ? "Re-run this run's failed jobs" : "Re-run this run"}>
           {rerunning ? <Loader2 className="animate-spin" /> : <RotateCcw />}Re-run job
         </Button>}
-        {runUrl && <WithTooltip label="Open on GitHub"><Button size="icon-sm" variant="ghost" aria-label="Open on GitHub" onClick={() => void openUrl(runUrl)}><ExternalLink /></Button></WithTooltip>}
+        {runUrl && <WithTooltip label="Open on GitHub"><Button size="icon-sm" variant="ghost" aria-label="Open on GitHub" onClick={() => void openExternalWebUrl(runUrl).catch((e) => showError("Open check on GitHub", e))}><ExternalLink /></Button></WithTooltip>}
       </span>
     </div>
     <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
@@ -156,18 +158,18 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
           }}
           className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint" />
         {needle ? <span className="shrink-0 tabular-nums" aria-live="polite">{matches.length ? `${Math.min(match, matches.length - 1) + 1}/${matches.length}` : "0"}</span>
-          : <kbd className="shrink-0 rounded border border-border px-1 font-mono text-[10.5px] leading-4">{bindingText("mod+f")}</kbd>}
+          : <kbd className="shrink-0 rounded border border-border px-1 font-mono text-2xs leading-4">{bindingText("mod+f")}</kbd>}
       </label>
     </div>
     {notice && <p role="status" className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}
-    <div ref={body} className="min-h-0 flex-1 overflow-auto bg-[#0e0f11] scrollbar-thin" data-testid="check-log-body">
-      {running ? <p className="p-3 text-xs text-[#9a9ca3]">This check is still running. Its log shows here once it finishes.</p>
-        : error ? <div role="alert" className="flex items-center gap-2 p-3 text-xs text-destructive">{error}<Button size="sm" variant="ghost" onClick={() => setTick((n) => n + 1)}>Retry</Button></div>
-        : !log ? <p role="status" className="p-3 text-xs text-[#9a9ca3]">Loading the log…</p>
-        : !log.text ? <p className="p-3 text-xs text-[#9a9ca3]">GitHub has no log output for this check. Open it on GitHub for details.</p>
+    <div ref={body} className="min-h-0 flex-1 overflow-auto bg-terminal scrollbar-thin" data-testid="check-log-body">
+      {running ? <p className="p-3 text-xs text-muted-foreground">This check is still running. Its log shows here once it finishes.</p>
+        : error ? <div role="alert" className="flex items-center gap-2 p-3 text-xs text-destructive">{error}<Button size="sm" variant="outline" onClick={() => setTick((n) => n + 1)}>Retry</Button></div>
+        : !log ? <p role="status" className="p-3 text-xs text-muted-foreground">Loading the log…</p>
+        : !log.text ? <p className="p-3 text-xs text-muted-foreground">GitHub has no log output for this check. Open it on GitHub for details.</p>
         : <>
-          {log.truncated && <p className="px-3 pt-2 text-xs text-[#9a9ca3]">Showing the last 256 KB. Open on GitHub for the whole log.</p>}
-          <pre tabIndex={0} aria-label="Check log" className="p-3 font-mono text-xs leading-[19px] whitespace-pre text-[#cfccc8] select-text">
+          {log.truncated && <p className="px-3 pt-2 text-xs text-muted-foreground">Showing the last 256 KB. Open on GitHub for the whole log.</p>}
+          <pre tabIndex={0} aria-label="Check log" className="p-3 font-mono text-xs leading-[19px] whitespace-pre text-foreground select-text">
             {lines.map((line, index) => <div key={index} data-line={index} className={cn(matches[Math.min(match, matches.length - 1)] === index && "bg-warning/15")}>
               <LogText text={line.text} needle={needle} />{"\n"}
             </div>)}
@@ -177,7 +179,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     {failed && <div className="flex min-h-14 shrink-0 items-center gap-3 border-t border-hairline bg-well px-4 py-2" data-testid="check-log-handoff">
       <p className="min-w-0 flex-1 text-xs text-muted-foreground">{handOffText(Math.max(1, entry.failures))}</p>
       <Button size="sm" onClick={() => requestFixErrors(entry.sessionId, check.prUrl)}>
-        <Wrench />Fix errors<kbd className="ml-1 font-mono text-[10.5px] opacity-70">{joinKeycaps(keycaps("session.fixErrors"))}</kbd>
+        <Wrench />Fix errors<kbd className="ml-1 font-mono text-2xs opacity-70">{joinKeycaps(keycaps("session.fixErrors"))}</kbd>
       </Button>
     </div>}
   </div>;
@@ -190,7 +192,8 @@ function Segment({ selected, onSelect, children }: { selected: boolean; onSelect
 
 /** A log line in its terminal colours, with what Find in log looks for marked. */
 function LogText({ text, needle }: { text: string; needle: string }) {
-  const spans = useMemo(() => ansiSpans(text), [text]);
+  const { resolvedMode } = useTheme();
+  const spans = useMemo(() => ansiSpans(text, resolvedMode), [text, resolvedMode]);
   // GitHub's own markers: a group's title faint, an error red.
   const marker: CSSProperties | undefined = /^##\[error\]/.test(text) ? { color: "var(--color-destructive, #fa686a)" } : /^##\[(group|endgroup)\]/.test(text) ? { opacity: 0.6 } : undefined;
   return <span style={marker}>{spans.map((span, i) => <span key={i} style={span.style}>{needle ? highlight(span.text, needle) : span.text}</span>)}</span>;

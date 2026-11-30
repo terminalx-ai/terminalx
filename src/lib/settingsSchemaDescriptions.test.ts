@@ -17,7 +17,8 @@ beforeAll(async () => {
     vi.unstubAllGlobals();
     vi.resetModules();
   }
-});
+  // A cold import of the whole Settings registry can take longer than the default hook limit.
+}, 60_000);
 
 const PREFIX = "$TERMINALX_HOME/settings.json#";
 

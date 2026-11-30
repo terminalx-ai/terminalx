@@ -196,27 +196,33 @@ it("a refusal that changed nothing says so, and a stale sign-in asks to sign in 
 });
 
 it("says the grace the server gave, never a made-up day, when every device was signed out before the day was read", async () => {
-  const read = plainRead();
-  read.deleted.runningWorkspaces = [{ id: "ws_1", name: "scratch", provider: "box", organizationId: "org_p" }];
-  mocks.catalog.api.accountDeletion.mockResolvedValueOnce(read).mockRejectedValue(new CloudApiError("unauthorized", 401));
-  mocks.catalog.api.requestAccountDeletion.mockResolvedValueOnce({ id: "del_1", kind: "self", state: "stopping", requestedAt: "2026-11-25T12:00:00.000Z" });
-  await show();
-  await type("alex@example.com");
-  await act(async () => confirmButton().click());
-  await act(async () => { await vi.waitFor(() => expect(byTestId("delete-account-done")).not.toBeNull(), { timeout: 5_000 }); });
-  expect(container.textContent).toContain(T.doneHeadIn(14));
-  expect(container.textContent).toContain(T.doneStoppedIn(1));
-  expect(container.textContent).toContain(T.doneKeepIn(14));
-  expect(container.textContent).not.toMatch(/ on \d{1,2} [A-Z][a-z]+ \d{4}/);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const read = plainRead();
+    read.deleted.runningWorkspaces = [{ id: "ws_1", name: "scratch", provider: "box", organizationId: "org_p" }];
+    mocks.catalog.api.accountDeletion.mockResolvedValueOnce(read).mockRejectedValue(new CloudApiError("unauthorized", 401));
+    mocks.catalog.api.requestAccountDeletion.mockResolvedValueOnce({ id: "del_1", kind: "self", state: "stopping", requestedAt: "2026-11-25T12:00:00.000Z" });
+    await act(async () => { root.render(<DeleteAccountScreen />); await vi.advanceTimersByTimeAsync(0); });
+    await type("alex@example.com");
+    await act(async () => { confirmButton().click(); await vi.advanceTimersByTimeAsync(3_000); });
+    expect(byTestId("delete-account-done")).not.toBeNull();
+    expect(container.textContent).toContain(T.doneHeadIn(14));
+    expect(container.textContent).toContain(T.doneStoppedIn(1));
+    expect(container.textContent).toContain(T.doneKeepIn(14));
+    expect(container.textContent).not.toMatch(/ on \d{1,2} [A-Z][a-z]+ \d{4}/);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
-it("offline: nothing is sent", async () => {
+it("a network reading that says offline does not stop it: the request goes, and the deletion is scheduled (PRO-603)", async () => {
   mocks.app.online = false;
   await show();
   await type("alex@example.com");
   await act(async () => confirmButton().click());
-  expect(byTestId("delete-account-offline")!.textContent).toBe(T.offline);
-  expect(mocks.catalog.api.requestAccountDeletion).not.toHaveBeenCalled();
+  await act(async () => { await vi.waitFor(() => expect(byTestId("delete-account-done")).not.toBeNull(), { interval: 1, timeout: 5_000 }); });
+  expect(mocks.catalog.api.requestAccountDeletion).toHaveBeenCalledWith("alex@example.com");
+  expect(byTestId("delete-account-offline")).toBeNull();
 });
 
 it("at the accessibility text sizes the sign-out sentence moves into the page, above the field", async () => {

@@ -1,7 +1,8 @@
-import type { HarnessInfo, Project, SessionEntry, Workspace } from "@/types/session";
+import type { HarnessInfo, Project, SessionEntry, TabStatus, Workspace } from "@/types/session";
 import { workspaceName } from "@terminalx/portable/dashboard";
+import { tabLabel } from "@/lib/tabFront";
 
-export type PaletteEntityGroup = "sessions" | "workspaces" | "projects";
+export type PaletteEntityGroup = "sessions" | "session-tabs" | "workspaces" | "projects";
 
 export interface SearchField {
   text: string;
@@ -33,6 +34,23 @@ export interface PaletteSessionItem extends PaletteEntityBase {
   archived?: boolean;
 }
 
+export interface PaletteSessionTabItem extends PaletteEntityBase {
+  group: "session-tabs";
+  sessionId: string;
+  tabId: string;
+  sessionTitle: string;
+  tabTitle: string;
+  harness: string;
+  harnessName: string;
+  model?: string;
+  status: TabStatus;
+  modified: string;
+  projectPath: string;
+  /** Cloud session key when this tab belongs to a cloud session. */
+  cloudKey?: string;
+  archived?: boolean;
+}
+
 export interface PaletteWorkspaceItem extends PaletteEntityBase {
   group: "workspaces";
   projectPath: string;
@@ -46,12 +64,16 @@ export interface PaletteProjectItem extends PaletteEntityBase {
   project?: Project;
   /** A cloud project's key (`cloud:<orgId>:<identity>`); opening it focuses it and never wakes anything. */
   cloudKey?: string;
+  /** A specific numbered cloud workspace's key (`cloud:<orgId>:<workspaceId>`). */
+  cloudWorkspaceKey?: string;
 }
 
-export type PaletteEntityItem = PaletteSessionItem | PaletteWorkspaceItem | PaletteProjectItem;
+export type PaletteEntityItem = PaletteSessionItem | PaletteSessionTabItem | PaletteWorkspaceItem | PaletteProjectItem;
 
 export interface PaletteIndex {
   sessions: PaletteSessionItem[];
+  /** Tabs inside sessions (PRO-197): optional for callers constructing minimal indices in tests. */
+  tabs?: PaletteSessionTabItem[];
   workspaces: PaletteWorkspaceItem[];
   projects: PaletteProjectItem[];
 }
@@ -70,6 +92,7 @@ export interface PaletteMatch<T extends PaletteEntityBase = PaletteEntityItem> {
 
 export interface PaletteSearchGroups {
   sessions: PaletteMatch<PaletteSessionItem>[];
+  tabs: PaletteMatch<PaletteSessionTabItem>[];
   workspaces: PaletteMatch<PaletteWorkspaceItem>[];
   projects: PaletteMatch<PaletteProjectItem>[];
 }
@@ -85,7 +108,7 @@ export type SmartInput =
     }
   | { kind: "path"; path: string };
 
-const EMPTY_INDEX: PaletteIndex = { sessions: [], workspaces: [], projects: [] };
+const EMPTY_INDEX: PaletteIndex = { sessions: [], tabs: [], workspaces: [], projects: [] };
 
 function normalize(value: string): string {
   return value.toLocaleLowerCase().normalize("NFKD");
@@ -169,6 +192,47 @@ export function buildPaletteIndex(
       };
     });
 
+  // Tabs inside sessions (PRO-197): indexed so searching a tab title opens that tab directly.
+  const indexedTabs: PaletteSessionTabItem[] = [];
+  for (const session of sessions) {
+    const project = projectByPath.get(session.projectPath);
+    const quick = session.kind === "quick";
+    const projectName = quick ? "Quick chat" : (project?.name ?? session.projectPath.split("/").pop() ?? session.projectPath);
+    const removedWorkspace = session.worktreeRemoved ? session.removedWorkspace : null;
+    const workspace = session.worktreeRemoved ? undefined : workspaceByPath.get(cleanPath(session.cwd));
+    const branch = session.worktreeRemoved ? (removedWorkspace?.branch ?? null) : (session.branch ?? workspace?.branch ?? null);
+    for (const tab of session.tabs) {
+      const harnessName = harnessById.get(tab.harness) ?? tab.harness;
+      const resolvedTitle = tabLabel(tab, (id) => harnessById.get(id) ?? id);
+      const primary = `${session.title} › ${resolvedTitle}`;
+      const detailParts = [harnessName, tab.model || null, projectName].filter(Boolean);
+      const secondary = `${detailParts.join(" · ")}${session.archived ? " · Archived" : ""}`;
+      indexedTabs.push({
+        id: `session-tab:${session.id}:${tab.id}`,
+        group: "session-tabs",
+        sessionId: session.id,
+        tabId: tab.id,
+        sessionTitle: session.title,
+        tabTitle: resolvedTitle,
+        harness: tab.harness,
+        harnessName,
+        ...(tab.model ? { model: tab.model } : {}),
+        status: tab.status,
+        modified: tab.modified || session.modified,
+        projectPath: session.projectPath,
+        primary,
+        secondary,
+        recentAt: parseDate(tab.modified || session.modified),
+        ...(session.archived ? { archived: true } : {}),
+        searchFields: [
+          // Give the tab's own title top weight so searching a tab title directly ranks first.
+          { text: resolvedTitle, normalized: normalize(resolvedTitle), target: "keywords", weight: -8 },
+          ...searchFields(primary, secondary, [session.title, harnessName, tab.model ?? "", projectName, branch ?? "", tab.status]),
+        ],
+      });
+    }
+  }
+
   const lastSessionByPath = new Map<string, number>();
   const lastSessionByProject = new Map<string, number>();
   for (const session of sessions) {
@@ -215,6 +279,7 @@ export function buildPaletteIndex(
 
   return {
     sessions: recent(indexedSessions),
+    tabs: recent(indexedTabs),
     workspaces: recent(indexedWorkspaces),
     projects: recent(indexedProjects),
   };
@@ -234,7 +299,7 @@ export interface CloudPaletteSession {
   worktreeName?: string | null;
   modified: string;
   archived: boolean;
-  tabs: { harness: string }[];
+  tabs: { tabId?: string; title?: string | null; harness: string; status?: TabStatus }[];
 }
 
 /** Cloud sessions as palette documents: found by title, project or repository, branch, workspace and organization. */
@@ -266,12 +331,51 @@ export function buildCloudPaletteSessions(sessions: readonly CloudPaletteSession
     });
 }
 
-/** The index with cloud sessions among the sessions, newest first; the same index when there are none. */
-export function withCloudSessions(index: PaletteIndex, cloud: PaletteSessionItem[]): PaletteIndex {
-  if (!cloud.length) return index;
+/** Cloud session tabs as palette documents (PRO-197): found by tab title, agent or session title. */
+export function buildCloudPaletteSessionTabs(sessions: readonly CloudPaletteSession[], harnesses: HarnessInfo[]): PaletteSessionTabItem[] {
+  const harnessById = new Map(harnesses.map((harness) => [harness.id, harness.name]));
+  const out: PaletteSessionTabItem[] = [];
+  for (const session of sessions) {
+    if (session.archived) continue;
+    for (const tab of session.tabs) {
+      if (!tab.tabId) continue;
+      const harnessName = harnessById.get(tab.harness) ?? tab.harness;
+      const resolvedTitle = tab.title?.trim() || harnessName;
+      const primary = `${session.title} › ${resolvedTitle}`;
+      const secondary = `${harnessName} · ${session.projectName} · ${session.orgName} cloud`;
+      out.push({
+        id: `cloud-session-tab:${session.key}:${tab.tabId}`,
+        group: "session-tabs",
+        sessionId: session.key,
+        tabId: tab.tabId,
+        cloudKey: session.key,
+        sessionTitle: session.title,
+        tabTitle: resolvedTitle,
+        harness: tab.harness,
+        harnessName,
+        status: tab.status ?? "idle",
+        modified: session.modified,
+        projectPath: session.projectKey,
+        primary,
+        secondary,
+        recentAt: parseDate(session.modified),
+        searchFields: [
+          { text: resolvedTitle, normalized: normalize(resolvedTitle), target: "keywords", weight: -8 },
+          ...searchFields(primary, secondary, [session.title, harnessName, session.orgName, session.workspaceName, session.branch ?? ""]),
+        ],
+      });
+    }
+  }
+  return out;
+}
+
+/** The index with cloud sessions (and optional cloud tabs) among the sessions, newest first; the same index when there are none. */
+export function withCloudSessions(index: PaletteIndex, cloud: PaletteSessionItem[], cloudTabs: PaletteSessionTabItem[] = []): PaletteIndex {
+  if (!cloud.length && !cloudTabs.length) return index;
   return {
     ...index,
     sessions: [...index.sessions, ...cloud].sort((a, b) => b.recentAt - a.recentAt || a.primary.localeCompare(b.primary)),
+    tabs: [...(index.tabs ?? []), ...cloudTabs].sort((a, b) => b.recentAt - a.recentAt || a.primary.localeCompare(b.primary)),
   };
 }
 
@@ -283,16 +387,17 @@ export interface CloudPaletteProject {
   identity: string;
   blank: boolean;
   orgName: string;
-  workspaces: { name: string; lastActivity: number }[];
+  workspaces: { name: string; lastActivity: number; key?: string; number?: number; ownerName?: string | null }[];
 }
 
 /**
  * Cloud projects as palette documents, each labelled with its organization so
  * two projects of the same name in two organizations read apart. Found by
- * name, repository, organization and workspace name.
+ * name, repository, organization and workspace name, plus numbered workspaces
+ * indexed directly by `#<number>` and owner.
  */
 export function buildCloudPaletteProjects(projects: readonly CloudPaletteProject[]): PaletteProjectItem[] {
-  return projects.map((project): PaletteProjectItem => {
+  const entries = projects.map((project): PaletteProjectItem => {
     const where = project.blank ? "no repository" : project.identity;
     const secondary = `${project.orgName} cloud · ${where}`;
     return {
@@ -305,6 +410,25 @@ export function buildCloudPaletteProjects(projects: readonly CloudPaletteProject
       searchFields: searchFields(project.fullName, secondary, [project.orgName, ...project.workspaces.map((workspace) => workspace.name)]),
     };
   });
+  const seen = new Set<string>();
+  for (const project of projects) {
+    for (const workspace of project.workspaces) {
+      if (!workspace.number || !workspace.key || seen.has(workspace.key)) continue;
+      seen.add(workspace.key);
+      const primary = `#${workspace.number} · ${workspace.name}`;
+      const secondary = [project.orgName, workspace.ownerName, project.fullName].filter(Boolean).join(" · ");
+      entries.push({
+        id: `cloud-workspace:${workspace.key}`,
+        group: "projects",
+        cloudWorkspaceKey: workspace.key,
+        primary,
+        secondary,
+        recentAt: workspace.lastActivity,
+        searchFields: searchFields(primary, secondary, [project.orgName, `#${workspace.number}`, String(workspace.number), workspace.ownerName ?? ""]),
+      });
+    }
+  }
+  return entries;
 }
 
 /**
@@ -398,6 +522,13 @@ export function rankPaletteItems<T extends PaletteEntityBase>(items: T[], query:
 /** How far an archived session sits behind a live one that matches as well (#718). */
 const ARCHIVED_PENALTY = 24;
 
+function matchesOwnTabIdentity(tab: PaletteSessionTabItem, query: string): boolean {
+  const tokens = normalize(query).trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const ownFields = [tab.tabTitle, tab.harnessName, tab.model ?? ""].filter(Boolean).map(normalize);
+  return tokens.some((token) => ownFields.some((field) => fuzzyText(field, token) !== null));
+}
+
 export function searchPaletteIndex(index: PaletteIndex, query: string): PaletteSearchGroups {
   // With nothing typed the list is the recent sessions, and an archived one is not among them; typed for, it is found.
   const searched = query.trim();
@@ -406,8 +537,17 @@ export function searchPaletteIndex(index: PaletteIndex, query: string): PaletteS
         .map((match) => (match.item.archived ? { ...match, score: match.score + ARCHIVED_PENALTY } : match))
         .sort((a, b) => a.score - b.score || b.item.recentAt - a.item.recentAt || a.item.primary.localeCompare(b.item.primary))
     : rankPaletteItems(index.sessions.filter((item) => !item.archived), query);
+  const allTabs = index.tabs ?? [];
+  const tabs = searched
+    ? rankPaletteItems(allTabs, query)
+        // Require at least one token to match the tab's own title, agent or model so searching a session title or branch never duplicates every child tab.
+        .filter((match) => matchesOwnTabIdentity(match.item, query))
+        .map((match) => (match.item.archived ? { ...match, score: match.score + ARCHIVED_PENALTY } : match))
+        .sort((a, b) => a.score - b.score || b.item.recentAt - a.item.recentAt || a.item.primary.localeCompare(b.item.primary))
+    : rankPaletteItems(allTabs.filter((item) => !item.archived), query);
   return {
     sessions,
+    tabs,
     workspaces: rankPaletteItems(index.workspaces, query),
     projects: rankPaletteItems(index.projects, query),
   };
@@ -447,7 +587,7 @@ export function parseSmartInput(raw: string): SmartInput | null {
  * scope; "cloud" ("Go to cloud session…") is narrower than any tab and is
  * shown under Sessions.
  */
-export type PaletteScope = "all" | "sessions" | "projects" | "actions" | "settings" | "cloud";
+export type PaletteScope = "all" | "sessions" | "projects" | "actions" | "settings" | "cloud" | "organizations";
 
 /** The tab strip, in its order on screen. */
 export const PALETTE_TABS = [
@@ -458,7 +598,9 @@ export const PALETTE_TABS = [
   { id: "settings", label: "Settings" },
 ] as const satisfies readonly { id: PaletteScope; label: string }[];
 
-export type PaletteTab = (typeof PALETTE_TABS)[number]["id"];
+export const ORGANIZATIONS_TAB = { id: "organizations", label: "Organizations" } as const;
+export type PaletteTab = (typeof PALETTE_TABS)[number]["id"] | typeof ORGANIZATIONS_TAB.id;
+type PaletteTabItem = { id: PaletteTab; label: string };
 
 /** The tab a scope is shown under: the cloud sessions are among the Sessions. */
 export function paletteTabOf(scope: PaletteScope): PaletteTab {
@@ -479,6 +621,7 @@ export const PALETTE_SCOPE_GROUPS: Record<Exclude<PaletteScope, "all">, readonly
   projects: ["projects", "workspaces"],
   actions: ["session-actions", "commands"],
   settings: ["settings", "settings-pages", "settings-projects"],
+  organizations: ["organizations", "organization-actions", "sessions"],
 };
 
 /** Whether a scope shows a result group. */
@@ -490,6 +633,7 @@ export function paletteScopeShows(scope: PaletteScope, group: string): boolean {
 export function palettePlaceholder(scope: PaletteScope): string {
   switch (scope) {
     case "settings": return "Search settings…";
+    case "organizations": return "Search organizations…";
     case "cloud": return "Search cloud sessions…";
     case "sessions": return "Search sessions…";
     case "projects": return "Search projects and workspaces…";
@@ -499,9 +643,14 @@ export function palettePlaceholder(scope: PaletteScope): string {
 }
 
 /** The tab Tab moves to from `tab` (Shift+Tab goes the other way), round the strip. */
-export function stepPaletteTab(tab: PaletteTab, by: 1 | -1): PaletteTab {
-  const at = PALETTE_TABS.findIndex((item) => item.id === tab);
-  return PALETTE_TABS[(at + by + PALETTE_TABS.length) % PALETTE_TABS.length].id;
+export function stepPaletteTab(tab: PaletteTab, by: 1 | -1, tabs: readonly PaletteTabItem[] = PALETTE_TABS): PaletteTab {
+  const at = tabs.findIndex((item) => item.id === tab);
+  return tabs[(at + by + tabs.length) % tabs.length].id;
+}
+
+export function organizationSwitchQuery(query: string): string | null {
+  const match = /^switch(?:\s+(.*))?$/i.exec(query.trim());
+  return match ? match[1] ?? "" : null;
 }
 
 /**

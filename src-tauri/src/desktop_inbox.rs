@@ -79,6 +79,31 @@ pub enum InboxEvent {
         #[serde(rename = "createdAt")]
         created_at: String,
     },
+    /// Requested with `mentions=1` (PRO-141). Ids only: the message is read from the local transcript.
+    #[serde(rename = "workspace.mentioned")]
+    Mentioned {
+        #[serde(deserialize_with = "cursor")]
+        id: String,
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+        #[serde(rename = "organizationId")]
+        organization_id: String,
+        payload: MentionedPayload,
+        #[serde(rename = "createdAt")]
+        created_at: String,
+    },
+    #[serde(rename = "workspace.nudged")]
+    Nudged {
+        #[serde(deserialize_with = "cursor")]
+        id: String,
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+        #[serde(rename = "organizationId")]
+        organization_id: String,
+        payload: NudgedPayload,
+        #[serde(rename = "createdAt")]
+        created_at: String,
+    },
 }
 impl InboxEvent {
     pub fn id(&self) -> &str {
@@ -87,7 +112,9 @@ impl InboxEvent {
             | Self::ShareRemoved { id, .. }
             | Self::ReadMarkerChanged { id, .. }
             | Self::PresenceChanged { id, .. }
-            | Self::Reassigned { id, .. } => id,
+            | Self::Reassigned { id, .. }
+            | Self::Mentioned { id, .. }
+            | Self::Nudged { id, .. } => id,
         }
     }
 }
@@ -102,6 +129,36 @@ pub struct ReassignedPayload {
     pub previous_owner_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// Who mentioned this person, and where. Never the message text.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionedPayload {
+    pub actor_id: String,
+    pub session_id: String,
+    pub tab_id: String,
+    pub message_id: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NudgedPayload {
+    pub actor_id: String,
+    pub session_id: String,
+    #[serde(default, deserialize_with = "nudge_text", skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl std::fmt::Debug for NudgedPayload {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("NudgedPayload").finish_non_exhaustive()
+    }
+}
+
+fn nudge_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    Ok(text.filter(|text| (1..=240).contains(&text.chars().count()) && !text.chars().any(char::is_control)))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -193,6 +250,26 @@ pub fn read_stream(reader: impl Read) -> Result<InboxStreamPage, ()> {
 }
 
 #[cfg(test)]
+#[test]
+fn phase2_team_nudges_decode_live_and_redacted_events_without_logging_text() {
+    use serde_json::{json, to_value};
+    let event = |text: Option<&str>| {
+        let mut payload = json!({"actorId":"actor", "sessionId":"session"});
+        if let Some(text) = text { payload["text"] = json!(text); }
+        serde_json::from_value::<InboxEvent>(json!({
+            "id":"21", "type":"workspace.nudged", "organizationId":"org",
+            "workspaceId":"workspace", "createdAt":"2026-11-25T10:00:00Z", "payload":payload
+        })).unwrap()
+    };
+    let live = event(Some("private text"));
+    assert!(!format!("{live:?}").contains("private text"));
+    assert_eq!(to_value(live).unwrap()["payload"]["text"], "private text");
+    for event in [event(None), event(Some("invalid\ntext"))] {
+        assert!(to_value(event).unwrap()["payload"].get("text").is_none());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -206,6 +283,19 @@ mod tests {
         let event: InboxEvent = serde_json::from_value(serde_json::json!({"id":"4","type":"workspace.reassigned","organizationId":"org","workspaceId":"workspace","createdAt":"2026-11-15T12:00:00Z","payload":{"actorId":"actor","previousOwnerId":"old","note":"Away until Monday\nPlease finish.","receiptDigest":"must-not-cross"}})).unwrap();
         let value = serde_json::to_value(event).unwrap();
         assert_eq!(value["payload"], serde_json::json!({"actorId":"actor","previousOwnerId":"old","note":"Away until Monday\nPlease finish."}));
+    }
+
+    #[test]
+    fn phase2_mention_event_carries_ids_only_and_drops_anything_else() {
+        let mention = serde_json::json!({"id":"21","type":"workspace.mentioned","organizationId":"org","workspaceId":"workspace","createdAt":"2026-11-25T10:00:00Z",
+            "payload":{"actorId":"actor","sessionId":"session-1","tabId":"tab-1","messageId":"msg-1","text":"must-not-cross"}});
+        let event: InboxEvent = serde_json::from_value(mention).unwrap();
+        assert_eq!(event.id(), "21");
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["type"], "workspace.mentioned");
+        assert_eq!(value["payload"], serde_json::json!({"actorId":"actor","sessionId":"session-1","tabId":"tab-1","messageId":"msg-1"}));
+        let incomplete = serde_json::json!({"id":"22","type":"workspace.mentioned","organizationId":"org","workspaceId":"workspace","createdAt":"2026-11-25T10:00:00Z","payload":{"actorId":"actor"}});
+        assert!(serde_json::from_value::<InboxEvent>(incomplete).is_err());
     }
 
     #[test]

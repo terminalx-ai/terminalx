@@ -16,7 +16,7 @@ export function ModelSwitchConfirm({ model, onCancel, onConfirm }: { model: stri
     >
       <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
       <div className="min-w-0 flex-1">
-        <p id="model-switch-title" className="text-[13px] font-medium">Mid-chat model change</p>
+        <p id="model-switch-title" className="text-xs font-medium">Mid-chat model change</p>
         <p className="mt-0.5 text-xs text-foreground/80">
           Switching to {model} mid-chat rebuilds the prompt cache. The next reply is slower and uses more tokens.
         </p>
@@ -34,7 +34,7 @@ export function ModelSwitchConfirm({ model, onCancel, onConfirm }: { model: stri
 /** Said under the composer once a mid-chat switch is agreed, with the way back. */
 export function ModelSwitchNotice({ model, onUndo }: { model: string; onUndo: () => void }) {
   return (
-    <div className="mt-1.5 flex items-center gap-1 px-2 text-[11px] text-muted-foreground" role="status" data-testid="model-switch-notice">
+    <div className="mt-1.5 flex items-center gap-1 px-2 text-2xs text-muted-foreground" role="status" data-testid="model-switch-notice">
       <span className="min-w-0 truncate">Switch requested for {model}</span>
       <span aria-hidden className="text-faint">·</span>
       <button type="button" className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline" onClick={onUndo}>

@@ -74,7 +74,7 @@ try {
   await page.reload();
   await rail.getByRole("button", { name: "In review 1", exact: true }).waitFor();
   assert.equal(await rail.getByRole("button", { name: "In review 1", exact: true }).getAttribute("aria-expanded"), "false");
-  await page.screenshot({ path: "/tmp/pro164-sidebar.png" });
+  if (process.env.SHOTS) await page.screenshot({ path: "/tmp/pro164-sidebar.png" });
   console.log("PASS: status menu, counts, collapse, project search, sort and window preferences in headless WebKit");
   await page.close();
 
@@ -92,7 +92,7 @@ try {
     await openCloudSession(cloud, "Cloud status review");
     await cloud.keyboard.press("Meta+K");
     const palette = cloud.getByRole("dialog");
-    await palette.getByRole("textbox", { name: "Command palette search" }).fill("status");
+    await palette.getByRole("combobox", { name: "Command palette search" }).fill("status");
     if (role === "manager" && manualStatus) {
       await palette.getByRole("option", { name: /Set status…/ }).click();
       assert.match(await palette.getByRole("option", { name: /In progress/ }).textContent(), /Current status/);

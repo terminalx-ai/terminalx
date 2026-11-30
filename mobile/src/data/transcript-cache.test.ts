@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import type { AgentEvent } from "@terminalx/portable/events";
-import { clearTranscriptCaches, readCache, reclaimOrphanChunks, savedCursors, writeCache, type SyncCursor } from "./transcript-cache";
+import { cacheEpoch, clearTranscriptCaches, readCache, readSaved, reclaimOrphanChunks, savedCursors, writeCache, writeSaved, type SyncCursor } from "./transcript-cache";
 import { keepPrefetched, startPrefetch } from "./prefetch";
 import { HostApi } from "./host-api";
 import type { HostConnection } from "../transport/connection";
@@ -10,6 +10,15 @@ const storage = vi.hoisted(() => new Map<string, string>());
 /** Every key written, in order: what a save costs. */
 const written = vi.hoisted(() => [] as string[]);
 vi.mock("expo-crypto", () => ({ randomUUID: () => "client" }));
+vi.mock("expo-secure-store", () => {
+  const store = new Map<string, string>();
+  return {
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+    getItemAsync: async (key: string) => store.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { store.set(key, value); },
+    deleteItemAsync: async (key: string) => { store.delete(key); },
+  };
+});
 /** The next call of each named storage method fails, as a process stopped at that write would leave it. */
 const failNext = vi.hoisted(() => new Set<string>());
 const fail = (method: string) => { if (failNext.delete(method)) throw new Error(`${method} interrupted`); };
@@ -76,7 +85,12 @@ describe("a transcript kept in chunks (#1283)", () => {
   it("reads an empty copy rather than a part when a chunk is lost or changed", async () => {
     await writeCache("host", "session", "tab", { events: range(1, 120), cursor: cursor(120), hasEarlier: false });
     const chunk = [...storage.keys()].find((key) => key.startsWith("terminalx:transcript:v3c:"))!;
-    storage.set(chunk, storage.get(chunk)!.replace("turn 1", "turn one"));
+    const raw = storage.get(chunk)!;
+    // Stored chunk must be AES-256-GCM encrypted (no plaintext conversation text in AsyncStorage, S-48).
+    expect(raw).not.toContain("turn 1");
+    const envelope = JSON.parse(raw) as { ct: string };
+    const tampered = { ...envelope, ct: (envelope.ct[0] === "A" ? "B" : "A") + envelope.ct.slice(1) };
+    storage.set(chunk, JSON.stringify(tampered));
     expect(await readCache("host", "session", "tab")).toEqual({ events: [], hasEarlier: false });
     storage.delete(chunk);
     expect(await readCache("host", "session", "tab")).toEqual({ events: [], hasEarlier: false });
@@ -353,5 +367,23 @@ describe("reclaiming chunks a save cut short left behind (#1340)", () => {
     expect([...storage.keys()].some((key) => key.startsWith("terminalx:saved:v1:"))).toBe(true);
     await clearTranscriptCaches("host");
     expect(storage.size).toBe(0);
+  });
+
+  it("skips duplicate AsyncStorage writes in writeSaved when the serialized value is unchanged (P-47)", async () => {
+    const epoch = cacheEpoch("host");
+    const payload = { harness: "claude", model: "opus", permissionMode: "auto", status: "idle" };
+    await writeSaved("host", "tab:1", payload, epoch);
+    expect(written).toHaveLength(1);
+    written.length = 0;
+
+    // Identical value skips AsyncStorage.setItem entirely.
+    await writeSaved("host", "tab:1", { ...payload }, epoch);
+    expect(written).toHaveLength(0);
+
+    // Changed value writes once.
+    await writeSaved("host", "tab:1", { ...payload, model: "sonnet" }, epoch);
+    expect(written).toHaveLength(1);
+    const read = await readSaved("host", "tab:1", (v): v is typeof payload => !!v && typeof v === "object");
+    expect(read?.model).toBe("sonnet");
   });
 });

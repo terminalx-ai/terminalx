@@ -46,7 +46,7 @@ export function LinkSessionDialog() {
       >
         <div className="px-4 pt-4">
           <DialogTitle className="text-sm font-semibold">Start a session from a link?</DialogTitle>
-          <DialogDescription className="mt-1 text-[12.5px] text-muted-foreground">A link wants to start a session.</DialogDescription>
+          <DialogDescription className="mt-1 text-xs text-muted-foreground">A link wants to start a session.</DialogDescription>
           <dl aria-label="The session the link asks for" className="mt-2 grid grid-cols-[58px_minmax(0,1fr)] gap-y-1 rounded-md border border-border bg-raised px-2.5 py-2 text-xs">
             <dt className="text-faint">Project</dt>
             <dd className="truncate" title={project.path}>{project.name}</dd>
@@ -62,7 +62,7 @@ export function LinkSessionDialog() {
             )}
             {link.prompt && (
               <>
-                <dt className="text-faint">Prompt{lines > 1 && <span className="block text-[11px]" data-link-prompt-lines="">{lines} lines</span>}</dt>
+                <dt className="text-faint">Prompt{lines > 1 && <span className="block text-2xs" data-link-prompt-lines="">{lines} lines</span>}</dt>
                 <dd className="max-h-32 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]" data-link-prompt="">{link.prompt}</dd>
               </>
             )}

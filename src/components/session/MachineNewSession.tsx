@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { Check, ChevronDown, Cloud, Folder, GitBranch, Laptop, Plus } from "@/icons";
+import { Check, ChevronDown, Folder, GitBranch, Laptop, Plus, RefreshCw } from "@/icons";
 import { WorkspaceRpcError, type MachineProject, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { RemoteGit, type RemoteBranch } from "@terminalx/portable/workspaceGit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
+import { cloudProviderIcon, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { MachineIcon, machineViewStatus } from "@/components/machines/connectionStatus";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { useRuntimeModels } from "@/lib/cloudModels";
@@ -98,7 +99,7 @@ export function useMachineDraft(localHarnesses: HarnessInfo[], wantedName: strin
   }, [preset, entry, runtime, localHarnesses, machineId, machine, state, client, wantedName]);
 }
 
-const chip = "flex h-7 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] transition-colors hover:bg-veil-raised disabled:opacity-60";
+const chip = "flex h-7 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors hover:bg-veil-raised disabled:opacity-60";
 
 /** A row of the "Where it runs" menu: an icon, the name, and its second line. */
 function WhereItem({ icon, name, detail, chosen, disabled, onSelect, testId }: { icon: ReactNode; name: string; detail: ReactNode; chosen: boolean; disabled?: boolean; onSelect: () => void; testId: string }) {
@@ -109,12 +110,12 @@ function WhereItem({ icon, name, detail, chosen, disabled, onSelect, testId }: {
       data-testid={testId}
       aria-checked={chosen}
       role="menuitemradio"
-      className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-[12.5px] data-[disabled]:opacity-100", chosen && "bg-sel", disabled ? "text-faint [&_svg]:text-faint" : "text-foreground")}
+      className={cn("items-start gap-2.5 whitespace-normal px-2.5 py-1.5 text-xs data-[disabled]:opacity-100", chosen && "bg-sel", disabled ? "text-faint [&_svg]:text-faint" : "text-foreground")}
     >
       <span className="mt-[3px] shrink-0 [&_svg]:!size-3.5">{icon}</span>
       <span className="min-w-0 flex-1">
         {name}
-        <span className="mt-0.5 block text-[12px] leading-[17px] text-faint">{detail}</span>
+        <span className="mt-0.5 block text-xs leading-[17px] text-faint">{detail}</span>
       </span>
       {chosen && <Check className="mr-1 mt-[3px] !size-3.5 shrink-0 !text-accent" aria-hidden />}
     </DropdownMenuItem>
@@ -170,7 +171,7 @@ export function StartOnMachineMenu({ wantedProject, disabled, onPick, label = "S
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-96 max-w-[calc(100vw-2rem)] p-1.5">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-[11px] font-normal uppercase tracking-[.08em] text-faint">Start on</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal uppercase tracking-[.08em] text-faint">Start on</DropdownMenuLabel>
         {machines.map((machine) => (
           <MachineWhereItem key={machine.machineId} machine={machine} chosen={false} wantedProject={wantedProject} onSelect={() => onPick(machine.machineId)} />
         ))}
@@ -192,6 +193,9 @@ export interface CloudWhere {
   projectCount: number;
   /** Why it cannot be chosen, if it cannot. */
   locked: string | null;
+  provider?: string;
+  providerLabel?: string;
+  detail?: string | null;
 }
 
 /**
@@ -206,22 +210,32 @@ export function WhereMenu({
   localProject,
   localWorktree,
   cloud,
+  showCloudPlacementNote,
+  onCloud,
+  onHere,
+  onRecheckCloud,
   disabled,
   onAddMachine,
 }: {
   lead: boolean;
   /** What runs it now: This Mac, a machine (by id), or an organization's cloud. */
-  current: { kind: "local" } | { kind: "machine"; machineId: string; name: string; machine: PairedMachine | null } | { kind: "cloud"; orgId: string; orgName: string };
+  current: { kind: "local" } | { kind: "machine"; machineId: string; name: string; machine: PairedMachine | null } | { kind: "cloud"; orgId: string; orgName: string; provider?: string; providerLabel?: string };
   localProject: { name: string; path: string } | null;
   localWorktree: boolean;
   cloud: CloudWhere[];
+  showCloudPlacementNote?: boolean;
+  onCloud?: (row: CloudWhere) => void;
+  onHere?: () => void;
+  onRecheckCloud?: () => void;
   disabled?: boolean;
   onAddMachine: () => void;
 }) {
   const menu = useRowMenu();
+  useCloudProviderDescriptors();
   const { machines } = useMachineConnections();
-  const label = current.kind === "local" ? ThisComputer : current.kind === "machine" ? current.name : `${current.orgName} cloud`;
-  const icon = current.kind === "local" ? <Laptop className="size-[13px]" /> : current.kind === "machine" ? <MachineIcon machine={current.machine} className="size-[13px]" /> : <Cloud className="size-[13px] text-info" />;
+  const label = current.kind === "local" ? ThisComputer : current.kind === "machine" ? current.name : current.providerLabel ? `${current.orgName} · ${current.providerLabel}` : `${current.orgName} cloud`;
+  const ProviderIcon = cloudProviderIcon(current.kind === "cloud" ? current.provider : null);
+  const icon = current.kind === "local" ? <Laptop className="size-[13px]" /> : current.kind === "machine" ? <MachineIcon machine={current.machine} className="size-[13px]" /> : <ProviderIcon className="size-[13px] shrink-0 text-info" />;
   return (
     <DropdownMenu {...menu.root}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -231,7 +245,7 @@ export function WhereMenu({
           aria-label={`Where it runs: ${label}`}
           data-testid={current.kind === "cloud" ? "cloud-runs-in" : "where-it-runs"}
           title="Where it runs"
-          className={cn(chip, lead ? "bg-sel text-foreground" : "ml-auto text-[12px] text-muted-foreground")}
+          className={cn(chip, showCloudPlacementNote && "max-w-full shrink", lead ? "bg-sel text-foreground" : "ml-auto text-xs text-muted-foreground")}
         >
           {icon}
           <span className="truncate">{label}</span>
@@ -239,7 +253,7 @@ export function WhereMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={lead ? "start" : "end"} className="w-96 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-menu">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-[11px] font-normal uppercase tracking-[.08em] text-faint">Where it runs</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal uppercase tracking-[.08em] text-faint">Where it runs</DropdownMenuLabel>
         <WhereItem
           testId="where-this-mac"
           icon={<Laptop />}
@@ -255,7 +269,7 @@ export function WhereMenu({
             )
           }
           chosen={current.kind === "local"}
-          onSelect={runNewSessionHere}
+          onSelect={onHere ?? runNewSessionHere}
         />
         {machines.map((machine) => (
           <MachineWhereItem
@@ -266,25 +280,34 @@ export function WhereMenu({
             onSelect={() => startMachineSessionIn(machine.machineId, null)}
           />
         ))}
-        {cloud.map((org) => (
-          <WhereItem
-            key={org.orgId}
-            testId={`where-cloud-${org.orgId}`}
-            icon={<Cloud className="!text-info" />}
-            name={`${org.orgName} cloud`}
-            detail={org.locked ?? `A cloud workspace of ${org.orgName} · ${org.projectCount} project${org.projectCount === 1 ? "" : "s"}`}
-            chosen={current.kind === "cloud" && current.orgId === org.orgId}
-            disabled={!org.startKey}
-            onSelect={() => org.startKey && startCloudSessionIn(org.startKey)}
-          />
-        ))}
+        {cloud.map((org) => {
+          const Icon = cloudProviderIcon(org.provider);
+          return (
+            <WhereItem
+              key={JSON.stringify([org.orgId, org.provider])}
+              testId={`where-cloud-${org.orgId}${org.provider ? `-${org.provider}` : ""}`}
+              icon={<Icon className="!text-info" />}
+              name={org.providerLabel ? `${org.orgName} · ${org.providerLabel}` : `${org.orgName} cloud`}
+              detail={org.locked ?? org.detail ?? `A cloud workspace of ${org.orgName} · ${org.projectCount} project${org.projectCount === 1 ? "" : "s"}`}
+              chosen={current.kind === "cloud" && current.orgId === org.orgId && current.provider === org.provider}
+              disabled={!org.startKey || (!!org.provider && !!org.locked)}
+              onSelect={() => onCloud ? onCloud(org) : org.startKey && startCloudSessionIn(org.startKey)}
+            />
+          );
+        })}
         <DropdownMenuSeparator />
-        <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-[12.5px]" onSelect={onAddMachine} data-testid="where-add-machine">
+        {onRecheckCloud && <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onRecheckCloud}>
+          <RefreshCw className="!size-3.5" />
+          Recheck cloud placement
+        </DropdownMenuItem>}
+        <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onAddMachine} data-testid="where-add-machine">
           <Plus className="!size-3.5" />
           Add a machine…
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <p className="px-2.5 py-1.5 text-[12px] leading-[17px] text-faint">A session runs where it is created and uses that machine’s files, agent sign-ins and git.</p>
+        <div className="px-2.5 py-1.5 text-xs leading-[17px] text-faint">
+          {showCloudPlacementNote ? <p>Cloud placement works with GitHub repositories.</p> : <p>A session runs where it is created and uses that machine’s files, agent sign-ins and git.</p>}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -304,7 +327,7 @@ export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; d
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] max-w-[20rem] overflow-y-auto">
         <DropdownMenuLabel>Projects on {draft.name}</DropdownMenuLabel>
-        {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-[12px] text-faint">{draft.name} has no projects yet. Add one there first.</div>}
+        {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-xs text-faint">{draft.name} has no projects yet. Add one there first.</div>}
         {draft.projects.map((project) => (
           <DropdownMenuItem key={project.projectId} onSelect={() => startMachineSessionIn(draft.machineId, project.projectId)} title={project.path}>
             <Folder className={cn(project.projectId === draft.project?.projectId && "text-foreground")} />
@@ -360,14 +383,14 @@ export function MachineBranchMenu({ draft, base, onBase, disabled }: { draft: Ma
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] max-w-[20rem] overflow-y-auto">
         <DropdownMenuLabel>New worktree from</DropdownMenuLabel>
-        {locked && <div className="max-w-64 px-2 pb-1.5 text-[12px] leading-snug text-muted-foreground">{locked}</div>}
+        {locked && <div className="max-w-64 px-2 pb-1.5 text-xs leading-snug text-muted-foreground">{locked}</div>}
         <DropdownMenuItem onSelect={() => onBase(null)}>
           <GitBranch />
           <span className="truncate">{defaultBranch}</span>
-          <span className="ml-auto pl-3 text-[11px] text-faint">default</span>
+          <span className="ml-auto pl-3 text-2xs text-faint">default</span>
         </DropdownMenuItem>
-        {canChoose && list.state === "loading" && <div className="px-2 py-1.5 text-[12px] text-faint">Reading branches on {draft.name}…</div>}
-        {canChoose && list.state === "failed" && <div className="px-2 py-1.5 text-[12px] text-destructive">{list.error}</div>}
+        {canChoose && list.state === "loading" && <div className="px-2 py-1.5 text-xs text-faint">Reading branches on {draft.name}…</div>}
+        {canChoose && list.state === "failed" && <div className="px-2 py-1.5 text-xs text-destructive">{list.error}</div>}
         {canChoose &&
           list.state === "loaded" &&
           list.branches
@@ -375,7 +398,7 @@ export function MachineBranchMenu({ draft, base, onBase, disabled }: { draft: Ma
             .map((branch) => (
               <DropdownMenuItem key={branch.name} onSelect={() => onBase(branch.name)}>
                 <GitBranch className={cn(branch.name === base && "text-foreground")} />
-                <span className="truncate font-mono text-[12px]">{branch.name}</span>
+                <span className="truncate font-mono text-xs">{branch.name}</span>
                 {branch.name === base && <Check className="ml-auto" />}
               </DropdownMenuItem>
             ))}
@@ -443,6 +466,7 @@ export interface NewSessionSeed {
 let seed: NewSessionSeed | null = null;
 let seeds = 0;
 const seedListeners = new Set<() => void>();
+const __subscribe_seedListeners = (listener: () => void) => { seedListeners.add(listener); return () => { seedListeners.delete(listener); }; };
 
 function publishSeed() {
   for (const listener of [...seedListeners]) listener();
@@ -457,10 +481,7 @@ export function openMachineDraft(machineId: string, draft: { prompt?: string; is
 
 export function useNewSessionSeed(): NewSessionSeed | null {
   return useSyncExternalStore(
-    (listener) => {
-      seedListeners.add(listener);
-      return () => seedListeners.delete(listener);
-    },
+    __subscribe_seedListeners,
     () => seed,
     () => seed,
   );

@@ -89,6 +89,11 @@ pub fn questions_from_input(input: &Value) -> Vec<Question> {
                         })
                         .unwrap_or_default(),
                     free_text: true,
+                    secret: q.get("secret")
+                        .or_else(|| q.get("isSecret"))
+                        .or_else(|| q.get("sensitive"))
+                        .and_then(|s| s.as_bool())
+                        .unwrap_or(false),
                 })
                 .collect()
         })

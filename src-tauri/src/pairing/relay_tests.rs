@@ -187,7 +187,11 @@ async fn connect_to_cell(
         .context(Stage::ControlSession)
 }
 
-fn manager_with_diagnostics(directory: &std::path::Path) -> Arc<PairingManager> {
+fn manager_with_diagnostics(directory: &std::path::Path) -> (Arc<PairingManager>, crate::store::TempHome) {
+    let home = crate::store::temp_home();
+    let mut settings = crate::store::settings::load();
+    settings.pairing.remote_control = Some(true);
+    crate::store::settings::save(&settings).unwrap();
     let account = Arc::new(crate::account::AccountManager::default());
     account.set_context_for_test(Some(context()));
     let manager = Arc::new(PairingManager::new(account));
@@ -197,7 +201,7 @@ fn manager_with_diagnostics(directory: &std::path::Path) -> Arc<PairingManager> 
         .unwrap()
         .configure(directory.to_owned())
         .unwrap();
-    manager
+    (manager, home)
 }
 
 fn diagnostic_records(directory: &std::path::Path) -> Vec<serde_json::Value> {
@@ -209,7 +213,7 @@ fn diagnostic_records(directory: &std::path::Path) -> Vec<serde_json::Value> {
 #[tokio::test]
 async fn manual_retry_wakes_backoff_keeps_the_cause_and_uses_one_supervisor() {
     let directory = tempfile::tempdir().unwrap();
-    let manager = manager_with_diagnostics(directory.path());
+    let (manager, _home) = manager_with_diagnostics(directory.path());
     let calls = Arc::new(AtomicU32::new(0));
     let connected = Arc::new(tokio::sync::Notify::new());
     let release = connected.clone();
@@ -248,7 +252,7 @@ async fn websocket_heartbeats_are_answered_and_service_closes_have_a_safe_cause(
     use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
 
     let directory = tempfile::tempdir().unwrap();
-    let manager = manager_with_diagnostics(directory.path());
+    let (manager, _home) = manager_with_diagnostics(directory.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server_origin = origin.clone();
@@ -293,7 +297,7 @@ fn documented_close_codes_select_the_recovery_reason() {
 #[tokio::test]
 async fn supervisor_recovers_pairs_and_resets_backoff_after_another_disconnect() {
     let directory = tempfile::tempdir().unwrap();
-    let manager = manager_with_diagnostics(directory.path());
+    let (manager, _home) = manager_with_diagnostics(directory.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server_origin = origin.clone();
@@ -427,7 +431,7 @@ async fn a_control_channel_that_goes_silent_is_replaced_and_recorded() {
         silence: Duration::from_millis(250),
     };
     let directory = tempfile::tempdir().unwrap();
-    let manager = manager_with_diagnostics(directory.path());
+    let (manager, _home) = manager_with_diagnostics(directory.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server_origin = origin.clone();
@@ -473,7 +477,7 @@ async fn a_control_channel_that_goes_silent_is_replaced_and_recorded() {
 #[tokio::test]
 async fn a_phone_leg_that_cannot_attach_is_recorded_on_the_mac() {
     let directory = tempfile::tempdir().unwrap();
-    let manager = manager_with_diagnostics(directory.path());
+    let (manager, _home) = manager_with_diagnostics(directory.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server_origin = origin.clone();

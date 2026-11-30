@@ -69,7 +69,7 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
               )}
             />
           </span>
-          <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{name}</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{name}</span>
         </button>
         <RowActions persistent>
           <WithTooltip label={`New session in ${name}`}>
@@ -151,7 +151,7 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
               }
               event.stopPropagation();
             }}
-            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-[13px] outline-none focus:ring-2 focus:ring-ring/40"
+            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-xs outline-none focus:ring-2 focus:ring-ring/40"
           />
         ) : (
           <button
@@ -166,15 +166,15 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
               {statusText(status)}. Status: {manualStatusLabel(row.manualStatus)}
             </span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned" />}
-            <span className={cn("min-w-0 flex-1 truncate text-[13px]", row.archived && "text-faint")}>{row.title}</span>
-            {row.archived && <span className="shrink-0 text-[10px] text-faint">archived</span>}
+            <span className={cn("min-w-0 flex-1 truncate text-xs", row.archived && "text-faint")}>{row.title}</span>
+            {row.archived && <span className="shrink-0 text-2xs text-faint">archived</span>}
             {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
             {meta.kind === "pr" ? (
-              <span data-row-meta="pr" className={cn("shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground", yieldsToRowActions)}>
+              <span data-row-meta="pr" className={cn("shrink-0 font-mono text-2xs tabular-nums text-muted-foreground", yieldsToRowActions)}>
                 PR #{meta.number}
               </span>
             ) : (
-              <span data-row-meta="time" className="font-mono text-[11px]">
+              <span data-row-meta="time" className="font-mono text-2xs">
                 <RowTime at={conversationTime(row)} />
               </span>
             )}
@@ -210,7 +210,7 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
           </RowActions>
         )}
       </div>
-      {error && <p className="ml-2 text-[10px] text-destructive">{error}</p>}
+      {error && <p className="ml-2 text-2xs text-destructive">{error}</p>}
     </li>
   );
 }

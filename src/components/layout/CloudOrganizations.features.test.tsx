@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   api: mocks.api,
@@ -298,6 +299,7 @@ describe("personal named sections", () => {
   it("classifies and counts real ownership, preserves Following, and prevents built-in rename/delete", async () => {
     const rows = [item("owned", { createdBy: "me", you: { role: "manager" } }), item("shared", { createdBy: "teammate", you: { role: "viewer" } }), item("administered", { createdBy: "teammate", you: { role: "manager" } }), item("unknown")];
     rows[1].following = true;
+    mocks.status.phase2Readiness = { [ORG]: ["team.follow-reassign.v1"] };
     mocks.status.catalogFeed = true;
     mocks.api.cloudCatalogFeed.mockResolvedValue({ viewerUserId: "me", changed: true, cursor: "1", reset: true, organizations: [{ orgId: ORG, workspaces: rows, quota: null }], deletedWorkspaceIds: [] });
     await act(async () => { await catalog.refreshCloudFeed(); });

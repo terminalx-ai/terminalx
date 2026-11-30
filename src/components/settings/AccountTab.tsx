@@ -2,8 +2,8 @@ import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { profile, thisComputer } from "@/lib/platform";
 import { DataPrivacySettings } from "./DataPrivacySettings";
 import { RegisteredSetting } from "./settingsRegistry";
-import { useState } from "react";
-import { Loader2, LogOut } from "@/icons";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Check, Loader2, LogOut } from "@/icons";
 import { MachineNameSettings } from "./MachineNameSettings";
 import { WorkStatusSettings } from "./WorkStatusSettings";
 import { Button } from "@/components/ui/button";
@@ -12,8 +12,12 @@ import { signIn, signOut, useAccount } from "@/lib/account";
 import { PasteSignInLink } from "@/components/account/PasteSignInLink";
 import { usePairing } from "@/lib/pairing";
 import { openOrganizationSettings } from "@/lib/settingsLinks";
-import type { AccountIdentity } from "@/lib/api";
+import { api, gh, type AccountGithubIdentity, type AccountIdentity } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import type { AccountListing } from "@/types/pairing";
+import { AccountDisplayName } from "./AccountDisplayName";
+import { GitHubSignInSheet } from "./GitHubSignInSheet";
+import { LinearAccountRow } from "./LinearManageDialog";
 
 /** Up to two initials from the person's name, else the first letter of their email. */
 export function accountInitials(identity: AccountIdentity): string {
@@ -22,8 +26,18 @@ export function accountInitials(identity: AccountIdentity): string {
   return letters.map((word) => Array.from(word)[0] ?? "").join("").toLocaleUpperCase();
 }
 
-/** Who is signed in (design 09.06): initials, name with the active organization, email; no box around it. */
-function IdentityHeader({ identity }: { identity: AccountIdentity }) {
+/** Who is signed in (design 09.06): initials, name with the active organization, email, GitHub username. */
+function IdentityHeader({
+  identity,
+  githubLogin,
+  action,
+  saved,
+}: {
+  identity: AccountIdentity;
+  githubLogin?: string | null;
+  action?: ReactNode;
+  saved?: boolean;
+}) {
   return (
     <div className="flex items-center gap-3 pb-4" data-testid="account-identity">
       <span aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-full bg-accent/15 text-base font-semibold text-accent">
@@ -31,13 +45,69 @@ function IdentityHeader({ identity }: { identity: AccountIdentity }) {
       </span>
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-[15px] font-medium">{identity.name ?? identity.email}</span>
+          <span className={cn("truncate text-sm font-medium", saved && "rounded bg-add/10 px-1 ring-1 ring-inset ring-add/30")}>{identity.name ?? identity.email}</span>
           {identity.organization && (
-            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent" title="Active organization">{identity.organization}</span>
+            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent" title="Active organization">{identity.organization}</span>
           )}
         </div>
-        <div className="truncate text-xs text-muted-foreground">{identity.email}</div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+          <span className="truncate">{identity.email}</span>
+          {githubLogin && (
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground" data-testid="account-github-identity">
+              <span aria-hidden className="text-faint">·</span>
+              <span>GitHub</span>
+              <span className="font-mono text-foreground">{githubLogin}</span>
+            </span>
+          )}
+        </div>
       </div>
+      {action && <div className="ml-auto flex shrink-0 items-center gap-1.5">{action}</div>}
+    </div>
+  );
+}
+
+/** GitHub row on Settings › Account (09.06, 09.07, 09.41): shows active GitHub account and opens Manage sheet. */
+function AccountGitHubRow({
+  identity,
+  activeOrganizationId,
+  onIdentityChanged,
+}: {
+  identity: AccountGithubIdentity | null;
+  activeOrganizationId?: string | null;
+  onIdentityChanged: () => Promise<void>;
+}) {
+  const [manageOpen, setManageOpen] = useState(false);
+  const connected = !!identity?.login;
+  const methodLabel = identity?.source === "pat" ? "personal access token" : "GitHub CLI";
+  return (
+    <div className="py-3" data-testid="account-github-row">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-xs font-medium">
+            <span>GitHub</span>
+            {connected && (
+              <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
+                <Check className="size-3" /> {identity.login}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            {connected
+              ? `Signed in as ${identity.login} via ${methodLabel}${identity.scopes.length ? ` · scopes ${identity.scopes.join(", ")}` : ""}.`
+              : "Choose how TerminalX signs in to GitHub for pull requests, pushes and issues."}
+          </p>
+        </div>
+        <Button size="sm" variant="outline" className="shrink-0" onClick={() => setManageOpen(true)}>
+          Manage
+        </Button>
+      </div>
+      <GitHubSignInSheet
+        open={manageOpen}
+        identity={identity}
+        activeOrganizationId={activeOrganizationId}
+        onClose={() => setManageOpen(false)}
+        onIdentityChanged={onIdentityChanged}
+      />
     </div>
   );
 }
@@ -51,7 +121,7 @@ function AccountListingRow({ listing, email }: { listing: AccountListing; email:
   const listed = listing.state === "listed";
   return (
     <div className="py-3" data-testid="account-listing" data-state={listing.state}>
-      <div className="text-[13px] font-medium">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
+      <div className="text-xs font-medium">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
       {listed ? (
         <p className="text-xs leading-relaxed text-muted-foreground">
           Your other computers signed in as {email} find {thisComputer} under Add a machine → On your account.
@@ -71,6 +141,29 @@ export function AccountTab() {
   const pairing = usePairing();
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   const { status } = account;
+  const [canEditName, setCanEditName] = useState(false);
+  const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
+  const loadGithubIdentity = useCallback(async (refresh = false) => {
+    try {
+      const next = await gh.accountIdentity(refresh);
+      if (next && typeof next === "object") setGithubIdentity(next);
+    } catch {
+      // Ignore when offline or in minimal test harnesses.
+    }
+  }, []);
+  useEffect(() => {
+    if (privacy.enabled) return;
+    void loadGithubIdentity(false);
+  }, [privacy.enabled, loadGithubIdentity]);
+  const revision = status.state === "signed-in" && status.context?.account ? status.context.revision : undefined;
+  useEffect(() => {
+    if (!revision || privacy.enabled) return;
+    let current = true;
+    void api.phase2DesktopContractsAvailable().then((enabled) => {
+      if (current) setCanEditName(enabled === true);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [revision, privacy.enabled]);
 
   // Data privacy mode turns the account's features off: who is signed in, and the card that says what is off.
   if (privacy.enabled) return (
@@ -98,8 +191,24 @@ export function AccountTab() {
     const activeId = identity.organizationId ?? (named.length === 1 ? named[0].id : null);
     return (
       <div className="flex flex-col">
-        <RegisteredSetting setting="account.identity"><div><IdentityHeader identity={identity} /></div></RegisteredSetting>
+        <RegisteredSetting setting="account.identity"><div>
+          {canEditName && revision ? (
+            <AccountDisplayName key={revision} identity={identity} revision={revision}>
+              {(action, saved) => <IdentityHeader identity={identity} githubLogin={githubIdentity?.login} action={action} saved={saved} />}
+            </AccountDisplayName>
+          ) : <IdentityHeader identity={identity} githubLogin={githubIdentity?.login} />}
+        </div></RegisteredSetting>
         <div className="flex flex-col divide-y divide-hairline border-t border-hairline">
+          <RegisteredSetting setting="account.github"><div>
+            <AccountGitHubRow
+              identity={githubIdentity}
+              activeOrganizationId={activeId}
+              onIdentityChanged={() => loadGithubIdentity(true)}
+            />
+          </div></RegisteredSetting>
+          <RegisteredSetting setting="account.linear"><div>
+            <LinearAccountRow variant="account" />
+          </div></RegisteredSetting>
           <MachineNameSettings />
           <AccountListingRow listing={pairing.status.accountListing} email={identity.email} />
           <WorkStatusSettings />
@@ -107,7 +216,7 @@ export function AccountTab() {
           {identity.organization && activeId && (
             <RegisteredSetting setting="account.organizationSettings"><div className="flex items-center justify-between gap-4 py-3" data-testid="account-organization-settings">
               <div className="min-w-0">
-                <div className="truncate text-[13px] font-medium">{identity.organization} settings</div>
+                <div className="truncate text-xs font-medium">{identity.organization} settings</div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Members, compute, agent logins, GitHub and the other settings of {identity.organization} are on its own page in Settings → Organizations, with each organization you belong to.
                 </p>
@@ -120,12 +229,12 @@ export function AccountTab() {
           <div className="py-1"><DataPrivacySettings /></div>
           {pairing.status.host && (
             <RegisteredSetting setting="account.sharing"><details className="py-3">
-              <summary className="cursor-pointer text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Advanced</summary>
+              <summary className="cursor-pointer text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Advanced</summary>
               <div className="mt-3 text-xs font-medium">What {thisComputer} shares</div>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+              <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
                 The account directory receives exactly the seven binding fields below so your signed-in phone can find {thisComputer}. Sessions, projects, worktrees, transcripts, paths, scrollback, and device credentials never leave through account binding. The work status above names, for each session linked to an issue, only the issue, the session’s title and branch, its state and when it was last active.
               </p>
-              <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[11px]">
+              <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-2xs">
                 <dt className="text-faint">Host ID</dt><dd className="truncate font-mono">{pairing.status.host.hostId}</dd>
                 <dt className="text-faint">Public key</dt><dd className="truncate font-mono">{pairing.status.host.publicKey}</dd>
                 <dt className="text-faint">Generation</dt><dd>{pairing.status.host.bindingGeneration}</dd>
@@ -135,7 +244,7 @@ export function AccountTab() {
                 <dt className="text-faint">Environment</dt><dd>{pairing.status.host.environmentKind}</dd>
                 <dt className="text-faint">Capability</dt><dd className="truncate font-mono">{pairing.status.host.capabilities.join(", ")}</dd>
               </dl>
-              <p className="mt-3 text-[11px] leading-relaxed text-faint">
+              <p className="mt-3 text-2xs leading-relaxed text-faint">
                 Relay proof also sends app version {pairing.status.host.appVersion}; the directory derives liveness from the last heartbeat{pairing.status.host.lastSeenAt ? ` at ${new Date(pairing.status.host.lastSeenAt).toLocaleString()}` : ""}.
               </p>
             </details></RegisteredSetting>
@@ -143,7 +252,7 @@ export function AccountTab() {
           <RegisteredSetting setting="account.signOut"><div className="py-3" data-testid="account-sign-out">
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
-                <div className="text-[13px] font-medium">Sign out</div>
+                <div className="text-xs font-medium">Sign out</div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Signs out of TerminalX on {thisComputer}. Local sessions keep working; cloud workspaces and pairing need an account.{profile.secretStore ? ` Your session is kept in ${profile.secretStore} until then.` : null}
                 </p>
@@ -172,8 +281,26 @@ export function AccountTab() {
   }
 
   const signingIn = status.state === "signing-in";
+  const revokedOrg = status.accessRevokedOrg?.trim() || null;
+  const accessRevokedTitle = revokedOrg
+    ? `Your access to ${revokedOrg} ended`
+    : status.lastError?.startsWith("Your access to ")
+      ? status.lastError.replace(/\.$/, "")
+      : null;
   return (
     <RegisteredSetting setting="account.identity"><div className="flex flex-col gap-4">
+      {accessRevokedTitle && (
+        <div
+          role="alert"
+          data-testid="account-access-revoked"
+          className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+        >
+          <p className="font-medium text-foreground">{accessRevokedTitle}</p>
+          <p className="mt-1 leading-relaxed text-muted-foreground">
+            Your cloud session was signed out immediately. Local sessions on {thisComputer} are unaffected. Sign in again with another account or contact an organization administrator.
+          </p>
+        </div>
+      )}
       <div>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
           Sign in through TerminalX to find and pair your devices; every local workspace and agent continues to work without an account.
@@ -186,11 +313,24 @@ export function AccountTab() {
       )}
       {/* The dev app asks for the link in a dialog as sign-in starts; a built app shows the field as a fallback. */}
       {signingIn && !import.meta.env.DEV && <PasteSignInLink />}
-      {status.lastError && <p className="text-xs text-destructive">{status.lastError}</p>}
+      {status.lastError && !accessRevokedTitle && <p className="text-xs text-destructive">{status.lastError}</p>}
       <div>
         <Button size="sm" disabled={account.busy} onClick={() => void signIn()}>
           {account.busy ? <Loader2 className="animate-spin" /> : null} {signingIn ? "Open sign-in again" : "Sign in"}
         </Button>
+      </div>
+      {/* Design 09.41: GitHub and Linear rows stay visible and connected even while signed out of TerminalX. */}
+      <div className="flex flex-col divide-y divide-hairline border-t border-hairline">
+        <RegisteredSetting setting="account.github"><div>
+          <AccountGitHubRow
+            identity={githubIdentity}
+            activeOrganizationId={null}
+            onIdentityChanged={() => loadGithubIdentity(true)}
+          />
+        </div></RegisteredSetting>
+        <RegisteredSetting setting="account.linear"><div>
+          <LinearAccountRow variant="account" />
+        </div></RegisteredSetting>
       </div>
       {/* Data privacy mode works without an account. */}
       <div className="border-t border-hairline pt-2"><DataPrivacySettings /></div>

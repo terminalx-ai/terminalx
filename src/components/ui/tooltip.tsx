@@ -32,7 +32,7 @@ export function Kbd({ className, children }: { className?: string; children: Rea
     <kbd
       data-slot="kbd"
       className={cn(
-        "inline-flex h-5 min-w-5 items-center justify-center rounded-sm bg-veil-strong px-1 font-sans text-[11px] font-medium text-foreground/80",
+        "inline-flex h-5 min-w-5 items-center justify-center rounded-sm bg-veil-strong px-1 font-sans text-2xs font-medium text-foreground/80",
         className,
       )}
     >

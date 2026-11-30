@@ -3,8 +3,8 @@ import { cn } from "@/lib/cn";
 import { platformFamily, profileFor } from "@/lib/platform";
 import type { MachineOs } from "@/types/machines";
 
-export const sectionLabel = "text-[12px] font-medium uppercase tracking-[.08em] text-faint";
-export const soft = "text-[12.5px] leading-[19px] text-muted-foreground";
+export const sectionLabel = "text-xs font-medium uppercase tracking-[.08em] text-faint";
+export const soft = "text-xs leading-[19px] text-muted-foreground";
 
 /** "CEF4·2468·FE26·9E4B" as two lines of two groups (owner decision 1, 2026-11-15). */
 export function fingerprintLines(fingerprint: string): string[] {
@@ -19,12 +19,12 @@ export function FingerprintBox({ fingerprint, caption, className }: { fingerprin
   return (
     <div className={cn("grid justify-items-center gap-1.5 rounded-xl border border-hairline bg-well px-4 py-3.5 text-center", className)} data-testid="machine-fingerprint">
       <div className={sectionLabel}>Fingerprint</div>
-      <div className="grid font-mono text-[22px] leading-8 tracking-[.06em]" aria-label={`Fingerprint ${fingerprint}`}>
+      <div className="grid font-mono text-xl leading-8 tracking-[.06em]" aria-label={`Fingerprint ${fingerprint}`}>
         {fingerprintLines(fingerprint).map((line) => (
           <span key={line} aria-hidden>{line}</span>
         ))}
       </div>
-      <div className="text-[12.5px] text-muted-foreground">{caption}</div>
+      <div className="text-xs text-muted-foreground">{caption}</div>
     </div>
   );
 }

@@ -190,7 +190,7 @@ export function ProjectNavigation({ project, expanded }: { project: Project; exp
   return (
     <TreeGroup expanded={expanded} className="pb-1 pl-2">
       {groups.length === 0 && !filter.active ? (
-        <div className="px-5 py-2 text-[11px] text-faint">
+        <div className="px-5 py-2 text-2xs text-faint">
           {store.workspacesLoading[project.path] ? "Reading workspaces…" : "No workspaces found."}
         </div>
       ) : null}
@@ -315,7 +315,7 @@ function WorkspaceNode({
         ) : null}
       </TreeRow>
       {renameError ? (
-        <div role="alert" className="mx-6 mb-1 text-[11px] leading-tight text-destructive">
+        <div role="alert" className="mx-6 mb-1 text-2xs leading-tight text-destructive">
           {renameError}
         </div>
       ) : null}
@@ -333,7 +333,7 @@ function WorkspaceNode({
             harnessNames={harnessNames}
           />
         ))}
-        {group.sessions.length === 0 ? <div className="px-5 py-1 text-[11px] text-faint">No sessions yet.</div> : null}
+        {group.sessions.length === 0 ? <div className="px-5 py-1 text-2xs text-faint">No sessions yet.</div> : null}
       </TreeGroup>
     </TreeNode>
   );
@@ -391,7 +391,7 @@ export function SessionNode({
           <button
             type="button"
             onClick={openAutomations}
-            className="ml-7 flex max-w-[calc(100%-1.75rem)] items-center gap-1 truncate text-[10px] text-faint hover:text-muted-foreground"
+            className="ml-7 flex max-w-[calc(100%-1.75rem)] items-center gap-1 truncate text-2xs text-faint hover:text-muted-foreground"
           >
             <CalendarClock className="size-3 shrink-0" />
             <span className="truncate">{session.automation.name} #{session.automation.runNumber}</span>
@@ -455,7 +455,7 @@ export function SessionNode({
               </ContextMenuContent>
             </ContextMenu>
           ))}
-          {peers.length === 0 ? <div className="px-3 py-1 text-[11px] text-faint">No tabs.</div> : null}
+          {peers.length === 0 ? <div className="px-3 py-1 text-2xs text-faint">No tabs.</div> : null}
         </TreeGroup>
       </TreeNode>
       <SessionMenu session={session} />
@@ -486,7 +486,7 @@ function NewTabButton({ session }: { session: SessionEntry }) {
           <DropdownMenuItem key={harness.id} disabled={!harness.available} onSelect={() => void add(harness.id)}>
             <AgentMark id={harness.id} decorative />
             <span>{harness.name}</span>
-            {!harness.available ? <span className="ml-auto pl-3 text-[11px] text-faint">not installed</span> : null}
+            {!harness.available ? <span className="ml-auto pl-3 text-2xs text-faint">not installed</span> : null}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

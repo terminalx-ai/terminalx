@@ -6,6 +6,7 @@ run-all's own `shard` through Node, for 1 to 8 parts; no WebKit is needed.
 """
 
 import json
+import math
 import re
 import random
 import subprocess
@@ -80,7 +81,8 @@ class WebKitShardTest(unittest.TestCase):
         dealt = deal(times)
         self.assert_each_once(dealt)
         for name in unknown:
-            self.assertEqual(dealt["weights"][name], round(median * 10), f"{name} not weighed at the median")
+            # run-all.mjs rounds with Math.round (halves up), not Python's round (halves to even).
+            self.assertEqual(dealt["weights"][name], math.floor(median * 10 + 0.5), f"{name} not weighed at the median")
         # The checks left out on Linux take no time in a Linux part; the alone ones count their full time.
         for name in self.dealt["macOnly"]:
             self.assertEqual(self.dealt["weights"][name], 0)
@@ -95,10 +97,12 @@ class WebKitShardTest(unittest.TestCase):
             with self.subTest(seed=seed):
                 self.assertEqual(deal(dict(items))["deals"], self.dealt["deals"])
 
-    def test_measured_times_give_four_even_parts(self):
+    def test_measured_times_give_even_parts(self):
         weights = self.dealt["weights"]
-        sums = [sum(weights[name] for name in part) for part in self.dealt["deals"]["4"]]
-        self.assertLessEqual(max(sums), min(sums) * 1.10, f"four parts' predicted times (tenths of check-seconds): {sums}")
+        for count in ("4", "6"):
+            with self.subTest(count=count):
+                sums = [sum(weights[name] for name in part) for part in self.dealt["deals"][count]]
+                self.assertLessEqual(max(sums), min(sums) * 1.10, f"{count} parts' predicted times (tenths of check-seconds): {sums}")
 
     def test_the_kinds_stay_spread(self):
         # The two dealt apart are in different parts; Vite checks differ by at most one between parts.

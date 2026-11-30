@@ -24,6 +24,11 @@ pub struct Item {
     /// Stored attachments the follow-up carries (PRO-290).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileRef>,
+    /// The chat's message this follow-up was first sent as, held back when
+    /// the agent moved off an organization route (PRO-310). Delivered, that
+    /// message joins the new one, so the chat shows it once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +96,9 @@ impl Queue {
     }
 
     pub(super) fn blocked(&self, rt: &TabRuntime) -> Option<Block> {
+        // Moving off an organization route (PRO-310): held follow-ups go to
+        // the agent on the next login, once it runs.
+        if rt.switching_route() { return Some(Block::WaitingForCli); }
         let reason = if rt.stopping || rt.stop_in_flight {
             "Stop has not finished. Retry Stop, then resume the queue."
         } else if rt.restart_claim.is_some() || rt.stdio_starting {
@@ -116,6 +124,13 @@ impl Queue {
 }
 
 impl SessionManager {
+    /// A phone can open on a history page newer than the last queue change.
+    pub(crate) fn held_queue_snapshot(&self, session: &str, tab: &str) -> Result<(u64, Queue)> {
+        let runtime = self.runtime(session, tab)?;
+        let rt = runtime.lock().unwrap();
+        Ok((rt.seq, rt.held_queue.clone()))
+    }
+
     /// Archive sweeps need only membership, not a transcript. Prefer a live
     /// runtime; unchanged unopened logs are parsed once across sweeps.
     pub(crate) fn has_held_queue(&self, session: &str, tab: &str) -> Result<bool> {
@@ -213,6 +228,7 @@ impl SessionManager {
         let mut queue = rt.held_queue.clone();
         let mut interrupt = false;
         let mut deliver = false;
+        let mut withdrawn = None;
         match change {
             Change::Enqueue { .. } => unreachable!("new follow-ups are routed above"),
             Change::Edit { id, text } => {
@@ -222,7 +238,9 @@ impl SessionManager {
             }
             Change::Delete { id } => {
                 let pos = queue.position(&id)?;
-                queue.items.remove(pos);
+                // A message held back from a move off an organization route
+                // (PRO-310): the chat's copy of it is not sent either.
+                withdrawn = queue.items.remove(pos).replaces;
                 if queue.next.as_deref() == Some(&id) { queue.next = None; }
             }
             Change::Move { id, before_id } => {
@@ -249,6 +267,9 @@ impl SessionManager {
             }
         }
         let event = self.save_held(&mut rt, queue)?;
+        if let Some(prompt_seq) = withdrawn {
+            self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq, unconfirmed: false }, None);
+        }
         drop(rt);
         // Keep admission until Escape is sent: an automatic dispatch cannot
         // overtake the selected item while the interrupted turn settles.
@@ -272,7 +293,7 @@ impl SessionManager {
         let (images, _) = Self::archive_images(session, &images)?;
         let mut queue = rt.held_queue.clone();
         let id = uuid::Uuid::now_v7().to_string();
-        queue.items.push(Item { id: id.clone(), text, images, files });
+        queue.items.push(Item { id: id.clone(), text, images, files, replaces: None });
         if send_now { queue.next = Some(id); }
         let event = self.save_held(&mut rt, queue)?;
         drop(rt);
@@ -306,6 +327,16 @@ impl SessionManager {
         // As send_pressed does, hold sharing through admission for a shared tab.
         if prompt.author.is_none() { drop(sharing); }
         self.send_admitted(admission, session, tab, prompt, images, None, crate::recovery_log::Origin::Composer)
+    }
+
+    /// Hold `item` as it is, already archived (PRO-310), and deliver it when
+    /// nothing blocks.
+    pub(super) fn hold_item(&self, rt: &mut TabRuntime, item: Item) -> Result<()> {
+        let mut queue = rt.held_queue.clone();
+        queue.items.push(item);
+        self.save_held(rt, queue)?;
+        self.schedule_held(rt);
+        Ok(())
     }
 
     pub(super) fn schedule_held(&self, rt: &TabRuntime) {
@@ -377,7 +408,14 @@ impl SessionManager {
         queue.sending = None;
         queue.next = None;
         match outcome {
-            Ok(_) => { queue.items.retain(|held| held.id != item.id); queue.error = None; }
+            Ok(sent) => {
+                queue.items.retain(|held| held.id != item.id);
+                queue.error = None;
+                let delivered = sent.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })).map(|event| event.seq);
+                if let (Some(prompt_seq), Some(into_seq)) = (item.replaces, delivered) {
+                    self.publish(&mut rt, Payload::PromptJoined { prompt_seq, into_seq }, None);
+                }
+            }
             // The final send lock checks blocked() again. If earlier CLI
             // input appeared after the claim, release it and wait for the
             // next boundary, without dropping the item or pausing delivery.

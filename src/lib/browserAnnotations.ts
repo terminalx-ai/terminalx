@@ -1,0 +1,338 @@
+import { attachments as attachmentsApi, type FileInput } from "@/lib/api";
+import { getDraft, setDraft } from "@/lib/drafts";
+import { getSessionStore } from "@/lib/sessions";
+import { selectSessionTab } from "@/lib/terminal";
+
+export type AnnotationTool = "box" | "arrow" | "pin";
+
+/** Normalized coordinates in `[0, 1]` relative to the frozen screenshot. */
+export interface NormalizedPoint {
+  x: number;
+  y: number;
+}
+
+export interface BrowserAnnotation {
+  id: string;
+  number: number;
+  tool: AnnotationTool;
+  start: NormalizedPoint;
+  end: NormalizedPoint;
+  note: string;
+  selector?: string | null;
+}
+
+export interface NewAnnotationDraft {
+  tool: AnnotationTool;
+  start: NormalizedPoint;
+  end: NormalizedPoint;
+  note: string;
+  selector?: string | null;
+}
+
+let seq = 0;
+
+export function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+export function normalizePoint(point: NormalizedPoint): NormalizedPoint {
+  return { x: clamp01(point.x), y: clamp01(point.y) };
+}
+
+export function renumberAnnotations(list: readonly BrowserAnnotation[]): BrowserAnnotation[] {
+  return list.map((item, idx) => (item.number === idx + 1 ? item : { ...item, number: idx + 1 }));
+}
+
+export function addAnnotation(
+  list: readonly BrowserAnnotation[],
+  draft: NewAnnotationDraft,
+): BrowserAnnotation[] {
+  const trimmed = draft.note.trim();
+  if (!trimmed) return [...list];
+  const entry: BrowserAnnotation = {
+    id: `ann-${Date.now()}-${++seq}`,
+    number: list.length + 1,
+    tool: draft.tool,
+    start: normalizePoint(draft.start),
+    end: draft.tool === "pin" ? normalizePoint(draft.start) : normalizePoint(draft.end),
+    note: trimmed,
+    selector: draft.selector?.trim() || null,
+  };
+  return renumberAnnotations([...list, entry]);
+}
+
+export function updateAnnotationNote(
+  list: readonly BrowserAnnotation[],
+  id: string,
+  note: string,
+  selector?: string | null,
+): BrowserAnnotation[] {
+  const trimmed = note.trim();
+  if (!trimmed) return list.slice();
+  return list.map((item) =>
+    item.id === id
+      ? { ...item, note: trimmed, ...(selector !== undefined ? { selector: selector?.trim() || null } : {}) }
+      : item,
+  );
+}
+
+export function removeAnnotation(list: readonly BrowserAnnotation[], id: string): BrowserAnnotation[] {
+  return renumberAnnotations(list.filter((item) => item.id !== id));
+}
+
+const TOOL_LABELS: Record<AnnotationTool, string> = {
+  box: "Box",
+  arrow: "Arrow",
+  pin: "Pin",
+};
+
+/** Format structured notes + page URL for the agent composer (PRO-250). */
+export function formatBrowserNotesPrompt({
+  url,
+  title,
+  notes,
+  attachmentPath,
+}: {
+  url: string;
+  title?: string | null;
+  notes: readonly BrowserAnnotation[];
+  attachmentPath?: string | null;
+}): string {
+  const heading = title?.trim()
+    ? `Browser notes for ${url} (${title.trim()}):`
+    : `Browser notes for ${url}:`;
+  const lines = [heading];
+  for (const item of notes) {
+    const tag = item.selector ? `${TOOL_LABELS[item.tool]} · ${item.selector}` : TOOL_LABELS[item.tool];
+    lines.push(`${item.number}. [${tag}] ${item.note}`);
+  }
+  if (attachmentPath) {
+    lines.push("", `Annotated screenshot: ${attachmentPath}`);
+  }
+  return lines.join("\n");
+}
+
+function drawBadge(ctx: CanvasRenderingContext2D, x: number, y: number, num: number) {
+  const r = 13;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = "#e11d48";
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 12px -apple-system, BlinkMacSystemFont, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(num), x, y + 0.5);
+  ctx.restore();
+}
+
+/** Composite the frozen screenshot and all vector annotations onto a PNG (base64). */
+export async function renderAnnotatedScreenshot(
+  imageSrc: string,
+  annotations: readonly BrowserAnnotation[],
+  fallbackSize: { width: number; height: number } = { width: 1280, height: 800 },
+): Promise<{ base64: string; width: number; height: number }> {
+  const canvas = document.createElement("canvas");
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext("2d");
+  } catch {
+    ctx = null;
+  }
+
+  if (!ctx) {
+    // Non-canvas DOM test environment fallback: keep the original image base64 if present.
+    const width = Math.max(1, fallbackSize.width || 1280);
+    const height = Math.max(1, fallbackSize.height || 800);
+    const raw = imageSrc.includes(",") ? imageSrc.split(",")[1] ?? "" : "";
+    return { base64: raw, width, height };
+  }
+
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    if (!imageSrc || typeof Image === "undefined") {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (value: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = window.setTimeout(() => finish(null), 2000);
+    const el = new Image();
+    el.onload = () => finish(el);
+    el.onerror = () => finish(null);
+    el.src = imageSrc;
+  });
+
+  const width = Math.max(1, img?.naturalWidth || fallbackSize.width || 1280);
+  const height = Math.max(1, img?.naturalHeight || fallbackSize.height || 800);
+  canvas.width = width;
+  canvas.height = height;
+
+  if (img) {
+    ctx.drawImage(img, 0, 0, width, height);
+  } else {
+    ctx.fillStyle = "#18181b";
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  for (const item of annotations) {
+    const sx = item.start.x * width;
+    const sy = item.start.y * height;
+    const ex = item.end.x * width;
+    const ey = item.end.y * height;
+
+    if (item.tool === "box") {
+      const left = Math.min(sx, ex);
+      const top = Math.min(sy, ey);
+      const boxW = Math.max(8, Math.abs(ex - sx));
+      const boxH = Math.max(8, Math.abs(ey - sy));
+      ctx.save();
+      ctx.fillStyle = "rgba(225, 29, 72, 0.12)";
+      ctx.strokeStyle = "#e11d48";
+      ctx.lineWidth = 3;
+      ctx.fillRect(left, top, boxW, boxH);
+      ctx.strokeRect(left, top, boxW, boxH);
+      ctx.restore();
+      drawBadge(ctx, left, top, item.number);
+    } else if (item.tool === "arrow") {
+      const angle = Math.atan2(ey - sy, ex - sx);
+      const headLen = 14;
+      ctx.save();
+      ctx.strokeStyle = "#e11d48";
+      ctx.fillStyle = "#e11d48";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(ex - headLen * Math.cos(angle - Math.PI / 6), ey - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(ex - headLen * Math.cos(angle + Math.PI / 6), ey - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      drawBadge(ctx, sx, sy, item.number);
+    } else {
+      drawBadge(ctx, sx, sy, item.number);
+    }
+  }
+
+  const dataUrl = canvas.toDataURL("image/png");
+  return { base64: dataUrl.split(",")[1] ?? "", width, height };
+}
+
+// ---- Programmatic composer file queue (browser annotations -> active agent tab composer)
+
+const pendingFiles = new Map<string, FileInput[]>();
+const fileListeners = new Map<string, Set<(files: FileInput[]) => void>>();
+
+export function enqueueComposerFiles(tabId: string, files: FileInput[]): void {
+  if (!files.length) return;
+  const subs = fileListeners.get(tabId);
+  if (subs && subs.size > 0) {
+    for (const cb of [...subs]) cb(files);
+    return;
+  }
+  const existing = pendingFiles.get(tabId) ?? [];
+  pendingFiles.set(tabId, [...existing, ...files]);
+}
+
+export function subscribeComposerFiles(tabId: string, cb: (files: FileInput[]) => void): () => void {
+  let set = fileListeners.get(tabId);
+  if (!set) fileListeners.set(tabId, (set = new Set()));
+  set.add(cb);
+  const queued = pendingFiles.get(tabId);
+  if (queued && queued.length > 0) {
+    pendingFiles.delete(tabId);
+    cb(queued);
+  }
+  return () => {
+    set?.delete(cb);
+    if (set && set.size === 0) fileListeners.delete(tabId);
+  };
+}
+
+export function clearPendingComposerFilesForTest(): void {
+  pendingFiles.clear();
+  fileListeners.clear();
+}
+
+/**
+ * Render the marked-up screenshot, persist it in the session's attachments
+ * folder, and insert the image + structured notes + page URL into the composer.
+ */
+export async function sendBrowserNotesToComposer({
+  sessionId,
+  tabId,
+  pageUrl,
+  pageTitle,
+  imageSrc,
+  annotations,
+  fallbackSize,
+}: {
+  sessionId: string;
+  tabId?: string | null;
+  pageUrl: string;
+  pageTitle?: string | null;
+  imageSrc: string;
+  annotations: readonly BrowserAnnotation[];
+  fallbackSize?: { width: number; height: number };
+}): Promise<{ tabId: string | null; prompt: string; storedPath: string | null }> {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const fileName = `browser-notes-${stamp}.png`;
+  const rendered = await renderAnnotatedScreenshot(imageSrc, annotations, fallbackSize);
+
+  const fileInput: FileInput = {
+    name: fileName,
+    data: rendered.base64,
+    mediaType: "image/png",
+  };
+
+  let storedPath: string | null = null;
+  if (rendered.base64) {
+    try {
+      const stored = await attachmentsApi.store(sessionId, [fileInput]);
+      storedPath = stored[0]?.path ?? null;
+    } catch {
+      // Outside Tauri or if storage fails, the image still attaches to the composer draft directly.
+    }
+  }
+
+  const prompt = formatBrowserNotesPrompt({
+    url: pageUrl,
+    title: pageTitle,
+    notes: annotations,
+    attachmentPath: storedPath,
+  });
+
+  const session = getSessionStore().sessions.find((s) => s.id === sessionId);
+  const targetTabId = tabId ?? session?.activeTab ?? session?.tabs[0]?.id ?? null;
+
+  if (targetTabId) {
+    const existing = getDraft(targetTabId);
+    const merged = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
+    setDraft(targetTabId, merged);
+    if (rendered.base64) {
+      enqueueComposerFiles(targetTabId, [fileInput]);
+    }
+    selectSessionTab(sessionId, { kind: "agent", id: targetTabId });
+    requestAnimationFrame(() => {
+      const composer = [...document.querySelectorAll<HTMLTextAreaElement>("[data-composer]")]
+        .find((el) => el.getClientRects().length);
+      composer?.focus({ preventScroll: true });
+    });
+  }
+
+  return { tabId: targetTabId, prompt, storedPath };
+}

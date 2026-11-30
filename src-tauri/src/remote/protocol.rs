@@ -115,8 +115,12 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
     "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
-    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1",
+    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "ssh/1",
 ];
+
+/// Private RFB transport for an eligible cloud workspace.
+pub const CLOUD_DESKTOP: &str = "cloud-desktop/1";
+pub const WORKSPACE_SSH: &str = "ssh/1";
 
 /// The runtime edits, withdraws and releases its held follow-ups (#1328; spelled out in [`CAPABILITIES`]).
 pub const FOLLOW_UPS: &str = "follow-ups/1";
@@ -385,6 +389,20 @@ pub const METHODS: &[Method] = &[
     method("ports.write", "ports/1", Participate, false),
     method("ports.ack", "ports/1", Participate, false),
     method("ports.close", "ports/1", Participate, false),
+    method("transfer.preview", "workspace-transfer/3", Manage, false),
+    method("transfer.open", "workspace-transfer/3", Manage, false),
+    method("transfer.read", "workspace-transfer/3", Manage, false),
+    method("transfer.close", "workspace-transfer/3", Manage, false),
+    method("ssh.open", "ssh/1", Participate, false),
+    method("ssh.info", "ssh/1", Participate, false),
+    method("desktop.open", "cloud-desktop/1", Participate, false),
+    method("desktop.write", "cloud-desktop/1", Participate, false),
+    method("desktop.ack", "cloud-desktop/1", Participate, false),
+    method("desktop.close", "cloud-desktop/1", Participate, false),
+    // PRO-209: a viewer with control stops the agent driving the cloud
+    // browser, and hands the desktop back.
+    method("desktop.takeControl", "cloud-desktop/1", Participate, false),
+    method("desktop.handBack", "cloud-desktop/1", Participate, false),
     // PRO-340: the machine and its projects, read-only. Only a runtime that
     // serves its machine has them.
     method("machine.describe", "machine/1", Participate, false),
@@ -442,6 +460,7 @@ pub const METHODS: &[Method] = &[
 /// leases.
 pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
     match capability {
+        "workspace-transfer/3" => &["transfer."],
         "collab/1" => &["collab.", "presence.", "notes.", "lease."],
         "pty/1" | "pty/2" => &["pty."],
         "fs/1" => &["fs."],
@@ -468,6 +487,8 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         // `composer/4` adds no method: `session.attach` takes `kind: "file"`
         // and `session.send` names `files` (PRO-407).
         "ports/1" => &["ports."],
+        WORKSPACE_SSH => &["ssh."],
+        CLOUD_DESKTOP => &["desktop."],
         "machine/1" => &["machine."],
         "machine/2" => &["machine.relayAccess"],
         "machine/3" => &["machine.updateStatus", "machine.update"],

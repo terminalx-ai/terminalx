@@ -864,10 +864,22 @@ the pull request that adds it.
 | `environment.report` | `environment/1` | Served | Manage authority only; bounded installed-tool versions from the machine, fixed probes and a per-caller limit, no caller-supplied command or project path |
 | `environment.cancel` | `environment/1` | Served | Manage authority only; cancels only this attachment's report request |
 | `ports.list` | `ports/1` | Served | The machine's loopback |
+| `ssh.open` | `ssh/1` | Not served | Private cloud workspace SSH |
+| `ssh.info` | `ssh/1` | Not served | Private cloud workspace SSH |
 | `ports.open` | `ports/1` | Served | A forward ends with the connection (PRO-355) |
 | `ports.write` | `ports/1` | Served | |
 | `ports.ack` | `ports/1` | Served | |
 | `ports.close` | `ports/1` | Served | |
+| `desktop.open` | `cloud-desktop/1` | Not served | Cloud workspace display |
+| `desktop.write` | `cloud-desktop/1` | Not served | Cloud workspace display |
+| `desktop.ack` | `cloud-desktop/1` | Not served | Cloud workspace display |
+| `desktop.close` | `cloud-desktop/1` | Not served | Cloud workspace display |
+| `desktop.takeControl` | `cloud-desktop/1` | Not served | Cloud workspace display: stop an agent driving its browser (PRO-209) |
+| `desktop.handBack` | `cloud-desktop/1` | Not served | Cloud workspace display: let the agent drive again (PRO-209) |
+| `transfer.preview` | `workspace-transfer/3` | Not served | What a cloud workspace transfer would move, read without preparing an export |
+| `transfer.open` | `workspace-transfer/3` | Not served | Cloud workspace transfer to a local checkout without pushing Git refs |
+| `transfer.read` | `workspace-transfer/3` | Not served | Cloud workspace transfer to a local checkout |
+| `transfer.close` | `workspace-transfer/3` | Not served | Cloud workspace transfer to a local checkout |
 | `machine.describe` | `machine/1` | Served | Only a runtime that serves its machine; see [machine/1](#machine1) |
 | `machine.projects` | `machine/1` | Served | As `machine.describe` |
 | `machine.relayAccess` | `machine/2` | Served | A paired computer's relay invite, or `{ relay: null }` with no relay registration (PRO-345) |

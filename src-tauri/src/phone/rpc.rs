@@ -256,6 +256,7 @@ type ConnectionFilter = Arc<Mutex<Option<(String, NotificationFilter)>>>;
 struct MobileClient {
     sender: mpsc::Sender<Value>,
     overflowed: Arc<std::sync::atomic::AtomicBool>,
+    health_wake: Arc<tokio::sync::Notify>,
     filter: ConnectionFilter,
     invalidations: Arc<super::Invalidations>,
 }
@@ -292,6 +293,9 @@ pub(crate) struct MobileRuntime {
     /// The desktop's own Codex model list, so a phone choosing a model for a
     /// new session sees what the new-session view offers.
     codex_models: OnceLock<Arc<crate::harness::codex::models::Cache>>,
+    /// Metadata-only APNs/FCM cloud push hook fired when no live phone client
+    /// received a published notification over Relay/LAN.
+    cloud_push: OnceLock<Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>>,
 }
 
 impl MobileRuntime {
@@ -311,11 +315,19 @@ impl MobileRuntime {
             notes: Mutex::new(()),
             send_ids: SendIds::new(),
             codex_models: OnceLock::new(),
+            cloud_push: OnceLock::new(),
         }
     }
 
     pub(crate) fn attach_models(&self, cache: Arc<crate::harness::codex::models::Cache>) {
         let _ = self.codex_models.set(cache);
+    }
+
+    pub(crate) fn attach_cloud_push(
+        &self,
+        sender: Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>,
+    ) {
+        let _ = self.cloud_push.set(sender);
     }
 
     pub(crate) fn configure(self: &Arc<Self>, sink: Arc<dyn EventSink>) -> Result<()> {
@@ -327,6 +339,10 @@ impl MobileRuntime {
                 if let Some(runtime) = runtime.upgrade() { runtime.broadcast_sessions_changed(); }
             }));
         }
+        let runtime = Arc::downgrade(self);
+        sink.listen(crate::local_runtime::mobile::QUEUE_CHANGED, Box::new(move |_| {
+            if let Some(runtime) = runtime.upgrade() { runtime.invalidate(super::Invalidation::MessageQueue); }
+        }));
         // The bots (PRO-479): a phone reads them again when they or a list
         // change, and is told of each question newly asked of the owner.
         for event in ["bots_changed", crate::bots::items::EVENT] {
@@ -371,8 +387,13 @@ impl MobileRuntime {
         Ok(())
     }
 
+    #[cfg(test)]
     fn register_client(&self, id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
-        self.clients.lock().unwrap().insert(id.into(), MobileClient { sender:outbound, overflowed, filter, invalidations });
+        self.register_client_with_wake(id, outbound, overflowed, Arc::new(tokio::sync::Notify::new()), filter, invalidations);
+    }
+
+    fn register_client_with_wake(&self, id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, health_wake: Arc<tokio::sync::Notify>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
+        self.clients.lock().unwrap().insert(id.into(), MobileClient { sender: outbound, overflowed, health_wake, filter, invalidations });
     }
 
     fn unregister_client(&self, id: &str) {
@@ -385,7 +406,8 @@ impl MobileRuntime {
             .unwrap()
             .retain(|_, client| {
                 if client.sender.try_send(value.clone()).is_ok() { true } else {
-                    client.overflowed.store(true,std::sync::atomic::Ordering::SeqCst);
+                    client.overflowed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    client.health_wake.notify_waiters();
                     false
                 }
             });
@@ -393,17 +415,28 @@ impl MobileRuntime {
 
     /// `notifications.event` to each connection whose subscription's filter
     /// admits it; to every connection that named none, as before filters.
-    fn broadcast_notification(&self, notification: &MobileNotification) {
+    /// Returns how many live mobile connections remain attached after pruning
+    /// closed/overflowed clients (so a connected phone whose filter muted this
+    /// notice is not bypassed by a remote APNs/FCM push).
+    fn broadcast_notification(&self, notification: &MobileNotification) -> usize {
         let value = json!({ "method": "notifications.event", "params": notification });
-        self.clients.lock().unwrap().retain(|_, client| {
+        let mut clients = self.clients.lock().unwrap();
+        clients.retain(|_, client| {
+            if client.sender.is_closed() {
+                return false;
+            }
             if !admitted(client.filter.lock().unwrap().as_ref().map(|(_, filter)| filter), notification) {
                 return true;
             }
-            if client.sender.try_send(value.clone()).is_ok() { true } else {
+            if client.sender.try_send(value.clone()).is_ok() {
+                true
+            } else {
                 client.overflowed.store(true, std::sync::atomic::Ordering::SeqCst);
+                client.health_wake.notify_waiters();
                 false
             }
         });
+        clients.len()
     }
 
     /// Every connection is told once, however many come before it reads it (#1282).
@@ -669,7 +702,27 @@ impl MobileRuntime {
         if let Some(sink) = sink {
             sink.emit("mobile_notification", &notification);
         }
-        self.broadcast_notification(&notification);
+        let delivered = self.broadcast_notification(&notification);
+        if delivered == 0 {
+            if let Some(cloud_push) = self.cloud_push.get() {
+                let kind = match notification.kind {
+                    NoticeKind::Approval => super::cloud_push::CloudPushEventKind::Approval,
+                    NoticeKind::Question | NoticeKind::BotQuestion => {
+                        super::cloud_push::CloudPushEventKind::Question
+                    }
+                    NoticeKind::Finished
+                    | NoticeKind::Failed
+                    | NoticeKind::UsageLimit
+                    | NoticeKind::PrChecksFailed
+                    | NoticeKind::PrMerged => super::cloud_push::CloudPushEventKind::Alert,
+                };
+                cloud_push(super::cloud_push::CloudPushEvent {
+                    kind,
+                    session_id: notification.session_id.clone(),
+                    tab_id: notification.tab_id.clone(),
+                });
+            }
+        }
     }
 
     fn missed_notifications(&self, epoch: Option<&str>, last_seen_seq: u64, filter: Option<&NotificationFilter>) -> Vec<MobileNotification> {
@@ -697,12 +750,16 @@ pub(crate) struct MobileConnection {
     /// What this connection's latest `notifications.subscribe` asked for.
     notification_filter: ConnectionFilter,
     terminal_subscriptions: Mutex<HashMap<String,String>>,
+    /// Parks `"mobile-output"` with zero CPU when no terminal is subscribed and
+    /// wakes it immediately on subscribe or close (P-37).
+    terminal_wake: (Mutex<()>, std::sync::Condvar),
     /// The request being answered and what its stream produced meanwhile:
     /// held until its reply is on the socket, so a subscription's opening
     /// result always comes before its first item (#1333).
     opening: Mutex<Option<(String, Vec<Value>)>>,
     polling: std::sync::atomic::AtomicBool,
     overflowed: Arc<std::sync::atomic::AtomicBool>,
+    health_wake: Arc<tokio::sync::Notify>,
     invalidations: Arc<super::Invalidations>,
     closed: std::sync::atomic::AtomicBool,
     /// The transcript checkpoints this connection's `session.sync` replies ended at (#1283).
@@ -732,16 +789,18 @@ impl MobileConnection {
         };
         owner.mobile(&actor, "register", json!({"connection":id,"deviceId":device.id,"forwardedId":forwarded_id}))?;
         let overflowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let health_wake = Arc::new(tokio::sync::Notify::new());
         let notification_filter = ConnectionFilter::default();
         let invalidations = Arc::new(super::Invalidations::default());
-        runtime.register_client(&id, outbound.clone(), overflowed.clone(), notification_filter.clone(), invalidations.clone());
+        runtime.register_client_with_wake(&id, outbound.clone(), overflowed.clone(), health_wake.clone(), notification_filter.clone(), invalidations.clone());
         Ok(Self {
-            id, device: device.clone(), owner, actor, overflowed, notification_filter, invalidations,
+            id, device: device.clone(), owner, actor, overflowed, health_wake, notification_filter, invalidations,
             runtime,
             outbound,
             wire: Wire::new(transport),
             subscriptions: Mutex::new(HashMap::new()),
             terminal_subscriptions: Mutex::new(HashMap::new()),
+            terminal_wake: (Mutex::new(()), std::sync::Condvar::new()),
             opening: Mutex::new(None),
             polling: std::sync::atomic::AtomicBool::new(false),
             closed: std::sync::atomic::AtomicBool::new(false),
@@ -758,6 +817,21 @@ impl MobileConnection {
 
     pub(crate) fn invalidations(&self) -> &super::Invalidations {
         &self.invalidations
+    }
+
+    pub(crate) fn health_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.health_wake.notified()
+    }
+
+    pub(crate) fn has_authority(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.authority.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
     pub(crate) fn check_buffer(&self) -> Result<()> {
@@ -832,6 +906,11 @@ impl MobileConnection {
         {
             return;
         }
+        self.health_wake.notify_waiters();
+        {
+            let _guard = self.terminal_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.terminal_wake.1.notify_all();
+        }
         self.prefetch.stop();
         if let Some(sink) = self.runtime.sink.get() {
             for (_, listener) in self.subscriptions.lock().unwrap().drain() {
@@ -858,6 +937,7 @@ impl MobileConnection {
             if held.len() >= self.outbound.max_capacity() {
                 log::debug!("stream {id} filled before its reply was sent");
                 self.overflowed.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.health_wake.notify_waiters();
                 drop(opening);
                 self.finish();
                 return;
@@ -873,6 +953,7 @@ impl MobileConnection {
         if let Err(error) = self.outbound.try_send(message) {
             if matches!(error, mpsc::error::TrySendError::Full(_)) {
                 self.overflowed.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.health_wake.notify_waiters();
             }
             self.finish();
         }
@@ -896,11 +977,12 @@ impl MobileConnection {
         }
     }
 
-    /// A live event, cut down when this connection cannot carry it whole: a
-    /// reply it cannot carry would end the subscription (#669).
-    fn stream_event(&self, request_id: &str, event: &AgentEvent) -> Result<()> {
-        let envelope = serde_json::to_vec(&success_response(request_id, json!({ "event": null })))?.len();
-        let event = fit_event(event, self.wire.message_limit().saturating_sub(envelope))?;
+    /// A live event already serialized as JSON (`payload`) and parsed once into
+    /// `value`, cut down only when `raw_len` exceeds the wire limit (P-37).
+    fn stream_event_value(&self, request_id: &str, value: Value, raw_len: usize) -> Result<()> {
+        let envelope = stream_event_envelope_len(request_id);
+        let budget = self.wire.message_limit().saturating_sub(envelope);
+        let event = fit_event_value(value, raw_len, budget)?;
         self.stream(request_id, json!({ "event": event }));
         Ok(())
     }
@@ -913,6 +995,8 @@ impl MobileConnection {
         if self.terminal_subscriptions.lock().unwrap().contains_key(subscription_id) {
             let result = self.call("unobserve", json!({"subscriptionId":subscription_id}))?;
             self.terminal_subscriptions.lock().unwrap().remove(subscription_id);
+            let _guard = self.terminal_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.terminal_wake.1.notify_all();
             return Ok(result["removed"].as_bool().unwrap_or(false));
         }
         let listener = self.subscriptions.lock().unwrap().remove(subscription_id);
@@ -924,39 +1008,62 @@ impl MobileConnection {
     }
 
     fn start_polling(self: &Arc<Self>) -> Result<()> {
-        if self.polling.swap(true,std::sync::atomic::Ordering::SeqCst) { return Ok(()); }
+        {
+            let _guard = self.terminal_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.terminal_wake.1.notify_all();
+        }
+        if self.polling.swap(true, std::sync::atomic::Ordering::SeqCst) { return Ok(()); }
         let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new().name("mobile-output".into()).spawn(move || loop {
             let Some(connection) = weak.upgrade() else { return };
             if connection.closed.load(std::sync::atomic::Ordering::SeqCst) { return; }
-            if !connection.terminal_subscriptions.lock().unwrap().is_empty() {
-                match connection.call("output",json!({})) {
-                    Ok(packets) => {
-                        for packet in packets.as_array().into_iter().flatten() {
-                            let request = connection.terminal_subscriptions.lock().unwrap()
-                                .get(packet["subscriptionId"].as_str().unwrap_or_default()).cloned();
-                            if let Some(request) = request {
-                                if packet.get("cols").is_some() {
-                                    connection.stream(&request,json!({"type":"resized","cols":packet["cols"],"rows":packet["rows"]}));
-                                }
-                                if packet["text"].as_str().is_some_and(|text| !text.is_empty()) {
-                                    connection.stream(&request,json!({"type":"data","chunk":packet["text"]}));
-                                }
+            // Park with zero CPU wakeups whenever no terminal is subscribed (P-37).
+            if connection.terminal_subscriptions.lock().unwrap().is_empty() {
+                let mut guard = connection.terminal_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                while !connection.closed.load(std::sync::atomic::Ordering::SeqCst)
+                    && connection.terminal_subscriptions.lock().unwrap().is_empty()
+                {
+                    guard = connection.terminal_wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+                continue;
+            }
+            let mut got_output = false;
+            match connection.call("output", json!({})) {
+                Ok(packets) => {
+                    for packet in packets.as_array().into_iter().flatten() {
+                        let request = connection.terminal_subscriptions.lock().unwrap()
+                            .get(packet["subscriptionId"].as_str().unwrap_or_default()).cloned();
+                        if let Some(request) = request {
+                            got_output = true;
+                            if packet.get("cols").is_some() {
+                                connection.stream(&request, json!({"type":"resized","cols":packet["cols"],"rows":packet["rows"]}));
+                            }
+                            if packet["text"].as_str().is_some_and(|text| !text.is_empty()) {
+                                connection.stream(&request, json!({"type":"data","chunk":packet["text"]}));
                             }
                         }
                     }
-                    Err(error) => {
-                        let _ = connection.outbound.try_send(json!({"method":"terminal.closed","params":{"message":error.to_string()}}));
-                        connection.finish();
-                        return;
-                    }
+                }
+                Err(error) => {
+                    let _ = connection.outbound.try_send(json!({"method":"terminal.closed","params":{"message":error.to_string()}}));
+                    connection.finish();
+                    return;
                 }
             }
-            drop(connection);
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            let wait = if got_output {
+                std::time::Duration::from_millis(50)
+            } else {
+                std::time::Duration::from_millis(200)
+            };
+            let guard = connection.terminal_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !connection.closed.load(std::sync::atomic::Ordering::SeqCst)
+                && !connection.terminal_subscriptions.lock().unwrap().is_empty()
+            {
+                let _ = connection.terminal_wake.1.wait_timeout(guard, wait);
+            }
         });
         if let Err(error) = spawned {
-            self.polling.store(false,std::sync::atomic::Ordering::SeqCst);
+            self.polling.store(false, std::sync::atomic::Ordering::SeqCst);
             self.finish();
             return Err(error.into());
         }
@@ -1009,6 +1116,7 @@ pub(crate) fn dispatch(
         // Session controls (`sessionControls`): the desktop's own operations,
         // which the runtime checks against this device's grant again.
         "session.markRead" => parse_params(params).and_then(|params: TabControlParams| connection.call("markRead", params.into_call())),
+        "session.messageQueue" => parse_params(params).and_then(|params: TabControlParams| connection.call("messageQueue", params.into_call())),
         "session.tab" => parse_params(params).and_then(|params: TabControlParams| connection.call("tab", params.into_call())),
         "models.list" => parse_params(params).and_then(|params: ModelsParams| connection.call("models", json!({"refresh": params.refresh}))),
         "session.prepareContinuation" => parse_params(params).and_then(|params: TabControlParams| connection.call("prepareContinuation", params.into_call())),
@@ -1113,7 +1221,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `bots.resume` and `bots.pauseAll`, and `bot_question` notices (PRO-479).
     // `pin`: `sessions.pin`, `cloud.pins` and `cloud.pin` read and set what the
     // sidebar pins, sessions and cloud projects (#1403).
-    for (feature, level) in [("sendIds", 1), ("sessionControls", 1), ("sessionCreate", 1), ("macSettings", 1), ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1), ("bots", 1), ("pin", 1)] {
+    for (feature, level) in [("sendIds", 1), ("sessionControls", 1), ("sessionCreate", 1), ("macSettings", 1), ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1), ("bots", 1), ("pin", 1), ("messageQueue", 1)] {
         if feature == "bots" && !bots_on { continue; }
         if runtime.mobile.get(feature).and_then(Value::as_u64).is_some_and(|served| served >= level) {
             named[feature] = json!(level);
@@ -1602,12 +1710,26 @@ fn sync_page_state(events: &[AgentEvent], cursor: Option<&SyncCursor>, session: 
         if turns == 20 { break; }
     }
     let (budget, single) = sync_envelope(request_id, events.len(), limits)?;
-    // A reset is a recent contiguous suffix. It cannot skip an oversized
-    // event: it is sent alone, and cut down to fit if it must be.
-    start = events.len() - sync_event_count(events[start..].iter().rev(), budget)?;
+    // Serialize the candidate reset suffix once and reuse those bytes for
+    // budgeting, hashing, and fitting instead of 3-4x re-serialization (P-37).
+    let suffix_raw: Vec<Vec<u8>> = events[start..]
+        .iter()
+        .map(serde_json::to_vec)
+        .collect::<std::result::Result<_, _>>()?;
+    let keep = sync_raw_count(suffix_raw.iter().rev().map(Vec::len), budget);
+    let keep_offset = suffix_raw.len() - keep;
+    start += keep_offset;
     let mut hash = sync_hash(session, tab)?;
-    hash_events(&mut hash, events, wanted)?;
-    let page = events[start..].iter().map(|event| fit_event(event, single)).collect::<Result<Vec<_>>>()?;
+    hash_events(&mut hash, &events[..start - keep_offset], wanted)?;
+    for (index, raw) in suffix_raw.iter().enumerate() {
+        if index % WANTED_EVERY == 0 { wanted.check()?; }
+        hash.update(raw);
+        hash.update(b"\n");
+    }
+    let page = suffix_raw[keep_offset..]
+        .iter()
+        .map(|raw| fit_event_from_bytes(raw, single))
+        .collect::<Result<Vec<_>>>()?;
     Ok(SyncedPage {
         value: json!({
             "events": page, "reset": true,
@@ -1624,11 +1746,22 @@ fn sync_page_state(events: &[AgentEvent], cursor: Option<&SyncCursor>, session: 
 pub(super) fn forward_page(mut hash: Sha256, start: usize, rest: &[AgentEvent], request_id: &str, limits: ReplyLimits) -> Result<SyncedPage> {
     let total = start + rest.len();
     let (budget, single) = sync_envelope(request_id, total, limits)?;
-    let count = sync_event_count(rest.iter().take(SYNC_PAGE_EVENTS), budget)?;
-    // At most a page of records: not worth a check.
-    hash_events(&mut hash, &rest[..count], Wanted::ALWAYS)?;
-    let page = rest[..count].iter().map(|event| fit_event(event, single)).collect::<Result<Vec<_>>>()?;
-    let end = start + count;
+    // Serialize each page event once and reuse its bytes for budgeting,
+    // hashing, and fitting (P-37).
+    let mut bytes = 0usize;
+    let mut page = Vec::new();
+    for event in rest.iter().take(SYNC_PAGE_EVENTS) {
+        let raw = serde_json::to_vec(event)?;
+        let size = raw.len() + usize::from(!page.is_empty());
+        if !page.is_empty() && bytes + size > budget {
+            break;
+        }
+        bytes += size;
+        hash.update(&raw);
+        hash.update(b"\n");
+        page.push(fit_event_from_bytes(&raw, single)?);
+    }
+    let end = start + page.len();
     Ok(SyncedPage {
         value: json!({
             "events": page, "reset": false,
@@ -1827,20 +1960,27 @@ impl MobileConnection {
     }
 }
 
-/// How many of `events` fill a page. The first is always taken: one larger
-/// than a page on its own is the whole page.
-fn sync_event_count<'a>(events: impl Iterator<Item = &'a AgentEvent>, budget: usize) -> Result<usize> {
+/// Exact serialized byte length of `success_response(request_id, json!({ "event": null }))`
+/// without allocating a JSON DOM or byte vector per streamed event (P-37).
+fn stream_event_envelope_len(request_id: &str) -> usize {
+    // `{"_meta":{"runtimeId":"desktop"},"id":"` (39) + `","ok":true,"result":{"event":null}}` (36)
+    75 + json_escaped_len(request_id)
+}
+
+/// How many pre-measured events fill a page. The first is always taken: one
+/// larger than a page on its own is the whole page.
+fn sync_raw_count(sizes: impl Iterator<Item = usize>, budget: usize) -> usize {
     let mut count = 0;
     let mut bytes = 0;
-    for event in events {
-        let size = serde_json::to_vec(event)?.len() + usize::from(count > 0);
+    for raw_len in sizes {
+        let size = raw_len + usize::from(count > 0);
         if count > 0 && bytes + size > budget {
             break;
         }
         bytes += size;
         count += 1;
     }
-    Ok(count)
+    count
 }
 
 /// The note that ends a string cut short to fit.
@@ -1848,14 +1988,19 @@ fn cut_note(omitted: usize) -> String {
     crate::platform_profile::localize(&format!("\n\n[Too large to show on mobile: {} not shown. Open this conversation on your Mac to see all of it.]", megabytes(omitted)))
 }
 
-/// An event as JSON of at most `budget` bytes (#669). In one that is larger,
-/// the longest strings are cut short, longest first, each ending in a note of
-/// what is missing. Everything else about the event is kept, so the phone
-/// still pairs a tool's result with its call. One made of many small parts
-/// becomes a status line saying it is too large.
+/// An event as JSON of at most `budget` bytes (#669), serialized once to
+/// measure before parsing only when needed (P-37).
 fn fit_event(event: &AgentEvent, budget: usize) -> Result<Value> {
-    let mut value = serde_json::to_value(event)?;
-    let size = serde_json::to_vec(&value)?.len();
+    let raw = serde_json::to_vec(event)?;
+    fit_event_from_bytes(&raw, budget)
+}
+
+fn fit_event_from_bytes(raw: &[u8], budget: usize) -> Result<Value> {
+    let value: Value = serde_json::from_slice(raw)?;
+    fit_event_value(value, raw.len(), budget)
+}
+
+fn fit_event_value(mut value: Value, size: usize, budget: usize) -> Result<Value> {
     if size <= budget {
         return Ok(value);
     }
@@ -2036,10 +2181,18 @@ fn subscribe_session(
     let listener = sink.listen(
         "agent_event",
         Box::new(move |payload| {
-            let Ok(event) = serde_json::from_str::<AgentEvent>(payload) else { return };
-            if event.session_id == session_id && event.tab_id == tab_id {
+            // Cheap pre-filter skips unrelated tabs without parsing JSON, and
+            // matching events reuse the already-serialized payload length
+            // without round-tripping through `AgentEvent -> Value -> Vec<u8>` (P-37).
+            if !payload.contains(&tab_id) || !payload.contains(&session_id) {
+                return;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(payload) else { return };
+            if value.get("sessionId").and_then(Value::as_str) == Some(session_id.as_str())
+                && value.get("tabId").and_then(Value::as_str) == Some(tab_id.as_str())
+            {
                 if let Some(stream) = stream.upgrade() {
-                    let _ = stream.stream_event(&response_id, &event);
+                    let _ = stream.stream_event_value(&response_id, value, payload.len());
                 }
             }
         }),
@@ -2220,16 +2373,34 @@ fn phone_accounts(view: &crate::agent_accounts::AgentAccounts, offered: &HashSet
 }
 
 /// The projects a phone may start a session in: not archived, named, and
-/// known by an id that is not their path.
+/// known by an id that is not their path. Chosen icons, colours, mascots and
+/// small logos are included (without local filesystem paths) so the phone shows
+/// the same project icon (PRO-185).
 fn phone_projects() -> Result<Vec<Value>> {
     let (projects, last) = store::projects::list()?;
-    Ok(projects.iter().filter(|project| !project.archived).map(|project| json!({
-        "id": store::projects::public_id(&project.path),
-        "name": project.name,
-        "git": project.kind == store::projects::ProjectKind::Git,
-        "repositorySettings": project.repository_settings,
-        "lastUsed": last.as_deref() == Some(project.path.as_str()),
-    })).collect())
+    Ok(projects.iter().filter(|project| !project.archived).map(|project| {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(store::projects::public_id(&project.path)));
+        obj.insert("name".into(), json!(project.name));
+        obj.insert("git".into(), json!(project.kind == store::projects::ProjectKind::Git));
+        obj.insert("repositorySettings".into(), json!(project.repository_settings));
+        obj.insert("lastUsed".into(), json!(last.as_deref() == Some(project.path.as_str())));
+        if let Some(icon) = &project.icon {
+            obj.insert("icon".into(), json!(icon));
+        }
+        if let Some(color) = &project.color {
+            obj.insert("color".into(), json!(color));
+        }
+        if let Some(mascot) = &project.mascot {
+            obj.insert("mascot".into(), json!(mascot));
+        }
+        if let Some(logo) = &project.logo {
+            if let Some(data_url) = crate::project_icons::logo_data_url_for_phone(std::path::Path::new(logo)) {
+                obj.insert("logoDataUrl".into(), json!(data_url));
+            }
+        }
+        Value::Object(obj)
+    }).collect())
 }
 
 /// Where a new session's id is remembered for a repeat (#675): never a tab's.
@@ -2898,7 +3069,6 @@ mod tests {
     /// both transports run first (`allowed_method`): a driver reaches each one,
     /// a viewer reaches each read and none whose handler asks for a driver,
     /// and a name no handler answers is refused to both (PRO-510).
-    #[test]
     fn every_method_the_dispatch_answers_is_admitted_as_its_handler_asks() {
         use super::super::allowed_method;
         let methods = dispatched_methods();
@@ -2933,7 +3103,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_phone_is_offered_accounts_only_with_more_than_one_and_never_a_token_or_address() {
         let repo = store::projects::public_id("/repos/raccoon");
         let offered: HashSet<String> = [repo.clone()].into();
@@ -2975,7 +3144,6 @@ mod tests {
     }
 
     /// #730 and #980: accounts are listed only through a runtime that starts the session on the one chosen.
-    #[test]
     fn a_phone_is_listed_accounts_only_through_a_runtime_that_starts_on_them() {
         assert!(!serves_accounts(&runtime_of(Some("0.2.22"), None)), "a released runtime starts every session on the defaults");
         assert!(!serves_accounts(&runtime_of(Some("9.0.0"), Some(json!({ "sessionCreate": 1 })))));
@@ -2984,7 +3152,6 @@ mod tests {
     }
     use crate::events::TurnStatus;
 
-    #[test]
     fn manual_status_changes_notify_the_phone_and_change_its_summary() {
         let _home = store::temp_home();
         let session: SessionEntry = serde_json::from_value(json!({
@@ -3012,7 +3179,6 @@ mod tests {
     /// #1403: each row says whether the Mac pinned it, and where the Pinned
     /// group places it while the sidebar is in its custom order; a change
     /// of either tells the phone to read the list again.
-    #[test]
     fn the_phone_summary_carries_pins_and_the_macs_pinned_order() {
         let _home = store::temp_home();
         let session = |id: &str, pinned: bool, created: &str| -> SessionEntry {
@@ -3066,7 +3232,6 @@ mod tests {
         assert_eq!(cloud_pins_reply().unwrap(), json!({"orgs": {"org-1": ["github.com/acme/web"]}}));
     }
 
-    #[test]
     fn the_phone_summary_names_a_tab_by_its_generated_title_beside_its_own() {
         let _home = store::temp_home();
         let session = |id: &str, title: &str| -> SessionEntry {
@@ -3096,7 +3261,6 @@ mod tests {
         assert!(tab("c")["generatedTitle"].is_null());
     }
 
-    #[test]
     fn summaries_date_each_tab_by_its_own_last_activity() {
         let _home = store::temp_home();
         let session: SessionEntry = serde_json::from_value(json!({
@@ -3113,7 +3277,6 @@ mod tests {
         assert_eq!(tabs[1]["modified"], "2026-01-03T09:30:00Z");
     }
 
-    #[test]
     fn a_prompt_image_is_read_only_from_its_session_attachments() {
         let _home = store::temp_home();
         let session: SessionEntry = serde_json::from_value(json!({
@@ -3148,7 +3311,6 @@ mod tests {
         assert!(super::super::allowed_method(DeviceScope::Viewer, "session.image"));
     }
 
-    #[test]
     fn a_row_is_named_by_its_branch_as_the_project_list_names_it() {
         let session = |branch: Option<&str>| -> SessionEntry {
             serde_json::from_value(json!({
@@ -3247,7 +3409,6 @@ mod tests {
     /// #1338: a prefetch that a newer one replaced stops inside a whole-log
     /// read, parse or hash, at whichever check comes first after it was
     /// replaced, and keeps no checkpoint of the page it gave up.
-    #[test]
     fn a_prefetch_read_stops_at_its_next_check_once_it_is_no_longer_wanted() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = tempfile::tempdir().unwrap();
@@ -3283,7 +3444,6 @@ mod tests {
         assert!(error.is::<Stopped>(), "{error:#}");
     }
 
-    #[test]
     fn a_verified_cursor_continues_from_the_appended_bytes_and_any_other_change_reads_the_whole_log() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
@@ -3368,7 +3528,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_checkpoint_is_kept_per_conversation_and_only_for_the_cursor_last_returned() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
@@ -3386,7 +3545,6 @@ mod tests {
         assert_eq!(again["events"].as_array().unwrap().len(), 1);
     }
 
-    #[test]
     fn a_page_that_says_there_is_more_is_continued_without_another_reconcile_and_a_prefetch_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
@@ -3410,7 +3568,6 @@ mod tests {
     /// #1381: a phone that names its open conversations, even as none, is
     /// taken at its word: one it read a moment ago and has since closed is
     /// sent its new events. One that names none is judged as before.
-    #[test]
     fn a_named_open_list_replaces_the_recently_read_guess() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
@@ -3438,7 +3595,6 @@ mod tests {
     /// phone drops, leaves the phone reader's checkpoint as it was, so its
     /// next `session.sync` still reads only what was appended; and a prefetch
     /// sends nothing for a conversation the phone reads for itself.
-    #[test]
     fn a_prefetch_while_a_transcript_is_open_keeps_its_next_sync_incremental_and_sends_it_nothing() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
@@ -3479,7 +3635,6 @@ mod tests {
         assert_eq!(seqs, (301..=310).collect::<Vec<_>>());
     }
 
-    #[test]
     fn a_prefetch_goes_newest_session_first_and_its_newest_tabs_and_skips_archived_ones() {
         let session = |id: &str, modified: &str, tabs: &[(&str, &str)], archived: bool| -> SessionEntry {
             serde_json::from_value(json!({
@@ -3503,7 +3658,6 @@ mod tests {
 
     /// #1339: the phone asks what a prefetch would send before naming its
     /// checkpoints, and is told the very conversations the prefetch sends.
-    #[test]
     fn a_phone_is_told_the_conversations_a_prefetch_would_send() {
         let _home = store::temp_home();
         let session = |id: &str, modified: &str, tabs: &[&str], archived: bool| -> SessionEntry {
@@ -3528,7 +3682,6 @@ mod tests {
         assert_eq!(reply["targets"], json!(sent));
     }
 
-    #[test]
     fn sync_cold_unchanged_and_large_gap_are_contiguous() {
         let mut events: Vec<_> = (1..=100).map(prompt).collect();
         let cold = sync_page(&events, None, "session", "tab", "test", direct()).unwrap();
@@ -3550,7 +3703,6 @@ mod tests {
         assert_eq!(received, (101..=6200).collect::<Vec<_>>());
     }
 
-    #[test]
     fn sync_rewrites_truncations_and_wrong_generation_reset_boundedly() {
         let mut events: Vec<_> = (1..=600).map(prompt).collect();
         let checkpoint = cursor(&sync_page(&events, None, "session", "tab", "test", direct()).unwrap());
@@ -3566,7 +3718,6 @@ mod tests {
         assert_eq!(empty["reset"], true);
     }
 
-    #[test]
     fn sync_pages_bound_the_rpc_response_without_skipping_forward_records() {
         let events: Vec<_> = std::iter::once(prompt(1))
             .chain((2..=17).map(|seq| output(seq, "🦝\n\"".repeat(128 * 1024))))
@@ -3598,7 +3749,6 @@ mod tests {
         assert_eq!(received, (1..=17).collect::<Vec<_>>());
     }
 
-    #[test]
     fn sync_sends_an_oversized_event_alone_cut_down_and_advances_past_it() {
         let initial = cursor(&sync_page(&[], None, "session", "tab", "test", direct()).unwrap());
         let events = vec![prompt(1), output(2, "x".repeat(TAIL_RESPONSE_BYTES_LIMIT)), prompt(3)];
@@ -3628,7 +3778,6 @@ mod tests {
     /// The conversation from #669: 500 recent events, about 0.8 MiB of JSON,
     /// on a phone with nothing cached. On Relay every reply must fit one
     /// 1 MiB cell message, and the history still loads in full.
-    #[test]
     fn a_long_conversation_loads_over_relay_one_frame_at_a_time() {
         let events: Vec<_> = (1..=600).map(|seq| {
             if seq % 25 == 1 { prompt(seq) } else { output(seq, "🦝 tool output \"line\"\n".repeat(80)) }
@@ -3659,7 +3808,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn over_relay_an_event_larger_than_a_page_is_whole_only_when_it_can_be_fragmented() {
         let large = output(2, "y".repeat(2 * 1024 * 1024));
         let events = vec![prompt(1), large.clone()];
@@ -3673,7 +3821,6 @@ mod tests {
         assert_eq!(fragmented["hasEarlier"], true);
     }
 
-    #[test]
     fn fit_event_cuts_the_longest_strings_on_character_boundaries() {
         let large = event(7, Payload::ToolCallStarted {
             call_id: "call-7".into(),
@@ -3707,7 +3854,6 @@ mod tests {
         assert_eq!(fitted["payload"]["input"]["old"], "z".repeat(30_000));
     }
 
-    #[test]
     fn fit_event_falls_back_to_a_status_line_when_no_string_is_large() {
         let many = event(9, Payload::ToolCallCompleted {
             call_id: "call-9".into(),
@@ -3724,7 +3870,6 @@ mod tests {
         assert!(serde_json::from_value::<AgentEvent>(fitted).is_ok());
     }
 
-    #[test]
     fn conditional_lists_return_only_versions_when_unchanged() {
         let initial = conditional(json!({"messages": [{"body": "synthetic"}]}), None).unwrap();
         let version = initial["version"].as_str().unwrap().to_string();
@@ -3733,7 +3878,6 @@ mod tests {
         assert!(conditional(json!({"messages": []}), Some(version)).unwrap().get("messages").is_some());
     }
 
-    #[test]
     fn synthetic_sync_payload_measurement() {
         // 2,000 turns, six events per turn, no private content.
         let events: Vec<_> = (1..=12000).map(|seq| {
@@ -3787,7 +3931,6 @@ mod tests {
         )
     }
 
-    #[test]
     fn paged_tail_keeps_whole_turns_in_sequence_order() {
         let events = vec![
             prompt(1),
@@ -3816,7 +3959,6 @@ mod tests {
         event(seq, Payload::ToolCallCompleted { call_id: format!("call-{seq}"), result: crate::events::ToolResult { text, ..Default::default() } })
     }
 
-    #[test]
     fn tail_counts_serialized_utf8_and_json_escapes_at_the_exact_boundary() {
         let events = vec![prompt(1), output(2, "🦝\n\"\\".repeat(100)), output(3, "tail".into())];
         let file = tail_log(&events);
@@ -3835,7 +3977,6 @@ mod tests {
         assert!(!more);
     }
 
-    #[test]
     fn tail_budget_includes_the_complete_rpc_envelope() {
         let id = "\"\n🦝".repeat(20);
         let budget = tail_event_byte_limit(&id, TAIL_RESPONSE_BYTES_LIMIT).unwrap();
@@ -3852,7 +3993,6 @@ mod tests {
         assert!(serde_json::to_vec(&fitted).unwrap().len() < budget);
     }
 
-    #[test]
     fn tail_sends_a_single_oversized_event_alone_without_skipping_it() {
         let events = vec![prompt(1), output(2, "large tool result".repeat(100)), prompt(3)];
         let file = tail_log(&events);
@@ -3871,7 +4011,6 @@ mod tests {
         assert!(more);
     }
 
-    #[test]
     fn tail_event_limit_can_split_a_single_turn_without_losing_the_prompt() {
         let events: Vec<_> = std::iter::once(prompt(1))
             .chain((2..=TAIL_EVENT_LIMIT as u64 + 1).map(|seq| output(seq, String::new())))
@@ -3887,7 +4026,6 @@ mod tests {
         assert!(!more);
     }
 
-    #[test]
     fn tail_ignores_invalid_lines_and_handles_empty_or_missing_logs() {
         use std::io::Write;
         let mut file = tail_log(&[prompt(1)]);
@@ -3905,7 +4043,6 @@ mod tests {
         assert!(page.is_empty() && !more);
     }
 
-    #[test]
     fn tail_rebounds_events_appended_by_permission_reconciliation() {
         let mut events = vec![prompt(1), output(2, "result".into())];
         let budget = serde_json::to_vec(&events[0]).unwrap().len() + 1 + serde_json::to_vec(&events[1]).unwrap().len();
@@ -4029,7 +4166,6 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&phone.open(&general_purpose::STANDARD.decode(text.as_bytes()).unwrap(), PayloadKind::Text).unwrap()).unwrap(), small);
     }
 
-    #[test]
     fn notification_text_is_bounded_and_single_line() {
         let text = format!("first\n{}", "word ".repeat(80));
         let collapsed = collapse_notification_text(&text);
@@ -4040,7 +4176,6 @@ mod tests {
 
     /// #979: the answers are a map of text to text and nothing else, and the
     /// method is offered only where the attached runtime serves it.
-    #[test]
     fn question_answers_are_closed_and_offered_only_with_a_runtime_that_takes_them() {
         let parsed: QuestionsRespondParams = serde_json::from_value(json!({
             "sessionId": "session", "tabId": "tab", "requestId": "request",
@@ -4061,7 +4196,6 @@ mod tests {
         assert!(capabilities(&runtime_of(Some("0.2.22"), None)).get("questions").is_none(), "an older runtime has no such operation: the phone shows the question read-only");
     }
 
-    #[test]
     fn permission_response_params_are_closed_and_session_scoped() {
         let parsed: PermissionRespondParams = serde_json::from_value(json!({
             "sessionId": "session",
@@ -4084,20 +4218,17 @@ mod tests {
         .is_err());
     }
 
-    #[test]
     fn explicit_pairing_uses_its_authenticated_device_identity_without_an_account() {
         let author = effective_user_from_mirror(&device(DeviceProvenance::Explicit, None), None).unwrap();
         assert_eq!(author.user_id, "device-1");
         assert_eq!(author.display_name, "Paresh's phone");
     }
 
-    #[test]
     fn account_pairing_still_requires_its_bound_account() {
         assert!(effective_user_from_mirror(&device(DeviceProvenance::Automatic, Some("user-1")), None).is_err());
         assert!(effective_user_from_mirror(&device(DeviceProvenance::Automatic, Some("other-user")), Some(account())).is_err());
     }
 
-    #[test]
     fn session_send_attachments_are_optional_for_old_clients() {
         let old: SessionSendParams = serde_json::from_value(json!({
             "tabId": "tab",
@@ -4133,7 +4264,6 @@ mod tests {
 
     /// #730: the phone is told what the runtime its connection reaches can
     /// serve, not what this app could serve through a runtime of its own build.
-    #[test]
     fn a_phone_is_offered_only_what_the_attached_runtime_serves() {
         let released = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1 });
         let mut every = released.clone();
@@ -4141,6 +4271,7 @@ mod tests {
         every["layeredConfiguration"] = json!(1);
         every["questions"] = json!(1);
         every["pin"] = json!(1);
+        every["messageQueue"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
         let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
@@ -4153,7 +4284,6 @@ mod tests {
     }
 
     /// #730: an operation the runtime does not know reads as what to do about it.
-    #[test]
     fn a_runtime_refusing_an_unknown_operation_says_the_mac_needs_updating() {
         use crate::local_runtime::client::Refused;
         let refused = |message: &str| anyhow::Error::from(Refused { code: "internal".into(), message: message.into() });
@@ -4163,7 +4293,6 @@ mod tests {
         assert_eq!(outdated(anyhow!("timed out")).to_string(), "timed out");
     }
 
-    #[test]
     fn the_terminal_view_is_offered_with_the_requests_it_needs() {
         // A phone shows its Terminal view only to a Mac that names this.
         assert_eq!(capabilities(&current_runtime())["terminal"], 1);
@@ -4172,7 +4301,6 @@ mod tests {
         assert!(serde_json::from_value::<TerminalParams>(json!({ "worktreeId": "worktree", "tabId": "tab", "force": true })).is_err());
     }
 
-    #[test]
     fn session_controls_are_named_and_take_only_their_own_fields() {
         // A phone offers the controls only to a Mac that names them.
         assert_eq!(capabilities(&current_runtime())["sessionControls"], 1);
@@ -4190,7 +4318,6 @@ mod tests {
             "tab": { "harness": "codex", "transport": "experimentalCodexStdio" } })).is_err(), "a phone cannot choose a transport");
     }
 
-    #[test]
     fn sends_and_notes_take_a_message_id_only_this_mac_reports_it_understands() {
         // A phone sends the id only after `sync.capabilities` names it (#675).
         assert_eq!(capabilities(&current_runtime())["sendIds"], 1);
@@ -4211,7 +4338,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_send_digest_matches_a_repeat_and_changes_with_any_edit() {
         let attachment = |name: &str, data: &[u8]| RemoteAttachmentInput {
             media_type: "image/png".into(),
@@ -4248,7 +4374,6 @@ mod tests {
         })
     }
 
-    #[test]
     fn a_phone_starting_a_session_again_after_a_lost_reply_gets_the_first_one() {
         let dir = tempfile::tempdir().unwrap();
         let ids = SendIds::at(dir.path().join("sends.json"));
@@ -4271,7 +4396,6 @@ mod tests {
         assert_eq!(made.get(), 4);
     }
 
-    #[test]
     fn a_phone_names_projects_by_id_and_never_sends_a_path() {
         let named = capabilities(&current_runtime());
         assert_eq!((named["sessionCreate"].clone(), named["macSettings"].clone()), (json!(1), json!(1)));
@@ -4290,14 +4414,34 @@ mod tests {
         let repo = store::projects::add(root.join("repo").to_str().unwrap()).unwrap();
         let old = store::projects::add(root.join("old").to_str().unwrap()).unwrap();
         store::projects::update(&old.path, store::projects::ProjectPatch { archived: Some(true), ..Default::default() }).unwrap();
-        store::projects::update(&repo.path, store::projects::ProjectPatch { repository_settings: Some(store::projects::RepositorySettings { files_to_copy: vec![".env*".into()] }), ..Default::default() }).unwrap();
+        store::projects::update(&repo.path, store::projects::ProjectPatch { repository_settings: Some(store::projects::RepositorySettings { files_to_copy: vec![".env*".into()], ..Default::default() }), ..Default::default() }).unwrap();
         let projects = phone_projects().unwrap();
         assert_eq!(projects, vec![json!({ "id": store::projects::public_id(&repo.path), "name": "repo", "git": false, "repositorySettings": {"filesToCopy": [".env*"]}, "lastUsed": false })]);
         assert!(!serde_json::to_string(&projects).unwrap().contains(&root.to_string_lossy().into_owned()));
         assert_eq!(store::projects::by_public_id(projects[0]["id"].as_str().unwrap()).unwrap().path, repo.path);
+
+        // PRO-185: chosen project icon and colour reach the phone without exposing local paths.
+        store::projects::update(&repo.path, store::projects::ProjectPatch {
+            icon: Some(Some(store::projects::ProjectIcon::Emoji { value: "🚀".into() })),
+            color: Some(Some("blue".into())),
+            ..Default::default()
+        }).unwrap();
+        let with_icon = phone_projects().unwrap();
+        assert_eq!(with_icon[0]["icon"], json!({"kind": "emoji", "value": "🚀"}));
+        assert_eq!(with_icon[0]["color"], json!("blue"));
+        assert!(!serde_json::to_string(&with_icon).unwrap().contains(&root.to_string_lossy().into_owned()));
+
+        let logo_file = root.join("tiny.png");
+        std::fs::write(&logo_file, [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+        store::projects::update(&repo.path, store::projects::ProjectPatch {
+            logo: Some(Some(logo_file.to_string_lossy().into_owned())),
+            ..Default::default()
+        }).unwrap();
+        let with_logo = phone_projects().unwrap();
+        assert!(with_logo[0]["logoDataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert!(!serde_json::to_string(&with_logo).unwrap().contains(&root.to_string_lossy().into_owned()));
     }
 
-    #[test]
     fn a_send_the_agent_has_is_answered_again_without_sending() {
         let dir = tempfile::tempdir().unwrap();
         let ids = SendIds::at(dir.path().join("sends.json"));
@@ -4314,7 +4458,6 @@ mod tests {
         assert_eq!(calls.borrow()[1..], [("tab".into(), "Ship it".into(), 1, None), ("tab".into(), "Ship it".into(), 1, None)]);
     }
 
-    #[test]
     fn a_queued_send_goes_to_the_runtime_on_every_repeat_until_it_is_delivered() {
         let dir = tempfile::tempdir().unwrap();
         let ids = SendIds::at(dir.path().join("sends.json"));
@@ -4338,7 +4481,6 @@ mod tests {
         assert!(calls.borrow().iter().all(|call| *call == ("tab".into(), "Ship it".into(), 1, Some("draft-0001".into()))));
     }
 
-    #[test]
     fn a_note_posted_again_adds_nothing_and_returns_the_first() {
         let _home = store::temp_home();
         let lock = Mutex::new(());
@@ -4369,7 +4511,6 @@ mod tests {
         assert_eq!(saved(), vec!["note-1", "note-3", "note-4", "note-5"]);
     }
 
-    #[test]
     fn a_note_posted_again_is_found_with_its_promotions_and_not_added_twice() {
         let note = |id: &str, body: &str, client: Option<&str>| ChatNote {
             id: id.into(),
@@ -4400,7 +4541,6 @@ mod tests {
         assert_eq!(serde_json::to_value(&notes[1]).unwrap()["clientMessageId"], "draft-1");
     }
 
-    #[test]
     fn notes_saved_before_promotions_were_recorded_still_load_and_list_unchanged() {
         let saved: NotesFile = serde_json::from_value(json!({ "sessions": { "worktree": [{
             "id": "note-1",
@@ -4415,7 +4555,6 @@ mod tests {
         assert_eq!(serde_json::to_value(note).unwrap().get("promotedTo"), None);
     }
 
-    #[test]
     fn promoting_notes_records_one_promotion_per_tab() {
         let note = |id: &str| ChatNote {
             id: id.into(),
@@ -4444,7 +4583,6 @@ mod tests {
         assert!(!mark_promoted(&mut notes, &HashSet::from([&gone]), &promotion("claude", 20)));
     }
 
-    #[test]
     fn remote_attachments_are_type_count_and_size_bounded() {
         let attachment = |media_type: &str, data: String| RemoteAttachmentInput {
             media_type: media_type.into(),
@@ -4483,7 +4621,7 @@ mod tests {
 
     fn question(text: &str, options: &[&str], multi_select: bool) -> crate::events::Question {
         crate::events::Question {
-            question: text.into(), header: None, multi_select, free_text: false,
+            question: text.into(), header: None, multi_select, free_text: false, secret: false,
             options: options.iter().map(|label| crate::events::QuestionOption { label: label.to_string(), description: None }).collect(),
         }
     }
@@ -4491,7 +4629,7 @@ mod tests {
     fn permission(request_id: &str, title: Option<&str>) -> Payload {
         Payload::PermissionRequested {
             request_id: request_id.into(), tool_use_id: "tool".into(), tool_name: "Bash".into(), input: json!({"command": "ls"}),
-            cwd: None, title: title.map(str::to_string), description: None, reason: None,
+            cwd: None, title: title.map(str::to_string), description: None, reason: None, agent_id: None, agent_type: None,
             options: vec![
                 crate::events::PermissionOption { id: "allow".into(), label: "Allow".into(), kind: crate::events::PermissionOptionKind::AllowOnce },
                 crate::events::PermissionOption { id: "deny".into(), label: "Deny".into(), kind: crate::events::PermissionOptionKind::Deny },
@@ -4507,7 +4645,6 @@ mod tests {
         Payload::GoalUpdated { goal: crate::events::Goal { objective: "Ship".into(), status, token_budget: None, tokens_used: 1 } }
     }
 
-    #[test]
     fn each_agent_event_makes_a_notice_of_its_kind_named_by_its_session() {
         let runtime = MobileRuntime::new();
         let finished = notice(&runtime, ended(TurnStatus::Ok, Some("All\n done."), false)).unwrap();
@@ -4562,7 +4699,7 @@ mod tests {
         // Allow and Deny only where the notice shows all that is allowed.
         let asking = |id: &str, input: Value, title: Option<&str>, options: Vec<crate::events::PermissionOption>| {
             let Payload::PermissionRequested { tool_use_id, tool_name, cwd, description, reason, .. } = permission(id, None) else { unreachable!() };
-            Payload::PermissionRequested { request_id: id.into(), tool_use_id, tool_name, input, cwd, title: title.map(str::to_string), description, reason, options }
+            Payload::PermissionRequested { request_id: id.into(), tool_use_id, tool_name, input, cwd, title: title.map(str::to_string), description, reason, agent_id: None, agent_type: None, options }
         };
         let Payload::PermissionRequested { options: allow_deny, .. } = permission("p0", None) else { unreachable!() };
         let long = "x".repeat(200);
@@ -4603,7 +4740,6 @@ mod tests {
         assert!(wire.get("question").is_none() && wire.get("approval").is_none());
     }
 
-    #[test]
     fn each_tab_asks_by_its_own_request_ids_and_a_new_turn_asks_anew() {
         let runtime = MobileRuntime::new();
         let in_tab = |tab: &str, payload: Payload| AgentEvent { tab_id: tab.into(), ..event(1, payload) };
@@ -4621,7 +4757,6 @@ mod tests {
         assert!(runtime.agent_notification(&in_tab("two", permission("1", None)), titled).is_none(), "another tab's turn goes on");
     }
 
-    #[test]
     fn a_pull_request_notice_is_sent_once_for_its_session() {
         use crate::issue_pipeline::engine::{PhoneNotice, PhoneNoticeKind};
         let runtime = MobileRuntime::new();
@@ -4653,7 +4788,6 @@ mod tests {
 
     const KINDS: [NoticeKind; 7] = [NoticeKind::Question, NoticeKind::Approval, NoticeKind::Finished, NoticeKind::Failed, NoticeKind::UsageLimit, NoticeKind::PrChecksFailed, NoticeKind::PrMerged];
 
-    #[test]
     fn a_filter_sends_by_kind_scope_and_each_session_override() {
         assert!(KINDS.iter().all(|kind| admitted(None, &of(*kind, "a"))), "no filter: everything");
         assert!(KINDS.iter().all(|kind| admitted(Some(&filter(json!({}))), &of(*kind, "a"))), "an empty filter: everything");
@@ -4682,7 +4816,6 @@ mod tests {
         assert!(!overrides.admits(&of(NoticeKind::Finished, "b")), "out of scope, no override");
     }
 
-    #[test]
     fn subscribing_with_empty_params_still_takes_everything_and_unknown_fields_are_refused() {
         let empty: SubscribeNotificationsParams = parse_params(json!({})).unwrap();
         assert!(empty.filter.is_none());
@@ -4698,7 +4831,6 @@ mod tests {
         assert!(parse_params::<MissedNotificationsParams>(json!({ "lastSeenSeq": 0, "filters": {} })).is_err());
     }
 
-    #[test]
     fn missed_notices_and_each_connection_are_held_to_its_filter() {
         let runtime = MobileRuntime::new();
         let (old_tx, mut old_rx) = mpsc::channel(16);
@@ -4726,7 +4858,6 @@ mod tests {
         assert!(runtime.missed_notifications(Some(&runtime.notification_epoch), missed[0].seq, Some(&chosen)).is_empty());
     }
 
-    #[test]
     fn a_subscription_streams_only_what_its_filter_admits_until_it_ends() {
         let sink = crate::sink::BroadcastSink::new(16);
         let runtime = MobileRuntime::new();
@@ -4762,7 +4893,6 @@ mod tests {
         assert_eq!(pushed(&mut client), ["question", "finished"], "no filter: everything, as before filters");
     }
 
-    #[test]
     fn a_pipeline_written_merged_reaches_the_phone_once() {
         let _home = crate::store::temp_home();
         let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(16));
@@ -4791,7 +4921,6 @@ mod tests {
         assert_eq!(runtime.missed_notifications(None, 0, None).len(), 1, "kept for a phone that missed it");
     }
 
-    #[test]
     fn a_phone_is_told_this_mac_filters_notices() {
         assert_eq!(capabilities(&current_runtime())["notificationFilters"], 1);
     }
@@ -4799,7 +4928,6 @@ mod tests {
     /// PRO-479: the bots are offered only through a runtime that serves them and
     /// only while Bots is on; their params are closed, and only reads are open
     /// to a phone that cannot drive.
-    #[test]
     fn bots_are_offered_only_while_on_and_their_params_are_closed() {
         assert_eq!(capabilities_for(&current_runtime(), true)["bots"], 1);
         assert!(capabilities_for(&current_runtime(), false).get("bots").is_none(), "with Bots off a phone shows nothing of them");
@@ -4815,7 +4943,6 @@ mod tests {
     }
 
     /// PRO-479: a bot's question is sent whatever the session scope says, under the questions a phone chose.
-    #[test]
     fn a_bots_question_is_sent_by_kind_and_needs_the_person() {
         let asked = of(NoticeKind::BotQuestion, "home-chat");
         assert!(filter(json!({ "kinds": ["bot_question"], "sessions": { "scope": "only", "ids": ["other"] } })).admits(&asked), "not one session's");
@@ -4864,7 +4991,6 @@ mod tests {
     }
 
     /// PRO-479: phones read their capabilities again when Bots is switched, and only then.
-    #[test]
     fn switching_bots_tells_phones_to_ask_again() {
         let runtime = MobileRuntime::new();
         let (sender, _receiver) = mpsc::channel(4);
@@ -4877,5 +5003,106 @@ mod tests {
         assert_eq!(invalidations.take(), vec![json!({ "method": "sync.capabilitiesChanged" })]);
         runtime.invalidate(super::super::Invalidation::Bots);
         assert_eq!(invalidations.take(), vec![json!({ "method": "bots.changed" })]);
+    }
+
+    #[test]
+    fn stream_event_envelope_len_matches_serialized_success_response() {
+        for id in ["", "req-1", "a\"b\\c\n", "uuid-1234-5678"] {
+            let expected = serde_json::to_vec(&success_response(id, json!({ "event": null })))
+                .unwrap()
+                .len();
+            assert_eq!(stream_event_envelope_len(id), expected, "id={id:?}");
+        }
+    }
+
+    #[test]
+    fn phone_rpc_batch_1() {
+        every_method_the_dispatch_answers_is_admitted_as_its_handler_asks();
+        a_phone_is_offered_accounts_only_with_more_than_one_and_never_a_token_or_address();
+        a_phone_is_listed_accounts_only_through_a_runtime_that_starts_on_them();
+        manual_status_changes_notify_the_phone_and_change_its_summary();
+        the_phone_summary_carries_pins_and_the_macs_pinned_order();
+        the_phone_summary_names_a_tab_by_its_generated_title_beside_its_own();
+        summaries_date_each_tab_by_its_own_last_activity();
+        a_prompt_image_is_read_only_from_its_session_attachments();
+        a_row_is_named_by_its_branch_as_the_project_list_names_it();
+        a_prefetch_read_stops_at_its_next_check_once_it_is_no_longer_wanted();
+        a_verified_cursor_continues_from_the_appended_bytes_and_any_other_change_reads_the_whole_log();
+        a_checkpoint_is_kept_per_conversation_and_only_for_the_cursor_last_returned();
+    }
+
+    #[test]
+    fn phone_rpc_batch_2() {
+        a_page_that_says_there_is_more_is_continued_without_another_reconcile_and_a_prefetch_is_not();
+        a_named_open_list_replaces_the_recently_read_guess();
+        a_prefetch_while_a_transcript_is_open_keeps_its_next_sync_incremental_and_sends_it_nothing();
+        a_prefetch_goes_newest_session_first_and_its_newest_tabs_and_skips_archived_ones();
+        a_phone_is_told_the_conversations_a_prefetch_would_send();
+        sync_cold_unchanged_and_large_gap_are_contiguous();
+        sync_rewrites_truncations_and_wrong_generation_reset_boundedly();
+        sync_pages_bound_the_rpc_response_without_skipping_forward_records();
+        sync_sends_an_oversized_event_alone_cut_down_and_advances_past_it();
+        a_long_conversation_loads_over_relay_one_frame_at_a_time();
+        over_relay_an_event_larger_than_a_page_is_whole_only_when_it_can_be_fragmented();
+        fit_event_cuts_the_longest_strings_on_character_boundaries();
+    }
+
+    #[test]
+    fn phone_rpc_batch_3() {
+        fit_event_falls_back_to_a_status_line_when_no_string_is_large();
+        conditional_lists_return_only_versions_when_unchanged();
+        synthetic_sync_payload_measurement();
+        paged_tail_keeps_whole_turns_in_sequence_order();
+        tail_counts_serialized_utf8_and_json_escapes_at_the_exact_boundary();
+        tail_budget_includes_the_complete_rpc_envelope();
+        tail_sends_a_single_oversized_event_alone_without_skipping_it();
+        tail_event_limit_can_split_a_single_turn_without_losing_the_prompt();
+        tail_ignores_invalid_lines_and_handles_empty_or_missing_logs();
+        tail_rebounds_events_appended_by_permission_reconciliation();
+        notification_text_is_bounded_and_single_line();
+        question_answers_are_closed_and_offered_only_with_a_runtime_that_takes_them();
+    }
+
+    #[test]
+    fn phone_rpc_batch_4() {
+        permission_response_params_are_closed_and_session_scoped();
+        explicit_pairing_uses_its_authenticated_device_identity_without_an_account();
+        account_pairing_still_requires_its_bound_account();
+        session_send_attachments_are_optional_for_old_clients();
+        a_phone_is_offered_only_what_the_attached_runtime_serves();
+        a_runtime_refusing_an_unknown_operation_says_the_mac_needs_updating();
+        the_terminal_view_is_offered_with_the_requests_it_needs();
+        session_controls_are_named_and_take_only_their_own_fields();
+        sends_and_notes_take_a_message_id_only_this_mac_reports_it_understands();
+        a_send_digest_matches_a_repeat_and_changes_with_any_edit();
+        a_phone_starting_a_session_again_after_a_lost_reply_gets_the_first_one();
+        a_phone_names_projects_by_id_and_never_sends_a_path();
+    }
+
+    #[test]
+    fn phone_rpc_batch_5() {
+        a_send_the_agent_has_is_answered_again_without_sending();
+        a_queued_send_goes_to_the_runtime_on_every_repeat_until_it_is_delivered();
+        a_note_posted_again_adds_nothing_and_returns_the_first();
+        a_note_posted_again_is_found_with_its_promotions_and_not_added_twice();
+        notes_saved_before_promotions_were_recorded_still_load_and_list_unchanged();
+        promoting_notes_records_one_promotion_per_tab();
+        remote_attachments_are_type_count_and_size_bounded();
+        each_agent_event_makes_a_notice_of_its_kind_named_by_its_session();
+        each_tab_asks_by_its_own_request_ids_and_a_new_turn_asks_anew();
+        a_pull_request_notice_is_sent_once_for_its_session();
+        a_filter_sends_by_kind_scope_and_each_session_override();
+        subscribing_with_empty_params_still_takes_everything_and_unknown_fields_are_refused();
+    }
+
+    #[test]
+    fn phone_rpc_batch_6() {
+        missed_notices_and_each_connection_are_held_to_its_filter();
+        a_subscription_streams_only_what_its_filter_admits_until_it_ends();
+        a_pipeline_written_merged_reaches_the_phone_once();
+        a_phone_is_told_this_mac_filters_notices();
+        bots_are_offered_only_while_on_and_their_params_are_closed();
+        a_bots_question_is_sent_by_kind_and_needs_the_person();
+        switching_bots_tells_phones_to_ask_again();
     }
 }

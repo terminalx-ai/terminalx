@@ -48,8 +48,8 @@ export function AgentAccountAdd({ harness, agentName, onAdded, onClose }: {
       <KindButton on={kind === "apiKey"} disabled={signIn.busy} onSelect={() => { setKind("apiKey"); setMessage(null); }}><KeyRound />API key</KindButton>
     </div>
     {kind === "subscription" ? <div className="mt-2.5">
-      <p className="text-[12.5px] text-muted-foreground">{subscription.how}</p>
-      {harness === "claude" && <p className="mt-1.5 text-[12px] text-faint">{CONSOLE_NOTE}</p>}
+      <p className="text-xs text-muted-foreground">{subscription.how}</p>
+      {harness === "claude" && <p className="mt-1.5 text-xs text-faint">{CONSOLE_NOTE}</p>}
       {signIn.busy
         ? <SignInProgress started={signIn.started} agentName={agentName} onCancel={signIn.cancel} />
         : <div className="mt-2.5 flex gap-1.5">
@@ -57,14 +57,14 @@ export function AgentAccountAdd({ harness, agentName, onAdded, onClose }: {
           <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={onClose}>Cancel</Button>
         </div>}
     </div> : <KeyForm harness={harness} agentName={agentName} onAdded={(view) => onAdded(null, view)} onClose={onClose} />}
-    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("mt-2 text-[12px]", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
-    {harness === "claude" && <p className="mt-2 text-[12px] text-faint">{MCP_NOTE}</p>}
+    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("mt-2 text-xs", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
+    {harness === "claude" && <p className="mt-2 text-xs text-faint">{MCP_NOTE}</p>}
   </div>;
 }
 
 function KindButton({ on, disabled, onSelect, children }: { on: boolean; disabled: boolean; onSelect: () => void; children: ReactNode }) {
   return <button type="button" role="radio" aria-checked={on} disabled={disabled} onClick={onSelect}
-    className={cn("inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default [&_svg]:size-3.5",
+    className={cn("inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default [&_svg]:size-3.5",
       on ? "border-accent/60 bg-accent/5 text-foreground" : "border-hairline text-muted-foreground hover:bg-veil-card")}>
     {children}
   </button>;
@@ -95,20 +95,20 @@ function KeyForm({ harness, agentName, onAdded, onClose }: { harness: AgentAccou
     <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-2.5 focus-within:ring-2 focus-within:ring-ring/40">
       <input aria-label={KEY_LABEL[harness]} type={shown ? "text" : "password"} value={key} autoComplete="off" spellCheck={false} placeholder={KEY_PLACEHOLDER[harness]}
         onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
-        className="min-w-0 flex-1 bg-transparent font-mono text-[12px] outline-none placeholder:text-faint" />
+        className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint" />
       <button type="button" aria-label={shown ? "Hide the key" : "Show the key"} onClick={() => setShown(!shown)} className="text-faint hover:text-foreground">
         {shown ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
       </button>
     </div>
     <input aria-label="Label (optional)" value={label} maxLength={60} placeholder="Label, such as Work key" onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
-      className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 text-[12.5px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
-    <p className="text-[12px] text-faint">Kept in {secretStoreShort} as an account of its own. {agentName} gets it only in tabs started on this account.</p>
+      className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+    <p className="text-xs text-faint">Kept in {secretStoreShort} as an account of its own. {agentName} gets it only in tabs started on this account.</p>
     <div className="flex gap-1.5">
       <Button size="sm" variant="outline" className="whitespace-nowrap" disabled={saving || !key.trim()} onClick={() => void save()}>
         {saving ? <Loader2 className="animate-spin" /> : null} Add key
       </Button>
       <Button size="sm" variant="ghost" className="whitespace-nowrap" disabled={saving} onClick={onClose}>Cancel</Button>
     </div>
-    {error && <p role="alert" className="text-[12px] text-destructive">{error}</p>}
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
   </div>;
 }

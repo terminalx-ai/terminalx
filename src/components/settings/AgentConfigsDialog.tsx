@@ -77,7 +77,7 @@ const STATUS: Record<AgentConfigItem["status"], { label: string; className: stri
 };
 
 function Mark({ className, children }: { className: string; children: ReactNode }) {
-  return <span className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10.5px] font-medium", className)}>{children}</span>;
+  return <span className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-2xs font-medium", className)}>{children}</span>;
 }
 
 function countText(counts: AgentConfigCounts) {
@@ -235,10 +235,10 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
         </button>
         <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1" title={both}>
-          <div className="truncate font-mono text-[12.5px]">{item.kind === "command" ? `/${item.name}` : item.name}</div>
+          <div className="truncate font-mono text-xs">{item.kind === "command" ? `/${item.name}` : item.name}</div>
           {blocked
-            ? <div className="truncate text-[11.5px] text-warning" title={blocked}>{blocked}</div>
-            : <div className="truncate text-[11.5px] text-faint">{summary}</div>}
+            ? <div className="truncate text-xs text-warning" title={blocked}>{blocked}</div>
+            : <div className="truncate text-xs text-faint">{summary}</div>}
         </div>
         <Mark className={STATUS[item.status].className}>{STATUS[item.status].label}</Mark>
         <span className="w-[118px] shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground">
@@ -256,8 +256,8 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
     <Dialog open onOpenChange={(open) => { if (!open && !applying) onClose(); }}>
       <DialogContent width="max-w-[640px]" layout="pinned" className="mt-[70px] mb-auto max-h-[calc(100dvh-5.5rem)] p-0" aria-describedby="agent-configs-subtitle" onKeyDown={onKeyDown}>
         <div className="shrink-0 px-5 pb-3 pt-4 pr-12">
-          <DialogTitle className="text-[15px] font-semibold">Copy between Claude Code and Codex</DialogTitle>
-          <DialogDescription id="agent-configs-subtitle" className="mt-0.5 text-[12.5px] text-muted-foreground">
+          <DialogTitle className="text-sm font-semibold">Copy between Claude Code and Codex</DialogTitle>
+          <DialogDescription id="agent-configs-subtitle" className="mt-0.5 text-xs text-muted-foreground">
             TerminalX reads {claudeFile} and {codexFile}. Nothing is deleted, and each file is backed up before it changes.
           </DialogDescription>
         </div>
@@ -298,7 +298,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
         </DialogScrollArea>
         <div className="shrink-0 px-5 pb-4 pt-3">
           <div className="overflow-hidden rounded-lg border border-border bg-raised" data-agent-config-preview>
-            <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-[11.5px] text-muted-foreground">
+            <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
               Preview · what will be written
               <span className="ml-auto flex items-center gap-2">
                 {preview && countText(preview.added) && <Mark className="bg-add/12 text-add">+{countText(preview.added)}</Mark>}
@@ -320,7 +320,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
               ))}
             </div>
             {preview && preview.notes.length > 0 && !previewError && (
-              <ul className="border-t border-hairline px-3 py-2 text-[11.5px] text-muted-foreground" aria-label="What does not carry over">
+              <ul className="border-t border-hairline px-3 py-2 text-xs text-muted-foreground" aria-label="What does not carry over">
                 {preview.notes.map((note, index) => (
                   <li key={index}><span className="font-mono">{note.kind === "command" ? `/${note.name}` : note.name}</span>: {note.text}</li>
                 ))}
