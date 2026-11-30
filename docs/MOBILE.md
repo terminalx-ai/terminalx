@@ -314,6 +314,13 @@ phone leaves the note out of that tab's conversation. Phones before #541
 posted and then promoted every message without that record; the phone hides
 such a note when a prompt with the same text follows it within 30 seconds.
 
+A host advertising `messageQueue: 1` serves the active tab’s queue through
+`session.messageQueue`. It includes desktop-held follow-ups and paired-phone
+messages waiting for the agent. A phone reads it when opening the chat,
+reconnecting, or receiving `session.queueChanged`. Desktop edits and reorders
+also arrive in the transcript. A delivered phone prompt carries the waiting
+entry’s ID in `promptRequestId`, so identical messages remain distinct.
+
 The phone learns that a send arrived only from the host's reply, and a
 connection that drops first loses it even when the host has the message
 (#675). So the phone gives each draft a `clientMessageId` (a UUID) the first

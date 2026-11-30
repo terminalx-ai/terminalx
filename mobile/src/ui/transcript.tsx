@@ -142,7 +142,7 @@ export function CompactingLine() {
  * turn ran, or one still queued for it. Under it, its time and where it is
  * (design 22.03): a small tick once the Mac has it, "Queued" while it waits.
  */
-function ReaderBubble({ text, ts, note, images, delivery }: { text: string; ts?: string; note?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
+export function ReaderBubble({ text, ts, note, images, delivery }: { text: string; ts?: string; note?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
   const { palette } = useTheme();
   return <View style={styles.reader}>
     {images?.length ? <PromptImages images={images} /> : null}

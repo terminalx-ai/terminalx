@@ -152,6 +152,7 @@ pub(crate) enum Invalidation {
     Sessions = 4,
     /// `bots.changed`: a bot or a bot's work list changed (PRO-479).
     Bots = 8,
+    MessageQueue = 16,
 }
 
 #[derive(Default)]
@@ -176,6 +177,7 @@ impl Invalidations {
             (Invalidation::Settings, "settings.changed"),
             (Invalidation::Sessions, "sessions.changed"),
             (Invalidation::Bots, "bots.changed"),
+            (Invalidation::MessageQueue, "session.queueChanged"),
         ]
         .into_iter()
         .filter(|(which, _)| bits & *which as u8 != 0)
@@ -828,6 +830,7 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         // continuation would carry: reads, as the transcript is.
         "session.markRead",
         "session.tab",
+        "session.messageQueue",
         "models.list",
         "session.prepareContinuation",
         "notifications.missedSince",

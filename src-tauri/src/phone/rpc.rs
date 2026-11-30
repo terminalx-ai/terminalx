@@ -339,6 +339,10 @@ impl MobileRuntime {
                 if let Some(runtime) = runtime.upgrade() { runtime.broadcast_sessions_changed(); }
             }));
         }
+        let runtime = Arc::downgrade(self);
+        sink.listen(crate::local_runtime::mobile::QUEUE_CHANGED, Box::new(move |_| {
+            if let Some(runtime) = runtime.upgrade() { runtime.invalidate(super::Invalidation::MessageQueue); }
+        }));
         // The bots (PRO-479): a phone reads them again when they or a list
         // change, and is told of each question newly asked of the owner.
         for event in ["bots_changed", crate::bots::items::EVENT] {
@@ -1112,6 +1116,7 @@ pub(crate) fn dispatch(
         // Session controls (`sessionControls`): the desktop's own operations,
         // which the runtime checks against this device's grant again.
         "session.markRead" => parse_params(params).and_then(|params: TabControlParams| connection.call("markRead", params.into_call())),
+        "session.messageQueue" => parse_params(params).and_then(|params: TabControlParams| connection.call("messageQueue", params.into_call())),
         "session.tab" => parse_params(params).and_then(|params: TabControlParams| connection.call("tab", params.into_call())),
         "models.list" => parse_params(params).and_then(|params: ModelsParams| connection.call("models", json!({"refresh": params.refresh}))),
         "session.prepareContinuation" => parse_params(params).and_then(|params: TabControlParams| connection.call("prepareContinuation", params.into_call())),
@@ -1216,7 +1221,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `bots.resume` and `bots.pauseAll`, and `bot_question` notices (PRO-479).
     // `pin`: `sessions.pin`, `cloud.pins` and `cloud.pin` read and set what the
     // sidebar pins, sessions and cloud projects (#1403).
-    for (feature, level) in [("sendIds", 1), ("sessionControls", 1), ("sessionCreate", 1), ("macSettings", 1), ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1), ("bots", 1), ("pin", 1)] {
+    for (feature, level) in [("sendIds", 1), ("sessionControls", 1), ("sessionCreate", 1), ("macSettings", 1), ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1), ("bots", 1), ("pin", 1), ("messageQueue", 1)] {
         if feature == "bots" && !bots_on { continue; }
         if runtime.mobile.get(feature).and_then(Value::as_u64).is_some_and(|served| served >= level) {
             named[feature] = json!(level);
@@ -4266,6 +4271,7 @@ mod tests {
         every["layeredConfiguration"] = json!(1);
         every["questions"] = json!(1);
         every["pin"] = json!(1);
+        every["messageQueue"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
         let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });

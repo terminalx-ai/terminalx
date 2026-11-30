@@ -28,7 +28,7 @@ import { WorkspaceActionsButton } from "@mobile/ui/WorkspaceActionsButton";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import { useLargeText } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
-import { CompactingLine, PermissionCard, QuestionCard, TurnCard } from "@mobile/ui/transcript";
+import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TurnCard } from "@mobile/ui/transcript";
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { linkedText } from "@mobile/ui/LinkedText";
 import { CloudBotQuestions } from "@mobile/ui/CloudBotQuestions";
@@ -389,7 +389,9 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
   const continuous = tab?.continuous === true;
   const transcript = useIncrementalTranscript(events ?? EMPTY_EVENTS, live, continuous);
   const outbox = snapshot.outbox.filter((entry) => entry.tabId === tabId);
-  const pending = outbox.filter((entry) => entry.kind !== "permission-decision" && outboxLine(entry, listedState === "suspended", nameOf));
+  const followUps = tab?.followUps ?? [];
+  const queuedIds = new Set(followUps.map((item) => item.clientCommandId));
+  const pending = outbox.filter((entry) => !queuedIds.has(entry.clientCommandId) && entry.kind !== "permission-decision" && outboxLine(entry, listedState === "suspended", nameOf));
 
   const mayWrite = snapshot.role === "manager" || snapshot.role === "driver";
   const stopped = listedState === "suspended";
@@ -514,6 +516,10 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
           : snapshot.canApprove
           ? <PermissionCard key={ask.requestId} ask={ask} connected={!stopped} answering={sending || session.outbox.isDeciding(ask.requestId)} onRespond={(optionId) => decide(ask, optionId)} />
           : <Text key={ask.requestId} style={[styles.notice, { color: palette.warning }]}>The agent is waiting for a permission ({ask.title ?? ask.toolName ?? "request"}). Waiting for someone who can approve.</Text>)}
+        {followUps.map((item) => {
+          const images = item.images ? `${item.images} ${item.images === 1 ? "image" : "images"}` : "";
+          return <ReaderBubble key={item.clientCommandId} text={[item.text, images, ...(item.files ?? [])].filter(Boolean).join("\n") || "Attachment"} delivery="queued" />;
+        })}
         {pending.map((entry) => { const line = tab?.gone ? { tone: "warn" as const, text: START_WORDS.gone } : outboxLine(entry, stopped, nameOf)!; return <View key={entry.clientCommandId} testID={tab?.gone ? "gone-message" : undefined} style={styles.pending}>
           {entry.text ? <Text numberOfLines={3} style={[styles.pendingText, { color: palette.ink, backgroundColor: palette.selected }]}>{entry.text}</Text> : null}
           <Text style={[styles.pendingState, { color: line.tone === "warn" ? palette.warning : palette.muted }]}>{entry.kind === "stop" ? "Stop: " : ""}{line.text}</Text>

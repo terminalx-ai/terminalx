@@ -71,7 +71,7 @@ const item = (id: string, fields: Record<string, unknown> = {}) => ({ workspace:
 
 const NAMES: Record<string, string> = { "u-alice": "Alice", "u-bob": "Bob" };
 
-function world(options: { state?: string | null; role?: string | null; canApprove?: boolean; hasKey?: boolean; events?: unknown[]; outbox?: unknown[]; connection?: string; noKey?: boolean; continuous?: boolean; tabs?: number; access?: string; problem?: unknown; collab?: Record<string, unknown>; interrupts?: boolean; startOffer?: string | null; gone?: boolean } = {}) {
+function world(options: { state?: string | null; role?: string | null; canApprove?: boolean; hasKey?: boolean; events?: unknown[]; outbox?: unknown[]; followUps?: { clientCommandId: string; text: string }[]; connection?: string; noKey?: boolean; continuous?: boolean; tabs?: number; access?: string; problem?: unknown; collab?: Record<string, unknown>; interrupts?: boolean; startOffer?: string | null; gone?: boolean } = {}) {
   const state = options.state === undefined ? "ready" : options.state;
   const snapshot = {
     connection: { state: options.connection ?? (state === "ready" ? "connected" : "suspended") },
@@ -82,7 +82,7 @@ function world(options: { state?: string | null; role?: string | null; canApprov
     hasKey: options.hasKey ?? true,
     interrupts: options.interrupts ?? false,
     startOffer: options.startOffer === undefined ? null : options.startOffer,
-    tabs: Array.from({ length: options.tabs ?? 1 }, (_, index) => ({ tabId: index ? `t${index + 1}` : "t1", sessionId: "s1", title: index ? `Second ${index}` : "Fix login", status: "in_progress", source: "live", pendingPermissions: [], events: index ? [] : (options.events ?? [event(1, { type: "user_message", text: "run the tests", queued: false })]), truncated: false, noKey: options.noKey ?? false, continuous: options.continuous ?? false, gone: !index && !!options.gone })),
+    tabs: Array.from({ length: options.tabs ?? 1 }, (_, index) => ({ tabId: index ? `t${index + 1}` : "t1", sessionId: "s1", title: index ? `Second ${index}` : "Fix login", status: "in_progress", source: "live", pendingPermissions: [], followUps: index ? [] : options.followUps ?? [], events: index ? [] : (options.events ?? [event(1, { type: "user_message", text: "run the tests", queued: false })]), truncated: false, noKey: options.noKey ?? false, continuous: options.continuous ?? false, gone: !index && !!options.gone })),
     outbox: options.outbox ?? [],
     error: null,
   };
@@ -694,6 +694,18 @@ describe("a cloud workspace screen", () => {
     world({ events: ask, canApprove: true, outbox: [refused] });
     await show(<CloudWorkspaceScreen />);
     expect(text()).toContain("That request was already answered.");
+  });
+
+  it("shows the runtime's waiting cloud follow-ups in order and shows a matching outbox message once (#1686)", async () => {
+    const followUps = [{ clientCommandId: "desktop", text: "From the desktop" }, { clientCommandId: "phone", text: "From the phone" }];
+    const { snapshot } = world({ followUps, outbox: [{ ...followUps[1], kind: "send", state: "queued", tabId: "t1" }] });
+    await show(<CloudWorkspaceScreen />);
+    expect(text()).toContain("From the desktopQueuedFrom the phoneQueued");
+    expect(text().match(/From the phone/g)).toHaveLength(1);
+    snapshot.tabs[0].followUps = followUps.slice(1);
+    await show(<CloudWorkspaceScreen />);
+    expect(text()).not.toContain("From the desktop");
+    expect(text()).toContain("From the phoneQueued");
   });
 
   it("says what became of a message: waiting, starting the workspace, not delivered, refused", async () => {

@@ -1,7 +1,7 @@
 import * as Crypto from "expo-crypto";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { ContinuationContext } from "@terminalx/portable/continuation";
-import { mergeAgentEvents, type AgentEvent } from "@terminalx/portable/events";
+import { mergeAgentEvents, type AgentEvent, type HeldQueue } from "@terminalx/portable/events";
 import { isAgentEvent, isSyncCursor, type SyncCursor } from "./transcript-cache";
 import type { HostConnection } from "../transport/connection";
 import { recordStartedSessionOn } from "../notifications/store";
@@ -62,6 +62,8 @@ export interface NotePromotion { tabId: string; seq: number }
 export interface ChatNote { id: string; body: string; createdAt: number; author: { userId: string; displayName?: string }; promotedTo?: NotePromotion[] }
 export type PostNoteResult = { sent: true; note: ChatNote } | { sent: false; message: string };
 /** `code`: the Mac's refusal code, when it refused (for the connection log). */
+export interface QueuedMessage { id: string; text: string }
+export interface MessageQueue { seq: number; held: HeldQueue; phone: QueuedMessage[] }
 export type SendResult = { sent: true; queued: boolean } | { sent: false; message: string; code?: string };
 export interface AttachmentInput { mediaType: string; data: string; name?: string }
 /**
@@ -77,7 +79,7 @@ export interface AttachmentInput { mediaType: string; data: string; name?: strin
  * `pin`: `sessions.pin`, `cloud.pins` and `cloud.pin` read and set the Mac's pinned sessions and cloud projects (#1403).
  * Without it the Pinned section still shows what the Mac pinned, with no Pin or Unpin and no cloud rows.
  */
-export interface HostFeatures { promptImages?: number; transcript?: number; conditionalLists?: number; sendIds?: number; sessionControls?: number; sessionCreate?: number; macSettings?: number; terminal?: number; closeTab?: number; layeredConfiguration?: number; questions?: number; prefetch?: number; prefetchOpen?: number; prefetchTargets?: number; bots?: number; pin?: number }
+export interface HostFeatures { messageQueue?: number; promptImages?: number; transcript?: number; conditionalLists?: number; sendIds?: number; sessionControls?: number; sessionCreate?: number; macSettings?: number; terminal?: number; closeTab?: number; layeredConfiguration?: number; questions?: number; prefetch?: number; prefetchOpen?: number; prefetchTargets?: number; bots?: number; pin?: number }
 /** A terminal observation: retained output first, then live output, and the pane's size when it changes; `error` when the Mac refused or ended it. */
 export interface TerminalPacket { type: string; chunk?: string; serialized?: string; cols?: number; rows?: number; message?: string }
 /** What a tab runs, and what it was asked to switch to and has not yet: the desktop's pickers read the same. */
@@ -380,6 +382,12 @@ export class HostApi {
       throw new Error("The computer returned an invalid transcript page. Try loading it again.");
     }
     return { events: value.events, hasMore: value.hasMore };
+  }
+
+  async messageQueue(sessionId: string, tabId: string): Promise<MessageQueue> {
+    const result = await this.connection.request<MessageQueue>("session.messageQueue", { sessionId, tabId });
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code);
+    return result.value;
   }
 
   async markRead(sessionId: string, tabId: string): Promise<void> {
