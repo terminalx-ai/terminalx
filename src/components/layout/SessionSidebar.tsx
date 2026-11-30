@@ -235,10 +235,20 @@ export function groupConversations(
     }
   }
   // A populated group follows its messages; opening its project is not a message.
-  const latest = (group: ConversationGroup) => group.sessions.length
-    ? Math.max(...group.sessions.map((session) => Date.parse(sort === "created" ? session.created : conversationTime(session)) || 0))
-    : Date.parse(group.project?.lastOpened ?? "") || 0;
-  const ordered = [...groups.values()].sort((a, b) => Number(!!b.project?.pinned) - Number(!!a.project?.pinned) || latest(b) - latest(a) || a.path.localeCompare(b.path));
+  const latestByGroup = new Map<ConversationGroup, number>();
+  for (const group of groups.values()) {
+    let maxTs = 0;
+    if (group.sessions.length) {
+      for (const session of group.sessions) {
+        const ts = Date.parse(sort === "created" ? session.created : conversationTime(session)) || 0;
+        if (ts > maxTs) maxTs = ts;
+      }
+    } else {
+      maxTs = Date.parse(group.project?.lastOpened ?? "") || 0;
+    }
+    latestByGroup.set(group, maxTs);
+  }
+  const ordered = [...groups.values()].sort((a, b) => Number(!!b.project?.pinned) - Number(!!a.project?.pinned) || (latestByGroup.get(b) ?? 0) - (latestByGroup.get(a) ?? 0) || a.path.localeCompare(b.path));
   return { groups: order?.custom ? bySavedOrder(ordered, order.projects, (g) => canon(g.path), (a, b) => a.path.localeCompare(b.path)) : ordered, chats, archivedChats };
 }
 

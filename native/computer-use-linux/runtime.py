@@ -199,12 +199,16 @@ def restore_window(app, window=None):
     pid = pid_of(app)
     if not pid or not shutil.which("xdotool"):
         return
-    subprocess.run(
-        ["xdotool", "search", "--pid", str(pid), "windowactivate", "--sync"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        subprocess.run(
+            ["xdotool", "search", "--pid", str(pid), "windowactivate", "--sync"],
+            check=False,
+            timeout=5,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def require_keyboard_focus(window, operation, own_app=None):
@@ -1497,6 +1501,8 @@ def click_at(x, y, button, count, modifiers=None):
     if button not in buttons:
         raise RuntimeError(f"unsupported mouse button: {button}")
     parsed_count = require_positive_integer(1 if count is None else count, "click_count")
+    if parsed_count > 5:
+        raise RuntimeError("click_count must be at most 5")
     modifier_keys = click_modifier_keys(modifiers)
     if modifier_keys:
         modified_click_at(x, y, button, parsed_count, modifier_keys)
@@ -1559,6 +1565,8 @@ def scroll_at(x, y, direction, pages):
         raise RuntimeError(f"unsupported scroll direction: {direction}")
     down, up = wheel_events[direction]
     page_count = max(1, math.ceil(require_positive_number(1 if pages is None else pages, "pages")))
+    if page_count > 50:
+        raise RuntimeError("pages must be at most 50")
     for _ in range(page_count):
         Atspi.generate_mouse_event(round(x), round(y), "abs")
         Atspi.generate_mouse_event(round(x), round(y), down)

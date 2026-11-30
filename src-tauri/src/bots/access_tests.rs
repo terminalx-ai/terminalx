@@ -579,9 +579,16 @@ fn a_repository_flag_or_a_query_from_a_file_does_not_get_past_the_gate() {
         "gh api graphql -f query=@add.graphql",
         "gh api graphql -f query='query { viewer { login } }' -F first=10",
         "gh api graphql -f query='query($n: Int) { viewer { login } }' -F n=@count.txt",
+        // Multi-byte UTF-8 short flag must never panic on char boundary or bypass the gate.
+        "gh api -é repos/acme/app/issues/12/comments",
     ] {
         assert_eq!(gate(&BotAccess::Full, &shell(command, &cwd)), Gate::Leave, "{command}");
     }
+    // Compound command with multi-byte short flag + unauthorized comment must still be refused.
+    assert!(is_refused(&gate(
+        &BotAccess::Full,
+        &shell("gh api -é repos/acme/app/issues/12/comments -X POST -f body=hi", &cwd),
+    )));
 }
 
 /// PRO-494: a bare `terminalx` is the app's command line only when no relative folder of the

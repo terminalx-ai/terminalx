@@ -6,6 +6,7 @@ import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
 import { onAppResume } from "@/lib/appResume";
 import { contextMaxForUsage, type AgentEvent, type BlockRef } from "@/types/events";
+import { replaceUsageEventInPlace } from "@terminalx/portable/transcript";
 import type { SessionEntry, TabStatus } from "@/types/session";
 
 /**
@@ -327,8 +328,7 @@ export function applyEvent(ev: AgentEvent) {
         contextMax: contextMaxForUsage(ev.harness, p, prevPayload.contextMax),
         model: p.model ?? prevPayload.model,
       };
-      log.events.splice(priorIndex, 1);
-      log.events.push({ ...ev, payload: merged });
+      replaceUsageEventInPlace(log.events, priorIndex, { ...ev, payload: merged });
     } else {
       log.events.push(ev);
     }

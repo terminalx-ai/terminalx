@@ -4421,11 +4421,59 @@ type RemoteEvent =
   | { kind: "message"; connectionId: string; message: unknown }
   | { kind: "identityChanged"; connectionIds: string[] };
 
+/** Single multiplexed Tauri event listener dispatching `cloud_remote_event` in O(1) by connectionId. */
+const remoteTransportsById = new Map<string, NativeWorkspaceTransport>();
+const remoteUnboundTransports = new Set<NativeWorkspaceTransport>();
+let remoteEventUnlisten: (() => void) | null = null;
+let remoteEventPromise: Promise<void> | null = null;
+
+function dispatchRemoteEvent(payload: RemoteEvent): void {
+  if (payload.kind === "identityChanged") {
+    for (const id of payload.connectionIds) {
+      remoteTransportsById.get(id)?.deliver(payload);
+    }
+    return;
+  }
+  const target = remoteTransportsById.get(payload.connectionId);
+  if (target) {
+    target.deliver(payload);
+    return;
+  }
+  for (const transport of remoteUnboundTransports) {
+    transport.deliver(payload);
+  }
+}
+
+async function ensureRemoteEventListener(): Promise<void> {
+  if (remoteEventUnlisten) return;
+  if (!remoteEventPromise) {
+    remoteEventPromise = listen<RemoteEvent>("cloud_remote_event", ({ payload }) => dispatchRemoteEvent(payload))
+      .then((unlisten) => {
+        if (remoteTransportsById.size === 0 && remoteUnboundTransports.size === 0) {
+          unlisten();
+        } else {
+          remoteEventUnlisten = unlisten;
+        }
+      })
+      .finally(() => {
+        remoteEventPromise = null;
+      });
+  }
+  await remoteEventPromise;
+}
+
+function releaseRemoteEventListenerIfIdle(): void {
+  if (remoteTransportsById.size === 0 && remoteUnboundTransports.size === 0 && remoteEventUnlisten) {
+    const unlisten = remoteEventUnlisten;
+    remoteEventUnlisten = null;
+    unlisten();
+  }
+}
+
 /** One supervised native connection, as the portable client's transport. */
 class NativeWorkspaceTransport implements WorkspaceTransport {
   private readonly messages = new Set<(message: unknown) => void>();
   private readonly states = new Set<(state: WorkspaceConnectionState) => void>();
-  private unlisten: (() => void) | null = null;
   private closed = false;
   private connectionId: string | null = null;
   /** Events that arrive before the attach call returns our id. */
@@ -4436,9 +4484,12 @@ class NativeWorkspaceTransport implements WorkspaceTransport {
 
   /** Listen first, so nothing the native side emits right after attaching is missed. */
   async listen(): Promise<void> {
-    const unlisten = await listen<RemoteEvent>("cloud_remote_event", ({ payload }) => this.route(payload));
-    if (this.closed) unlisten();
-    else this.unlisten = unlisten;
+    remoteUnboundTransports.add(this);
+    await ensureRemoteEventListener();
+    if (this.closed) {
+      remoteUnboundTransports.delete(this);
+      releaseRemoteEventListenerIfIdle();
+    }
   }
 
   get id(): string | null {
@@ -4446,10 +4497,13 @@ class NativeWorkspaceTransport implements WorkspaceTransport {
   }
 
   bind(connectionId: string): void {
+    if (this.closed) return;
+    remoteUnboundTransports.delete(this);
     this.connectionId = connectionId;
+    remoteTransportsById.set(connectionId, this);
     const early = this.early;
     this.early = [];
-    for (const event of early) this.route(event);
+    for (const event of early) this.deliver(event);
   }
 
   send(frame: { id: string; method: string; params?: unknown }): boolean {
@@ -4479,11 +4533,17 @@ class NativeWorkspaceTransport implements WorkspaceTransport {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.unlisten?.();
-    if (this.connectionId) void api.cloudRemoteDetach(this.connectionId).catch(() => undefined);
+    remoteUnboundTransports.delete(this);
+    if (this.connectionId) {
+      if (remoteTransportsById.get(this.connectionId) === this) {
+        remoteTransportsById.delete(this.connectionId);
+      }
+      void api.cloudRemoteDetach(this.connectionId).catch(() => undefined);
+    }
+    releaseRemoteEventListenerIfIdle();
   }
 
-  private route(payload: RemoteEvent): void {
+  deliver(payload: RemoteEvent): void {
     if (payload.kind === "identityChanged") {
       if (this.connectionId && payload.connectionIds.includes(this.connectionId)) this.emitState({ state: "stopped" });
       return;

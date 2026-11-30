@@ -1113,10 +1113,35 @@ fn save_linear_key_with_secrets(
     }
 }
 
+#[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
+static LINEAR_KEY_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<Option<String>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Zero-clone access to the current settings file (without triggering OS Keychain IPC).
+/// Prefer this on hot paths that only read non-secret fields (e.g. terminal scrollback limits).
+pub fn load_arc() -> std::sync::Arc<Settings> {
+    file::load_arc()
+}
+
 pub fn load() -> Settings {
     let mut settings = file::load();
     #[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
-    load_linear_key_with_secrets(&mut settings, &crate::keychain::Keychain, file::save);
+    {
+        if settings.linear_api_key.is_some() {
+            // Migrate a plaintext key on disk into the OS Keychain and refresh cache.
+            load_linear_key_with_secrets(&mut settings, &crate::keychain::Keychain, file::save);
+            *LINEAR_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings.linear_api_key.clone());
+        } else {
+            let cached = LINEAR_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match cached {
+                Some(key) => settings.linear_api_key = key,
+                None => {
+                    load_linear_key_with_secrets(&mut settings, &crate::keychain::Keychain, file::save);
+                    *LINEAR_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings.linear_api_key.clone());
+                }
+            }
+        }
+    }
     settings.loaded_configuration = Some((
         settings.branch_prefix.clone(),
         settings.worktree_dir.clone(),
@@ -1128,7 +1153,14 @@ pub fn load() -> Settings {
 pub fn save(s: &Settings) -> Result<()> {
     #[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
     {
-        save_linear_key_with_secrets(s, &crate::keychain::Keychain, file::save)
+        let res = save_linear_key_with_secrets(s, &crate::keychain::Keychain, file::save);
+        if res.is_ok() {
+            let normalized = s.linear_api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
+            *LINEAR_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(normalized);
+        } else {
+            *LINEAR_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        res
     }
     #[cfg(not(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop")))))]
     file::save(s)

@@ -115,7 +115,7 @@ export class RelayClient {
   private pending = new Map<string, PendingRequest>();
   private streams = new Map<string, StreamRecord>();
   private terminalStreams = new Map<number, (result: unknown) => void>();
-  private terminalSnapshots = new Map<number, { meta: Record<string, unknown>; chunks: string[] }>();
+  private terminalSnapshots = new Map<number, { meta: Record<string, unknown>; chunks: string[]; bytes: number }>();
   private listeners = new Set<(event: RelayEvent) => void>();
   private stateListeners = new Set<(state: RelayConnectionState, cause?: Error) => void>();
   private state: RelayConnectionState = "disconnected";
@@ -439,9 +439,19 @@ export class RelayClient {
     if (frame.opcode === 1) listener({ type: "data", streamId: frame.streamId, seq: frame.seq, chunk: new TextDecoder().decode(frame.payload) });
     else if (frame.opcode === 2) {
       const meta = parseJson(new TextDecoder().decode(frame.payload));
-      if (meta && typeof meta === "object") this.terminalSnapshots.set(frame.streamId, { meta: meta as Record<string, unknown>, chunks: [] });
-    } else if (frame.opcode === 3) this.terminalSnapshots.get(frame.streamId)?.chunks.push(new TextDecoder().decode(frame.payload));
-    else if (frame.opcode === 4) {
+      if (meta && typeof meta === "object") this.terminalSnapshots.set(frame.streamId, { meta: meta as Record<string, unknown>, chunks: [], bytes: 0 });
+    } else if (frame.opcode === 3) {
+      const snap = this.terminalSnapshots.get(frame.streamId);
+      if (snap) {
+        const nextBytes = snap.bytes + frame.payload.byteLength;
+        if (nextBytes > 8 * 1024 * 1024) {
+          this.terminalSnapshots.delete(frame.streamId);
+        } else {
+          snap.bytes = nextBytes;
+          snap.chunks.push(new TextDecoder().decode(frame.payload));
+        }
+      }
+    } else if (frame.opcode === 4) {
       const snapshot = this.terminalSnapshots.get(frame.streamId);
       if (!snapshot) return;
       this.terminalSnapshots.delete(frame.streamId);

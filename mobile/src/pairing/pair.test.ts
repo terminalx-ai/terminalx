@@ -93,7 +93,7 @@ vi.mock("../transport/relay-client", () => ({
 }));
 const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const endpoint = { v: 1, directorUrl: "https://relay.example.test", cellUrl: "https://relay.example.test", assignmentEpoch: 1, relayHostId: hostIdForPublicKey(key)!, e2eeFraming: 2 };
-const freshOffer = () => ({ v: 2, endpoint: "ws://example.test:6768", publicKeyB64: key, deviceToken: "synthetic-test-token", scope: "mobile", relay: { ...endpoint, inviteToken: "A".repeat(43), inviteExpiresAt: Date.now() + 60_000 } });
+const freshOffer = () => ({ v: 2, endpoint: "ws://192.168.1.10:6768", publicKeyB64: key, deviceToken: "synthetic-test-token", scope: "mobile", relay: { ...endpoint, inviteToken: "A".repeat(43), inviteExpiresAt: Date.now() + 60_000 } });
 const pair = (offer: PairingOffer) => pairFromOffer({ offer, label: "Test host", provenance: { kind: "explicit" } });
 
 beforeEach(() => {

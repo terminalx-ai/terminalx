@@ -26,7 +26,7 @@ import { copyText } from "@/lib/clipboard";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { registerLiveEditor } from "@/lib/editorViews";
 import { languageFor, loadLanguageFor, raccoonTheme } from "@/lib/codemirror";
-import { codeMirrorThemeExtension } from "@/lib/codeThemes";
+import { codeMirrorThemeExtension } from "@/lib/codeThemesEditor";
 import { useTheme } from "@/lib/theme";
 import { syncTufteSidenotes } from "@/lib/tufteSidenotes";
 import { diffLines } from "@/lib/diff";

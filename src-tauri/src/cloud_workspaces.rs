@@ -3025,7 +3025,11 @@ struct Client {
 
 impl Client {
     fn build_agent(timeout: Duration) -> ureq::Agent {
-        crate::data_privacy::http_agent().timeout(timeout).redirects(0).build()
+        crate::data_privacy::http_agent()
+            .timeout(timeout)
+            .redirects(0)
+            .max_idle_connections_per_host(8)
+            .build()
     }
 
     fn production() -> Self {

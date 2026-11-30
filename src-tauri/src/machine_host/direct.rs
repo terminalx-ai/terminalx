@@ -103,6 +103,8 @@ pub(crate) fn listen(host: Arc<MachineHost>, rpc: Arc<WorkspaceRpc>, address: So
         false => anyhow!(error).context(format!("listen on {address}")),
     })?;
     let address = listener.local_addr()?;
+    const MAX_DIRECT_CONNECTIONS: usize = 128;
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_DIRECT_CONNECTIONS));
     let accept = tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {
@@ -119,8 +121,14 @@ pub(crate) fn listen(host: Arc<MachineHost>, rpc: Arc<WorkspaceRpc>, address: So
                 drop(stream);
                 continue;
             }
+            let Ok(permit) = permits.clone().try_acquire_owned() else {
+                log::warn!("machine host: direct connection cap ({MAX_DIRECT_CONNECTIONS}) reached; dropping {peer}");
+                drop(stream);
+                continue;
+            };
             let (host, rpc) = (host.clone(), rpc.clone());
             tokio::spawn(async move {
+                let _permit = permit;
                 if let Err(error) = connection(host, rpc, stream, peer, address).await {
                     log::debug!("machine host: connection from {peer} ended: {error:#}");
                 }
@@ -218,7 +226,26 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 /// anything else is refused. Nothing is granted before Allow: no
 /// `e2ee_authenticated`, no record, no RPC.
 pub(crate) async fn serve_computer<S: AsyncRead + AsyncWrite + Unpin>(host: Arc<MachineHost>, rpc: Arc<WorkspaceRpc>, stream: S, route: ComputerRoute, via: Option<super::Via>) -> Result<()> {
-    let mut socket = tokio_tungstenite::accept_async_with_config(stream, Some(crate::remote::host::websocket_config())).await?;
+    let mut socket = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        tokio_tungstenite::accept_hdr_async_with_config(
+            stream,
+            |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+             resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                if req.headers().contains_key("origin") {
+                    let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                        "Forbidden browser origin".into(),
+                    ));
+                    *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                    return Err(err);
+                }
+                Ok(resp)
+            },
+            Some(crate::remote::host::websocket_config()),
+        ),
+    )
+    .await
+    .context("WebSocket handshake timed out")??;
     let keypair = host.keypair().context("the machine host key is not loaded")?;
     let hello = match tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.next()).await.context("no E2EE hello")? {
         Some(Ok(Message::Text(text))) => text,

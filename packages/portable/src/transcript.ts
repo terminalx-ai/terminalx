@@ -1019,6 +1019,34 @@ export function buildTranscript(events: AgentEvent[], live: boolean, options: { 
   return reducer.snapshot(live);
 }
 
+interface UsageReplacementRecord {
+  version: number;
+  updates: Array<{ version: number; index: number; prior: AgentEvent; next: AgentEvent }>;
+}
+
+const usageReplacements = new WeakMap<AgentEvent[], UsageReplacementRecord>();
+const MAX_TRACKED_USAGE_UPDATES = 64;
+
+/**
+ * Coalesce a `usage_update` event in place at `index` inside `events` so
+ * `ConversationView.update` can apply the update in O(1) without shifting
+ * array indices or triggering an O(N) full transcript rebuild.
+ */
+export function replaceUsageEventInPlace(events: AgentEvent[], index: number, next: AgentEvent): void {
+  const prior = events[index];
+  events[index] = next;
+  let record = usageReplacements.get(events);
+  if (!record) {
+    record = { version: 0, updates: [] };
+    usageReplacements.set(events, record);
+  }
+  record.version += 1;
+  record.updates.push({ version: record.version, index, prior, next });
+  if (record.updates.length > MAX_TRACKED_USAGE_UPDATES) {
+    record.updates.splice(0, record.updates.length - MAX_TRACKED_USAGE_UPDATES);
+  }
+}
+
 /**
  * One conversation of a tab's log as the log grows (#727): its events and
  * its transcript, built on from what was there before. A log that was
@@ -1029,6 +1057,7 @@ export class ConversationView {
   private source: AgentEvent[] | null = null;
   private consumed = 0;
   private lastSeen: AgentEvent | undefined;
+  private usageReplacementVersion = 0;
   private under: string | null = null;
   private own: AgentEvent[] = [];
   private ownView: AgentEvent[] = [];
@@ -1049,10 +1078,49 @@ export class ConversationView {
 
   /** Read what was appended to `events` since the last call. */
   update(events: AgentEvent[]): this {
-    const appended = events === this.source && events.length >= this.consumed && (this.consumed === 0 || events[this.consumed - 1] === this.lastSeen);
+    const meta = usageReplacements.get(events);
+    let appended = events === this.source && events.length >= this.consumed && (this.consumed === 0 || events[this.consumed - 1] === this.lastSeen);
+    let appliedUsageUpdate = false;
+
+    // Fast path: if `events` was mutated ONLY by in-place `usage_update`
+    // coalescing, apply those replacements incrementally in O(1) instead of
+    // discarding `this.reducer` and replaying the entire history.
+    if (events === this.source && events.length >= this.consumed && meta && meta.version > this.usageReplacementVersion) {
+      const oldestTracked = meta.updates[0]?.version ?? meta.version + 1;
+      if (this.usageReplacementVersion + 1 >= oldestTracked) {
+        const pending = meta.updates.filter((u) => u.version > this.usageReplacementVersion);
+        let tailMatches = this.consumed === 0 || events[this.consumed - 1] === this.lastSeen;
+        if (!tailMatches && this.consumed > 0) {
+          let cur: AgentEvent | undefined = this.lastSeen;
+          for (const u of pending) {
+            if (u.index === this.consumed - 1 && u.prior === cur) cur = u.next;
+          }
+          tailMatches = cur === events[this.consumed - 1];
+        }
+        if (tailMatches) {
+          appended = true;
+          for (const u of pending) {
+            if (u.index < this.consumed) {
+              for (let j = this.own.length - 1; j >= 0; j--) {
+                if (this.own[j] === u.prior) {
+                  this.own[j] = u.next;
+                  this.reducer.push(u.next);
+                  appliedUsageUpdate = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (this.consumed > 0) this.lastSeen = events[this.consumed - 1];
+          this.usageReplacementVersion = meta.version;
+        }
+      }
+    }
+
     if (!appended) {
       this.source = events;
       this.consumed = 0;
+      this.usageReplacementVersion = meta?.version ?? 0;
       this.under = null;
       this.own = [];
       this.ownView = [];
@@ -1072,7 +1140,7 @@ export class ConversationView {
     }
     this.consumed = events.length;
     this.lastSeen = events[events.length - 1];
-    if (this.own.length !== before || !appended) this.ownView = this.own.slice();
+    if (this.own.length !== before || !appended || appliedUsageUpdate) this.ownView = this.own.slice();
     if (this.talked.size !== talkedBefore || !appended) this.talkedView = new Set(this.talked);
     return this;
   }

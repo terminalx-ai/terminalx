@@ -1034,17 +1034,31 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
         if !o.status.success() {
             bail!("snapshot add: {}", String::from_utf8_lossy(&o.stderr));
         }
-        for path in paths {
-            let present = std::fs::symlink_metadata(cwd.join(path)).is_ok();
-            let mut c = git_in(cwd, &[if present { "add" } else { "update-index" }]);
-            c.env("GIT_INDEX_FILE", &tmp).arg("--literal-pathspecs");
-            if present {
-                c.args(["add", "-f", "--", path]);
-            } else {
-                c.args(["update-index", "--force-remove", "--", path]);
-            }
+        let (present_paths, missing_paths): (Vec<&str>, Vec<&str>) = paths
+            .iter()
+            .map(String::as_str)
+            .partition(|path| std::fs::symlink_metadata(cwd.join(path)).is_ok());
+        for chunk in present_paths.chunks(200) {
+            let mut c = git_in(cwd, &["add"]);
+            c.env("GIT_INDEX_FILE", &tmp)
+                .arg("--literal-pathspecs")
+                .args(["add", "-f", "--"])
+                .args(chunk);
             let output = c.output()?;
-            if !output.status.success() { bail!("snapshot file: {}", String::from_utf8_lossy(&output.stderr)); }
+            if !output.status.success() {
+                bail!("snapshot file: {}", String::from_utf8_lossy(&output.stderr));
+            }
+        }
+        for chunk in missing_paths.chunks(200) {
+            let mut c = git_in(cwd, &["update-index"]);
+            c.env("GIT_INDEX_FILE", &tmp)
+                .arg("--literal-pathspecs")
+                .args(["update-index", "--force-remove", "--"])
+                .args(chunk);
+            let output = c.output()?;
+            if !output.status.success() {
+                bail!("snapshot file: {}", String::from_utf8_lossy(&output.stderr));
+            }
         }
         let mut c = git_in(cwd, &["write-tree"]);
         c.env("GIT_INDEX_FILE", &tmp).args(["write-tree"]);

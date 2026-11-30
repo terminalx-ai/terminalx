@@ -14,7 +14,7 @@ import { EditorView, lineNumbers } from "@codemirror/view";
 import { MergeView, unifiedMergeView } from "@codemirror/merge";
 import { whitespaceDiff } from "@/lib/diffOptions";
 import { diffPhrases, languageFor, loadLanguageFor, raccoonTheme } from "@/lib/codemirror";
-import { codeMirrorThemeExtension } from "@/lib/codeThemes";
+import { codeMirrorThemeExtension } from "@/lib/codeThemesEditor";
 import { usePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
 

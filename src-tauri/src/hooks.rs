@@ -1448,14 +1448,36 @@ fn answer_frame(stream: std::os::unix::net::UnixStream, busy: Busy, answer: impl
         }
     }
     let Ok(connection) = stream.try_clone() else { return };
+    let line_for_panic = line.clone();
     CALLER.with(|caller| *caller.borrow_mut() = Some(std::sync::Arc::new(connection)));
     FRAME.with(|frame| *frame.borrow_mut() = Some(Answering { gate: busy.gate.clone(), line, id: busy.id }));
-    let reply = answer(&stream);
+    let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&stream)));
     CALLER.with(|caller| *caller.borrow_mut() = None);
     FRAME.with(|frame| *frame.borrow_mut() = None);
     let then = AFTER_REPLY.with(|after| after.borrow_mut().take());
     let mobile = MOBILE_REPLY.with(|guard| guard.borrow_mut().take());
     let mut stream = stream;
+    let reply = match answered {
+        Ok(reply) => reply,
+        Err(_) => {
+            log::error!("hook frame handler panicked while answering request");
+            let event = line_for_panic
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<HookFrame>(raw).ok())
+                .map(|frame| frame.event);
+            if matches!(event.as_deref(), Some("PreToolUse" | "PermissionRequest")) {
+                let fail_closed = HookReply {
+                    output: Some(denied_hook(event.as_deref().unwrap_or("PreToolUse"))),
+                    refused: Some("internal hook handler error".into()),
+                };
+                if let Ok(val) = serde_json::to_value(fail_closed) {
+                    write_frame_reply(&mut stream, &val, true);
+                }
+            }
+            drop(busy);
+            return;
+        }
+    };
     if let Some(MobileReply { denied, deliver }) = mobile {
         deliver(&mut |authorized| write_frame_reply(&mut stream, if authorized { &reply } else { &denied }, true));
         drop(busy);

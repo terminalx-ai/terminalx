@@ -619,9 +619,16 @@ impl E2eeClientHandshake {
             context: wire.context,
         };
         let client_public = X25519PublicKey::from(&StaticSecret::from(self.secret));
-        let (client_eph_for_transcript, desktop_eph_for_transcript) = match desktop_ephemeral_key.as_ref() {
-            Some(desktop_eph) => (Some(self.ephemeral_public.as_slice()), Some(desktop_eph.as_slice())),
-            None => (None, None),
+        let client_offered_ephemeral = self.hello.client_ephemeral_public_key_b64.is_some();
+        let (client_eph_for_transcript, desktop_eph_for_transcript) = match (client_offered_ephemeral, desktop_ephemeral_key.as_ref()) {
+            (true, Some(desktop_eph)) => (Some(self.ephemeral_public.as_slice()), Some(desktop_eph.as_slice())),
+            (false, None) => (None, None),
+            (true, None) => {
+                bail!("E2EE ready omitted desktop ephemeral key (forward-secrecy downgrade refused)");
+            }
+            (false, Some(_)) => {
+                bail!("E2EE ready included unexpected desktop ephemeral key for legacy handshake");
+            }
         };
         let transcript = encode_e2ee_transcript_with_ephemeral(
             &self.hello,
@@ -1077,6 +1084,20 @@ mod tests {
         let frame = cli1.seal(b"hello-forward-secret", PayloadKind::Text).unwrap();
         assert_eq!(srv1.open(&frame, PayloadKind::Text).unwrap(), b"hello-forward-secret");
         assert!(srv2.open(&frame, PayloadKind::Text).is_err());
+    }
+
+    #[test]
+    fn ephemeral_handshake_refuses_silent_mitm_downgrade_to_static_only() {
+        let host = HostKeypair::generate();
+        let static_client = [42u8; 32];
+        let handshake = E2eeClientHandshake::with_secret(static_client, &host.public_key_b64(), "direct", None).unwrap();
+        // Simulate an active MITM stripping `clientEphemeralPublicKeyB64` from `e2ee_hello`.
+        let mut stripped_hello = handshake.hello().clone();
+        stripped_hello.client_ephemeral_public_key_b64 = None;
+        let (downgraded_ready, _srv) = begin_e2ee_session(&host, stripped_hello, "direct", None).unwrap();
+        assert!(downgraded_ready.desktop_ephemeral_public_key_b64.is_none());
+        let err = handshake.accept_ready(&serde_json::to_string(&downgraded_ready).unwrap());
+        assert!(err.is_err(), "client must reject missing desktop ephemeral key when it offered one");
     }
 
     #[test]

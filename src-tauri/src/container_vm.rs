@@ -263,6 +263,10 @@ fn write_screenshot_atomic(out: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Cap captured text output from container runtime / VM subprocesses so a
+/// compromised or noisy guest cannot OOM the host process.
+const MAX_RUN_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Run `program args`, failing after `timeout` with what it printed to stderr.
 fn run(program: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let mut child = Command::new(program)
@@ -273,12 +277,18 @@ fn run(program: &Path, args: &[&str], timeout: Duration) -> Result<String> {
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("run {}", program.display()))?;
-    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let reader = std::thread::spawn(move || {
-        let (mut stdout, mut stderr) = (String::new(), String::new());
-        let _ = out.read_to_string(&mut stdout);
-        let _ = err.read_to_string(&mut stderr);
-        (stdout, stderr)
+    let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    // Drain stdout and stderr concurrently with a bounded cap to prevent pipe
+    // deadlocks (child filling stderr while stdout stays open) and OOM.
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.take(MAX_RUN_OUTPUT_BYTES).read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err.take(MAX_RUN_OUTPUT_BYTES).read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -292,7 +302,8 @@ fn run(program: &Path, args: &[&str], timeout: Duration) -> Result<String> {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let (stdout, stderr) = reader.join().map_err(|_| anyhow!("read command output"))?;
+    let stdout = out_reader.join().map_err(|_| anyhow!("read command stdout"))?;
+    let stderr = err_reader.join().map_err(|_| anyhow!("read command stderr"))?;
     if !status.success() {
         let reason = stderr.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("failed").trim().to_string();
         return Err(Exited(reason).into());

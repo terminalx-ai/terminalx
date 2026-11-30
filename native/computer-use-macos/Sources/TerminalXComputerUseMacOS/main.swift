@@ -5014,6 +5014,10 @@ private func writeAll(_ data: Data, to fd: Int32) -> Bool {
     }
 }
 
+// Ignore SIGPIPE so a client closing the helper Unix socket mid-response
+// returns EPIPE to writeAll() instead of terminating the helper process.
+signal(SIGPIPE, SIG_IGN)
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "--agent" {
     guard arguments.count >= 2 else {

@@ -32,7 +32,7 @@ import { StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { archiveLine, deletionLine } from "@/components/cloud/CloudWorkspaceLifecycle";
-import { archivingText, describeWorkspace } from "@/components/cloud/CloudWorkspaceView";
+import { archivingText, describeWorkspace } from "@/lib/cloudWorkspaceDescribe";
 import { ShareBadge } from "@/components/cloud/CloudCollab";
 import { WorkspaceActionItems, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
 import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostics } from "@/components/cloud/CloudDiagnosticsDialog";

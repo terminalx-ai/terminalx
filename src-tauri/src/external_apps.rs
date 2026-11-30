@@ -774,11 +774,19 @@ pub fn open_in_external_app(app_id: &str, path: &str, line: Option<u32>, col: Op
     if let Some(cwd) = &plan.cwd {
         cmd.current_dir(cwd);
     }
-    cmd.stdin(std::process::Stdio::null())
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed to open {}: {e}", spec.name))?;
+    // Reap short-lived launchers (e.g. `/usr/bin/open` or CLI shims) so they
+    // do not accumulate as zombie processes.
+    let _ = std::thread::Builder::new()
+        .name("external-app-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
 
     Ok(())
 }
@@ -794,10 +802,30 @@ pub async fn external_apps_list(refresh: Option<bool>) -> Result<Vec<ExternalApp
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn external_apps_open(app_id: String, path: String, line: Option<u32>, col: Option<u32>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open_in_external_app(&app_id, &path, line, col))
-        .await
-        .map_err(|e| format!("{e}"))?
+pub async fn external_apps_open(
+    window: tauri::WebviewWindow,
+    app_id: String,
+    path: String,
+    line: Option<u32>,
+    col: Option<u32>,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let canonical = crate::files::existing_local_path(Path::new(&path))
+            .map_err(|e| format!("{e:#}"))?;
+        let roots = crate::files::allowed_read_roots();
+        let allowed = crate::files::find_containing_root(&canonical, &roots).is_some()
+            || crate::files::is_explicitly_allowed_file(&canonical);
+        if !allowed {
+            return Err(format!(
+                "Path {} is outside registered workspaces and attachments.",
+                canonical.display()
+            ));
+        }
+        open_in_external_app(&app_id, &canonical.to_string_lossy(), line, col)
+    })
+    .await
+    .map_err(|e| format!("{e}"))?
 }
 
 #[cfg(test)]

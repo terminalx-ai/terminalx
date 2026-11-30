@@ -1,13 +1,13 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
-import { cloneElement, isValidElement, memo, useMemo, useRef, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { cloneElement, isValidElement, memo, useMemo, useRef, useSyncExternalStore, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown, type ExtraProps } from "streamdown";
 import { createCodePlugin, type CodeHighlighterPlugin } from "@streamdown/code";
 import "streamdown/styles.css";
 import { isCommonShikiLang, normalizeShikiLang } from "@/lib/shikiLanguages";
 import { shikiThemesFor, type CodeThemeId } from "@/lib/codeThemes";
-import { usePrefs } from "@/lib/prefs";
+import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
-import { chunkStream } from "@/lib/markdownChunks";
+import { chunkStreamIncremental, type ChunkStreamState } from "@/lib/markdownChunks";
 import { ChatLink, chatLinkComponent } from "./ChatLink";
 import { originalChatHref, parseChatLink, routeMarkdownLinks, type ChatLinkContext } from "@/lib/chatLinks";
 import { textLinks } from "@terminalx/portable/textLinks";
@@ -40,12 +40,23 @@ function wrapCodePlugin(base: CodeHighlighterPlugin): CodeHighlighterPlugin {
 
 export const codePlugin: CodeHighlighterPlugin = wrapCodePlugin(createCodePlugin({ themes: ["github-light", "github-dark"] }));
 const themedCodePlugins = new Map<CodeThemeId, CodeHighlighterPlugin>([["den", codePlugin]]);
+const themedStreamdownPlugins = new Map<CodeThemeId, { code: CodeHighlighterPlugin }>([["den", { code: codePlugin }]]);
+const STREAMDOWN_CONTROLS = { code: { copy: true, download: false }, table: true, mermaid: false } as const;
+const STREAMDOWN_LINK_SAFETY = { enabled: false } as const;
 
 function codePluginFor(codeTheme: CodeThemeId): CodeHighlighterPlugin {
   const existing = themedCodePlugins.get(codeTheme);
   if (existing) return existing;
   const created = wrapCodePlugin(createCodePlugin({ themes: shikiThemesFor(codeTheme) }));
   themedCodePlugins.set(codeTheme, created);
+  return created;
+}
+
+function streamdownPluginsFor(codeTheme: CodeThemeId): { code: CodeHighlighterPlugin } {
+  const existing = themedStreamdownPlugins.get(codeTheme);
+  if (existing) return existing;
+  const created = { code: codePluginFor(codeTheme) };
+  themedStreamdownPlugins.set(codeTheme, created);
   return created;
 }
 // Codex file citations (#776) become links with or without a workspace; with one, every other link is routed too.
@@ -168,6 +179,7 @@ function remarkDropHtml() {
   return (tree: MdNode) => prune(tree);
 }
 const textOnlyRemarkPlugins = [...citedRemarkPlugins, remarkDropHtml];
+const routedTextOnlyRemarkPlugins = [...routedRemarkPlugins, remarkDropHtml];
 
 const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContext, remoteImages = false, webLinksOnly = false, rawHtml = true }: { remoteImages?: boolean; webLinksOnly?: boolean; rawHtml?: boolean; text: string; streaming: boolean; mode: string; codeTheme: CodeThemeId; linkContext?: ChatLinkContext }) {
   // Streamdown would complete unfinished Markdown itself; done here, it leaves Codex file citations whole (#776).
@@ -209,21 +221,27 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       return <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} />;
     },
   }), [linkContext, mode, remoteImages, webLinksOnly, activeCodePlugin]);
+  const activePlugins = useMemo(() => streamdownPluginsFor(codeTheme), [codeTheme]);
+  const remarkPlugins = !rawHtml
+    ? (linkContext ? routedTextOnlyRemarkPlugins : textOnlyRemarkPlugins)
+    : linkContext
+      ? routedRemarkPlugins
+      : citedRemarkPlugins;
   return (
     <div className="prose-chat select-text" data-mode={mode}>
       <Streamdown
         mode={streaming ? "streaming" : "static"}
         isAnimating={streaming}
         parseIncompleteMarkdown={false}
-        plugins={{ code: activeCodePlugin }}
+        plugins={activePlugins}
         shikiTheme={activeShikiThemes}
         // Code reads as the answer gives it: no line numbers, and one labelled Copy rather than download and copy icons.
-        controls={{ code: { copy: true, download: false }, table: true, mermaid: false }}
+        controls={STREAMDOWN_CONTROLS}
         lineNumbers={false}
         components={components}
         rehypePlugins={hardenedRehypePlugins}
-        remarkPlugins={!rawHtml ? (linkContext ? [...routedRemarkPlugins, remarkDropHtml] : textOnlyRemarkPlugins) : linkContext ? routedRemarkPlugins : citedRemarkPlugins}
-        linkSafety={{ enabled: false }}
+        remarkPlugins={remarkPlugins}
+        linkSafety={STREAMDOWN_LINK_SAFETY}
         codeBlockMaxHeight="24rem"
       >
         {source}
@@ -288,13 +306,22 @@ export const Markdown = memo(function Markdown({
   rawHtml?: boolean;
 }) {
   const { resolvedMode } = useTheme();
-  const { codeTheme } = usePrefs();
+  const codeTheme = useSyncExternalStore(subscribePrefs, () => getPrefs().codeTheme, () => getPrefs().codeTheme);
   const shown = useMemo(() => (streaming ? withoutPartialCodexFileCitation(text) : text), [text, streaming]);
   // Preserve settled chunk boundaries when streaming completes so React never
   // unmounts and re-parses/re-highlights settled <Block>s on `streaming: true -> false`.
   const streamedFirstChunk = useRef<string | null>(null);
+  const chunkState = useRef<ChunkStreamState | null>(null);
   const keepChunked = !!streaming || (streamedFirstChunk.current !== null && shown.startsWith(streamedFirstChunk.current));
-  const chunks = useMemo(() => (keepChunked ? chunkStream(shown) : [shown]), [shown, keepChunked]);
+  const chunks = useMemo(() => {
+    if (!keepChunked) {
+      chunkState.current = null;
+      return [shown];
+    }
+    const next = chunkStreamIncremental(shown, chunkState.current);
+    chunkState.current = next.state;
+    return next.chunks;
+  }, [shown, keepChunked]);
   if (streaming && chunks.length > 1) {
     streamedFirstChunk.current = chunks[0];
   } else if (!keepChunked) {

@@ -182,28 +182,64 @@ pub fn overview(cwd: &Path, recorded: Option<&str>, local_only: bool) -> BranchO
         .unwrap_or_else(|| (count(cwd, &theirs), count(cwd, &mine)));
     out.ahead = ahead;
     out.behind = behind;
-    if out.ahead > 0 {
-        out.commits = git::log_commits(cwd, Some(&mine), LISTED).unwrap_or_default();
-        out.contributors = if out.ahead <= LISTED && out.commits.len() == out.ahead as usize {
-            tally_commits(&out.commits)
-        } else {
-            contributors(cwd, &mine)
-        };
+    let (commits_res, base_commits_res, fork_point_res, merge_res) = std::thread::scope(|s| {
+        let mine_h = (out.ahead > 0).then(|| {
+            let ahead = out.ahead;
+            let mine = mine.as_str();
+            s.spawn(move || {
+                let commits = git::log_commits(cwd, Some(mine), LISTED).unwrap_or_default();
+                let contribs = if ahead <= LISTED && commits.len() == ahead as usize {
+                    tally_commits(&commits)
+                } else {
+                    contributors(cwd, mine)
+                };
+                (commits, contribs)
+            })
+        });
+        let theirs_h = (out.behind > 0).then(|| {
+            let behind = out.behind;
+            let theirs = theirs.as_str();
+            s.spawn(move || {
+                let commits = git::log_commits(cwd, Some(theirs), LISTED).unwrap_or_default();
+                let contribs = if behind <= LISTED && commits.len() == behind as usize {
+                    tally_commits(&commits)
+                } else {
+                    contributors(cwd, theirs)
+                };
+                (commits, contribs)
+            })
+        });
+        let fork_h = fork.as_deref().map(|sha| {
+            s.spawn(move || git::log_commits(cwd, Some(sha), 1).ok().and_then(|mut v| v.pop()))
+        });
+        let ahead = out.ahead;
+        let fork_ref = fork.as_deref();
+        let head_ref = status.head.as_deref();
+        let base_ref_s = base_ref.as_str();
+        let merge_h = s.spawn(move || {
+            if ahead == 0 && (!local_only || fork_ref == head_ref || git::run(cwd, &["merge-base", "--is-ancestor", "HEAD", base_ref_s]).is_ok()) {
+                MergeCheck { state: "merged".into(), conflicted: vec![] }
+            } else {
+                merge_check(cwd, base_ref_s)
+            }
+        });
+        (
+            mine_h.and_then(|h| h.join().ok()),
+            theirs_h.and_then(|h| h.join().ok()),
+            fork_h.and_then(|h| h.join().ok()).flatten(),
+            merge_h.join().unwrap_or_else(|_| MergeCheck { state: "unknown".into(), conflicted: vec![] }),
+        )
+    });
+    if let Some((commits, contribs)) = commits_res {
+        out.commits = commits;
+        out.contributors = contribs;
     }
-    if out.behind > 0 {
-        out.base_commits = git::log_commits(cwd, Some(&theirs), LISTED).unwrap_or_default();
-        out.base_contributors = if out.behind <= LISTED && out.base_commits.len() == out.behind as usize {
-            tally_commits(&out.base_commits)
-        } else {
-            contributors(cwd, &theirs)
-        };
+    if let Some((commits, contribs)) = base_commits_res {
+        out.base_commits = commits;
+        out.base_contributors = contribs;
     }
-    out.fork_point = fork.as_deref().and_then(|sha| git::log_commits(cwd, Some(sha), 1).ok()).and_then(|mut v| v.pop());
-    out.merge = if out.ahead == 0 && (!local_only || fork.as_deref() == status.head.as_deref() || git::run(cwd, &["merge-base", "--is-ancestor", "HEAD", &base_ref]).is_ok()) {
-        MergeCheck { state: "merged".into(), conflicted: vec![] }
-    } else {
-        merge_check(cwd, &base_ref)
-    };
+    out.fork_point = fork_point_res;
+    out.merge = merge_res;
     // A remote ref without tracking configuration is already published.
     let comparison = git::WorkStatus { upstream: out.upstream.clone(), ..status };
     out.next_step = next_step(&comparison, out.merge.state == "conflicts", out.ahead, out.has_remote && !local_only);

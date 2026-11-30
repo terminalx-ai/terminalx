@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { contrast, rgb } from "@/styles/tokenContrast";
-import { CODE_THEMES, codeMirrorThemeExtension, codeThemeTokens, coerceCodeTheme, shikiThemesFor } from "./codeThemes";
+import { CODE_THEMES, codeThemeTokens, coerceCodeTheme, shikiThemesFor } from "./codeThemes";
+import { codeMirrorThemeExtension } from "./codeThemesEditor";
 
 const AA = 4.5;
 

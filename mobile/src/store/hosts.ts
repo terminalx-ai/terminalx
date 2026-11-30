@@ -18,6 +18,15 @@ const relaySchema = z.object({
   e2eeFraming: z.literal(2),
 });
 
+const storedEndpointSchema = z.string().min(1).max(2_048).refine((value) => {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "ws:" || url.protocol === "wss:") && !!url.hostname && !url.username && !url.password && !url.hash;
+  } catch {
+    return false;
+  }
+});
+
 const hostSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
@@ -29,7 +38,7 @@ const hostSchema = z.object({
   platform: z.string().regex(/^[a-z0-9_-]{1,32}$/).optional(),
   publicKeyB64: z.string().min(1),
   directEndpoints: DirectEndpointsSchema.optional(),
-  endpoint: z.string().min(1),
+  endpoint: storedEndpointSchema,
   relay: relaySchema.optional(),
   lastConnectedAt: z.number().int().nonnegative(),
   // PRO-314: when the Mac disconnected this phone (`pairing.disconnected`). Set, the app does not connect to it by itself; cleared once the person reconnects.

@@ -87,21 +87,21 @@ impl TailLines {
         })
     }
 
-    fn assemble_line(&mut self, head: &[u8]) -> Option<String> {
-        if self.tail_chunks.is_empty() {
+    fn assemble_line_parts(head: &[u8], tail_chunks: &mut Vec<Vec<u8>>) -> Option<String> {
+        if tail_chunks.is_empty() {
             if head.is_empty() {
                 return None;
             }
             return Some(String::from_utf8_lossy(head).into_owned());
         }
-        let total = head.len() + self.tail_chunks.iter().map(Vec::len).sum::<usize>();
+        let total = head.len() + tail_chunks.iter().map(Vec::len).sum::<usize>();
         if total == 0 {
-            self.tail_chunks.clear();
+            tail_chunks.clear();
             return None;
         }
         let mut combined = Vec::with_capacity(total);
         combined.extend_from_slice(head);
-        for chunk in self.tail_chunks.drain(..).rev() {
+        for chunk in tail_chunks.drain(..).rev() {
             combined.extend_from_slice(&chunk);
         }
         Some(String::from_utf8_lossy(&combined).into_owned())
@@ -114,9 +114,7 @@ impl TailLines {
             if let Some(i) = self.block[..self.cursor].iter().rposition(|b| *b == b'\n') {
                 let end = self.cursor;
                 self.cursor = i;
-                // Copy slice range to avoid holding an immutable borrow on `self.block`.
-                let head = self.block[i + 1..end].to_vec();
-                if let Some(line) = self.assemble_line(&head) {
+                if let Some(line) = Self::assemble_line_parts(&self.block[i + 1..end], &mut self.tail_chunks) {
                     return Ok(Some(line));
                 }
                 continue;
@@ -131,7 +129,7 @@ impl TailLines {
                 if self.tail_chunks.is_empty() {
                     return Ok(None);
                 }
-                return Ok(self.assemble_line(&[]));
+                return Ok(Self::assemble_line_parts(&[], &mut self.tail_chunks));
             }
             let remaining = self
                 .max_scan
@@ -209,6 +207,18 @@ pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
                 break;
             }
         };
+        // Fast prefilter before full JSON Value parsing: skips large tool outputs,
+        // usage updates, and reasoning events that cannot affect dashboard summaries.
+        let relevant = line.contains("\"user_message\"")
+            || line.contains("\"assistant_text\"")
+            || (waiting
+                && (line.contains("\"recovery\"")
+                    || line.contains("\"permission_decided\"")
+                    || line.contains("\"permission_requested\"")
+                    || line.contains("\"questions_asked\"")));
+        if !relevant {
+            continue;
+        }
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         // Subagent chatter is not what the session said to the reader.
         if v.get("subagent").is_some_and(|s| !s.is_null()) {

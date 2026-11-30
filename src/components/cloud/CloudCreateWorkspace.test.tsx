@@ -297,11 +297,11 @@ describe("CloudCreateWorkspace", () => {
     await create();
     const progress = await screen.findByTestId("cloud-create-progress");
     expect(progress.dataset.phase).toBe("allocating");
-    await act(async () => void (await vi.advanceTimersByTimeAsync(2100)));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
     await waitFor(() => expect(progress.dataset.phase).toBe("syncing-repository"));
     expect(screen.getByText("Allocating").closest("li")?.dataset.state).toBe("done");
     expect(screen.getByText("Syncing repository").closest("li")?.dataset.state).toBe("current");
-    await act(async () => void (await vi.advanceTimersByTimeAsync(2100)));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
     await waitFor(() => expect(progress.dataset.phase).toBe("running"));
     expect(screen.getByText(/Ready in 6s\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open session" }));

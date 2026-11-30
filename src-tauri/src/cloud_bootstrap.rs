@@ -347,6 +347,20 @@ pub trait Api {
     }
 }
 
+fn shared_bootstrap_http_agent() -> ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            crate::data_privacy::http_agent()
+                .timeout(REQUEST_TIMEOUT)
+                .redirects(0)
+                .max_idle_connections_per_host(8)
+                .user_agent(&format!("terminalx-serve/{VERSION}"))
+                .build()
+        })
+        .clone()
+}
+
 pub struct HttpApi {
     origin: String,
     agent: ureq::Agent,
@@ -354,8 +368,7 @@ pub struct HttpApi {
 
 impl HttpApi {
     pub fn new(origin: &str) -> Self {
-        let agent = crate::data_privacy::http_agent().timeout(REQUEST_TIMEOUT).redirects(0).user_agent(&format!("terminalx-serve/{VERSION}")).build();
-        Self { origin: origin.to_string(), agent }
+        Self { origin: origin.to_string(), agent: shared_bootstrap_http_agent() }
     }
 
     fn post<T: serde::de::DeserializeOwned>(&self, path: &str, bearer: &str, body: serde_json::Value, extra: Option<(&str, &str)>) -> Result<T, CallError> {
@@ -409,6 +422,9 @@ fn read_desktop_readiness(readiness: Option<&serde_json::Value>) -> bool {
 pub struct Bootstrapped {
     pub key: HostKey,
     pub session: Mutex<Session>,
+    /// Notified whenever `refresh()` updates `session`, so `RelayHost` answers
+    /// pending attachments immediately instead of waiting out a second 5 s poll.
+    pub session_notify: Arc<tokio::sync::Notify>,
     credential: Zeroizing<String>,
     /// Set while the server rejects the runtime credential (the workspace
     /// was revoked or rotated); the relay host stops serving meanwhile.
@@ -495,6 +511,7 @@ pub fn establish(config: &Config, api: &dyn Api, policy: &Policy) -> Result<Boot
                 return Ok(Bootstrapped {
                     key,
                     session: Mutex::new(session),
+                    session_notify: Arc::new(tokio::sync::Notify::new()),
                     credential,
                     rejected: std::sync::atomic::AtomicBool::new(false),
                     desktop_refresh_failures: Mutex::new(0),
@@ -695,6 +712,8 @@ impl Bootstrapped {
                 *failures = 0;
                 crate::cloud_browser::set_switch(session.agent_browser_ready);
                 *current = session;
+                drop(current);
+                self.session_notify.notify_waiters();
                 Ok(())
             }
             Err(error) => {
@@ -870,9 +889,19 @@ impl Bootstrapped {
     }
 
     /// Keep the relay token fresh in the background until the process ends.
+    /// Polls rapidly during the first 20 s after boot/resume so desktop
+    /// attachments created during startup are discovered in ~175 ms instead of 5 s.
     pub fn spawn_refresh_loop(self: Arc<Self>, api: Arc<dyn Api + Send + Sync>) {
+        const BOOT_BURST_INTERVAL: Duration = Duration::from_millis(350);
+        const BOOT_BURST_WINDOW: Duration = Duration::from_secs(20);
+        let started = Instant::now();
         let spawned = std::thread::Builder::new().name("cloud-refresh".into()).spawn(move || loop {
-            std::thread::sleep(REFRESH_INTERVAL);
+            let interval = if started.elapsed() < BOOT_BURST_WINDOW {
+                BOOT_BURST_INTERVAL
+            } else {
+                REFRESH_INTERVAL
+            };
+            std::thread::sleep(interval);
             match self.refresh(api.as_ref()) {
                 // A rotated session may carry a new runtime generation.
                 Ok(()) => self.record_memory_baseline(),

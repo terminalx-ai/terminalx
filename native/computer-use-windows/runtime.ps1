@@ -209,11 +209,37 @@ function Get-TerminalXWin32CacheDirectory {
     if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
         return (Join-Path (Join-Path $env:LOCALAPPDATA "TerminalX") "computer-use-cache")
     }
-    Join-Path ([System.IO.Path]::GetTempPath()) "terminalx-computer-use-cache"
+    # Never fall back to a shared %TEMP% directory for executable DLL caches.
+    return ""
+}
+
+function Get-TerminalXFileSha256([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        return ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Test-TerminalXWin32CacheIntegrity([string]$DllPath) {
+    $hashPath = "$DllPath.sha256"
+    if (-not ([System.IO.File]::Exists($DllPath) -and [System.IO.File]::Exists($hashPath))) {
+        return $false
+    }
+    try {
+        $expected = ([System.IO.File]::ReadAllText($hashPath)).Trim().ToLowerInvariant()
+        if ($expected.Length -ne 64) { return $false }
+        return (Get-TerminalXFileSha256 $DllPath) -eq $expected
+    } catch {
+        return $false
+    }
 }
 
 function Get-TerminalXWin32CachePath([string]$CacheDirectory = "", [string]$Source = $script:TerminalXWin32TypeSource) {
     $directory = if ([string]::IsNullOrWhiteSpace($CacheDirectory)) { Get-TerminalXWin32CacheDirectory } else { $CacheDirectory }
+    if ([string]::IsNullOrWhiteSpace($directory)) { return "" }
     $key = Get-TerminalXWin32CacheKey $Source
     Join-Path $directory "TerminalXDesktopWin32-$key.dll"
 }
@@ -223,9 +249,14 @@ function Initialize-TerminalXWin32Type([string]$CacheDirectory = "", [string]$So
 
     $key = Get-TerminalXWin32CacheKey $Source
     $dllPath = Get-TerminalXWin32CachePath $CacheDirectory $Source
+    if ([string]::IsNullOrWhiteSpace($dllPath)) {
+        Add-Type -TypeDefinition $Source
+        return
+    }
     $cacheDir = [System.IO.Path]::GetDirectoryName($dllPath)
+    $hashPath = "$dllPath.sha256"
 
-    if ([System.IO.File]::Exists($dllPath)) {
+    if (Test-TerminalXWin32CacheIntegrity $dllPath) {
         try {
             Add-Type -Path $dllPath
             if ($null -ne ("TerminalXDesktopWin32" -as [type])) { return }
@@ -251,28 +282,37 @@ function Initialize-TerminalXWin32Type([string]$CacheDirectory = "", [string]$So
             $hasLock = $false
         }
 
-        if ([System.IO.File]::Exists($dllPath)) {
+        if (Test-TerminalXWin32CacheIntegrity $dllPath) {
             try {
                 Add-Type -Path $dllPath
                 if ($null -ne ("TerminalXDesktopWin32" -as [type])) { return }
             } catch {
                 try { [System.IO.File]::Delete($dllPath) } catch {}
+                try { [System.IO.File]::Delete($hashPath) } catch {}
             }
+        } elseif ([System.IO.File]::Exists($dllPath)) {
+            # Refuse and discard any unverified/tampered DLL before rebuilding.
+            try { [System.IO.File]::Delete($dllPath) } catch {}
+            try { [System.IO.File]::Delete($hashPath) } catch {}
         }
 
         $tempDllPath = Join-Path $cacheDir ("TerminalXDesktopWin32-$key-" + [Guid]::NewGuid().ToString("N") + ".tmp.dll")
         Add-Type -TypeDefinition $Source -OutputAssembly $tempDllPath -OutputType Library
+        $compiledHash = Get-TerminalXFileSha256 $tempDllPath
         if (-not [System.IO.File]::Exists($dllPath)) {
             try {
                 [System.IO.File]::Move($tempDllPath, $dllPath)
+                [System.IO.File]::WriteAllText($hashPath, $compiledHash)
             } catch {
-                if (-not [System.IO.File]::Exists($dllPath)) { throw }
+                if (-not (Test-TerminalXWin32CacheIntegrity $dllPath)) { throw }
             }
         }
-        Add-Type -Path $dllPath
-        if ($null -ne ("TerminalXDesktopWin32" -as [type])) { return }
+        if (Test-TerminalXWin32CacheIntegrity $dllPath) {
+            Add-Type -Path $dllPath
+            if ($null -ne ("TerminalXDesktopWin32" -as [type])) { return }
+        }
     } catch {
-        # Fall back to in-memory compilation if the disk cache is unavailable.
+        # Fall back to in-memory compilation if the disk cache is unavailable or tampered.
     } finally {
         if ($null -ne $tempDllPath -and [System.IO.File]::Exists($tempDllPath)) {
             try { [System.IO.File]::Delete($tempDllPath) } catch {}
@@ -1768,6 +1808,8 @@ function Send-TerminalXPasteText([IntPtr]$WindowHandle, [string]$Text) {
     try {
         Set-Clipboard -Value $Text
         Send-TerminalXHotkey $WindowHandle "Ctrl+v"
+        # Allow async target apps to consume the pasted text before restoring prior clipboard.
+        Start-Sleep -Milliseconds 150
     } finally {
         if ($hadPrevious) {
             try { [System.Windows.Forms.Clipboard]::SetDataObject($previous, $true) } catch {}

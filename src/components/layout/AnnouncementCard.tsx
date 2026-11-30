@@ -1,4 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { validateExternalWebUrl } from "@/lib/externalUrl";
 import { ArrowUpRight, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/lib/account";
@@ -14,8 +15,8 @@ export function AnnouncementCard() {
   const privacy = useDataPrivacy();
   const { announcement, dismiss } = useAnnouncement(announcementOrg(status, privacy));
   if (!announcement) return null;
-  // The runtime drops any other link already; the card opens only https in the browser.
-  const link = announcement.link?.startsWith("https://") ? announcement.link : null;
+  // The runtime drops any other link already; the card opens only validated https URLs in the browser.
+  const link = announcement.link ? validateExternalWebUrl(announcement.link) : null;
   return (
     <section aria-label="Announcement" data-testid="announcement-card" className="mx-2 mb-2 shrink-0 rounded-lg border border-border bg-raised px-3 py-2.5 text-xs">
       <div className="flex items-start gap-2">

@@ -168,28 +168,30 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
   const live = tab.status === "in_progress" || tab.status === "waiting";
   const workspace = managedWorkspaceFor(session);
   return (
-    <RightPanel
-      cwd={session.cwd}
-      isGit={isGit}
-      gitNote={isQuickChat(session) && !isGit ? NO_REPOSITORY : undefined}
-      branch={session.branch ?? null}
-      baseRef={session.baseRef}
-      from={session.worktreeBase?.from}
-      events={log.events}
-      version={log.version}
-      live={live}
-      sessionId={session.id}
-      mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
-      computerTab={{ tabId: tab.id, conversation: tab.conversation ?? null }}
-      onFixErrors={!isTerminalTab(tab) ? checkFix.fix : undefined}
-      fixBusy={checkFix.busy}
-      statusKey={session.tabs.map((item) => item.status).join(",")}
-      settleSessionId={workspace ? session.id : undefined}
-      workspace={workspace}
-      terminals
-      computer
-      browser
-    />
+    <Suspense fallback={null}>
+      <RightPanel
+        cwd={session.cwd}
+        isGit={isGit}
+        gitNote={isQuickChat(session) && !isGit ? NO_REPOSITORY : undefined}
+        branch={session.branch ?? null}
+        baseRef={session.baseRef}
+        from={session.worktreeBase?.from}
+        events={log.events}
+        version={log.version}
+        live={live}
+        sessionId={session.id}
+        mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
+        computerTab={{ tabId: tab.id, conversation: tab.conversation ?? null }}
+        onFixErrors={!isTerminalTab(tab) ? checkFix.fix : undefined}
+        fixBusy={checkFix.busy}
+        statusKey={session.tabs.map((item) => item.status).join(",")}
+        settleSessionId={workspace ? session.id : undefined}
+        workspace={workspace}
+        terminals
+        computer
+        browser
+      />
+    </Suspense>
   );
 }
 
@@ -255,8 +257,9 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
     );
   }
   return (
-    <RightPanel
-      key={cloud.repository ?? "none"}
+    <Suspense fallback={null}>
+      <RightPanel
+        key={cloud.repository ?? "none"}
       cwd={cloud.root}
       isGit={!!cloud.gitSource}
       branch={undefined}
@@ -279,6 +282,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
       portsCount={portsCount}
       dock={dock}
     />
+    </Suspense>
   );
 }
 
@@ -1352,22 +1356,24 @@ export const SessionView = memo(function SessionView({
         (panelTab ? (
           <PanelHost session={session} tab={panelTab} checkFix={checkFix} />
         ) : (
-          <RightPanel
-            cwd={session.cwd}
-            isGit={isGit}
-            gitNote={quick && !isGit ? NO_REPOSITORY : undefined}
-            branch={session.branch ?? null}
-            from={session.worktreeBase?.from}
-            workingTree
-            sessionId={session.id}
-            statusKey={statusKey}
-            rootName={quick ? quickChatPlace(session) : (project?.name ?? "project")}
-            settleSessionId={workspace ? session.id : undefined}
-            workspace={workspace}
-            terminals
-            computer
-            browser
-          />
+          <Suspense fallback={null}>
+            <RightPanel
+              cwd={session.cwd}
+              isGit={isGit}
+              gitNote={quick && !isGit ? NO_REPOSITORY : undefined}
+              branch={session.branch ?? null}
+              from={session.worktreeBase?.from}
+              workingTree
+              sessionId={session.id}
+              statusKey={statusKey}
+              rootName={quick ? quickChatPlace(session) : (project?.name ?? "project")}
+              settleSessionId={workspace ? session.id : undefined}
+              workspace={workspace}
+              terminals
+              computer
+              browser
+            />
+          </Suspense>
         ))}
       </PanelPresence>
       {cloud ? (

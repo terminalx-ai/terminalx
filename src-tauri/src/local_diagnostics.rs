@@ -981,10 +981,17 @@ pub fn build_feedback_fallback_url(
 }
 
 fn valid_feedback_endpoint(url: &str) -> bool {
-    let trimmed = url.trim();
-    trimmed.starts_with("https://")
-        || trimmed.starts_with("http://127.0.0.1")
-        || trimmed.starts_with("http://localhost")
+    let Ok(parsed) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some(),
+        "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
+        _ => false,
+    }
 }
 
 fn submit_feedback_inner(
@@ -1170,11 +1177,13 @@ pub mod commands {
     /// Save the redacted JSON diagnostics report to a user-chosen file path.
     #[tauri::command]
     pub async fn local_diagnostics_save_export(
+        window: tauri::WebviewWindow,
         path: String,
         app: tauri::AppHandle,
         state: tauri::State<'_, crate::AppState>,
         remote: tauri::State<'_, Arc<crate::cloud_remote::CloudRemote>>,
     ) -> Result<(), String> {
+        crate::commands::require_main_window(&window)?;
         let mut target = PathBuf::from(&path);
         if !target.is_absolute() {
             return Err("Export path must be absolute.".into());
@@ -1187,10 +1196,15 @@ pub mod commands {
             target.as_mut_os_string().push(".json");
         }
         let text = local_diagnostics_export_json(app, state, remote).await?;
-        tauri::async_runtime::spawn_blocking(move || std::fs::write(target, text))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| format!("Could not save diagnostics report: {error}"))
+        tauri::async_runtime::spawn_blocking(move || -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut file = crate::files::open_export_destination(&target)
+                .map_err(std::io::Error::other)?;
+            file.write_all(text.as_bytes())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Could not save diagnostics report: {error}"))
     }
 
     /// Open the app logs directory in Finder / the OS file manager.
@@ -1223,7 +1237,10 @@ pub mod commands {
         remote: tauri::State<'_, Arc<crate::cloud_remote::CloudRemote>>,
     ) -> Result<FeedbackResult, String> {
         let info = app_info(&app);
+        #[cfg(any(debug_assertions, test))]
         let endpoint = std::env::var(FEEDBACK_ENDPOINT_ENV).ok();
+        #[cfg(not(any(debug_assertions, test)))]
+        let endpoint: Option<String> = None;
         let report = if submission.include_logs {
             Some(collect_for_app(&app, &state, &remote))
         } else {
