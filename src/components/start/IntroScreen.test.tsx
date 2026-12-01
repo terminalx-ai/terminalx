@@ -115,3 +115,9 @@ it("shows a failed sign-in", () => {
   render(<IntroScreen />);
   expect(screen.getByRole("alert").textContent).toBe("The browser did not answer.");
 });
+
+it("names the computer it runs on at the last step, not a Mac", () => {
+  setPrefs({ introStep: 3 });
+  render(<IntroScreen />);
+  expect(screen.getByText("Answer approvals and questions away from your computer. Needs an account.")).toBeTruthy();
+});

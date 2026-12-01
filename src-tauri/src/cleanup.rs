@@ -653,7 +653,7 @@ fn remove_one(leftover: &Leftover, sources: &Sources<'_>, runner: Option<crate::
             let prefix = crate::store::configuration::branch_prefix(project).map_err(|e| e.to_string())?;
             let plain = leftover.name.strip_prefix(&prefix).is_some_and(|name| !prefix.is_empty() && !name.is_empty() && !name.contains("..") && !name.starts_with('-'));
             if !plain || leftover.name.starts_with('-') {
-                return Err("refusing to delete: not one of Raccoon's branches".into());
+                return Err("refusing to delete: not one of TerminalX's branches".into());
             }
             git::run(project, &["check-ref-format", "--branch", &leftover.name]).map_err(|e| format!("{e:#}"))?;
             git::run(project, &["branch", "-D", "--", &leftover.name]).map_err(|e| format!("{e:#}"))?;
