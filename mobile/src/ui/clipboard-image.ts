@@ -10,13 +10,16 @@ export function pasteFromMenu(os: string = Platform.OS): boolean {
   return os === "android";
 }
 
+/** As the photo library hands a photo over, so a copied photo is no larger than the same one picked. */
+export const PASTED_JPEG_QUALITY = 0.7;
+
 /**
  * The image on the clipboard as JPEG, base64 without its `data:` prefix; null when it holds none.
  * Android breaks the base64 into lines, which the computer refuses: the line breaks are taken out.
  */
 export async function clipboardImage(): Promise<string | null> {
   if (!(await Clipboard.hasImageAsync())) return null;
-  const image = await Clipboard.getImageAsync({ format: "jpeg" });
+  const image = await Clipboard.getImageAsync({ format: "jpeg", jpegQuality: PASTED_JPEG_QUALITY });
   const data = image?.data.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
   return data || null;
 }

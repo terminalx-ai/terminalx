@@ -34,6 +34,17 @@ describe("a prompt's images in its bubble", () => {
     expect(container.querySelector("[role='dialog'] img")).not.toBeNull();
   });
 
+  it("draws an https image itself, and leaves a plain http one to the computer", async () => {
+    const load = vi.fn(async () => ({ error: "The image is not on the computer." }));
+    const images = [{ url: "https://example.com/a.png", name: "a.png" }, { url: "http://example.com/b.png", name: "b.png" }];
+    await act(async () => root.render(<PromptImageContext.Provider value={{ scope: "tls", load }}><PromptImages images={images} /></PromptImageContext.Provider>));
+    await settle();
+    expect([...container.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["https://example.com/a.png"]);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith("http://example.com/b.png");
+    expect(container.querySelector("[aria-label='b.png: The image is not on the computer.']")).not.toBeNull();
+  });
+
   it("names an image it cannot draw, saying why", async () => {
     const load = vi.fn(async () => ({ error: "The image is no longer on the computer." }));
     await act(async () => root.render(<PromptImageContext.Provider value={{ scope: "gone", load }}><PromptImages images={[{ url: "/mac/b.png", name: "b.png" }]} /></PromptImageContext.Provider>));

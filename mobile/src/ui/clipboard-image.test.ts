@@ -20,7 +20,7 @@ describe("pasting an image from the clipboard", () => {
     clipboard.hasImageAsync.mockResolvedValue(true);
     clipboard.getImageAsync.mockResolvedValue({ data: "data:image/jpeg;base64,anBn", size: { width: 1, height: 1 } });
     await expect(clipboardImage()).resolves.toBe("anBn");
-    expect(clipboard.getImageAsync).toHaveBeenCalledWith({ format: "jpeg" });
+    expect(clipboard.getImageAsync).toHaveBeenCalledWith({ format: "jpeg", jpegQuality: 0.7 });
   });
 
   it("takes out the line breaks Android puts in the base64, which the computer refuses", async () => {
