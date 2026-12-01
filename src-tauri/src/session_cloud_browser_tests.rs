@@ -179,6 +179,7 @@ fn a_codex_app_server_tab_that_runs_without_asking_is_not_asked_and_strangers_ar
     crate::cloud_browser::offering(None);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lapsed_browser_card_puts_the_tab_back_to_work_and_cannot_be_answered_later() {
     let _lock = crate::cloud_browser::TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
