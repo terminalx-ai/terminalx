@@ -13,8 +13,10 @@ export const CLEARTEXT_DENIED_DOMAINS = ["terminalx.ai"];
  * hold an address range, so a rule that refuses cleartext by default leaves a phone no way to reach
  * such a computer. Cleartext is therefore permitted in general and refused for TerminalX's own
  * servers. Which hosts a `ws:` link may name is decided before the socket opens, by
- * `DirectEndpointUrlSchema` in `src/pairing/contracts.ts` (private, loopback, link-local and `.local`
- * hosts only), and what travels over it is sealed end to end to the key pinned at pairing.
+ * `DirectEndpointUrlSchema` in `src/pairing/contracts.ts`: `localhost` and loopback, the private IPv4
+ * ranges, link-local, the shared range a VPN such as Tailscale uses (100.64.0.0/10), IPv6 unique-local
+ * and `.local` names, and nothing else. What travels over it is sealed end to end to the key pinned at
+ * pairing.
  */
 export const LAN_NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>

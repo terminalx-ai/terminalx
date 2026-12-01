@@ -18,7 +18,8 @@ TerminalX brings no compute of its own: it drives the `claude` and `codex` CLIs 
   deleting is guarded by unpushed commits and open pull requests.
 - **Quick chats need no project.** A floating chat window opens from any app
   with a system-wide shortcut (⌥⇧Space, changeable) for a question or a
-  one-off command. Each quick chat runs in a scratch folder of its own and is
+  one-off command. On Linux the system-wide shortcut works under X11 only.
+  Each quick chat runs in a scratch folder of its own and is
   a full session; move it into a project when it turns into real work. See
   [docs/FLOATING-WINDOW.md](docs/FLOATING-WINDOW.md).
 - **Chat and terminal are the same process.** Switch views mid-turn; nothing is
@@ -35,11 +36,13 @@ TerminalX brings no compute of its own: it drives the `claude` and `codex` CLIs 
   on Windows. Linux screenshots and hotkeys require X11; Windows cannot reach
   elevated windows from a non-elevated app.
   See [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md).
-- **Dictation** (hold Right ⌥, or ⇧⌘D) using the Mac's own on-device speech
-  recognition, with optional local models (Parakeet, Nemotron, Canary,
+- **Dictation** on macOS (hold Right ⌥, or ⇧⌘D) using the Mac's own on-device
+  speech recognition, with optional local models (Parakeet, Nemotron, Canary,
   Whisper) downloaded on demand. Audio never leaves the machine.
 - **Keyboard shortcuts you can change** in Settings → Shortcuts: click one,
-  press the new keys, save.
+  press the new keys, save. The shortcuts in this README are the macOS
+  defaults. On Windows and Linux ⌘ is Ctrl and ⌥ is Alt, and a few defaults
+  differ; Settings → Shortcuts shows the keys for your system.
 - **Issues from GitHub and Linear** (⌘I): browse them, read them, and start a
   session on one — the worktree is named after the issue and the header links
   back. When the work is done TerminalX opens the pull request, has a second
@@ -60,8 +63,8 @@ TerminalX brings no compute of its own: it drives the `claude` and `codex` CLIs 
 - **Projects and workspaces**: a projects rail with colours and logos, and
   every checkout — including worktrees made outside the app — listed with its
   sessions.
-- **Machines**: pair with another Mac or a headless Linux server in Settings →
-  Machines. Its projects and sessions appear in your sidebar. Chat, approvals,
+- **Machines**: pair with a Mac, a Windows PC or a headless Linux server in
+  Settings → Machines. Its projects and sessions appear in your sidebar. Chat, approvals,
   terminals, files and git run on that computer. See
   [the Machines guide](docs/MACHINES-GUIDE.md).
 - **A first-party command line interface**: `terminalx` (or `tnx`) drives
@@ -79,7 +82,8 @@ project store. Repository files, including `terminalx.json`, never supply
 commands; committed or managed configuration with trust is deferred to PRO-136.
 
 New worktrees run the saved command through the same private-file `/bin/sh`
-runner as archive scripts, independently of the login shell. Scripts receive
+runner as archive scripts (on Windows, Git for Windows' `sh.exe`),
+independently of the login shell. Scripts receive
 Settings environment variables and `TERMINALX_WORKSPACE_PATH`,
 `TERMINALX_REPO_ROOT`, `TERMINALX_BRANCH`, and their owning `TERMINALX_SESSION_ID`.
 Inherited agent attribution is removed. Setup is scheduled after worktree
@@ -105,14 +109,14 @@ rerun. Clearing the local setup script disables it for new worktrees.
 TerminalX has **no telemetry, no analytics and no crash reporting**. An account
 is optional: signed out, TerminalX makes no account, directory or relay request
 and everything that worked locally before accounts still works. Once you choose
-Sign in, the app keeps this Mac discoverable to your own devices with a metadata
+Sign in, the app keeps this computer discoverable to your own devices with a metadata
 heartbeat and a persistent relay connection. It never uploads how you use the
 app. The outbound connections are listed below (all optional checks and remote connections are blocked while **Data privacy mode** is on):
 
 | To | When | Carrying |
 | --- | --- | --- |
 | TerminalX account | You press Sign in, a session is refreshed, or you sign out | PKCE authorization values and the account session credentials issued by `login.terminalx.ai`; no prompts, transcripts, files or workspace metadata |
-| TerminalX machine directory | While you remain signed in: once when binding this Mac, then a liveness heartbeat every 30 seconds | Host id, public key, binding generation, the editable machine name, platform, environment kind and pairing capability — no workspace, session, path, transcript, scrollback or device credential |
+| TerminalX machine directory | While you remain signed in: once when binding this computer, then a liveness heartbeat every 30 seconds | Host id, public key, binding generation, the editable machine name, platform, environment kind and pairing capability — no workspace, session, path, transcript, scrollback or device credential |
 | TerminalX relay | While you remain signed in, and whenever a paired device connects or you open a cloud workspace | Account and host identifiers, public keys, routing ids, connection metadata and plaintext handshake keys; device credentials, RPC and terminal traffic are end-to-end encrypted |
 | TerminalX cloud API | Signed in with an organization, when you open organization settings or cloud workspaces, or act on them | Organization, member, compute, provider-connection, GitHub App, workspace and diagnostics requests to `login.terminalx.ai` under `/v1/desktop/orgs/…`, authorized with your account session |
 | GitHub | You open the Issues view or a PR panel, a session you started from an issue reports its work done, or you become eligible for the local star reminder | Uses your existing `gh` credentials. For an issue session it pushes the branch, opens the pull request, posts the review as a comment, reads the checks, and merges only if you turned that on for the issue. The reminder checks only whether you starred `terminalx-ai/raccoon`. It stars only when you press **Star on GitHub**; **Open GitHub** opens that repository in your system browser |
@@ -131,16 +135,23 @@ Some detail on each:
   default browser, returns through `terminalx://auth/callback` (or
   `terminalx-dev://auth/callback` in Dev), and exchanges the
   one-time code with `login.terminalx.ai`. Access and refresh tokens stay in the
-  native process and are stored in macOS Keychain under the app's own
+  native process and are stored in the system's secret store under the app's own
   `com.terminalx.next.account` service (or the corresponding development app
-  service); they are never written to TerminalX's files. The session refreshes near
-  expiry, and sign-out clears the Keychain item before its best-effort logout call.
+  service); they are never written to TerminalX's files. The secret store is
+  the macOS Keychain; on Windows, files sealed with DPAPI for your Windows
+  account in an owner-only folder under `%LOCALAPPDATA%\TerminalX\secrets`;
+  on Linux, the desktop's keyring through the Secret Service (GNOME Keyring,
+  KWallet). Without a running keyring on Linux, nothing is stored and the
+  app says what to do. The session refreshes near
+  expiry, and sign-out clears the stored item before its best-effort logout call.
   Signing in also enables the directory and relay calls listed above. This uses
   services TerminalX must operate and pay for; an outage makes remote discovery
   or relay reachability unavailable, never local work.
-- **Pairing and relay.** This Mac has a stable Curve25519 identity only after
+- **Pairing and relay.** This computer has a stable Curve25519 identity only after
   sign-in or after you explicitly create a pairing code. Its private key and
-  raw per-device credentials stay in macOS Keychain. Account binding synchronizes
+  raw per-device credentials stay in the same secret store. On Windows and
+  Linux the background runtime keeps its copy of the private key in a private
+  file of its own. Account binding synchronizes
   machine authority, not terminal contents. Pairing codes are made locally.
   **TerminalX Relay** codes carry both a direct endpoint and a short-lived,
   single-use relay invite, so a nearby phone tries LAN/Tailscale first and can
@@ -178,7 +189,8 @@ Some detail on each:
 - **Claude usage.** Claude's status line is the live usage feed. When it omits
   a model-scoped limit, TerminalX reads the existing OAuth credential from
   the macOS Keychain item `Claude Code-credentials`, falling back to
-  `~/.claude/.credentials.json`, and makes the usage GET above. It never writes
+  `~/.claude/.credentials.json` (the only place it reads on Windows and
+  Linux), and makes the usage GET above. It never writes
   or refreshes credentials, never stores the token, and keeps usage results in
   memory only. Failures back off without clearing the last result.
 - **Linear.** The API key is yours, entered in Settings → Integrations. It is
@@ -248,7 +260,8 @@ All of them, in full:
   index, transcripts, settings, downloaded models, the non-secret account mirror,
   and paired-device records containing credential hashes rather than credentials.
   Created `0700`; the account session, host private key and device credentials
-  remain in macOS Keychain.
+  remain in the system's secret store described above (on Windows and Linux,
+  the background runtime's copy of the host key is a private file).
 - **`$TERMINALX_HOME/quick/<session id>/`** — the scratch folder of a quick
   chat: where its agents and terminals run when it has no project. It is
   removed when the chat is deleted, and after the retention period you set
@@ -305,6 +318,38 @@ spctl -a -vv /Applications/TerminalX.app
 Both should say `accepted` and `source=Notarized Developer ID`. Releases have
 been notarized since 0.2.27. Once you have installed a notarized version,
 updates install themselves from within the app.
+
+### Windows and Linux
+
+No Windows or Linux build is published yet, so build TerminalX from source.
+You need:
+
+- **Rust** through `rustup`, which installs the toolchain `rust-toolchain.toml`
+  names on the first build.
+- **Node** 24 or newer (`.nvmrc`) and **pnpm** (`corepack enable`).
+- **On Windows**: the Visual Studio Build Tools with the C++ workload, the
+  WebView2 runtime (part of Windows 11), and **Git for Windows**, whose
+  `sh.exe` runs setup, archive and action scripts.
+- **On Linux**, as Debian and Ubuntu name the packages: `libwebkit2gtk-4.1-dev`,
+  `libappindicator3-dev`, `librsvg2-dev`, `libasound2-dev`, `patchelf`, `clang`,
+  `cmake`, `rpm`, `file` and `xdg-utils`. The release workflow builds on
+  Ubuntu 22.04 with these.
+
+Then, in a POSIX shell (Git Bash on Windows):
+
+```sh
+pnpm install
+# Windows: an installer
+pnpm tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+# Linux: an AppImage, a .deb and a .rpm
+pnpm tauri build --bundles appimage,deb,rpm --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+The `--config` override skips the signed update archives, which need the
+release signing key. The results are in `src-tauri/target/release/bundle/`:
+`nsis/` holds a `-setup.exe` that installs TerminalX for your user only, and
+`appimage/`, `deb/` and `rpm/` hold the Linux packages. Releases carry no
+Windows or Linux update yet, so build again to update.
 
 ## Development
 

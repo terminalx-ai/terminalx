@@ -31,19 +31,19 @@ console.log(JSON.stringify({ checks: r.checks, macOnly: [...r.macOnly.keys()], a
 
 def deal(times=None, counts=COUNTS):
     """run-all's checks, its lists, each check's weight, and the parts for each count, by `times` (None: the file's)."""
-    done = subprocess.run(["node", "--input-type=module", "-e", DEAL, json.dumps([RUN_ALL.as_uri(), times, list(counts)])], cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["node", "--input-type=module", "-e", DEAL, json.dumps([RUN_ALL.as_uri(), times, list(counts)])], cwd=ROOT, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
 
 def starts_vite(name):
     """As run-all's `startsVite`: the check's script imports Vite or vite-page.mjs."""
-    source = (ROOT / "scripts/webkit" / f"{name.split(':')[0]}.mjs").read_text()
+    source = (ROOT / "scripts/webkit" / f"{name.split(':')[0]}.mjs").read_text(encoding="utf-8")
     return re.search(r"""(from\s+|import\()\s*["'](vite|\./vite-page\.mjs)["']""", source) is not None
 
 
 def measured():
-    return json.loads(TIMES.read_text())["seconds"]
+    return json.loads(TIMES.read_text(encoding="utf-8"))["seconds"]
 
 
 class WebKitShardTest(unittest.TestCase):
@@ -62,7 +62,7 @@ class WebKitShardTest(unittest.TestCase):
         self.assert_each_once(self.dealt)
 
     def test_the_file_has_its_source_and_every_linux_check(self):
-        data = json.loads(TIMES.read_text())
+        data = json.loads(TIMES.read_text(encoding="utf-8"))
         self.assertIn("45588208775", data["source"], "the file says which runs its numbers came from")
         self.assertIn("--times", data["source"], "the file says how it is rebuilt")
         linux = set(self.dealt["checks"]) - set(self.dealt["macOnly"])
@@ -148,9 +148,9 @@ class WebKitShardTest(unittest.TestCase):
     def test_times_rebuilds_the_file_from_logs(self):
         with tempfile.TemporaryDirectory() as folder:
             one, two = Path(folder) / "part-1.log", Path(folder) / "part-2.log"
-            one.write_text("2026-11-24T17:00:00.0000000Z ── chat-find (100.0s) ok\n── run-menu (10.0s) ok\n── broken (5.0s) FAILED: 1\n")
-            two.write_text("2026-11-25T17:00:00.0000000Z ── chat-find (110.0s) ok\r\n── chat-find (90.0s) ok\n── agent-dashboard:2 (128.4s) ok\n")
-            done = subprocess.run(["node", str(RUN_ALL), "--times", str(one), str(two)], cwd=ROOT, capture_output=True, text=True)
+            one.write_text("2026-11-24T17:00:00.0000000Z ── chat-find (100.0s) ok\n── run-menu (10.0s) ok\n── broken (5.0s) FAILED: 1\n", encoding="utf-8", newline="")
+            two.write_text("2026-11-25T17:00:00.0000000Z ── chat-find (110.0s) ok\r\n── chat-find (90.0s) ok\n── agent-dashboard:2 (128.4s) ok\n", encoding="utf-8", newline="")
+            done = subprocess.run(["node", str(RUN_ALL), "--times", str(one), str(two)], cwd=ROOT, capture_output=True, encoding="utf-8")
             self.assertEqual(done.returncode, 0, done.stderr)
             found = json.loads(done.stdout)
         self.assertEqual(found["seconds"], {"agent-dashboard:2": 128.4, "chat-find": 100.0, "run-menu": 10.0})
