@@ -1,0 +1,38 @@
+/*
+ * Bundled typography and ligature controls (PRO-165).
+ */
+@import "@fontsource/ia-writer-mono/400.css";
+@import "@fontsource/ia-writer-mono/400-italic.css";
+@import "@fontsource/ia-writer-mono/700.css";
+
+@font-face {
+  font-family: "Symbols Nerd Font Mono";
+  src: url("../assets/fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --app-zoom: 1;
+  --font-code: var(--font-mono);
+  --font-terminal: "Geist Mono Variable", "Symbols Nerd Font Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-code-ligatures: "liga" 0, "calt" 0;
+  --font-code-variant-ligatures: none;
+}
+
+/* Code font and ligatures apply across editors, diffs, chat code blocks and previews. */
+.cm-content,
+.cm-gutters,
+.cm-scroller,
+.prose-chat pre,
+.prose-chat code,
+[data-code-preview] {
+  font-family: var(--font-code);
+  font-feature-settings: var(--font-code-ligatures);
+  font-variant-ligatures: var(--font-code-variant-ligatures);
+}
+
+[data-terminal-preview] {
+  font-family: var(--font-terminal);
+}

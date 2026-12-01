@@ -1,5 +1,5 @@
 import { PLATFORM_PROFILES, isMac, profile, type PlatformProfile } from "@/lib/platform";
-import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, setPrefsWithResult, usePrefs } from "@/lib/prefs";
 import { organizationSwitchingEnabled, useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { getExperimentalSettings } from "@/lib/experimentalSettings";
 
@@ -22,7 +22,7 @@ import { getExperimentalSettings } from "@/lib/experimentalSettings";
 
 export { isMac };
 
-export type ShortcutGroup = "App" | "Session" | "Panel" | "Files" | "Issues" | "Composer" | "Organizations";
+export type ShortcutGroup = "App" | "Navigation" | "Organizations" | "Session" | "Panel" | "Files" | "Review" | "Issues" | "Composer";
 
 export type NativeMenuSection = "app" | "file" | "view" | "go" | "help";
 
@@ -60,6 +60,9 @@ export const ORGANIZATION_SHORTCUTS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((position)
 }));
 
 const STANDARD_ACTIONS = [
+  // No default keys: ⇧⌘C belongs to git.createPr, ⌥⌘C to session.copyConciseTranscript,
+  // and ⌥⇧⌘C to files.copyContents (same policy as session.copyLink).
+  { id: "workspace.copyLink", label: "Copy workspace link", group: "Session", keys: [] },
   { id: "app.about", label: "About TerminalX", group: "App", keys: [], menu: { section: "app", order: 0, label: "About TerminalX" } },
   { id: "app.checkUpdates", label: "Check for updates", group: "App", keys: [], menu: { section: "app", order: 2, label: "Check for Updates…" } },
   { id: "app.newWindow", label: "New chat window", group: "App", keys: [], menu: { section: "file", order: 1, label: "New Window" } },
@@ -70,14 +73,38 @@ const STANDARD_ACTIONS = [
   { id: "app.zoomOut", label: "Zoom out", group: "App", keys: ["mod+-"], menu: { section: "view", order: 5, label: "Zoom Out", target: "focused" } },
   { id: "app.zoomReset", label: "Actual size", group: "App", keys: ["mod+0"], menu: { section: "view", order: 6, label: "Actual Size", target: "focused" } },
   { id: "app.fullscreen", label: "Toggle full screen", group: "App", keys: ["f11"], macKeys: ["mod+ctrl+f"], menu: { section: "view", order: 7, label: "Toggle Full Screen", separator: true, target: "focused" } },
-  { id: "app.nextSession", label: "Next session", group: "App", keys: ["mod+alt+down"], menu: { section: "go", order: 3, label: "Next Session", separator: true } },
-  { id: "app.nextAttention", label: "Go to next session needing attention", group: "App", keys: ["mod+alt+l"], menu: { section: "go", order: 5, label: "Next Session Needing Attention" } },
-  { id: "app.previousSession", label: "Previous session", group: "App", keys: ["mod+alt+up"], menu: { section: "go", order: 4, label: "Previous Session" } },
+  { id: "app.zenMode", label: "Toggle zen mode", group: "App", keys: ["mod+."], menu: { section: "view", order: 1.5, label: "Zen Mode" } },
+  { id: "nav.back", label: "Back", group: "Navigation", keys: ["mod+["], menu: { section: "go", order: -2, label: "Back" } },
+  { id: "nav.forward", label: "Forward", group: "Navigation", keys: ["mod+]"], menu: { section: "go", order: -1, label: "Forward" } },
+  { id: "app.nextSession", label: "Next session", group: "Navigation", keys: ["mod+alt+down"], menu: { section: "go", order: 3, label: "Next Session", separator: true } },
+  { id: "app.nextAttention", label: "Go to next session needing attention", group: "Navigation", keys: ["mod+alt+l"], menu: { section: "go", order: 5, label: "Next Session Needing Attention" } },
+  { id: "app.previousSession", label: "Previous session", group: "Navigation", keys: ["mod+alt+up"], menu: { section: "go", order: 4, label: "Previous Session" } },
+  { id: "nav.session1", label: "Switch to session 1", group: "Navigation", keys: [] },
+  { id: "nav.session2", label: "Switch to session 2", group: "Navigation", keys: [] },
+  { id: "nav.session3", label: "Switch to session 3", group: "Navigation", keys: [] },
+  { id: "nav.session4", label: "Switch to session 4", group: "Navigation", keys: [] },
+  { id: "nav.session5", label: "Switch to session 5", group: "Navigation", keys: [] },
+  { id: "nav.session6", label: "Switch to session 6", group: "Navigation", keys: [] },
+  { id: "nav.session7", label: "Switch to session 7", group: "Navigation", keys: [] },
+  { id: "nav.session8", label: "Switch to session 8", group: "Navigation", keys: [] },
+  { id: "nav.session9", label: "Switch to session 9", group: "Navigation", keys: [] },
+  { id: "nav.menuItem1", label: "Select menu item 1", group: "Navigation", keys: ["1"], scope: "context" },
+  { id: "nav.menuItem2", label: "Select menu item 2", group: "Navigation", keys: ["2"], scope: "context" },
+  { id: "nav.menuItem3", label: "Select menu item 3", group: "Navigation", keys: ["3"], scope: "context" },
+  { id: "nav.menuItem4", label: "Select menu item 4", group: "Navigation", keys: ["4"], scope: "context" },
+  { id: "nav.menuItem5", label: "Select menu item 5", group: "Navigation", keys: ["5"], scope: "context" },
+  { id: "nav.menuItem6", label: "Select menu item 6", group: "Navigation", keys: ["6"], scope: "context" },
+  { id: "nav.menuItem7", label: "Select menu item 7", group: "Navigation", keys: ["7"], scope: "context" },
+  { id: "nav.menuItem8", label: "Select menu item 8", group: "Navigation", keys: ["8"], scope: "context" },
+  { id: "nav.menuItem9", label: "Select menu item 9", group: "Navigation", keys: ["9"], scope: "context" },
+  // ⌘↵ already belongs to composer.sendAlternate; ConfirmDialog accepts ⌘↵ while open and also runs any custom binding set here.
+  { id: "nav.confirmDialog", label: "Confirm dialog", group: "Navigation", keys: [], scope: "context" },
   { id: "app.docs", label: "Documentation", group: "App", keys: [], menu: { section: "help", order: 0, label: "Documentation" } },
   { id: "app.shortcuts", label: "Keyboard shortcuts", group: "App", keys: [], menu: { section: "help", order: 1, label: "Keyboard Shortcuts" } },
+  { id: "app.shortcutCheatSheet", label: "Shortcut cheat sheet", group: "App", keys: ["mod+alt+/"] },
   // PRO-241 (17.14): the first-run intro again, while its switch is on (Settings → Experimental → Intro).
   { id: "app.showIntro", label: "Show intro", group: "App", keys: [], menu: { section: "help", order: 1.5, label: "Show Intro" }, requires: "intro" },
-  { id: "app.reportIssue", label: "Report an issue", group: "App", keys: [], menu: { section: "help", order: 2, label: "Report an Issue…" } },
+  { id: "app.reportIssue", label: "Send feedback", group: "App", keys: ["mod+alt+f"], menu: { section: "help", order: 2, label: "Send Feedback…" } },
   { id: "app.supportReport", label: "Send a support report", group: "App", keys: [], menu: { section: "help", order: 3, label: "Send a Support Report…" } },
 
   { id: "app.commandPalette", label: "Command palette", group: "App", keys: ["mod+k"] },
@@ -113,8 +140,8 @@ const STANDARD_ACTIONS = [
   { id: "session.newTab", label: "New tab", group: "Session", keys: ["mod+t"] },
   // PRO-381: the new-tab menu's Browser. ⌘B is the sidebar; with Shift it is free.
   { id: "session.newBrowserTab", label: "New browser tab", group: "Session", keys: ["mod+shift+b"] },
-  // PRO-381: fork the on-screen tab's conversation into a new session.
-  { id: "session.forkTab", label: "Fork the conversation to a new session", group: "Session", keys: ["mod+alt+enter"] },
+  // PRO-236, PRO-381: fork the on-screen tab into a new tab in the same workspace.
+  { id: "session.forkTab", label: "Fork to new tab", group: "Session", keys: ["mod+alt+enter"] },
   // PRO-363: the Run menu's first visible action, or the menu itself as a picker when there are several. ⌘R is free in the
   // terminal and the editor on macOS; elsewhere Ctrl+R is the shell's history search, so the default adds Alt.
   { id: "session.runAction", label: "Run the project's action", group: "Session", keys: ["mod+alt+r"], macKeys: ["mod+r"] },
@@ -125,10 +152,12 @@ const STANDARD_ACTIONS = [
   { id: "git.fixChecks", label: "Fix checks", group: "Session", keys: [] },
   { id: "git.merge", label: "Merge pull request", group: "Session", keys: ["mod+shift+m"] },
   { id: "git.createPr", label: "Create pull request", group: "Session", keys: ["mod+shift+c"] },
+  // PRO-242 (design 05.03 / 09.16): jump straight to the Uncommitted changes scope in Changes.
+  { id: "git.uncommittedChanges", label: "Show uncommitted changes", group: "Session", keys: ["mod+alt+u"] },
   { id: "session.fixErrors", label: "Fix failing CI checks", group: "Session", keys: ["mod+shift+x"] },
   { id: "session.closeTab", label: "Close tab or file", group: "Session", keys: ["mod+w"], menu: { section: "file", order: 4, label: "Close Tab", target: "focused", separator: true } },
-  { id: "session.nextTab", label: "Next tab", group: "Session", keys: ["mod+shift+]"] },
-  { id: "session.previousTab", label: "Previous tab", group: "Session", keys: ["mod+shift+["] },
+  { id: "session.nextTab", label: "Next tab", group: "Session", keys: ["mod+shift+]", "mod+tab"], macKeys: ["mod+shift+]", "ctrl+tab"] },
+  { id: "session.previousTab", label: "Previous tab", group: "Session", keys: ["mod+shift+[", "mod+shift+tab"], macKeys: ["mod+shift+[", "ctrl+shift+tab"] },
   // Overview owns mod+1 everywhere. Add Shift for tab 1; other positions keep their existing keys.
   // Explicit saved bindings still win over these defaults, including a saved mod+1 for tab 1.
   { id: "session.tab1", label: "Switch to tab 1", group: "Session", keys: ["mod+shift+1"] },
@@ -140,7 +169,11 @@ const STANDARD_ACTIONS = [
   { id: "session.tab7", label: "Switch to tab 7", group: "Session", keys: ["mod+7"] },
   { id: "session.tab8", label: "Switch to tab 8", group: "Session", keys: ["mod+8"] },
   { id: "session.lastTab", label: "Switch to last tab", group: "Session", keys: ["mod+9"] },
-  { id: "session.focusOtherPane", label: "Focus other pane", group: "Session", keys: ["mod+alt+o"] },
+  { id: "session.focusOtherPane", label: "Focus other pane", group: "Session", keys: ["mod+alt+]"] },
+  // PRO-232: expand or collapse every folded turn and tool call in the open chat (17.04).
+  { id: "session.expandAllToolCalls", label: "Expand all tool calls", group: "Session", keys: ["mod+alt+o"] },
+  // PRO-232: copy concise markdown transcript of the active chat tab (03.27).
+  { id: "session.copyConciseTranscript", label: "Copy concise transcript", group: "Session", keys: ["mod+alt+c"] },
   // ⌘\ is the design's (PRO-381); Ctrl+\ is the shell's quit key elsewhere, so it is macOS's alone.
   { id: "session.moveTabToOtherPane", label: "Move tab to other pane", group: "Session", keys: ["mod+alt+shift+o"], macKeys: ["mod+\\", "mod+alt+shift+o"] },
   { id: "session.moveTabLeft", label: "Move tab left", group: "Session", keys: ["mod+alt+shift+["] },
@@ -162,9 +195,19 @@ const STANDARD_ACTIONS = [
   { id: "files.replace", label: "Replace in project", group: "Files", keys: ["mod+shift+h"] },
   { id: "files.find", label: "Find in the focused chat, file or terminal", group: "Files", keys: ["mod+f"] },
   { id: "files.save", label: "Save the open file", group: "Files", keys: ["mod+s"] },
-  { id: "files.copyContents", label: "Copy the open file's contents", group: "Files", keys: ["mod+alt+c"] },
+  { id: "files.copyContents", label: "Copy the open file's contents", group: "Files", keys: ["mod+alt+shift+c"] },
   { id: "files.togglePreview", label: "Preview or source for a markdown file", group: "Files", keys: ["mod+shift+p"] },
   { id: "files.closeAll", label: "Close all open files", group: "Files", keys: ["mod+alt+w"] },
+  // PRO-242 (designs 05.04, 09.15, 09.16): on-demand review and diff navigation.
+  // ⇧⌘R is Automations; on macOS ⌥⌘R is free (session.runAction uses ⌘R), elsewhere Ctrl+Alt+Shift+R avoids Ctrl+Alt+R.
+  { id: "review.startReview", label: "Start review", group: "Review", keys: ["mod+alt+shift+r"], macKeys: ["mod+alt+r"] },
+  // Plain ↑/↓ belong to composer history globally; diffs accept both bare ↑/↓ when focused and these non-colliding chords.
+  { id: "review.previousFile", label: "Previous changed file", group: "Review", keys: ["alt+up"], scope: "context" },
+  { id: "review.nextFile", label: "Next changed file", group: "Review", keys: ["alt+down"], scope: "context" },
+  { id: "review.previousComment", label: "Previous comment", group: "Review", keys: ["mod+alt+k"], scope: "context" },
+  { id: "review.nextComment", label: "Next comment", group: "Review", keys: ["mod+alt+j"], scope: "context" },
+  // ⌃V on macOS (09.15); off macOS Ctrl+V is paste, so Ctrl+Alt+V avoids editing collisions.
+  { id: "review.toggleViewed", label: "Mark file as viewed", group: "Review", keys: ["mod+alt+v"], macKeys: ["ctrl+v"], scope: "context" },
   // Handled by the Issues view, while the focus is in it and not in a text field.
   { id: "issues.status", label: "Change the open issue's status", group: "Issues", keys: ["s", "mod+shift+s"], scope: "context" },
   { id: "issues.assignee", label: "Change the open issue's assignees", group: "Issues", keys: ["a"], scope: "context" },
@@ -172,9 +215,20 @@ const STANDARD_ACTIONS = [
   { id: "issues.comment", label: "Write a comment on the open issue", group: "Issues", keys: ["c"], scope: "context" },
   // Right Option is AltGr on many Windows and Linux layouts, so holding it to dictate is a macOS default only.
   { id: "composer.dictate", label: "Start or stop dictation", group: "Composer", keys: ["mod+shift+d"], macKeys: ["hold:AltRight", "mod+shift+d"], hold: true },
-  { id: "composer.aiEditor", label: "Open the AI Editor", group: "Composer", keys: ["mod+shift+e"], scope: "context" },
+  { id: "composer.aiEditor", label: "Open the AI Editor", group: "Composer", keys: ["mod+alt+e"], scope: "context" },
+  { id: "composer.togglePlanMode", label: "Toggle plan mode", group: "Composer", keys: ["shift+tab"], scope: "context" },
+  { id: "composer.toggleFastMode", label: "Toggle Fast mode", group: "Composer", keys: ["mod+shift+e"], scope: "context" },
+  { id: "composer.favouriteModel1", label: "Apply favourite model slot 1", group: "Composer", keys: ["alt+shift+1"], macKeys: ["mod+ctrl+1"] },
+  { id: "composer.favouriteModel2", label: "Apply favourite model slot 2", group: "Composer", keys: ["alt+shift+2"], macKeys: ["mod+ctrl+2"] },
+  { id: "composer.favouriteModel3", label: "Apply favourite model slot 3", group: "Composer", keys: ["alt+shift+3"], macKeys: ["mod+ctrl+3"] },
+  { id: "composer.favouriteModel4", label: "Apply favourite model slot 4", group: "Composer", keys: ["alt+shift+4"], macKeys: ["mod+ctrl+4"] },
+  { id: "composer.favouriteModel5", label: "Apply favourite model slot 5", group: "Composer", keys: ["alt+shift+5"], macKeys: ["mod+ctrl+5"] },
   // Ctrl+Alt is AltGr on many Windows and Linux layouts, and ⌘⌥H hides the other apps on macOS, so neither carries Alt.
   { id: "composer.historySearch", label: "Search this chat's messages", group: "Composer", keys: ["mod+shift+g"], scope: "context" },
+  { id: "composer.snippets", label: "Open prompt snippets", group: "Composer", keys: ["mod+;"], scope: "context" },
+  { id: "composer.pastePaths", label: "Paste copied files as paths", group: "Composer", keys: ["mod+shift+v"], scope: "context" },
+  { id: "composer.openModelPicker", label: "Open model picker", group: "Composer", keys: ["mod+/"], scope: "context" },
+  { id: "composer.cycleEffort", label: "Cycle effort", group: "Composer", keys: ["mod+shift+/"], scope: "context" },
   { id: "composer.send", label: "Send", group: "Composer", keys: ["enter"], scope: "context" },
   { id: "composer.sendAlternate", label: "Send the other way (hold or interrupt)", group: "Composer", keys: ["mod+enter"], scope: "context" },
   { id: "composer.newLine", label: "New line", group: "Composer", keys: ["shift+enter"], scope: "context" },
@@ -195,7 +249,7 @@ export interface ShortcutAction extends ActionDef {
 // Static Settings search indexes these actions before native capabilities load.
 export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = STANDARD_ACTIONS;
 const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = ACTIONS;
-export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = ["App", "Organizations", "Session", "Panel", "Files", "Issues", "Composer"];
+export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = ["App", "Navigation", "Organizations", "Session", "Panel", "Files", "Review", "Issues", "Composer"];
 const BY_ID = new Map<string, ShortcutAction>(ALL_SHORTCUT_ACTIONS.map((action) => [action.id, action]));
 
 export function shortcutAction(id: ShortcutId): ShortcutAction {
@@ -216,6 +270,7 @@ export function defaultBindings(id: ShortcutId, mac = isMac): string[] {
 const MODIFIERS = ["mod", "ctrl", "meta", "alt", "shift"] as const;
 type Modifier = (typeof MODIFIERS)[number];
 const HOLD = "hold:";
+const CODE = "code:";
 /** The modifier keys that can be held on their own, by `KeyboardEvent.code`. */
 export const HOLD_CODES = ["AltRight", "AltLeft", "ControlRight", "ControlLeft", "ShiftRight", "ShiftLeft", "MetaRight", "MetaLeft"] as const;
 const MODIFIER_KEYS = new Set(["meta", "control", "alt", "shift", "altgraph", "capslock", "fn", "os", "hyper", "super"]);
@@ -246,6 +301,14 @@ function normalizeKey(key: string): string {
   return k;
 }
 
+/** Normalized key name represented by a physical `KeyboardEvent.code` (e.g. `KeyZ` -> `"z"`, `BracketLeft` -> `"["`). */
+export function physicalKeyName(code: string): string {
+  if (CODE_KEYS[code]) return CODE_KEYS[code];
+  if (/^Key[A-Za-z]$/.test(code)) return code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  return normalizeKey(code);
+}
+
 /** The code of a held-modifier binding, or null for a chord or a key. */
 export function holdCode(binding: string): string | null {
   return binding.startsWith(HOLD) ? binding.slice(HOLD.length) : null;
@@ -255,24 +318,45 @@ export function holdBinding(code: string): string {
   return HOLD + code;
 }
 
-function parse(chord: string): { mods: Modifier[]; key: string } {
-  const parts = chord.toLowerCase().split("+").map((part) => part.trim());
-  const mods = MODIFIERS.filter((mod) => parts.includes(mod));
-  const key = parts.filter((part) => !(MODIFIERS as readonly string[]).includes(part)).map(normalizeKey).join("+");
-  return { mods, key };
+/** The physical `KeyboardEvent.code` of a layout-independent `code:` binding (e.g. `KeyZ` from `mod+code:KeyZ`), or null. */
+export function physicalCode(binding: string): string | null {
+  if (holdCode(binding) != null) return null;
+  for (const part of binding.split("+")) {
+    const trimmed = part.trim();
+    if (trimmed.toLowerCase().startsWith(CODE)) {
+      const code = trimmed.slice(CODE.length).trim();
+      return code || null;
+    }
+  }
+  return null;
 }
 
-/** One spelling per binding: modifiers in a fixed order, then the key. */
+function parse(chord: string): { mods: Modifier[]; key: string; code: string | null } {
+  const rawParts = chord.split("+").map((part) => part.trim()).filter(Boolean);
+  const lowerParts = rawParts.map((part) => part.toLowerCase());
+  const mods = MODIFIERS.filter((mod) => lowerParts.includes(mod));
+  const nonMods = rawParts.filter((part) => !(MODIFIERS as readonly string[]).includes(part.toLowerCase()));
+  if (nonMods.length === 1 && nonMods[0].toLowerCase().startsWith(CODE)) {
+    const code = nonMods[0].slice(CODE.length).trim();
+    return { mods, key: code ? physicalKeyName(code) : "", code: code || null };
+  }
+  const key = nonMods.map(normalizeKey).join("+");
+  return { mods, key, code: null };
+}
+
+/** One spelling per binding: modifiers in a fixed order, then the key (preserving physical `code:` casing). */
 export function normalizeBinding(binding: string): string {
-  const code = holdCode(binding);
-  if (code != null) return HOLD + code;
-  const { mods, key } = parse(binding);
-  return [...mods, key].filter(Boolean).join("+");
+  const hold = holdCode(binding);
+  if (hold != null) return HOLD + hold;
+  const { mods, key, code } = parse(binding);
+  return [...mods, code ? `${CODE}${code}` : key].filter(Boolean).join("+");
 }
 
-export function bindingKind(binding: string): "hold" | "chord" | "key" {
+export function bindingKind(binding: string): "hold" | "code" | "chord" | "key" {
   if (holdCode(binding) != null) return "hold";
-  return parse(binding).mods.some((mod) => mod !== "shift") ? "chord" : "key";
+  const parsed = parse(binding);
+  if (parsed.code != null) return "code";
+  return parsed.mods.some((mod) => mod !== "shift") ? "chord" : "key";
 }
 
 /** True for a keydown of a modifier key itself, which is not a chord yet. */
@@ -299,6 +383,21 @@ export function chordOf(e: KeyboardEvent, mac = isMac): string {
     else if (code.startsWith("Key")) key = code.slice(3).toLowerCase();
   }
   parts.push(key);
+  return parts.join("+");
+}
+
+/**
+ * The layout-independent physical chord for a keydown (`mod+code:KeyZ`),
+ * or empty when the event has no `code` or is a bare modifier key.
+ */
+export function physicalChordOf(e: KeyboardEvent, mac = isMac): string {
+  if (isModifierKey(e) || !e.code) return "";
+  const parts: string[] = [];
+  if (mac ? e.metaKey : e.ctrlKey) parts.push("mod");
+  if (mac ? e.ctrlKey : e.metaKey) parts.push(mac ? "ctrl" : "meta");
+  if (e.altKey) parts.push("alt");
+  if (e.shiftKey) parts.push("shift");
+  parts.push(`${CODE}${e.code}`);
   return parts.join("+");
 }
 
@@ -330,7 +429,8 @@ const MAC_MODIFIER_ORDER = ["ctrl", "alt", "shift", "mod"];
 export function keycaps(binding: string, mac = isMac): string[] {
   const code = holdCode(binding);
   if (code != null) return [holdCap(code, mac)];
-  const parts = normalizeBinding(binding).split("+");
+  const parsed = parse(binding);
+  const parts = [...parsed.mods, parsed.key].filter(Boolean);
   const glyphs = keyProfile(mac).keyStyle === "symbols";
   if (glyphs) {
     const rank = (part: string) => MAC_MODIFIER_ORDER.indexOf(part);
@@ -380,7 +480,8 @@ export function ariaKeyShortcut(binding: string, mac = isMac): string | undefine
     up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
     escape: "Escape", enter: "Enter", space: "Space", plus: "Plus",
   };
-  return normalizeBinding(binding).split("+").map((key) => names[key] ?? (key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1))).join("+");
+  const parsed = parse(binding);
+  return [...parsed.mods, parsed.key].filter(Boolean).map((key) => names[key] ?? (key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1))).join("+");
 }
 
 /** Keycaps as one label: "⇧⌘D" on a Mac, "Ctrl+Shift+D" elsewhere. */
@@ -413,7 +514,8 @@ export function isTerminalReserved(binding: string, mac = isMac): boolean {
 
 /** Copy, paste, cut, select all, undo, redo and quit stay what they are. */
 function isEditingKey(binding: string, mac: boolean): boolean {
-  const chord = normalizeBinding(binding);
+  const { mods, key } = parse(binding);
+  const chord = [...mods, key].filter(Boolean).join("+");
   return ["mod+c", "mod+v", "mod+x", "mod+a", "mod+z", "mod+shift+z", mac ? "mod+q" : "mod+y"].includes(chord);
 }
 
@@ -558,13 +660,19 @@ export function isCustomized(id: ShortcutId, keymap: Keymap = currentKeymap(), m
 }
 
 export type SaveResult = { ok: true } | { ok: false; problem: string } | { ok: false; conflict: ShortcutAction; binding: string };
+export type AsyncSaveResult = SaveResult | { ok: false; saveError: string };
 
 function stored(): Record<string, unknown> {
   const raw = getPrefs().shortcuts as unknown;
   return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
 }
 
-function write(id: ShortcutId, bindings: string[], replace: boolean, mac: boolean): SaveResult {
+function prepareWrite(
+  id: ShortcutId,
+  bindings: string[],
+  replace: boolean,
+  mac: boolean,
+): { ok: true; next: Record<string, string[]> } | { ok: false; conflict: ShortcutAction; binding: string } {
   const keymap = resolveKeymap(getPrefs().shortcuts, mac);
   const next = stored();
   for (const binding of bindings) {
@@ -577,8 +685,25 @@ function write(id: ShortcutId, bindings: string[], replace: boolean, mac: boolea
   // Defaults are not stored, so a later version's defaults reach whoever never changed them.
   if (sameList(bindings, defaultBindings(id, mac).map(normalizeBinding))) delete next[id];
   else next[id] = bindings;
-  setPrefs({ shortcuts: next as Record<string, string[]> });
+  return { ok: true, next: next as Record<string, string[]> };
+}
+
+function write(id: ShortcutId, bindings: string[], replace: boolean, mac: boolean): SaveResult {
+  const prepared = prepareWrite(id, bindings, replace, mac);
+  if (!prepared.ok) return prepared;
+  setPrefs({ shortcuts: prepared.next });
   return { ok: true };
+}
+
+async function writeAsync(id: ShortcutId, bindings: string[], replace: boolean, mac: boolean): Promise<AsyncSaveResult> {
+  const prepared = prepareWrite(id, bindings, replace, mac);
+  if (!prepared.ok) return prepared;
+  try {
+    await setPrefsWithResult({ shortcuts: prepared.next });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, saveError: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**
@@ -596,10 +721,27 @@ export function saveShortcut(id: ShortcutId, bindings: string[], opts: { replace
   return write(id, wanted, !!opts.replace, mac);
 }
 
+/** Like `saveShortcut`, awaiting persistence to settings.json and reporting write errors (PRO-302). */
+export async function saveShortcutAsync(id: ShortcutId, bindings: string[], opts: { replace?: boolean; mac?: boolean } = {}): Promise<AsyncSaveResult> {
+  const mac = opts.mac ?? isMac;
+  const wanted = [...new Set(bindings.map(normalizeBinding))];
+  for (const binding of wanted) {
+    const problem = bindingProblem(id, binding, mac);
+    if (problem) return { ok: false, problem };
+  }
+  return writeAsync(id, wanted, !!opts.replace, mac);
+}
+
 /** Put an action back on its default keys; a default another action now uses is a conflict like any other. */
 export function resetShortcut(id: ShortcutId, opts: { replace?: boolean; mac?: boolean } = {}): SaveResult {
   const mac = opts.mac ?? isMac;
   return write(id, defaultBindings(id, mac).map(normalizeBinding), !!opts.replace, mac);
+}
+
+/** Like `resetShortcut`, awaiting persistence to settings.json (PRO-302). */
+export async function resetShortcutAsync(id: ShortcutId, opts: { replace?: boolean; mac?: boolean } = {}): Promise<AsyncSaveResult> {
+  const mac = opts.mac ?? isMac;
+  return writeAsync(id, defaultBindings(id, mac).map(normalizeBinding), !!opts.replace, mac);
 }
 
 export function resetAllShortcuts() {
@@ -610,11 +752,14 @@ export function resetAllShortcuts() {
 
 let forced: { event: Event; id: ShortcutId } | null = null;
 
-/** True when this keydown is the keys for `id` (a chord or a key; a held modifier is the binder's). */
+/** True when this keydown is the keys for `id` (a chord, a physical `code:` binding, or a key; a held modifier is the binder's). */
 export function matchesShortcut(e: KeyboardEvent, id: ShortcutId): boolean {
   if (forced?.event === e) return forced.id === id;
+  const bindings = currentKeymap()[id];
   const chord = chordOf(e);
-  return !!chord && currentKeymap()[id].includes(chord);
+  if (chord && bindings.includes(chord)) return true;
+  const physical = physicalChordOf(e);
+  return !!physical && bindings.includes(physical);
 }
 
 /**

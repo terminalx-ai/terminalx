@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { AgentCard, AgentCardSkeleton, CloudAgentCard, MachineAgentCard } from "@/components/dashboard/AgentCard";
 import { MachineIcon, MachineStateMark } from "@/components/machines/connectionStatus";
-import { useHotkey } from "@/lib/hotkeys";
+import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
 import { openNewSession, selectSession, useSessionStore } from "@/lib/sessions";
 import { useSessionSummaries } from "@/lib/summaries";
 import {
@@ -93,6 +93,7 @@ export function AgentDashboard() {
   const tableRef = useRef<HTMLDivElement>(null);
   const tableNavigation = useRef<SessionTableHandle>(null);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [boardFocusSignal, setBoardFocusSignal] = useState(0);
   const [preferences, setPreferences] = usePref("dashboard");
   const searchRef = useRef<HTMLInputElement>(null);
   const { status } = useAccount();
@@ -209,7 +210,9 @@ export function AgentDashboard() {
     const id = cloudOwners.get(row.id)?.userId ?? row.ownerId;
     return id && owners.has(id) ? [[id, owners.get(id)!] as const] : [];
   })) : owners;
-  const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness);
+  const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness, {
+    ownerFilter: teamPresenceReady ? "internal" : "external",
+  });
   const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation);
   const scoped = !!query.trim() || hasFilters(filters) || (showLegacyPeople && preferences.owners.length > 0) || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
   const clearScope = () => {
@@ -234,9 +237,9 @@ export function AgentDashboard() {
       if (!id) return [];
       const theirs = legacySessions.filter((session) => (cloudOwners.get(session.id)?.userId ?? session.ownerId) === id && !session.archived);
       const activeAt = theirs.map((session) => session.lastMessageAt ?? session.modified).sort().at(-1) ?? null;
-      return [{ id, name: owners.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) }];
+      return [{ id, name: owners.get(id) ?? team.owners?.get(id) ?? id, you: id === localOwner, activeAt, working: theirs.some((session) => session.tabs.some((tab) => tab.status === "in_progress")) }];
     }).sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name));
-  }, [owners, legacySessions, cloudOwners, localOwner]);
+  }, [owners, team.owners, legacySessions, cloudOwners, localOwner]);
   const legacyOrgs = JSON.stringify([...new Set(visibleCloud.filter(usesLegacyPeople).map((session) => session.orgId))].sort());
   useEffect(() => {
     for (const orgId of JSON.parse(legacyOrgs) as string[]) void loadRosterIn(orgId).catch(() => undefined);
@@ -295,7 +298,7 @@ export function AgentDashboard() {
       ownerCell: isCloudDashboardSession(session) ? (session.ownerId
         ? <OwnerProfile orgId={session.orgId} userId={session.ownerId} name={showPresence ? ownerName : owners.get(session.ownerId) ?? "Owner unavailable"} photoUrl={showPresence ? owner?.photoUrl : undefined} avatarOnly={showPresence} />
         : "Owner unavailable") : undefined,
-      locationCell: showPresence ? <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
+      locationCell: showPresence ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><Cloud aria-hidden className="size-[13px] shrink-0 text-info" /><span className="min-w-0 truncate">Cloud</span><PresenceFaces orgId={session.orgId} workspaceId={session.workspaceId} quiet /></span> : undefined,
       // A cloud row's last activity is its workspace's own lastActivityAt and nothing else:
       // absent or invalid stays unknown rather than borrowing another time (docs/PHASE2-PRESENCE-UI.md).
       updated: isCloudDashboardSession(session) ? cloudLastActive(catalog.orgs[session.orgId]?.workspaces.find((item) => item.workspace.id === session.workspaceId)?.workspace.lastActivityAt) : session.lastMessageAt ?? session.modified,
@@ -305,7 +308,7 @@ export function AgentDashboard() {
 
   // Keep selection by identity when rows reorder, filters change, or the view switches.
   const move = (dColumn: number, dRow: number) => {
-    if (menuIsOpen()) return false;
+    if (overlayIsOpen()) return false;
     if (preferences.view === "table") {
       if (!dRow) return false;
       const index = tableRows.findIndex((row) => row.id === cursor);
@@ -317,15 +320,24 @@ export function AgentDashboard() {
     }
     const currentColumn = boardColumns.find(({ id }) => shown[id].some((s) => s.id === cursor))?.id;
     if (!currentColumn) {
-      setCursor(boardColumns.flatMap(({ id }) => shown[id])[0]?.id ?? null);
+      const firstId = boardColumns.flatMap(({ id }) => shown[id])[0]?.id ?? null;
+      setCursor(firstId);
+      if (firstId) setBoardFocusSignal((n) => n + 1);
       return true;
     }
     const row = shown[currentColumn].findIndex((s) => s.id === cursor);
-    if (dRow) setCursor(shown[currentColumn][Math.max(0, Math.min(shown[currentColumn].length - 1, row + dRow))]?.id ?? null);
-    else {
+    if (dRow) {
+      const nextId = shown[currentColumn][Math.max(0, Math.min(shown[currentColumn].length - 1, row + dRow))]?.id ?? null;
+      setCursor(nextId);
+      if (nextId) setBoardFocusSignal((n) => n + 1);
+    } else {
       for (let i = boardColumns.findIndex(({ id }) => id === currentColumn) + dColumn; i >= 0 && i < boardColumns.length; i += dColumn) {
         const next = shown[boardColumns[i].id];
-        if (next.length) { setCursor(next[Math.min(row, next.length - 1)].id); break; }
+        if (next.length) {
+          setCursor(next[Math.min(row, next.length - 1)].id);
+          setBoardFocusSignal((n) => n + 1);
+          break;
+        }
       }
     }
     return true;
@@ -335,19 +347,22 @@ export function AgentDashboard() {
   useHotkey("right", () => move(1, 0));
   useHotkey("left", () => move(-1, 0));
   useHotkey("/", () => {
-    if (menuIsOpen()) return false;
+    if (overlayIsOpen()) return false;
     searchRef.current?.focus();
     return true;
   });
   useHotkey("enter", (event) => {
     // Native buttons (sort, view, links) retain Enter even with a row selected.
-    if (menuIsOpen() || (event.target instanceof Element && event.target.closest("button, a"))) return false;
+    if (overlayIsOpen() || (event.target instanceof Element && event.target.closest("button, a"))) return false;
     const candidates = preferences.view === "table" ? filtered : boardColumns.flatMap(({ id }) => shown[id]);
     const session = candidates.find((s) => s.id === cursor);
     if (!session) return false;
     openCard(session);
     return true;
   });
+
+  const boardCards = boardColumns.flatMap(({ id }) => shown[id]);
+  const tabbableCardId = boardCards.some((s) => s.id === cursor) ? cursor : (boardCards[0]?.id ?? null);
 
   const total = localLive.length + remoteLive.length + (archivedShown ? sessions.filter((s) => s.archived && s.tabs.length).length : 0);
   const loading = !store.loaded || (preferences.view === "board" && summaries.loading && total > 0);
@@ -453,7 +468,6 @@ export function AgentDashboard() {
         </FilterChip>
         <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 @min-[1100px]:shrink-0 @min-[1100px]:flex-nowrap">
           {[...visibleIds].map((orgId) => <PresenceFaces key={orgId} orgId={orgId} />)}
-          {!teamPresenceReady && team.controls}
           {showLegacyPeople && <ActiveNow people={people} />}
           <NewSessionButton onClick={() => openNewSession()} />
         </div>
@@ -484,6 +498,8 @@ export function AgentDashboard() {
                     column={c.id}
                     agentName={agentName(s)}
                     focused={cursor === s.id}
+                    tabbable={tabbableCardId === s.id}
+                    focusSignal={boardFocusSignal}
                     onFocus={() => setCursor(s.id)}
                     onOpen={() => openCard(s)}
                   />
@@ -494,6 +510,8 @@ export function AgentDashboard() {
                     column={c.id}
                     agentName={agentName(s)}
                     focused={cursor === s.id}
+                    tabbable={tabbableCardId === s.id}
+                    focusSignal={boardFocusSignal}
                     onFocus={() => setCursor(s.id)}
                     onOpen={() => openCard(s)}
                   />
@@ -506,6 +524,8 @@ export function AgentDashboard() {
                     project={store.projects.find((p) => p.path === s.projectPath)}
                     agentName={agentName(s)}
                     focused={cursor === s.id}
+                    tabbable={tabbableCardId === s.id}
+                    focusSignal={boardFocusSignal}
                     onFocus={() => setCursor(s.id)}
                   />
                 ),
@@ -580,7 +600,7 @@ function PlaceItem({ label, icon, mark, count, selected, onSelect }: { label: st
       {icon}
       <span className="min-w-0 truncate">{label}</span>
       {mark}
-      <span className="ml-auto flex items-center gap-1.5 text-[11px] text-faint tabular-nums">
+      <span className="ml-auto flex items-center gap-1.5 text-2xs text-faint tabular-nums">
         {count}
         <Check aria-hidden className={cn("size-3.5", !selected && "invisible")} />
       </span>
@@ -589,12 +609,13 @@ function PlaceItem({ label, icon, mark, count, selected, onSelect }: { label: st
 }
 
 /**
- * A card menu or the filter menu takes the arrows and Enter for its own
- * navigation while it is open, so the cursor stands still and the chord falls
- * through to Radix.
+ * A card menu, filter menu, dialog, or image viewer takes the arrows, slash,
+ * and Enter for its own navigation while it is open, so the cursor stands
+ * still and the chord falls through to the active overlay.
  */
-function menuIsOpen(): boolean {
-  return typeof document !== "undefined" && !!document.querySelector('[role="menu"][data-state="open"]');
+function overlayIsOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  return !!document.querySelector('[role="menu"][data-state="open"]') || hasEscapeOverlay();
 }
 
 const EMPTY: Record<DashboardState, string> = {
@@ -636,8 +657,8 @@ function Column({
             (id === "not-started" || id === "archived") && "bg-faint",
           )}
         />
-        <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
-        <span className="rounded-full bg-veil-raised px-1.5 text-[10px] text-faint tabular-nums">{count}</span>
+        <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
+        <span className="rounded-full bg-veil-raised px-1.5 text-2xs text-faint tabular-nums">{count}</span>
       </header>
       <div className="flex flex-col gap-1.5 pr-0.5 @min-[1000px]:min-h-0 @min-[1000px]:flex-1 @min-[1000px]:overflow-y-auto scrollbar-thin">
         {loading && count === 0 ? (
@@ -646,7 +667,7 @@ function Column({
             <AgentCardSkeleton />
           </>
         ) : empty ? (
-          <div className="rounded-lg px-2 py-3 text-[12px] text-faint">{clearScope ? <>No running sessions in the current view. <button type="button" className="underline" onClick={clearScope}>Show all sessions</button></> : EMPTY[id]}</div>
+          <div className="rounded-lg px-2 py-3 text-xs text-faint">{clearScope ? <>No running sessions in the current view. <button type="button" className="underline" onClick={clearScope}>Show all sessions</button></> : EMPTY[id]}</div>
         ) : (
           children
         )}

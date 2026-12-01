@@ -17,6 +17,16 @@ vi.mock("@/lib/platform", async (original) => ({
   ...(await original<typeof import("@/lib/platform")>()),
   isMac: true,
 }));
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
+  WithTooltip: ({ children }: { children: React.ReactNode }) => children,
+  Tooltip: ({ children }: { children: React.ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: React.ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 
 const { CloudPortsView, POLL_MS, connectionText, portErrorMessage, resetPortsMemory } = await import("./CloudPorts");
 const { PortForwardChip } = await import("./PortForwardChip");
@@ -317,30 +327,39 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
 
   // Found in the live run: Stop, with a read already under way, showed the stopped forward as expired.
   it("never calls a forward stopped here expired, even when a read from before the Stop lands after it", async () => {
-    const { client } = setup();
-    draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
-    await waitFor(() => expect(screen.getAllByTestId("cloud-port")).toHaveLength(2));
-    fireEvent.click(within(row(3000)).getByRole("button", { name: "Forward" }));
-    await waitFor(() => expect(row(3000).getAttribute("data-state")).toBe("open"));
-    // The next read of the open forwards is held until after the Stop.
-    let release: (() => void) | null = null;
-    const before = forwards;
-    const answer = mocks.invoke.getMockImplementation()!;
-    mocks.invoke.mockImplementation(async (command: string, args: never) => {
-      if (command === "cloud_port_forwards" && !release) return new Promise((resolve) => (release = () => resolve(before)));
-      return answer(command, args);
-    });
-    await waitFor(() => expect(release).not.toBeNull(), { timeout: POLL_MS + 1_000 });
-    fireEvent.click(within(row(3000)).getByRole("button", { name: "Stop forwarding 3000" }));
-    await waitFor(() => expect(row(3000).getAttribute("data-state")).toBe("listening"));
-    release!();
-    // One more read, with nothing open: still nothing reads as expired.
-    const reads = mocks.invoke.mock.calls.filter(([command]) => command === "cloud_port_forwards").length;
-    await waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === "cloud_port_forwards").length).toBeGreaterThan(reads), { timeout: POLL_MS + 1_000 });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.queryByTestId("cloud-port-expired")).toBeNull();
-    expect(row(3000).getAttribute("data-state")).toBe("listening");
-  }, 10_000);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { client } = setup();
+      draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getAllByTestId("cloud-port")).toHaveLength(2);
+      fireEvent.click(within(row(3000)).getByRole("button", { name: "Forward" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(row(3000).getAttribute("data-state")).toBe("open");
+      // The next read of the open forwards is held until after the Stop.
+      let release: (() => void) | null = null;
+      const before = forwards;
+      const answer = mocks.invoke.getMockImplementation()!;
+      mocks.invoke.mockImplementation(async (command: string, args: never) => {
+        if (command === "cloud_port_forwards" && !release) return new Promise((resolve) => (release = () => resolve(before)));
+        return answer(command, args);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+      expect(release).not.toBeNull();
+      fireEvent.click(within(row(3000)).getByRole("button", { name: "Stop forwarding 3000" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(row(3000).getAttribute("data-state")).toBe("listening");
+      release!();
+      // One more read, with nothing open: still nothing reads as expired.
+      const reads = mocks.invoke.mock.calls.filter(([command]) => command === "cloud_port_forwards").length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === "cloud_port_forwards").length).toBeGreaterThan(reads);
+      expect(screen.queryByTestId("cloud-port-expired")).toBeNull();
+      expect(row(3000).getAttribute("data-state")).toBe("listening");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("says a forward expired when it went while the tab was not drawn", async () => {
     const { client } = setup();
@@ -379,16 +398,21 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
   });
 
   it("reads again every 2 seconds, so an application that just started shows within seconds", async () => {
-    // The runtime's own listeners are always there: the list is never empty to wait on.
-    let listed = [{ port: 41000 }];
-    const { runtime, client } = setup(live, () => ({ detected: true, ports: listed, streams: [] }));
-    draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
-    await waitFor(() => expect(screen.getAllByTestId("cloud-port")).toHaveLength(1));
-    listed = [{ port: 5173 }, { port: 41000 }];
-    const asked = Date.now();
-    await waitFor(() => expect(screen.getAllByTestId("cloud-port")).toHaveLength(2), { timeout: POLL_MS + 1_000 });
-    expect(Date.now() - asked).toBeLessThanOrEqual(POLL_MS + 500);
-    expect(runtime.sent.filter((frame) => frame.method === "ports.list").length).toBe(2);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      // The runtime's own listeners are always there: the list is never empty to wait on.
+      let listed = [{ port: 41000 }];
+      const { runtime, client } = setup(live, () => ({ detected: true, ports: listed, streams: [] }));
+      draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getAllByTestId("cloud-port")).toHaveLength(1);
+      listed = [{ port: 5173 }, { port: 41000 }];
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+      expect(screen.getAllByTestId("cloud-port")).toHaveLength(2);
+      expect(runtime.sent.filter((frame) => frame.method === "ports.list").length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("has words for restarting and unavailable connections, and asks nothing of them", async () => {
@@ -404,7 +428,7 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     const { runtime, client } = setup(restarting);
     draw(<CloudPortsView workspaceKey="ws-1" client={client} state={restarting} connectionId="cloud-1" mayOpen active />);
     expect(screen.getByTestId("cloud-ports-restarting").textContent).toContain("starting or restarting");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(runtime.sent).toEqual([]);
   });
 
@@ -442,7 +466,7 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     expect(screen.getByTestId("cloud-ports-stopped").textContent).toContain("Looking here never starts it");
     expect(screen.queryByRole("button", { name: "Forward" })).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(runtime.sent).toEqual([]);
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
@@ -451,7 +475,7 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     const { runtime, client } = setup();
     draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen={false} active />);
     expect(screen.getByTestId("cloud-ports-forbidden").textContent).toContain("needs the right to approve permissions");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(runtime.sent.filter((frame) => frame.method === "ports.list")).toEqual([]);
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
@@ -464,7 +488,7 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     view.unmount();
     const hidden = setup();
     draw(<CloudPortsView workspaceKey="ws-1" client={hidden.client} state={live} connectionId="cloud-1" mayOpen active={false} />);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(hidden.runtime.sent.filter((frame) => frame.method === "ports.list")).toEqual([]);
   });
 
@@ -474,5 +498,82 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     expect(portErrorMessage("cloud_port_invalid", 0)).toContain("between 1 and 65535");
     expect(portErrorMessage("cloud_port_in_use", 5173)).toBe('Port 5173 is already in use on this computer. Untick "Same port number on this computer" to use a free one.');
     expect(portErrorMessage("something_new", 3000)).toBe("The port could not be forwarded. Try again.");
+  });
+});
+
+describe("signed-in preview links per port (PRO-135)", () => {
+  const cloudKey = "cloud:org-1:ws-preview-1";
+  const expectedNote =
+    "Only people who can see this workspace open it, after signing in to TerminalX. Never public; turning it off ends it within seconds, and unsharing someone ends their access.";
+
+  function installPreviewMocks(initialCanManage = true, initialLinks: { port: number; url: string; hostname: string }[] = []) {
+    let links = initialLinks.map((entry, idx) => ({
+      id: `preview_${idx + 1}`,
+      workspaceId: "ws-preview-1",
+      organizationId: "org-1",
+      port: entry.port,
+      hostname: entry.hostname,
+      url: entry.url,
+      createdBy: "user-1",
+      createdAt: "2026-11-28T00:00:00.000Z",
+    }));
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "cloud_workspace_preview_links") {
+        return { links, canManage: initialCanManage };
+      }
+      if (command === "cloud_workspace_preview_link_create") {
+        const port = Number(args.port);
+        const created = {
+          id: `preview_${port}`,
+          workspaceId: String(args.workspaceId),
+          organizationId: String(args.orgId ?? "org-1"),
+          port,
+          hostname: `${port}-wwsprev1-acme.preview.terminalx.ai`,
+          url: `https://${port}-wwsprev1-acme.preview.terminalx.ai`,
+          createdBy: "user-1",
+          createdAt: "2026-11-28T00:00:00.000Z",
+        };
+        links = [...links.filter((item) => item.port !== port), created];
+        return created;
+      }
+      if (command === "cloud_workspace_preview_link_revoke") {
+        const port = Number(args.port);
+        links = links.filter((item) => item.port !== port);
+        return { revoked: true, port };
+      }
+      return base(command, args);
+    });
+  }
+
+  it("lets drivers and managers create, copy (with toast), and turn off a preview link in CloudPortsView", async () => {
+    installPreviewMocks(true);
+    const { client } = setup();
+    draw(<CloudPortsView workspaceKey={cloudKey} client={client} state={live} connectionId="cloud-1" mayOpen active />);
+
+    await waitFor(() => expect(within(row(3000)).getByRole("button", { name: "Create preview link" })).toBeTruthy());
+    expect(screen.getByTestId("preview-links-note").textContent).toBe(expectedNote);
+
+    fireEvent.click(within(row(3000)).getByRole("button", { name: "Create preview link" }));
+    await waitFor(() => expect(within(row(3000)).getByTestId("cloud-port-preview-url").textContent).toBe("https://3000-wwsprev1-acme.preview.terminalx.ai"));
+
+    fireEvent.click(within(row(3000)).getByRole("button", { name: "Copy link" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("copy_text", { text: "https://3000-wwsprev1-acme.preview.terminalx.ai" }));
+    expect(screen.getByTestId("preview-link-copied-toast").textContent).toBe("Preview link copied");
+
+    fireEvent.click(within(row(3000)).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("cloud_workspace_preview_link_revoke", { workspaceId: "ws-preview-1", port: 3000, orgId: "org-1" }));
+    await waitFor(() => expect(within(row(3000)).getByRole("button", { name: "Create preview link" })).toBeTruthy());
+  });
+
+  it("shows preview link controls and explanatory note in PortsPopover and hides management actions for viewers", async () => {
+    installPreviewMocks(false, [{ port: 3000, hostname: "3000-wwsprev1-acme.preview.terminalx.ai", url: "https://3000-wwsprev1-acme.preview.terminalx.ai" }]);
+    const { client } = setup();
+    draw(<PortsPopover workspaceKey={cloudKey} client={client} state={live} connectionId="cloud-1" mayOpen active phase2 />);
+
+    await waitFor(() => expect(within(row(3000)).getByRole("button", { name: "Copy link" })).toBeTruthy());
+    expect(screen.getByTestId("preview-links-note").textContent).toBe(expectedNote);
+    expect(within(row(3000)).queryByRole("button", { name: "Turn off" })).toBeNull();
+    expect(within(row(5432)).queryByRole("button", { name: "Create preview link" })).toBeNull();
   });
 });

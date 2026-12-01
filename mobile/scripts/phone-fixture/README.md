@@ -26,7 +26,7 @@ in a flow), and it reaches the app through `Settings.get("fixtureScenario")`.
 | --- | --- |
 | `connected` (default) | Connected to Studio MacBook |
 | `connecting` | Still connecting, before the wait counts as long |
-| `waiting` | Connecting for longer than `WAITING_AFTER_MS`: "Waiting for Mac…" |
+| `waiting` | Connecting for longer than `WAITING_AFTER_MS`: "Waiting for your Mac…", or PC or computer, by the paired machine's system |
 | `updating` | Connected, and the conversation's first sync never ends |
 | `offline` | No internet |
 | `held` | The Mac holds the phone off ("Disconnected on your Mac") |

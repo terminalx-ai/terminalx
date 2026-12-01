@@ -17,7 +17,7 @@ export function MachinePageHosting({ name, client, connected, manage }: { name: 
       <div className="px-3.5 py-3">
         <MachineHosting name={name} status={hosting.listen} runsAs={hosting.runsAs} busy={hosting.busy} onChange={manage ? (listen, allowPublic) => void hosting.setListen(listen, allowPublic) : undefined} />
         {hosting.error && (
-          <p role="alert" className="mt-2 text-[12.5px] text-destructive">
+          <p role="alert" className="mt-2 text-xs text-destructive">
             {hosting.error}
           </p>
         )}
@@ -31,7 +31,7 @@ export function MachinePageHosting({ name, client, connected, manage }: { name: 
         : hosting.error
           ? `Could not read where it listens: ${hosting.error}`
           : `${name} runs a TerminalX that does not say where it listens.`;
-    body = <p className="px-3.5 py-3 text-[12.5px] text-muted-foreground">{text}</p>;
+    body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{text}</p>;
   }
   return (
     <section className="grid gap-2.5" data-testid="machine-page-hosting" aria-label="Listening and privileges">

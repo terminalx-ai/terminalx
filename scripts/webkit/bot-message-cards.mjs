@@ -152,14 +152,25 @@ async function wheelChat(page, by) {
   if (!point) throw new Error("no point of the chat is free to scroll it from");
   await page.mouse.move(point.x, point.y);
   await page.mouse.wheel(0, by);
-  await page.waitForTimeout(150);
+  await page.evaluate((before) => new Promise((resolve) => {
+    const scroller = document.querySelector("[data-chat-scroller]");
+    const start = performance.now();
+    const tick = () => {
+      if (!scroller) return resolve();
+      const elapsed = performance.now() - start;
+      if (scroller.scrollTop !== before && elapsed >= 40) return requestAnimationFrame(() => resolve());
+      if (elapsed >= 120) return resolve();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), box.top);
   return box;
 }
 
 /** The chat at its very top, and still there a moment later. */
 async function toTop(page) {
-  for (let tries = 0, still = 0; tries < 60 && still < 3; tries++) {
-    await wheelChat(page, -600);
+  for (let tries = 0, still = 0; tries < 40 && still < 3; tries++) {
+    await wheelChat(page, -1800);
     still = (await chatBox(page)).top === 0 ? still + 1 : 0;
   }
 }
@@ -170,7 +181,7 @@ async function sweep(page, view, { narrow, shoot }) {
   const problems = [];
   const shot = new Set();
   for (let step = 0; step < 60; step++) {
-    await page.waitForTimeout(120);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
     const found = await page.evaluate(({ narrow }) => {
       const scroller = document.querySelector("[data-chat-scroller]");
       const slot = scroller.getBoundingClientRect();
@@ -227,16 +238,18 @@ async function sweep(page, view, { narrow, shoot }) {
       }
     }
     if (found.end) break;
-    await wheelChat(page, Math.max(80, Math.round((await chatBox(page)).height * 0.6)));
+    await wheelChat(page, Math.max(120, Math.round((await chatBox(page)).height * 0.8)));
   }
   return { cards: [...seen.values()], problems };
 }
 
 const STATES = ["Waiting to start", "Waiting · Argus with a rather long name is paused", "Working · 5m", "Answered", "Could not do it", "Stopped by you", "Failed · not started", "Failed · its bot was deleted"];
+const cases = shots
+  ? [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }].flatMap((viewport) => ["dark", "light"].map((colorScheme) => ({ viewport, colorScheme })))
+  : [{ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "light" }];
 
 try {
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }]) {
-    for (const colorScheme of ["dark", "light"]) {
+  for (const { viewport, colorScheme } of cases) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
       const narrow = viewport.width === 760;
       const tag = shots ? `${shots}/cards-${viewport.width}-${colorScheme}` : null;
@@ -252,6 +265,31 @@ try {
       if (tag) await page.screenshot({ path: `${tag}-sender-chat.png` });
       const strip = view.getByTestId("bot-handoff-cards");
       const stripLines = await strip.getByTestId("bot-handoff-line").evaluateAll((lines) => lines.map((line) => line.getBoundingClientRect().height));
+      // PRO-573: in the smallest window (760×520), with open hand-offs and an undelivered row in the strip, the
+      // transcript above the composer keeps room for at least a full card header and the start of its body, while
+      // Stop and Resend stay reachable inside the scrollable strip.
+      const chatRoom = await page.evaluate(() => {
+        const stripEl = document.querySelector("[data-testid=bot-handoff-cards]");
+        const scroller = document.querySelector("[data-chat-scroller]");
+        const composerWrap = document.querySelector("[data-find-scope=chat] textarea")?.closest(".pointer-events-none");
+        if (!stripEl || !scroller || !composerWrap) return null;
+        const scrollerRect = scroller.getBoundingClientRect();
+        const composerTop = composerWrap.getBoundingClientRect().top;
+        const visibleHeight = composerTop - scrollerRect.top;
+        const before = stripEl.scrollTop;
+        stripEl.scrollTop = 0;
+        const clip = stripEl.getBoundingClientRect();
+        const firstStop = stripEl.querySelector("[data-testid=bot-handoff-stop]")?.getBoundingClientRect();
+        const stopReachable = !!firstStop && firstStop.top >= clip.top - 0.5 && firstStop.bottom <= clip.bottom + 0.5;
+        stripEl.scrollTop = stripEl.scrollHeight;
+        const lastResend = [...stripEl.querySelectorAll("[data-testid=bot-handoff-resend]")].at(-1)?.getBoundingClientRect();
+        const resendReachable = !!lastResend && lastResend.top >= clip.top - 0.5 && lastResend.bottom <= clip.bottom + 0.5;
+        stripEl.scrollTop = before;
+        const sampleCard = [...scroller.querySelectorAll("[data-testid=bot-handed-card]")].find((card) => card.textContent?.includes("Handed to Sentry"));
+        const headerH = sampleCard?.querySelector("header")?.getBoundingClientRect().height ?? 0;
+        const titleH = sampleCard?.querySelector("[data-testid=bot-card-title]")?.getBoundingClientRect().height ?? 0;
+        return { visibleHeight, stopReachable, resendReachable, headerH, titleH };
+      });
       const sender = await sweep(page, view, { narrow, shoot: tag ? `${tag}-sender` : null });
       const handed = sender.cards.filter((card) => card.kind.startsWith("bot-handed-card"));
       const states = handed.map((card) => card.stateText);
@@ -273,8 +311,9 @@ try {
         "a bot's card starts at the chat's left edge; the owner's bubble does not": incoming.every((card) => card.left - column <= 40) && bubbles.length === 1 && bubbles[0].left - column > 20,
         "in the smallest window the state and Stop drop under Handed to; nothing is shortened": !narrow || handed.every((card) => card.stacked.state !== false && card.stacked.stop !== false),
         "the strip above keeps one line a hand-off (PRO-520)": stripLines.length > 0 && stripLines.every((height) => height > 0 && height <= 40),
+        "in a short window the transcript above the composer holds a card header and start of its body, with Stop and Resend reachable (PRO-573)": !!chatRoom && chatRoom.visibleHeight >= 120 && (chatRoom.headerH === 0 || chatRoom.visibleHeight >= chatRoom.headerH + chatRoom.titleH + 10) && chatRoom.stopReachable && chatRoom.resendReachable,
         "no page errors": errors.length === 0,
-      }, { problems: sender.problems, states, column, handed: handed.map((card) => `${card.stateText} stop=${card.stop} left=${card.left} width=${card.width} stacked=${card.stacked.state}/${card.stacked.stop}`), incoming: incoming.map((card) => card.left), bubbles: bubbles.map((card) => card.left), stripLines, errors });
+      }, { problems: sender.problems, states, column, handed: handed.map((card) => `${card.stateText} stop=${card.stop} left=${card.left} width=${card.width} stacked=${card.stacked.state}/${card.stacked.stop}`), incoming: incoming.map((card) => card.left), bubbles: bubbles.map((card) => card.left), stripLines, chatRoom, errors });
 
       // The receiving bot's chat: the hand-off's card, the edge cases, and the mentions.
       view = await openSession(page, "sentry-work", "Sentry, Security auditor");
@@ -301,7 +340,7 @@ try {
       const openOn = view.getByTestId("bot-card-open").first();
       let opened = [];
       // The mention is further down: the chat draws it when the reader gets there.
-      for (let step = 0; step < 60 && !(await openOn.count()); step++) await wheelChat(page, 300);
+      for (let step = 0; step < 30 && !(await openOn.count()); step++) await wheelChat(page, 600);
       if (await openOn.count()) {
         await openOn.evaluate((button) => button.click());
         opened = await page.evaluate(() => window.__OPENED__);
@@ -338,7 +377,6 @@ try {
         }
       }
       await page.close();
-    }
   }
 } finally {
   await browser.close();

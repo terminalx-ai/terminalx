@@ -9,7 +9,7 @@ const fake = vi.hoisted(() => ({
   appState: null as null | ((state: string) => void),
   removed: 0,
   stage: null as null | ((stage: string, attempt: number) => void),
-  connected: null as null | (() => void),
+  connected: null as null | ((kind: "new" | "resumed") => void),
   calls: [] as string[],
   resumable: true,
   network: null as null | ((state: unknown) => void),
@@ -45,7 +45,8 @@ vi.mock("../transport/connection", () => ({
     foreground() { fake.calls.push("foreground"); return fake.resumable; }
     networkChanged(network: unknown) { fake.networks.push(network); }
     onStage(listener: (stage: string, attempt: number) => void) { fake.stage = listener; return () => undefined; }
-    onConnected(listener: () => void) { fake.connected = listener; return () => undefined; }
+    note() {}
+    onConnected(listener: (kind: "new" | "resumed") => void) { fake.connected = listener; return () => undefined; }
     onLog() { return () => undefined; }
     onEvent() { return () => undefined; }
   },
@@ -119,8 +120,13 @@ it("connects as before on an activation that was not a return from the backgroun
 
 it("counts each time the connection is usable again, so the screen reads what it missed, and keeps one listener", async () => {
   const before = seen.current!.connectionEpoch;
-  await act(async () => fake.connected!());
+  await act(async () => fake.stage!("connected", 0));
   expect(seen.current!.connectionEpoch).toBe(before + 1);
+  // Finishing persistence for that socket must not restart its transcript read.
+  await act(async () => fake.connected!("new"));
+  expect(seen.current!.connectionEpoch).toBe(before + 1);
+  await act(async () => fake.connected!("resumed"));
+  expect(seen.current!.connectionEpoch).toBe(before + 2);
   for (let trip = 0; trip < 5; trip++) {
     await appState("background");
     await appState("active");

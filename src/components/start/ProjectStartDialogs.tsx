@@ -28,7 +28,7 @@ import { relativeTime } from "@/lib/time";
 
 /** Never taller than the window: in a short one the dialog scrolls, so its title and buttons stay reachable. */
 const FIT = "max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin";
-const FIELD = "h-8 w-full rounded-md bg-well px-2 text-[13px] outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40";
+const FIELD = "h-8 w-full rounded-md bg-well px-2 text-xs outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40";
 
 /** Mounted once (AppShell): the dialogs behind "Open GitHub project" and "Quick start" ("Create a project"). */
 export function ProjectStartDialogHost() {
@@ -245,7 +245,7 @@ function GithubProjectDialog() {
                       }}
                       onDoubleClick={() => void clone()}
                       className={cn(
-                        "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                        "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                         selected ? "bg-selected text-foreground" : "hover:bg-veil-raised",
                       )}
                     >
@@ -409,7 +409,7 @@ function TemplateCard({ template, selected, disabled, home, onSelect }: { templa
         <Icon className="size-4 text-foreground" />
       </span>
       <span className="mt-auto min-w-0">
-        <span className="block truncate text-[12.5px] font-medium">{template.name}</span>
+        <span className="block truncate text-xs font-medium">{template.name}</span>
         <span id={`start-template-${template.id}-description`} className={cn("mt-0.5 block text-xs leading-[15px] text-muted-foreground", template.builtIn || template.problem ? "line-clamp-2" : "truncate font-mono")}>
           {template.problem ?? (template.builtIn ? template.description : homeShort(template.description, home))}
         </span>
@@ -505,13 +505,13 @@ function QuickStartDialog() {
           </span>
           <div className="min-w-0 flex-1">
             <DialogTitle className="text-base font-semibold">Create a project</DialogTitle>
-            <DialogDescription className="mt-0.5 text-[12.5px] text-muted-foreground">A new folder with its own git repository, ready for a first session.</DialogDescription>
+            <DialogDescription className="mt-0.5 text-xs text-muted-foreground">A new folder with its own git repository, ready for a first session.</DialogDescription>
           </div>
         </DialogHeader>
 
         <div className="grid gap-4 px-5 pt-5">
           <div>
-            <label htmlFor="start-quick-name" className="mb-1.5 block text-[12.5px] font-medium">
+            <label htmlFor="start-quick-name" className="mb-1.5 block text-xs font-medium">
               Project name
             </label>
             <input
@@ -528,7 +528,7 @@ function QuickStartDialog() {
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
-              className="h-9 w-full rounded-md border border-border bg-raised px-3 font-mono text-[12.5px] outline-none placeholder:text-faint focus:border-accent/60 focus:ring-2 focus:ring-accent/15"
+              className="h-9 w-full rounded-md border border-border bg-raised px-3 font-mono text-xs outline-none placeholder:text-faint focus:border-accent/60 focus:ring-2 focus:ring-accent/15"
             />
             <div className="mt-1.5 flex min-w-0 gap-1 text-xs text-faint">
               <span id="start-quick-destination-label" className="shrink-0">Folder and repository</span>
@@ -539,11 +539,11 @@ function QuickStartDialog() {
           </div>
 
           <div>
-            <div id="start-quick-parent-label" className="mb-1.5 text-[12.5px] font-medium">
+            <div id="start-quick-parent-label" className="mb-1.5 text-xs font-medium">
               Parent folder
             </div>
             <div className="flex items-center gap-2">
-              <div aria-labelledby="start-quick-parent-label" role="group" className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-raised px-3 font-mono text-[12.5px]" title={dir ?? undefined} data-testid="start-parent">
+              <div aria-labelledby="start-quick-parent-label" role="group" className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-raised px-3 font-mono text-xs" title={dir ?? undefined} data-testid="start-parent">
                 <Folder className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <span className="min-w-0 truncate">{dir ? homeShort(parent ?? dir, home) : "…"}</span>
               </div>
@@ -554,7 +554,7 @@ function QuickStartDialog() {
           </div>
 
           <div>
-            <div id="start-quick-template-label" className="mb-1.5 text-[12.5px] font-medium">
+            <div id="start-quick-template-label" className="mb-1.5 text-xs font-medium">
               Template
             </div>
             {templates ? (
@@ -579,7 +579,7 @@ function QuickStartDialog() {
             </span>
           </div>
 
-          <label className="flex w-fit cursor-pointer items-center gap-2 text-[12.5px]">
+          <label className="flex w-fit cursor-pointer items-center gap-2 text-xs">
             <input type="checkbox" checked={openSession} disabled={busy} onChange={(event) => setOpenSession(event.target.checked)} className="size-4 cursor-pointer rounded-[4px] accent-accent" />
             Open a new session in it when it's ready
           </label>

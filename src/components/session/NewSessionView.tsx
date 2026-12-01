@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { AllowNewMachines } from "@/components/cloud/AllowNewMachines";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { ProvidersPaused } from "@/lib/hiddenProviders";
@@ -38,7 +38,7 @@ import { AgentMenu } from "./AgentMenu";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
-import { useFileMention } from "@/components/chat/useFileMention";
+import { useNewSessionPicker } from "./useNewSessionPicker";
 import { SessionOptions } from "./SessionOptions";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
@@ -363,8 +363,9 @@ export function NewSessionView({
     setPullRequest(pr);
   };
   const prMention = usePrMention(!remote && !projectless && isGit && !busy ? project?.path ?? null : null, text, caret, setText, ref, setCaret, { floating: true });
-  // `@` names a file of the folder the session will work in; a cloud draft or a chat with no folder has none to list here.
-  const fileMention = useFileMention(!remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null, text, caret, setText, ref, setCaret);
+  // `/` commands, `@` files, and `;` snippets reuse PickerMenu against the selected project root, cached per repo (PRO-208).
+  const pickerCwd = !remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null;
+  const picker = useNewSessionPicker({ cwd: pickerCwd, harness: harness?.id ?? null, draft: text, caret, onChange: setText, field: ref, onCaret: setCaret });
   /** What Start from picked, shown as a chip in the header; `clear` goes back to a new branch. */
   const picked = pullRequest
     ? { testId: "picked-pr", icon: <GitPullRequest className="size-[13px] shrink-0" aria-hidden />, text: `#${pullRequest.number} ${pullRequest.title}`, remove: "Remove pull request", clear: () => setPullRequest(null) }
@@ -724,17 +725,18 @@ export function NewSessionView({
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-foreground transition-colors hover:bg-veil-raised";
-  const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
+  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-veil-raised";
+  const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : placement.readyHere ? "Create in cloud" : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
+  const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
   const launchProgress = useCloudStart(undefined, launching?.projectKey === launchProjectKey ? launching : null);
   const branchInfo = projectless ? null : cloud ? (whereShown ? null : (
-    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-[12.5px] text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
+    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
     </span>
   )) : !isGit ? (
-    <span className="flex items-center gap-1.5 px-2 text-[12.5px] text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+    <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
       <FolderOpen className="size-3.5" /> No Git
     </span>
   ) : preset?.cwd ? (
@@ -743,7 +745,7 @@ export function NewSessionView({
       <span className="truncate font-mono">{workspace?.name ?? preset.cwd.split("/").pop()}</span>
     </span>
   ) : useWorktree ? (
-    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? status?.defaultBranch ?? "the default branch"}, so it never touches your other work.`}>
+    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
       <GitBranch className="size-3.5 shrink-0" />
       <span className="truncate">New branch</span>
     </span>
@@ -765,7 +767,7 @@ export function NewSessionView({
           <DictationStatus dictation={dictation} />
 
           {/* Everything the form says is drawn inside this box: over a dimmed session there is nothing behind it to read text against. */}
-          <div className={cn("relative overflow-hidden rounded-[12px] bg-composer shadow-surface hairline", modal && "border border-border shadow-2xl", attach.dragging && "ring-2 ring-accent/60")} data-composer-box {...attach.dropZoneProps}>
+          <div className={cn("relative overflow-hidden rounded-[12px] bg-composer shadow-surface hairline focus-within:ring-2 focus-within:ring-ring/40", modal && "border border-border shadow-2xl", attach.dragging && "ring-2 ring-accent/60")} data-composer-box {...attach.dropZoneProps}>
             <DropHint dragging={attach.dragging} />
 
             <div className={cn("flex items-center gap-1 border-b border-hairline px-3", placement.ready.length ? "min-h-11 flex-wrap py-1.5" : "h-11")} data-testid="new-session-header">
@@ -789,13 +791,13 @@ export function NewSessionView({
                     <DropdownMenuItem onSelect={() => setQuickCwd(null)}>
                       <MessageCircle />
                       <span>{defaultFolder}</span>
-                      <span className="ml-auto pl-3 text-[11px] text-faint">default</span>
+                      <span className="ml-auto pl-3 text-2xs text-faint">default</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => void pickQuickFolder()}>
                       <FolderOpen />
                       <span>Choose folder…</span>
                     </DropdownMenuItem>
-                    <div role="note" className="px-2 pb-1 pt-1 text-[11px] leading-snug text-muted-foreground">
+                    <div role="note" className="px-2 pb-1 pt-1 text-2xs leading-snug text-muted-foreground">
                       A folder you choose is used as it is. It is not added as a project.
                     </div>
                   </DropdownMenuContent>
@@ -833,7 +835,7 @@ export function NewSessionView({
                         {/* A member's cloud projects are listed but not startable: the server keeps new cloud sessions for owners and admins. */}
                         {section.mayStart === false && (
                           // Helper text, not a section header: sentence case, as the reason reads everywhere else.
-                          <div role="note" className="max-w-64 px-2 pb-1 text-[11px] leading-snug text-muted-foreground" data-testid="cloud-start-locked">
+                          <div role="note" className="max-w-64 px-2 pb-1 text-2xs leading-snug text-muted-foreground" data-testid="cloud-start-locked">
                             {NEW_SESSION_ADMIN_REASON}.
                           </div>
                         )}
@@ -846,7 +848,7 @@ export function NewSessionView({
                           >
                             <Cloud className={cn(choice.key === cloud?.project?.key && "text-foreground")} />
                             <span className="truncate">{choice.fullName}</span>
-                            {choice.blank && <span className="ml-auto pl-3 text-[11px] text-faint">no repo</span>}
+                            {choice.blank && <span className="ml-auto pl-3 text-2xs text-faint">no repo</span>}
                           </DropdownMenuItem>
                         ))}
                         {section.projects.length === 0 && <DropdownMenuItem disabled>No cloud projects yet</DropdownMenuItem>}
@@ -861,8 +863,8 @@ export function NewSessionView({
               {machine ? null : localGit && project && !preset?.cwd && useWorktree && !pullRequest && !checkoutBranch ? (
                 <BaseBranchMenu
                   projectPath={project.path}
-                  value={preset?.fromBranch ?? status?.defaultBranch ?? "main"}
-                  defaultBranch={status?.defaultBranch ?? "main"}
+                  value={preset?.fromBranch ?? repoDefaultBase ?? "main"}
+                  defaultBranch={repoDefaultBase ?? "main"}
                   onChange={(branch) => startSessionIn(project.path, null, branch)}
                   disabled={busy}
                 />
@@ -876,7 +878,7 @@ export function NewSessionView({
                   // A pull request or an existing branch is checked out in a worktree of its own; there is no other way to start from one.
                   onUseWorktreeChange={cloud ? setUseWorktree : project && !pullRequest && !checkoutBranch ? (on) => pickBranch(on ? { kind: "new" } : { kind: "open", cwd: project.path }) : undefined}
                   switchLabel={cloud ? "New worktree on the cloud workspace" : undefined}
-                  worktreeLabel={cloud ? "New worktree on the workspace" : `New branch from ${preset?.fromBranch ?? status?.defaultBranch ?? "the default branch"}`}
+                  worktreeLabel={cloud ? "New worktree on the workspace" : `New branch from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}`}
                   currentBranch={cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}
                   pipeline={pipelineLaunch}
                 />
@@ -902,7 +904,7 @@ export function NewSessionView({
                 <div className="ml-auto flex min-w-0 items-center">
                   <StartFromPicker
                     projectPath={project.path}
-                    defaultBranch={preset?.fromBranch ?? status?.defaultBranch ?? "main"}
+                    defaultBranch={preset?.fromBranch ?? repoDefaultBase ?? "main"}
                     initialTab={startFromTab}
                     open={startFromOpen}
                     onOpenChange={setStartFromOpen}
@@ -913,7 +915,7 @@ export function NewSessionView({
                     disabled={busy}
                     picked={
                       picked ? (
-                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-[12.5px] text-info" data-start-pick data-testid={picked.testId}>
+                        <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-xs text-info" data-start-pick data-testid={picked.testId}>
                           <button type="button" aria-label="Start from" title={picked.text} disabled={busy} onClick={() => openStartFrom("prs")} className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pl-2 pr-1 hover:bg-info/10">
                             {picked.icon}
                             <span className="min-w-0 truncate">{picked.text}</span>
@@ -931,11 +933,13 @@ export function NewSessionView({
 
             <div className="relative px-4 pb-4 pt-4">
               {prMention.menu}
-              {fileMention.menu}
+              {picker.menu}
               <AttachmentChips attach={attach} />
               <textarea
                 ref={ref}
                 autoFocus
+                aria-label="Prompt"
+                disabled={busy}
                 data-new-session-prompt
                 {...textProps}
                 value={text}
@@ -943,12 +947,17 @@ export function NewSessionView({
                 onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return;
-                  if (prMention.onKeyDown(e) || fileMention.onKeyDown(e)) return;
+                  if (prMention.onKeyDown(e) || picker.onKeyDown(e)) return;
                   // Escape takes back what Start from picked before it closes the form.
                   if (e.key === "Escape" && picked && !busy) {
                     e.preventDefault();
                     e.stopPropagation();
                     picked.clear();
+                    return;
+                  }
+                  if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+                    e.preventDefault();
+                    void attach.pasteCopiedPaths();
                     return;
                   }
                   if (matchesShortcut(e.nativeEvent, "composer.send")) {
@@ -971,7 +980,7 @@ export function NewSessionView({
                         ? "Add notes for the agent (optional)"
                         : "What do you want to work on?"
                 }
-                className="block w-full resize-none bg-transparent text-[14px] leading-6 outline-none placeholder:text-faint"
+                className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-faint"
               />
               {setupCommand && (
                 <p className="mt-3 flex min-w-0 items-center gap-2 pb-2 text-xs text-muted-foreground" data-testid="setup-script-line">
@@ -993,13 +1002,13 @@ export function NewSessionView({
               <div className="ml-auto flex shrink-0 items-center gap-0.5">
                 {!remote && (projectless ? !!quickCwd : !!project) && (
                   <WithTooltip label="Mention a file" side="top">
-                    <Button variant="ghost" size="icon-sm" aria-label="Mention a file" disabled={busy} onClick={fileMention.start}>
+                    <Button variant="ghost" size="icon-sm" aria-label="Mention a file" disabled={busy} onClick={picker.startMention}>
                       <AtSign />
                     </Button>
                   </WithTooltip>
                 )}
-                {!remote && <AttachButton attach={attach} />}
-                <MicButton dictation={dictation} />
+                {!remote && <AttachButton attach={attach} disabled={busy} />}
+                <MicButton dictation={dictation} disabled={busy} />
                 {/* One button in two parts: Create, and the other ways to start behind the chevron. */}
                 <div className={cn("ml-1.5 flex h-8 items-stretch overflow-hidden rounded-md", canSend ? "bg-accent text-accent-foreground shadow-button" : "bg-veil-strong text-muted-foreground")} data-testid="create-button">
                   <button
@@ -1009,11 +1018,11 @@ export function NewSessionView({
                     aria-label={createLabel}
                     data-testid="new-session-create"
                     title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
-                    className="flex items-center gap-2 px-3 text-[12.5px] font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
+                    className="flex items-center gap-2 px-3 text-xs font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
                   >
                     {busy && !orchestrating ? <Loader2 className="animate-spin" /> : null}
                     {createLabel}
-                    {sendKeys && !busy && <span className="rounded border border-current/30 px-1 font-sans text-[11px] font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
+                    {sendKeys && !busy && <span className="rounded border border-current/30 px-1 font-sans text-2xs font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
                   </button>
                   {orchestrateShown && (
                     <DropdownMenu {...createMenu.root}>
@@ -1025,11 +1034,11 @@ export function NewSessionView({
                       <DropdownMenuContent align="end" className="max-w-[20rem]">
                         <DropdownMenuItem onSelect={() => void create()}>
                           <span>Create</span>
-                          {sendKeys && <span className="ml-auto pl-3 text-[11px] text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
+                          {sendKeys && <span className="ml-auto pl-3 text-2xs text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => void create(true)} className="flex-col items-start gap-0">
                           <span>Orchestrate</span>
-                          <span className="whitespace-normal text-[11px] leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
+                          <span className="whitespace-normal text-2xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -1058,7 +1067,7 @@ export function NewSessionView({
                 <p className="text-xs text-muted-foreground">
                   {harness.installHint
                     ? <>Install {harness.name} by running <code className="font-mono">{harness.installHint}</code></>
-                    : <>Install {harness.name} with its <button type="button" className="underline" onClick={() => void openUrl(harness.installUrl)}>setup guide</button>.</>}
+                    : <>Install {harness.name} with its <button type="button" className="underline" onClick={() => void openExternalWebUrl(harness.installUrl).catch((e) => setError(errorMessage(e)))}>setup guide</button>.</>}
                 </p>
               )}
               {/* Reached with a role that changed meanwhile (demoted while drafting): Create is off, with the reason. */}

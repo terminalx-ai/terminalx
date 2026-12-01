@@ -11,11 +11,17 @@ import { cn } from "@/lib/cn";
 import { diffFileKey, useDiffOptions } from "@/lib/diffOptions";
 import { openFile as openWorkspaceFile, openDiff, updateDiffRange, type DiffEditorEntry } from "@/lib/editors";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
+import { isEditable } from "@/lib/hotkeys";
+import { focusAdjacentComment } from "@/lib/onDemandReview";
+import { matchesShortcut } from "@/lib/shortcuts";
 import { useSessionStore } from "@/lib/sessions";
 import { useViewedChanges } from "@/lib/viewedChanges";
 import { selectSessionTab } from "@/lib/terminal";
 import type { ChangeRange } from "@/lib/changes";
 import type { ChangedFile } from "@/types/session";
+
+/** Reviews above this file count recycle off-screen CodeMirror editors to bound memory (P-41). */
+export const REVIEW_RECYCLE_THRESHOLD = 12;
 
 /**
  * The scope's one review tab (PRO-392, design 05.01): every changed file one
@@ -95,7 +101,13 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
       if (written.current !== null && Math.abs(el.scrollTop - written.current) <= 1) return;
       written.current = null;
       const top = el.getBoundingClientRect().top;
-      const section = [...el.querySelectorAll<HTMLElement>("[data-review-file]")].find((s) => s.getBoundingClientRect().bottom > top + 1);
+      let section: HTMLElement | null = null;
+      for (const candidate of el.querySelectorAll<HTMLElement>("[data-review-file]")) {
+        if (candidate.getBoundingClientRect().bottom > top + 1) {
+          section = candidate;
+          break;
+        }
+      }
       anchor.current = section ? { section, offset: section.getBoundingClientRect().top - top } : null;
     };
     const keep = () => {
@@ -134,8 +146,52 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
     if (!range) return;
     openDiff(entry.sessionId, entry.root, file.path, live ? { scope: "all", range, oldPath: file.oldPath, target, uncommitted } : { scope: "turn", range, oldPath: file.oldPath, turnLabel });
   };
+  const [activeFile, setActiveFile] = useState<string>(entry.rel);
+  useEffect(() => { setActiveFile(entry.rel); }, [entry.rel, focus]);
+  const scrollToFile = useCallback((path: string) => {
+    const el = scroller.current;
+    if (!el) return;
+    const section = [...el.querySelectorAll<HTMLElement>("[data-review-file]")].find((s) => s.dataset.reviewFile === path);
+    if (!section) return;
+    anchor.current = { section, offset: 0 };
+    settle(true);
+    write(el, section.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop);
+  }, [settle, write]);
+  const onStackKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || isEditable(e.target) || !files?.length) return;
+    const inEditor = e.target instanceof Element && !!e.target.closest(".cm-content");
+    const currentIdx = Math.max(0, files.findIndex((f) => f.path === activeFile));
+    if (matchesShortcut(e.nativeEvent, "review.nextFile") || (!inEditor && e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = files[Math.min(files.length - 1, currentIdx + 1)];
+      if (next) { setActiveFile(next.path); scrollToFile(next.path); }
+    } else if (matchesShortcut(e.nativeEvent, "review.previousFile") || (!inEditor && e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = files[Math.max(0, currentIdx - 1)];
+      if (prev) { setActiveFile(prev.path); scrollToFile(prev.path); }
+    } else if (matchesShortcut(e.nativeEvent, "review.nextComment")) {
+      if (focusAdjacentComment(scroller.current, 1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.previousComment")) {
+      if (focusAdjacentComment(scroller.current, -1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (matchesShortcut(e.nativeEvent, "review.toggleViewed")) {
+      const targetFile = files[currentIdx];
+      if (targetFile?.blobHash) {
+        e.preventDefault();
+        e.stopPropagation();
+        viewed.set(targetFile, !viewed.status(targetFile).viewed);
+      }
+    }
+  };
 
-  return <div className="flex h-full min-h-0 flex-col" data-testid="review-stack">
+  return <div tabIndex={-1} onKeyDown={onStackKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="review-stack">
     <div className="flex h-[34px] shrink-0 items-center gap-1 border-b border-hairline px-3">
       <DiffViewToggles />
       {live && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label="Refresh review" disabled={refreshing} onClick={() => void refresh()}><RefreshCw className={cn(refreshing && "animate-spin")} /></Button>}
@@ -145,7 +201,7 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
       {!range ? <p className="p-4 text-sm text-muted-foreground">No snapshots are available for this turn. Choose All changes in the Changes panel to review the workspace.</p>
         : files === null ? !error && <p role="status" className="p-4 text-sm text-muted-foreground">Loading changes…</p>
         : !files.length ? <p className="p-4 text-sm text-muted-foreground">No changes in this scope.</p>
-        : <div ref={content}>{files.map((file) => <StackedFile key={JSON.stringify([file.path, file.oldPath, range.base, range.head])} source={source} file={file} range={range} mode={mode} hideWhitespace={hideWhitespace}
+        : <div ref={content}>{files.map((file) => <StackedFile key={JSON.stringify([file.path, file.oldPath, range.base, range.head])} source={source} file={file} range={range} mode={mode} hideWhitespace={hideWhitespace} recycle={files.length > REVIEW_RECYCLE_THRESHOLD}
           viewed={viewed.status(file).viewed} onViewed={file.blobHash ? (on) => viewed.set(file, on) : undefined} onOpenFile={file.status !== "deleted" ? () => openWorkspaceFile(entry.sessionId, entry.root, file.path, undefined, entry.workspaceRoot) : undefined} onOpen={() => openFile(file)} />)}</div>}
     </div>
   </div>;
@@ -153,27 +209,52 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
 
 type Pair = { before: string; after: string; size?: number | null };
 
-function StackedFile({ source, file, range, mode, hideWhitespace, viewed, onViewed, onOpen, onOpenFile }: {
-  source: GitSource; file: ChangedFile; range: ChangeRange; mode: "unified" | "split"; hideWhitespace: boolean;
+function StackedFile({ source, file, range, mode, hideWhitespace, recycle, viewed, onViewed, onOpen, onOpenFile }: {
+  source: GitSource; file: ChangedFile; range: ChangeRange; mode: "unified" | "split"; hideWhitespace: boolean; recycle: boolean;
   onOpenFile?: () => void;
   viewed: boolean; onViewed?: (on: boolean) => void; onOpen(): void;
 }) {
   const { wrap } = useDiffOptions(diffFileKey(source.key, file.path));
   const media = diffMediaKind(file.path);
   const section = useRef<HTMLElement>(null);
-  // Files far below the fold are read once they come near, so a large review opens at once.
-  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+  const body = useRef<HTMLDivElement>(null);
+  const lastHeight = useRef<number>(160);
+  // Files load once near the viewport. In large multi-file reviews (`recycle`), off-screen
+  // CodeMirror views are recycled behind a height-preserving placeholder to bound live editors;
+  // smaller reviews keep loaded editors mounted so lines, comments and threads stay in the DOM.
+  const noObserver = typeof IntersectionObserver === "undefined";
+  const [everNear, setEverNear] = useState(noObserver);
+  const [inWindow, setInWindow] = useState(noObserver);
   useEffect(() => {
-    if (near || !section.current) return;
-    const observer = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { setNear(true); observer.disconnect(); } }, { rootMargin: "800px 0px" });
+    if (noObserver || !section.current) return;
+    if (!recycle && everNear) {
+      setInWindow(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const intersecting = entries.some((e) => e.isIntersecting);
+        if (intersecting) {
+          setEverNear(true);
+          setInWindow(true);
+          if (!recycle) observer.disconnect();
+        } else if (recycle) {
+          if (body.current && body.current.offsetHeight > 0) {
+            lastHeight.current = body.current.offsetHeight;
+          }
+          setInWindow(false);
+        }
+      },
+      { rootMargin: recycle ? "1200px 0px" : "800px 0px" },
+    );
     observer.observe(section.current);
     return () => observer.disconnect();
-  }, [near]);
+  }, [noObserver, recycle, everNear]);
   const [pair, setPair] = useState<Pair | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    if (!near || (media && media !== "svg")) return;
+    if (!everNear || (media && media !== "svg")) return;
     let cancelled = false;
     setError(null);
     void (async () => {
@@ -182,14 +263,14 @@ function StackedFile({ source, file, range, mode, hideWhitespace, viewed, onView
       if (!cancelled) setPair({ before: previous.before ?? "", after: next.after ?? "", size: next.after === TOO_LARGE ? next.afterSize : previous.beforeSize });
     })().catch((e: unknown) => { if (!cancelled) setError(source.errorMessage(e)); });
     return () => { cancelled = true; };
-  }, [near, source, file.path, file.oldPath, range.base, range.head, media, retry]);
+  }, [everNear, source, file.path, file.oldPath, range.base, range.head, media, retry]);
   const tooLarge = pair?.before === TOO_LARGE || pair?.after === TOO_LARGE;
   const binary = !!pair && (pair.before.includes("\0") || pair.after.includes("\0"));
 
   return <section ref={section} data-review-file={file.path} aria-label={file.path} className="border-b border-hairline">
     <header className="sticky top-0 z-10 flex h-10 min-w-0 items-center gap-2 border-b border-hairline bg-raised px-4">
       <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 truncate font-mono text-[12.5px]" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span>
+      <span className="min-w-0 truncate font-mono text-xs" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span>
       <span className="shrink-0 font-mono text-xs tabular-nums">
         {file.additions > 0 && <span className="text-add">+{file.additions}</span>}{" "}
         {file.deletions > 0 && <span className="text-destructive">−{file.deletions}</span>}
@@ -200,8 +281,9 @@ function StackedFile({ source, file, range, mode, hideWhitespace, viewed, onView
         title={!onViewed ? "Viewed marks require file identities from the workspace." : undefined} onChange={(on) => onViewed?.(on)}>Viewed</Checkbox>
     </header>
     {/* Its own stacking context: the editor's gutters must not draw over the next file's sticky header. */}
-    <div className={cn("isolate", viewed && "opacity-60")}>
-      {media && media !== "svg" ? <p className="px-4 py-3 text-xs text-muted-foreground">{media === "pdf" ? "PDF" : "Image"} changed. <Button size="xs" variant="outline" onClick={onOpen}>Open to compare</Button></p>
+    <div ref={body} className={cn("isolate", viewed && "opacity-60")}>
+      {recycle && everNear && !inWindow ? <div aria-hidden data-testid="review-file-placeholder" style={{ height: lastHeight.current }} />
+        : media && media !== "svg" ? <p className="px-4 py-3 text-xs text-muted-foreground">{media === "pdf" ? "PDF" : "Image"} changed. <Button size="xs" variant="outline" onClick={onOpen}>Open to compare</Button></p>
         : error ? <div role="alert" className="px-4 py-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
         : !pair ? <p role="status" className="min-h-16 px-4 py-3 text-xs text-muted-foreground">Loading file diff…</p>
         : tooLarge ? <TooLargeState path={file.path} size={pair.size} onOpenFile={onOpenFile} />

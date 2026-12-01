@@ -79,7 +79,7 @@ it("asks before turning off, saying the desktop's Chrome restarts, and says what
   expect(screen.getByTestId("agent-browser-limits").textContent).toContain("restarts Chrome on a running desktop");
   fireEvent.click(screen.getByRole("switch", { name: "Cloud browser for agents" }));
   expect(m.get).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole("dialog").textContent).toContain("Chrome on the cloud desktop restarts if it is running, which closes its open tabs.");
+  expect(screen.getByRole("alertdialog").textContent).toContain("Chrome on the cloud desktop restarts if it is running, which closes its open tabs.");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(m.get).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("switch", { name: "Cloud browser for agents" }));

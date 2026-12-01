@@ -841,7 +841,7 @@ fn remote_input_fixture(case: &str) {
         let agent = format!("[TerminalX Effective User v1] {{\"authority\":\"host\",\"userId\":\"driver\"}}\n{typed}");
         if matches!(case, "phone-revoked" | "phone-reconcile-race") { std::fs::write(bin.join("hold"), "").unwrap(); }
         let grant = permit.grant.clone();
-        manager.send_mobile("stdio-owner", "tab", agent.clone(), typed.into(), Vec::new(), permit).unwrap();
+        manager.send_mobile(("stdio-owner", "tab"), agent.clone(), typed.into(), Vec::new(), permit, None).unwrap();
         match case {
             "phone-reconcile-race" => {
                 // A phone's reconcile holds its grant, then reads the tab

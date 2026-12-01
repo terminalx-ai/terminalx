@@ -4,7 +4,7 @@ import { archiveWithUndo } from "@/lib/archiveNotices";
 import { StatusBadge, SessionStatus } from "@/components/ui/SessionStatus";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Archive, CircleDot, Cloud, FolderGit2, FolderOpen, GitBranch, MessageCircle, MessageSquare, PanelsTopLeft, Square } from "@/icons";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -37,6 +37,8 @@ export function AgentCard({
   project,
   agentName,
   focused,
+  tabbable = focused,
+  focusSignal = 0,
   onFocus,
 }: {
   session: SessionEntry;
@@ -45,17 +47,22 @@ export function AgentCard({
   project?: Project;
   agentName: string;
   focused: boolean;
+  tabbable?: boolean;
+  focusSignal?: number;
   onFocus: () => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
+  const ref = useRef<HTMLButtonElement>(null);
   const quick = isQuickChat(session);
   const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
   const stoppable = session.tabs.filter((t) => t.status === "in_progress" || t.status === "waiting");
 
-  // The keyboard cursor lives in the dashboard; the card follows it into view.
+  // The keyboard cursor lives in the dashboard; the card follows it into view and takes DOM focus on keyboard nav.
   useEffect(() => {
-    if (focused) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [focused]);
+    if (!focused) return;
+    cardRef.current?.scrollIntoView({ block: "nearest" });
+    if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
+  }, [focused, focusSignal]);
 
   const open = () => selectSession(session.id);
   const stop = () => {
@@ -66,19 +73,15 @@ export function AgentCard({
 
   return (
     <DropdownMenu>
-      <div
-        ref={ref}
-        role="button"
-        tabIndex={-1}
-        aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}`}
-        onClick={() => {
+      <article
+        ref={cardRef}
+        onClick={(e) => {
+          if (e.target instanceof Element && e.target.closest("button, a")) return;
           onFocus();
           open();
         }}
-        onFocus={onFocus}
-        onKeyDown={(e) => e.key === "Enter" && open()}
         className={cn(
-          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card outline-none transition-colors hover:bg-selected/50",
+          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card transition-colors hover:bg-selected/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50",
           focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
         )}
       >
@@ -99,8 +102,21 @@ export function AgentCard({
               <AgentMark key={h} id={h} className="size-4 rounded-full bg-background" decorative />
             ))}
           </div>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{session.title}</span>
-          <span className="shrink-0 text-[11px] tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
+          <button
+            ref={ref}
+            type="button"
+            tabIndex={tabbable ? 0 : -1}
+            aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}`}
+            onClick={() => {
+              onFocus();
+              open();
+            }}
+            onFocus={onFocus}
+            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
+          >
+            {session.title}
+          </button>
+          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
             {relativeTime(session.modified)}
           </span>
           <DropdownMenuTrigger asChild>
@@ -108,10 +124,10 @@ export function AgentCard({
               variant="ghost"
               size="icon-xs"
               aria-label="Session menu"
-              className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+              className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
               onClick={(e) => e.stopPropagation()}
             >
-              <span className="text-[13px] leading-none">…</span>
+              <span className="text-xs leading-none">…</span>
             </Button>
           </DropdownMenuTrigger>
         </div>
@@ -119,12 +135,12 @@ export function AgentCard({
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {quick ? (
             // No branch or worktree to name: where it runs instead.
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground" title={session.cwd}>
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd}>
               <FolderOpen className="size-2.5 shrink-0" />
               <span className="truncate">{quickChatPlace(session)}</span>
             </span>
           ) : (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
               <GitBranch className="size-2.5 shrink-0" />
               <span className="truncate font-mono">{workspaceName(session)}</span>
             </span>
@@ -134,10 +150,10 @@ export function AgentCard({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                void openUrl(session.issue!.url);
+                void openExternalWebUrl(session.issue!.url);
               }}
               title={session.issue.title}
-              className="flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+              className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <CircleDot className="size-2.5" />
               <span className="font-mono">{session.issue.identifier}</span>
@@ -154,12 +170,12 @@ export function AgentCard({
           <Snippet who={agentName} text={summary?.lastReply} />
         )}
 
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           {project ? <ProjectGlyph project={project} size={12} /> : quick ? <MessageCircle className="size-3" /> : <FolderOpen className="size-3" />}
           <span className="min-w-0 truncate">{sessionProjectName(session, project)}</span>
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
         </div>
-      </div>
+      </article>
 
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={open}>
@@ -190,6 +206,8 @@ export function CloudAgentCard({
   column,
   agentName,
   focused,
+  tabbable = focused,
+  focusSignal = 0,
   onFocus,
   onOpen,
 }: {
@@ -197,36 +215,37 @@ export function CloudAgentCard({
   column: DashboardState;
   agentName: string;
   focused: boolean;
+  tabbable?: boolean;
+  focusSignal?: number;
   onFocus: () => void;
   onOpen: () => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
+  const ref = useRef<HTMLButtonElement>(null);
   const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
   const waiting = session.tabs.find((t) => t.status === "waiting");
   useEffect(() => {
-    if (focused) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [focused]);
+    if (!focused) return;
+    cardRef.current?.scrollIntoView({ block: "nearest" });
+    if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
+  }, [focused, focusSignal]);
   const state = column === "archived" ? "Archived" : column === "needs"
     ? waiting?.failure ? "Workspace needs recovery" : waiting?.waitingOn ? `Wants to use ${waiting.waitingOn}` : "Waiting for your decision"
     : column === "working" ? "Working" : column === "not-started" ? "Not started" : session.stopped ? "Workspace stopped" : "Finished";
 
   return (
     <DropdownMenu>
-      <div
-        ref={ref}
-        role="button"
-        tabIndex={-1}
-        aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}, in ${session.orgName} cloud`}
+      <article
+        ref={cardRef}
         data-testid="cloud-agent-card"
         data-session={session.key}
-        onClick={() => {
+        onClick={(e) => {
+          if (e.target instanceof Element && e.target.closest("button, a")) return;
           onFocus();
           onOpen();
         }}
-        onFocus={onFocus}
-        onKeyDown={(e) => e.key === "Enter" && onOpen()}
         className={cn(
-          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card outline-none transition-colors hover:bg-selected/50",
+          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card transition-colors hover:bg-selected/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50",
           focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
         )}
       >
@@ -247,8 +266,21 @@ export function CloudAgentCard({
               <AgentMark key={h} id={h} className="size-4 rounded-full bg-background" decorative />
             ))}
           </div>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{session.title}</span>
-          <span className="shrink-0 text-[11px] tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
+          <button
+            ref={ref}
+            type="button"
+            tabIndex={tabbable ? 0 : -1}
+            aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}, in ${session.orgName} cloud`}
+            onClick={() => {
+              onFocus();
+              onOpen();
+            }}
+            onFocus={onFocus}
+            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
+          >
+            {session.title}
+          </button>
+          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
             {relativeTime(session.modified)}
           </span>
           <DropdownMenuTrigger asChild>
@@ -256,22 +288,22 @@ export function CloudAgentCard({
               variant="ghost"
               size="icon-xs"
               aria-label="Session menu"
-              className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+              className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
               onClick={(e) => e.stopPropagation()}
             >
-              <span className="text-[13px] leading-none">…</span>
+              <span className="text-xs leading-none">…</span>
             </Button>
           </DropdownMenuTrigger>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {(session.worktreeName || session.branch) && (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
               <GitBranch className="size-2.5 shrink-0" />
               <span className="truncate font-mono">{workspaceName(session)}</span>
             </span>
           )}
-          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground" title={`Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer`}>
+          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer`}>
             <Cloud className="size-2.5 shrink-0" />
             <span className="truncate">{session.workspaceName}</span>
           </span>
@@ -281,13 +313,13 @@ export function CloudAgentCard({
         {column === "needs" && <Snippet who={agentName} text={state} tone="warning" />}
         {session.stopped && <Snippet who={agentName} text="Workspace stopped" />}
 
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           <FolderGit2 className="size-3 shrink-0" />
           <span className="min-w-0 truncate">{session.projectName}</span>
           <span className="shrink-0">· {session.orgName}</span>
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
         </div>
-      </div>
+      </article>
 
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={onOpen}>
@@ -308,6 +340,8 @@ export function MachineAgentCard({
   column,
   agentName,
   focused,
+  tabbable = focused,
+  focusSignal = 0,
   onFocus,
   onOpen,
 }: {
@@ -316,33 +350,34 @@ export function MachineAgentCard({
   column: DashboardState;
   agentName: string;
   focused: boolean;
+  tabbable?: boolean;
+  focusSignal?: number;
   onFocus: () => void;
   onOpen: () => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
+  const ref = useRef<HTMLButtonElement>(null);
   const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
   useEffect(() => {
-    if (focused) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [focused]);
+    if (!focused) return;
+    cardRef.current?.scrollIntoView({ block: "nearest" });
+    if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
+  }, [focused, focusSignal]);
   const state = column === "needs" ? "Waiting for your decision" : null;
 
   return (
     <DropdownMenu>
-      <div
-        ref={ref}
-        role="button"
-        tabIndex={-1}
-        aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}, on ${session.machineName}`}
+      <article
+        ref={cardRef}
         data-testid="machine-agent-card"
         data-session={session.key}
-        onClick={() => {
+        onClick={(e) => {
+          if (e.target instanceof Element && e.target.closest("button, a")) return;
           onFocus();
           onOpen();
         }}
-        onFocus={onFocus}
-        onKeyDown={(e) => e.key === "Enter" && onOpen()}
         className={cn(
-          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card outline-none transition-colors hover:bg-selected/50",
+          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card transition-colors hover:bg-selected/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50",
           focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
         )}
       >
@@ -363,8 +398,21 @@ export function MachineAgentCard({
               <AgentMark key={h} id={h} className="size-4 rounded-full bg-background" decorative />
             ))}
           </div>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{session.title}</span>
-          <span className="shrink-0 text-[11px] tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
+          <button
+            ref={ref}
+            type="button"
+            tabIndex={tabbable ? 0 : -1}
+            aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}, on ${session.machineName}`}
+            onClick={() => {
+              onFocus();
+              onOpen();
+            }}
+            onFocus={onFocus}
+            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
+          >
+            {session.title}
+          </button>
+          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
             {relativeTime(session.modified)}
           </span>
           <DropdownMenuTrigger asChild>
@@ -372,22 +420,22 @@ export function MachineAgentCard({
               variant="ghost"
               size="icon-xs"
               aria-label="Session menu"
-              className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+              className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
               onClick={(e) => e.stopPropagation()}
             >
-              <span className="text-[13px] leading-none">…</span>
+              <span className="text-xs leading-none">…</span>
             </Button>
           </DropdownMenuTrigger>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {(session.worktreeName || session.branch) && (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
               <GitBranch className="size-2.5 shrink-0" />
               <span className="truncate font-mono">{workspaceName(session)}</span>
             </span>
           )}
-          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-[10px] text-muted-foreground" title={`Runs on ${session.machineName}, not on ${thisComputer}`}>
+          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs on ${session.machineName}, not on ${thisComputer}`}>
             <MachineIcon machine={machine} className="size-2.5 shrink-0" />
             <span className="truncate">{session.machineName}</span>
           </span>
@@ -397,12 +445,12 @@ export function MachineAgentCard({
         {state && <Snippet who={agentName} text={state} tone="warning" />}
         {!session.connected && <Snippet who={session.machineName} text="Not connected · last known state" />}
 
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           <FolderGit2 className="size-3 shrink-0" />
           <span className="min-w-0 truncate">{session.projectName}</span>
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
         </div>
-      </div>
+      </article>
 
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={onOpen}>
@@ -416,8 +464,8 @@ export function MachineAgentCard({
 /** One line of what was said: who said it, then as much as fits. */
 function Snippet({ who, text, tone, icon }: { who: string; text?: string | null; tone?: "warning"; icon?: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-baseline gap-1.5 text-[12px] leading-snug">
-      <span className="flex shrink-0 items-center gap-1 text-[11px] text-faint">
+    <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-snug">
+      <span className="flex shrink-0 items-center gap-1 text-2xs text-faint">
         {icon}
         {who}
       </span>

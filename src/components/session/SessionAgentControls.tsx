@@ -24,7 +24,7 @@ export function AccountMenuContent({ accounts, value, onValueChange, note = null
     <DropdownMenuContent align="start" className="min-w-[14rem] max-w-[var(--radix-dropdown-menu-content-available-width)]">
       <DropdownMenuLabel>Account</DropdownMenuLabel>
       <AccountRadioItems accounts={accounts} value={value} onValueChange={onValueChange} />
-      {note && <p className="max-w-[18rem] px-2 pt-1 pb-1.5 text-[12px] leading-snug text-muted-foreground" data-testid="account-choice-reason">{note}</p>}
+      {note && <p className="max-w-[18rem] px-2 pt-1 pb-1.5 text-xs leading-snug text-muted-foreground" data-testid="account-choice-reason">{note}</p>}
     </DropdownMenuContent>
   );
 }
@@ -38,7 +38,7 @@ export function AccountRadioItems({ accounts, value, onValueChange }: { accounts
         return (
           <DropdownMenuRadioItem key={option.id} value={option.id} disabled={option.missing} className="whitespace-normal">
             <span className="min-w-0 truncate">{option.label}</span>
-            {note ? <span className="ml-auto pl-3 text-[12px] text-faint">{note}</span> : null}
+            {note ? <span className="ml-auto pl-3 text-xs text-faint">{note}</span> : null}
           </DropdownMenuRadioItem>
         );
       })}
@@ -83,7 +83,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
             <DropdownMenuItem key={h.id} disabled={here && !h.available} onSelect={() => selectHarness(h.id)}>
               <AgentMark id={h.id} decorative brand />
               <span>{h.name}</span>
-              {here && !h.available && <span className="ml-auto pl-3 text-[11px] text-faint">not installed</span>}
+              {here && !h.available && <span className="ml-auto pl-3 text-2xs text-faint">not installed</span>}
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
@@ -96,7 +96,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
             <Button variant="secondary" size="sm" className={pill} title={accountReason ? `Chosen automatically: ${accountReason}` : "Account"}
               aria-label={accountReason ? `Account: ${account.label}, chosen automatically: ${accountReason}` : `Account: ${account.label}`} disabled={disabled}>
               <span className="truncate">{account.label}</span>
-              {accountReason && <span className="shrink-0 text-[11px] text-faint" data-testid="account-chosen-automatically">auto</span>}
+              {accountReason && <span className="shrink-0 text-2xs text-faint" data-testid="account-chosen-automatically">auto</span>}
               <ChevronDown className="text-faint" />
             </Button>
           </DropdownMenuTrigger>
@@ -169,7 +169,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
             {PERMISSION_MODES.map((m) => (
               <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
                 <span>{m.label}</span>
-                <span className="text-[11px] text-faint">{m.hint}</span>
+                <span className="text-2xs text-faint">{m.hint}</span>
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>

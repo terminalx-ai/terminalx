@@ -65,16 +65,26 @@ export async function watchActionStates(sessionId: string, onChange: (runs: Acti
   const changed = (paneId: unknown) => {
     if (!stopped && typeof paneId === "string" && isActionPane(sessionId, paneId)) void read().catch(() => {});
   };
-  const stops = await Promise.all([
-    listen<{ paneId: string }>(ACTION_STATE_EVENT, ({ payload }) => changed(payload?.paneId)),
-    listen<{ id: string }>("pty_opened", ({ payload }) => changed(payload?.id)),
-    listen<{ id: string }>("pty_exit", ({ payload }) => changed(payload?.id)),
-    listen<string>("pty_closed", ({ payload }) => changed(payload)),
-    // Events were missed: whatever changed meanwhile is read afresh.
-    listen("local_runtime_reattached", () => { if (!stopped) void read().catch(() => {}); }),
-  ]);
-  const stop = () => { stopped = true; for (const unlisten of stops) unlisten(); };
+  const stops: Array<() => void> = [];
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    for (const unlisten of stops.splice(0)) unlisten();
+  };
+  const register = <T>(event: string, handler: (event: { payload: T }) => void) =>
+    listen<T>(event, handler).then((unlisten) => {
+      if (stopped) unlisten();
+      else stops.push(unlisten);
+    });
   try {
+    await Promise.all([
+      register<{ paneId: string }>(ACTION_STATE_EVENT, ({ payload }) => changed(payload?.paneId)),
+      register<{ id: string }>("pty_opened", ({ payload }) => changed(payload?.id)),
+      register<{ id: string }>("pty_exit", ({ payload }) => changed(payload?.id)),
+      register<string>("pty_closed", ({ payload }) => changed(payload)),
+      // Events were missed: whatever changed meanwhile is read afresh.
+      register("local_runtime_reattached", () => { if (!stopped) void read().catch(() => {}); }),
+    ]);
     await read();
   } catch (error) {
     stop();

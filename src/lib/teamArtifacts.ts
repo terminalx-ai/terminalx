@@ -208,13 +208,15 @@ export function resetTeamArtifacts() {
   emit();
 }
 
+const subscribeTeamArtifacts = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
 /** The organization's artifacts, newest first, read now and every 30 s while shown. */
 export function useTeamArtifacts(orgId: string | null): ListState {
   const state = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribeTeamArtifacts,
     () => (orgId ? lists.get(orgId) ?? EMPTY : EMPTY),
   );
   useEffect(() => {
@@ -245,12 +247,11 @@ export function openTeamArtifact(next: OpenArtifact | null) {
   for (const listener of [...openListeners]) listener();
 }
 
+const subscribeOpenTeamArtifact = (listener: () => void) => {
+  openListeners.add(listener);
+  return () => { openListeners.delete(listener); };
+};
+
 export function useOpenTeamArtifact(): OpenArtifact | null {
-  return useSyncExternalStore(
-    (listener) => {
-      openListeners.add(listener);
-      return () => openListeners.delete(listener);
-    },
-    () => opened,
-  );
+  return useSyncExternalStore(subscribeOpenTeamArtifact, () => opened);
 }

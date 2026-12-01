@@ -9,7 +9,7 @@ import type { AutomationInput, AutomationPrecheck, PrecheckTrial } from "@/types
 export const PRECHECK_DEFAULT_TIMEOUT = 60;
 export const PRECHECK_MAX_TIMEOUT = 300;
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-[13px] outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
+const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
 const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
 
 const VERDICT: Record<PrecheckTrial["outcome"], string> = {
@@ -106,7 +106,7 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
-              className="w-full resize-y rounded-lg bg-well px-3 py-2 font-mono text-[12px] leading-relaxed outline-none focus:ring-2 focus:ring-ring/30"
+              className="w-full resize-y rounded-lg bg-well px-3 py-2 font-mono text-xs leading-relaxed outline-none focus:ring-2 focus:ring-ring/30"
               placeholder="gh pr list --search 'review-requested:@me' --json number,title --jq '.[] | .title'"
             />
           </label>
@@ -129,7 +129,7 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
             <Button variant="secondary" size="sm" disabled={trying || !precheck.command.trim() || (!onTry && (!input.projectPath || !folderReady))} onClick={() => void tryIt()}>
               {trying ? <><Loader2 className="size-3.5 animate-spin" /> Trying…</> : "Try it"}
             </Button>
-            <span className="min-w-0 flex-1 text-[11px] text-faint">
+            <span className="min-w-0 flex-1 text-2xs text-faint">
               {where ?? (input.workspace === "session" ? "Runs in the chosen session's folder." : "Runs in the project folder, not in the run's new worktree.")}
             </span>
           </div>
@@ -155,9 +155,9 @@ function PrecheckTrialResult({ trial }: { trial: PrecheckTrial }) {
     <div role="status" aria-label="First check result" className="min-w-0 rounded-lg bg-well px-3 py-2.5 text-xs">
       <div className={trial.outcome === "failed" ? "font-medium text-destructive" : "font-medium text-foreground"}>{VERDICT[trial.outcome]}</div>
       {trial.reason && <div className="mt-0.5 text-destructive">{trial.reason}</div>}
-      <div className="mt-0.5 text-[11px] text-faint">{facts}</div>
-      {result.stdoutTail.trim() ? <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] text-foreground">{result.stdoutTail}</pre> : <div className="mt-2 text-[11px] text-faint">It printed nothing.</div>}
-      {result.stderrTail.trim() && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-[11px] text-muted-foreground">{result.stderrTail}</pre>}
+      <div className="mt-0.5 text-2xs text-faint">{facts}</div>
+      {result.stdoutTail.trim() ? <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-2xs text-foreground">{result.stdoutTail}</pre> : <div className="mt-2 text-2xs text-faint">It printed nothing.</div>}
+      {result.stderrTail.trim() && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-2xs text-muted-foreground">{result.stderrTail}</pre>}
     </div>
   );
 }

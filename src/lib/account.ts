@@ -38,6 +38,7 @@ const signedOut: AccountStatus = {
 
 let state: AccountState = { status: signedOut, ready: false, busy: false };
 const listeners = new Set<() => void>();
+const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 let refreshTimer: number | null = null;
 
 function set(patch: Partial<AccountState>) {
@@ -354,10 +355,7 @@ export function subscribeAccount(listener: () => void): () => void {
 
 export function useAccount(): AccountState {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    __subscribe_listeners,
     () => state,
     () => state,
   );
@@ -526,6 +524,26 @@ export async function signIn(): Promise<void> {
     set({ status: { ...state.status, lastError: errorMessage(error) }, ready: true });
   } finally {
     set({ busy: false });
+  }
+}
+
+export async function signInWithSso(organizationId: string, connectionId?: string | null): Promise<void> {
+  set({ busy: true, status: { ...state.status, lastError: null } });
+  try {
+    applyStatus(await api.accountSignInSso(organizationId, connectionId));
+    if (import.meta.env.DEV) set({ pasteLink: true });
+  } catch (error) {
+    set({ status: { ...state.status, lastError: errorMessage(error) }, ready: true });
+  } finally {
+    set({ busy: false });
+  }
+}
+
+export async function cancelSignIn(): Promise<void> {
+  try {
+    applyStatus(await api.accountCancelSignIn());
+  } catch {
+    // Ignore when already idle or unavailable in test mocks.
   }
 }
 

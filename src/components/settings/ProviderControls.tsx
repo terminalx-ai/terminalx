@@ -232,20 +232,27 @@ export function ProviderControls({
         <p role="status">Loading provider connection…</p>
       ) : (
         <>
-          <p role="status" className="font-medium">
-            {disconnectPending &&
-            connection?.state !== "not-connected"
-              ? archiving
-                ? `Disconnect pending — workspaces are archived${connection?.retentionDeadline ? ` and deleted on ${new Date(connection.retentionDeadline).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}` : ""}; new provisioning blocked`
-                : "Disconnect pending — new provisioning blocked"
-              : setupComplete
-                ? platform
-                  ? "Setup complete — provided by TerminalX"
-                  : "Setup complete — compute connection validated"
-                : connection?.state === "not-connected"
-                  ? "Compute setup incomplete — connect a provider"
-                  : "Compute setup incomplete — provider needs attention"}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="status" className="font-medium">
+              {disconnectPending &&
+              connection?.state !== "not-connected"
+                ? archiving
+                  ? `Disconnect pending — workspaces are archived${connection?.retentionDeadline ? ` and deleted on ${new Date(connection.retentionDeadline).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}` : ""}; new provisioning blocked`
+                  : "Disconnect pending — new provisioning blocked"
+                : setupComplete
+                  ? platform
+                    ? "Setup complete — provided by TerminalX"
+                    : "Setup complete — compute connection validated"
+                  : connection?.state === "not-connected"
+                    ? "Compute setup incomplete — connect a provider"
+                    : "Compute setup incomplete — provider needs attention"}
+            </p>
+            {platform && (
+              <span className="rounded bg-add/15 px-1.5 py-0.5 text-2xs font-medium text-add" data-testid="provider-managed-badge">
+                Managed · No cloud account needed
+              </span>
+            )}
+          </div>
           <p className="text-muted-foreground" data-testid={platform ? "provider-platform" : undefined}>
             {platform
               ? setupComplete

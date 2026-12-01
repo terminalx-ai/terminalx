@@ -2,7 +2,7 @@ import { reviewFileReader } from "./reviewThreads";
 import { cloudWorkspaceKey, machineProjectKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { WorkspaceRpcError, type WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { RemoteGit, gitErrorMessage, type GitAuthor, type PrConversationAccess, type RemotePrCreateInput } from "@terminalx/portable/workspaceGit";
-import { api, errorMessage, gh, git, type CheckAuthority, type GitHubConnectionStatus, type CheckLog, type PullRequest, type PrAssociation, type PrScope } from "@/lib/api";
+import { api, errorMessage, gh, git, type CheckAuthority, type GitHubConnectionStatus, type CheckLog, type MergeStackResult, type PrStack, type PullRequest, type PrAssociation, type PrScope, type StackMergeEntry } from "@/lib/api";
 import type { BranchInfo, ChangedFile, CommitInfo, ConflictChoice, ConflictFile, UnfinishedMerge, WorkStatus } from "@/types/session";
 
 /** A workspace's Git status, with what is left in progress in it. */
@@ -55,6 +55,8 @@ export interface GitSource {
   commitForPush?(message: string, branch: string, head: string): Promise<string>;
   push(branch?: string, head?: string): Promise<string | null>;
   pull(): Promise<string | null>;
+  remoteUrl?(): Promise<string | null>;
+  pullRebase?(): Promise<boolean>;
   fetch?(): Promise<string | null>;
   /** Local only: discarding in a cloud workspace is left to its terminal. */
   discard?(path: string, base?: string | null, oldPath?: string | null): Promise<void>;
@@ -85,7 +87,7 @@ export interface GitSource {
   prAccess?(association: PrAssociation): {
     read(): Promise<PullRequest>;
     ready(): Promise<void>;
-    merge(method: "merge" | "squash" | "rebase" | "queue"): Promise<void>;
+    merge(method: "merge" | "squash" | "rebase" | "queue", head?: string): Promise<void>;
   };
   conversation?(pr: PullRequest, association?: PrAssociation): PrConversationAccess;
   createPr(input: RemotePrCreateInput): Promise<string | null>;
@@ -93,6 +95,10 @@ export interface GitSource {
   readyPr(number: number): Promise<void>;
   /** `head`, where given, pins the merge to that commit (a machine's or workspace's `git.prMerge`). */
   mergePr(number: number, method: "merge" | "squash" | "rebase" | "queue", head?: string): Promise<void>;
+  setAutoMerge?(number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string): Promise<void>;
+  /** Stacked pull requests detected from PR base chains (PRO-257). */
+  prStack?(number: number): Promise<PrStack | null>;
+  mergeStack?(entries: StackMergeEntry[], rootBase: string, method: "merge" | "squash" | "rebase"): Promise<MergeStackResult>;
   /** "Delete the branch after merge": only a local checkout can ask for it today. */
   deleteMergedBranch?(number: number, url?: string): Promise<void>;
   errorMessage(error: unknown): string;
@@ -128,6 +134,8 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
     commit: (message) => git.commit(cwd, message).then(() => null),
     push: () => git.push(cwd).then(() => null),
     pull: () => git.pull(cwd).then(() => null),
+    remoteUrl: () => git.remoteUrl(cwd),
+    pullRebase: () => git.pullRebase(cwd),
     discard: (path, base, oldPath) => git.discard(cwd, path, base, oldPath),
     unfinishedMerge: () => git.unfinishedMerge(cwd),
     commitMerge: (merge) => git.commitMerge(cwd, merge.head, merge.mergeHead).then(() => undefined),
@@ -156,7 +164,7 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
       return {
         read: () => gh.details(cwd, association.number, association.url, authority),
         ready: () => gh.ready(cwd, association.number, association.url),
-        merge: (method) => gh.merge(cwd, association.number, method, association.url),
+        merge: (method, head) => gh.merge(cwd, association.number, method, association.url, head),
       };
     },
     conversation: (pr, association) => {
@@ -165,7 +173,10 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
     },
     createPr: ({ title, body, base, draft, sessionId }) => gh.create(cwd, title, body, base, draft, sessionId).then(() => null),
     readyPr: (number) => gh.ready(cwd, number),
-    mergePr: (number, method) => gh.merge(cwd, number, method),
+    mergePr: (number, method, head) => gh.merge(cwd, number, method, undefined, head),
+    setAutoMerge: (number, enable, method, url) => gh.setAutoMerge(cwd, number, enable, method, url),
+    prStack: (number) => gh.stack(cwd, number),
+    mergeStack: (entries, rootBase, method) => gh.mergeStack(cwd, entries, rootBase, method),
     deleteMergedBranch: (number, url) => gh.deleteBranch(cwd, number, url),
     errorMessage,
   };

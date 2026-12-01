@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Popover } from "radix-ui";
 import { Info, Loader2, RotateCcw } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -86,7 +86,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
   const logUrl = d && provisioningLogUrl(d);
   const openLog = async () => {
     if (!logUrl || currentResult.current !== result || scope !== detailsScope()) return;
-    try { await openUrl(logUrl); }
+    try { await openExternalWebUrl(logUrl); }
     catch { if (currentResult.current === result && scope === detailsScope()) setLogError(true); }
   };
   const write = async (field: CopyField, initial = false) => {
@@ -139,7 +139,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
             <DetailsRow label="Memory"><ByteReading resource={resources?.memory} /></DetailsRow>
             <DetailsRow label="Disk"><ByteReading resource={resources?.storage} /></DetailsRow>
           </dl>
-          <p className="border-t border-hairline px-3 py-2 text-[11px] text-muted-foreground">
+          <p className="border-t border-hairline px-3 py-2 text-2xs text-muted-foreground">
             {resources ? `Sampled at ${new Date(resources.observedAt).toLocaleTimeString()} · Refreshes every 10 seconds` : "Live resources are unavailable"}
           </p>
         </section>
@@ -172,7 +172,7 @@ function WorkspaceDetailsControl({ item }: { item: CloudWorkspaceListItem }) {
   const [restart, setRestart] = useState(false);
   return <>
     {workspaceRestarting(item) && <span role="status" title="TerminalX will try to reattach open tabs when the workspace is back." data-testid="cloud-workspace-restarting"
-      className="flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground">
+      className="flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
       <Loader2 className="size-3 animate-spin" aria-hidden="true" /> Restarting
     </span>}
     <Popover.Root open={open} onOpenChange={setOpen}>

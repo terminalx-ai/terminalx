@@ -105,7 +105,7 @@ export function CloudWorkspaceAttention({ item, input = {}, compact = false, onO
   const reason = compact && recovery.action === "open-agent-logins" ? "The agent needs a working login." : compact ? attention.message.split(/(?<=\.)\s/)[0] : attention.message;
   return (
     <div role="status" data-testid={compact ? "cloud-row-attention" : "cloud-workspace-attention"}
-      className={compact ? "flex min-w-0 flex-col items-start gap-1 px-2 pb-2 text-[11px]" : "flex shrink-0 flex-col items-start gap-2 border-b border-hairline bg-well px-4 py-3 text-xs"}
+      className={compact ? "flex min-w-0 flex-col items-start gap-1 px-2 pb-2 text-2xs" : "flex shrink-0 flex-col items-start gap-2 border-b border-hairline bg-well px-4 py-3 text-xs"}
       onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
       <p className="max-w-full whitespace-normal break-words text-destructive" title={attention.message}>{reason}</p>
       {!compact && <p className="text-muted-foreground">{recovery.instructions}</p>}

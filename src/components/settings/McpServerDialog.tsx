@@ -10,8 +10,8 @@ import { AUTH_LABELS, isUrlTarget, mcp, nameError, parseHeaders, type McpAgents,
 
 export type McpDialogRequest = { kind: "add"; recommended?: RecommendedServer } | { kind: "edit"; row: McpServerRow };
 
-const field = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 font-mono text-[12.5px] outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40 disabled:opacity-60";
-const label = "text-[12.5px] font-medium";
+const field = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40 disabled:opacity-60";
+const label = "text-xs font-medium";
 const AUTH_HINTS: Record<McpAuth, string | null> = { oauth: "Sign in with the server in your browser", bearer: "Stored in the Keychain", headers: "One header per line", none: null };
 const AUTH_ORDER: McpAuth[] = ["oauth", "bearer", "headers", "none"];
 
@@ -86,8 +86,8 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <div className="flex flex-col gap-4 px-5 pt-5">
           <div>
-            <DialogTitle className="text-[15px] font-semibold">{row ? (fixed ? row.name : "Edit MCP server") : "Add MCP server"}</DialogTitle>
-            <DialogDescription className="mt-1 text-[12.5px] text-muted-foreground">
+            <DialogTitle className="text-sm font-semibold">{row ? (fixed ? row.name : "Edit MCP server") : "Add MCP server"}</DialogTitle>
+            <DialogDescription className="mt-1 text-xs text-muted-foreground">
               {fixed ? `Shared by ${orgName(shared)}. Your ${kind === "headers" ? "header values stay" : "token stays"} on this Mac.` : "Remote servers by URL, or a local command such as npx or uvx."}
             </DialogDescription>
           </div>
@@ -102,7 +102,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
               placeholder={keeps ? `${(row?.headerNames ?? []).map((h) => `${h}: saved`).join("\n")}\nType all headers to replace them` : "X-Api-Key: value\nOne header per line"} onChange={(e) => setHeaders(e.target.value)} />
           </Field>}
           {kind === "oauth" && advanced && !fixed && <div className="flex flex-col gap-3 rounded-lg border border-hairline p-3">
-            <button type="button" className="flex items-center gap-1 text-[12.5px] font-medium" onClick={() => setAdvanced(false)}><ChevronDown aria-hidden className="size-3.5" />Advanced client identity</button>
+            <button type="button" className="flex items-center gap-1 text-xs font-medium" onClick={() => setAdvanced(false)}><ChevronDown aria-hidden className="size-3.5" />Advanced client identity</button>
             <Field label="OAuth callback URL" small>
               <div className="relative"><input aria-label="OAuth callback URL" readOnly className={cn(field, "pr-8")} value={callbackUrl} /><CopyButton text={callbackUrl} /></div>
             </Field>
@@ -116,20 +116,20 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
               </Field>
             </div>
           </div>}
-          {!fixed && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px]">
+          {!fixed && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
             <span className="font-medium">Install for</span>
-            <Checkbox label="Claude Code" checked={agents.claudeCode} onChange={(on) => setAgents({ ...agents, claudeCode: on })}><span className="text-[12.5px] text-foreground">Claude Code</span></Checkbox>
-            <Checkbox label="Codex" checked={agents.codex} onChange={(on) => setAgents({ ...agents, codex: on })}><span className="text-[12.5px] text-foreground">Codex</span></Checkbox>
+            <Checkbox label="Claude Code" checked={agents.claudeCode} onChange={(on) => setAgents({ ...agents, claudeCode: on })}><span className="text-xs text-foreground">Claude Code</span></Checkbox>
+            <Checkbox label="Codex" checked={agents.codex} onChange={(on) => setAgents({ ...agents, codex: on })}><span className="text-xs text-foreground">Codex</span></Checkbox>
             {row === null && organizations.length > 0 && <Segmented aria-label="Who it is for" className="ml-auto" value={url ? scope : "me"} onChange={setScope}
               options={[{ value: "me", label: "Just me" }, ...organizations.map((org) => ({ value: org.id, label: org.name, disabled: !url, title: url ? `Installed for everyone in ${org.name}` : "Only a URL server can be shared" }))]} />}
           </div>}
-          {error && <p role="alert" className="text-[12.5px] text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         </div>
         <div className="mt-4 flex items-center gap-2 border-t border-hairline px-5 py-3">
-          {kind === "oauth" && !advanced && !fixed && <button type="button" className="flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground" onClick={() => setAdvanced(true)}><ChevronRight aria-hidden className="size-3.5" />Advanced client identity</button>}
+          {kind === "oauth" && !advanced && !fixed && <button type="button" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setAdvanced(true)}><ChevronRight aria-hidden className="size-3.5" />Advanced client identity</button>}
           <div className="ml-auto flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button size="sm" type="submit" disabled={saving}>Save<kbd aria-hidden className="ml-0.5 font-sans text-[10.5px] opacity-70">⌘↵</kbd></Button>
+            <Button size="sm" type="submit" disabled={saving}>Save<kbd aria-hidden className="ml-0.5 font-sans text-2xs opacity-70">⌘↵</kbd></Button>
           </div>
         </div>
       </form>
@@ -139,9 +139,9 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
 
 function Field({ label: text, hint, small, children }: { label: string; hint?: string; small?: boolean; children: ReactNode }) {
   return <div className="flex flex-col gap-1.5">
-    <span className={small ? "text-[11.5px] text-muted-foreground" : label}>{text}</span>
+    <span className={small ? "text-xs text-muted-foreground" : label}>{text}</span>
     {children}
-    {hint && <span className="text-[11.5px] text-muted-foreground">{hint}</span>}
+    {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
   </div>;
 }
 
@@ -157,7 +157,7 @@ function CopyButton({ text }: { text: string }) {
 function AuthPicker({ value, disabled, onChange }: { value: McpAuth; disabled?: boolean; onChange: (auth: McpAuth) => void }) {
   return <DropdownMenu>
     <DropdownMenuTrigger asChild disabled={disabled}>
-      <button type="button" aria-label="Authentication" className={cn(field, "flex items-center justify-between font-sans text-[13px] data-[state=open]:ring-2 data-[state=open]:ring-accent/50")}>
+      <button type="button" aria-label="Authentication" className={cn(field, "flex items-center justify-between font-sans text-xs data-[state=open]:ring-2 data-[state=open]:ring-accent/50")}>
         {AUTH_LABELS[value]}<ChevronsUpDown aria-hidden className="size-3.5 text-faint" />
       </button>
     </DropdownMenuTrigger>
@@ -165,7 +165,7 @@ function AuthPicker({ value, disabled, onChange }: { value: McpAuth; disabled?: 
       {AUTH_ORDER.map((auth) => <DropdownMenuItem key={auth} onSelect={() => onChange(auth)} className="items-start py-1.5">
         <div className="min-w-0 flex-1">
           <div>{AUTH_LABELS[auth]}</div>
-          {AUTH_HINTS[auth] && <div className="mt-0.5 text-[11.5px] text-faint">{AUTH_HINTS[auth]}</div>}
+          {AUTH_HINTS[auth] && <div className="mt-0.5 text-xs text-faint">{AUTH_HINTS[auth]}</div>}
         </div>
         {auth === value && <Check aria-hidden className="size-3.5 self-center text-accent" />}
       </DropdownMenuItem>)}

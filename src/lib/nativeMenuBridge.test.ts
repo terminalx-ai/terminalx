@@ -11,12 +11,13 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn().mockResolvedValue(undefined),
   listen: vi.fn(),
   unlisten: vi.fn(),
+  setZoom: vi.fn().mockResolvedValue(undefined),
   openProject: vi.fn(),
   projects: [{ path: "/repo", name: "Project" }],
   changes: new Set<() => void>(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => true }));
-vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ listen: mocks.listen }) }));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ listen: mocks.listen, setZoom: mocks.setZoom }) }));
 vi.mock("./sessions", () => ({
   getSessionStore: () => ({ projects: mocks.projects }),
   openProjectOverview: mocks.openProject,
@@ -56,8 +57,8 @@ describe("native menu integration", () => {
     cleanups.push(startNativeMenu());
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
     expect(settingsItem().accelerator).toBe("CmdOrCtrl+Comma");
-    saveShortcut("app.settings", ["mod+shift+v"]);
-    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+V"));
+    saveShortcut("app.settings", ["mod+shift+q"]);
+    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+Q"));
     saveShortcut("app.settings", []);
     await waitFor(() => expect(settingsItem().accelerator).toBeNull());
     setPrefs({ shortcuts: {} });
@@ -69,14 +70,14 @@ describe("native menu integration", () => {
     cleanups.push(startNativeMenu());
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
     // The preferences store listens to storage events from the other webview.
-    saveShortcut("app.settings", ["mod+shift+v"]);
-    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+V"));
+    saveShortcut("app.settings", ["mod+shift+q"]);
+    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+Q"));
     const key = Object.keys(localStorage).find((key) => localStorage.getItem(key)?.includes('"shortcuts"'))!;
     const prefs = JSON.parse(localStorage.getItem(key)!);
-    prefs.shortcuts = { "app.settings": ["mod+shift+g"] };
+    prefs.shortcuts = { "app.settings": ["mod+shift+a"] };
     localStorage.setItem(key, JSON.stringify(prefs));
     window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
-    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+G"));
+    await waitFor(() => expect(settingsItem().accelerator).toBe("CmdOrCtrl+Shift+A"));
   });
 
   it("serializes updates while an older native replacement is still in flight", async () => {
@@ -84,7 +85,7 @@ describe("native menu integration", () => {
     mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     cleanups.push(startNativeMenu());
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
-    saveShortcut("app.settings", ["mod+shift+v"]);
+    saveShortcut("app.settings", ["mod+shift+q"]);
     saveShortcut("app.settings", []);
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
     finish();
@@ -124,20 +125,20 @@ describe("native menu integration", () => {
 
   it.each(["floating", "chat-test"] as const)("forwards all main-window bindings from %s and follows rebinding", async (label) => {
     setAppWindowForTest(label);
-    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+v"] } });
+    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+q"] } });
     cleanups.push(startNativeMenu());
     await Promise.resolve();
     const press = (key: string) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-    press("v");
+    press("q");
     expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("forward_menu_action", { action: "app.settings" });
-    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+g"] } });
-    press("v");
+    setPrefs({ shortcuts: { "app.settings": ["mod+,", "mod+shift+a"] } });
+    press("q");
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
-    press("g");
+    press("a");
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
     const resume = suspendHotkeys();
     cleanups.push(resume);
-    press("g");
+    press("a");
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
   });
 
@@ -182,5 +183,40 @@ describe("native menu integration", () => {
     await waitFor(() => expect(mocks.unlisten).toHaveBeenCalledOnce());
     expect(mocks.invoke).not.toHaveBeenCalled();
     expect(mocks.changes.size).toBe(0);
+  });
+
+  it("persists zoom level across mounts and syncs zoom changes across windows", async () => {
+    const { ZOOM_STORAGE_KEY } = await import("./nativeMenuBridge");
+    localStorage.setItem(ZOOM_STORAGE_KEY, "1.2");
+    const { unmount } = renderHook(useNativeMenus);
+    cleanups.push(unmount);
+    expect(mocks.setZoom).toHaveBeenCalledWith(1.2);
+
+    dispatchNativeMenu("app.zoomIn");
+    expect(localStorage.getItem(ZOOM_STORAGE_KEY)).toBe("1.3");
+    expect(mocks.setZoom).toHaveBeenLastCalledWith(1.3);
+
+    window.dispatchEvent(new StorageEvent("storage", { key: ZOOM_STORAGE_KEY, newValue: "0.9", storageArea: localStorage }));
+    expect(mocks.setZoom).toHaveBeenLastCalledWith(0.9);
+
+    dispatchNativeMenu("app.zoomReset");
+    expect(localStorage.getItem(ZOOM_STORAGE_KEY)).toBe("1");
+    expect(mocks.setZoom).toHaveBeenLastCalledWith(1);
+    localStorage.removeItem(ZOOM_STORAGE_KEY);
+  });
+
+  it("preserves settings.json appZoom on mount when localStorage lacks terminalx.zoom", async () => {
+    const { ZOOM_STORAGE_KEY } = await import("./nativeMenuBridge");
+    const { getAppZoom, resetAppZoom, syncAppZoom } = await import("./appZoom");
+    localStorage.removeItem(ZOOM_STORAGE_KEY);
+    syncAppZoom(1.5);
+
+    const { unmount } = renderHook(useNativeMenus);
+    cleanups.push(unmount);
+    expect(getAppZoom()).toBe(1.5);
+    expect(mocks.setZoom).toHaveBeenCalledWith(1.5);
+
+    resetAppZoom();
+    localStorage.removeItem(ZOOM_STORAGE_KEY);
   });
 });

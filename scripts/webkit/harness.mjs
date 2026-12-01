@@ -11,17 +11,31 @@ const read = (name) => readFile(new URL(name, import.meta.url), "utf8");
 const stub = `${await read("./tauri-stub.js")}\n${await read("./cloud-runtime-stub.js")}\n${await read("./local-sharing-stub.js")}`;
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".wasm": "application/wasm" };
 
-/** Serve `dist/` on a free local port. */
+/** Serve `dist/` on a free local port (or reuse the shared server started by run-all.mjs). */
 export async function serve() {
+  if (process.env.WEBKIT_DIST_URL) {
+    return { url: process.env.WEBKIT_DIST_URL, close: () => {} };
+  }
+  const cache = new Map();
+  let fallbackHtml;
+  const load = async (file) => {
+    const cached = cache.get(file);
+    if (cached) return cached;
+    try {
+      const target = file.startsWith(root) ? file : join(root, "index.html");
+      const entry = { type: types[extname(target)] ?? "application/octet-stream", body: await readFile(target) };
+      cache.set(file, entry);
+      return entry;
+    } catch {
+      fallbackHtml ??= { type: "text/html", body: await readFile(join(root, "index.html")) };
+      return fallbackHtml;
+    }
+  };
   const server = createServer(async (request, response) => {
     const path = normalize(decodeURIComponent(new URL(request.url, "http://x").pathname)).replace(/^([/\\])+/, "");
     const file = join(root, path || "index.html");
-    try {
-      const body = await readFile(file.startsWith(root) ? file : join(root, "index.html"));
-      response.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" }).end(body);
-    } catch {
-      response.writeHead(200, { "content-type": "text/html" }).end(await readFile(join(root, "index.html")));
-    }
+    const { type, body } = await load(file);
+    response.writeHead(200, { "content-type": type }).end(body);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() };
@@ -62,11 +76,27 @@ const forceMac = `(() => {
  */
 export const FOCUS_NEXT = process.platform === "darwin" ? "Alt+Tab" : "Tab";
 
+/** Probe the macOS-normalized WebKit user agent once per shard on Linux (reused via WEBKIT_MAC_UA). */
+export async function probeMacUserAgent() {
+  if (process.platform === "darwin") return undefined;
+  if (process.env.WEBKIT_MAC_UA) return process.env.WEBKIT_MAC_UA;
+  const browser = await webkit.launch();
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const agent = await page.evaluate(() => navigator.userAgent);
+    await context.close();
+    return macUserAgent(agent);
+  } finally {
+    await browser.close();
+  }
+}
+
 /** WebKit with every page and context it opens muted and on macOS (above). Takes webkit.launch's options. */
 export async function launch(options) {
   const browser = await webkit.launch(options);
   // Elsewhere the requests carry this WebKit's own user agent with the Mac's in its brackets; on a Mac it is one already.
-  const userAgent = process.platform === "darwin" ? undefined : macUserAgent(await browser.newContext().then(async (context) => {
+  const userAgent = process.platform === "darwin" ? undefined : process.env.WEBKIT_MAC_UA || macUserAgent(await browser.newContext().then(async (context) => {
     const page = await context.newPage();
     const agent = await page.evaluate(() => navigator.userAgent);
     await context.close();
@@ -173,7 +203,7 @@ export async function openCloudSession(page, title) {
   const palette = page.getByRole("dialog");
   await palette.locator("input").fill("Go to cloud session");
   await palette.getByRole("option", { name: /^Go to cloud session/ }).click();
-  await palette.getByRole("option", { name: new RegExp(`^${escapeRegExp(title)}`) }).first().click();
+  await palette.getByRole("option", { name: new RegExp(escapeRegExp(title)) }).first().click();
   await page.locator('main header [data-testid="session-title"]').filter({ hasText: title }).waitFor();
 }
 
@@ -189,9 +219,25 @@ export async function throughPanel(page, panel) {
   const box = await panel.evaluate(async (node) => {
     await Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {})));
     node.setAttribute("data-panel-probe", "");
-    const rect = node.getBoundingClientRect();
+    const raw = node.getBoundingClientRect();
+    let left = raw.left, top = raw.top, right = raw.right, bottom = raw.bottom;
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (/^(auto|scroll|hidden|clip)$/.test(style.overflowX)) {
+        const pr = parent.getBoundingClientRect();
+        const bl = parseFloat(style.borderLeftWidth) || 0;
+        left = Math.max(left, pr.left + bl);
+        right = Math.min(right, pr.left + bl + parent.clientWidth);
+      }
+      if (/^(auto|scroll|hidden|clip)$/.test(style.overflowY)) {
+        const pr = parent.getBoundingClientRect();
+        const bt = parseFloat(style.borderTopWidth) || 0;
+        top = Math.max(top, pr.top + bt);
+        bottom = Math.min(bottom, pr.top + bt + parent.clientHeight);
+      }
+    }
     const inset = Math.max(8, parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0);
-    return { x: rect.x + inset, y: rect.y + inset, width: Math.max(1, rect.width - inset * 2), height: Math.max(1, rect.height - inset * 2) };
+    return { x: left + inset, y: top + inset, width: Math.max(1, right - left - inset * 2), height: Math.max(1, bottom - top - inset * 2) };
   });
   const style = await page.addStyleTag({ content: "[data-panel-probe] * { visibility: hidden !important; }" });
   const png = await page.screenshot({ clip: box, animations: "disabled", scale: "css" });

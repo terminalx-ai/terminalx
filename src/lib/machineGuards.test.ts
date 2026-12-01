@@ -27,6 +27,7 @@ const MACHINE_PROJECT = "machine:cs1uhCLEB_ttCYaQ:1_xp39fWQj0RTKD0";
  */
 const REVIEWED: Record<string, { count: number; why: string }> = {
   "src/types/target.ts": { count: 6, why: "the key helpers themselves; isLocalKey refuses cloud, machine and guest keys" },
+  "src/components/cloud/CloudPorts.tsx": { count: 1, why: "resolveCloudWorkspaceTarget: extracts cloud org/workspace IDs for hosted preview links only; returns null for machine keys" },
   "src/components/layout/AppShell.tsx": { count: 1, why: "cloudKey: only a cloud session renders the cloud view; a machine session has its own branch" },
   "src/lib/cloudSelection.ts": { count: 1, why: "accepts only a cloud session key" },
   "src/lib/cloudPresence.ts": { count: 1, why: "presence targets only a selected cloud session's workspace key; a machine session is never a target" },

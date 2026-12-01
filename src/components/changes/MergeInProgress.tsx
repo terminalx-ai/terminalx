@@ -45,7 +45,7 @@ function some(paths: string[]): string {
 }
 
 function Heading({ children }: { children: React.ReactNode }) {
-  return <h3 className="px-3 pb-1 pt-3 text-[11px] font-medium uppercase tracking-[.08em] text-faint">{children}</h3>;
+  return <h3 className="px-3 pb-1 pt-3 text-2xs font-medium uppercase tracking-[.08em] text-faint">{children}</h3>;
 }
 
 /** A row of the merge's lists: badge, name, directory, and what is on the right. Clickable when it opens something. */
@@ -54,7 +54,7 @@ function Row({ badge, path, title, trailing, onOpen, current = false }: { badge:
   current?: boolean }) {
   const inner = <>
     {badge}
-    <span className="min-w-0 shrink truncate font-mono text-[12.5px]">{fileName(path)}</span>
+    <span className="min-w-0 shrink truncate font-mono text-xs">{fileName(path)}</span>
     <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{dirName(path)}</span>
     <span className="ml-auto shrink-0 whitespace-nowrap">{trailing}</span>
   </>;
@@ -69,7 +69,7 @@ function FileRows({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: (f
   return <div className="flex flex-col">{files.map((file) => {
     const status = LETTER[file.status];
     return <Row key={file.path} path={file.path} title={`${status.word} · ${file.path}`} onOpen={onOpenFile && (() => onOpenFile(file))}
-      badge={<span className={cn("w-3 shrink-0 font-mono text-[11px]", status.tone)} aria-label={status.word}>{status.letter}</span>}
+      badge={<span className={cn("w-3 shrink-0 font-mono text-2xs", status.tone)} aria-label={status.word}>{status.letter}</span>}
       trailing={<span className="font-mono text-xs tabular-nums">
         {file.additions > 0 && <span className="text-add">+{file.additions}</span>}{" "}
         {file.deletions > 0 && <span className="text-destructive">−{file.deletions}</span>}
@@ -145,7 +145,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
     <section aria-label="Merge in progress" className="mx-3 mt-2 grid gap-1.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
       <div className="flex items-center gap-2">
         <GitMerge className="size-3.5 shrink-0 text-warning" aria-hidden />
-        <span className="text-[13px] font-medium text-foreground">Merge in progress</span>
+        <span className="text-xs font-medium text-foreground">Merge in progress</span>
       </div>
       <p className="-mt-1 truncate pl-[22px] font-mono text-xs text-faint" title={`${what} → ${mergeInto(merge)}`}>{what} → {mergeInto(merge)}</p>
       <p className="text-xs text-muted-foreground">{conflicts > 0
@@ -170,8 +170,8 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
       <div className="flex flex-col">{merge.conflicted.map((path) => {
         const n = merge.conflictCounts[path] ?? 0;
         return <Row key={path} path={path} title={`Unresolved · ${path}`} onOpen={onOpenConflict && (() => onOpenConflict(path))} current={!!onOpenConflict && openPath === path}
-          badge={<span className="w-3 shrink-0 font-mono text-[11px] text-destructive" aria-label="Unresolved">U</span>}
-          trailing={<span className="text-[11.5px] text-warning">{n > 0 ? count(n, "conflict", "conflicts") : "Whole file"}</span>} />;
+          badge={<span className="w-3 shrink-0 font-mono text-2xs text-destructive" aria-label="Unresolved">U</span>}
+          trailing={<span className="text-xs text-warning">{n > 0 ? count(n, "conflict", "conflicts") : "Whole file"}</span>} />;
       })}</div>
     </section>}
     {here.length > 0 && <section aria-label="Changed here">
@@ -182,7 +182,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
       <Heading>Brought in by the merge · {base.length}</Heading>
       <FileRows files={base} onOpenFile={onOpenFile} />
     </section>}
-    {canAct && <p className="mx-3 mt-3 flex items-start gap-1.5 text-[11.5px] text-faint">
+    {canAct && <p className="mx-3 mt-3 flex items-start gap-1.5 text-xs text-faint">
       <Info className="mt-0.5 size-3 shrink-0" aria-hidden />
       <span>Aborting puts the branch back at {short(merge.head)} and keeps your uncommitted work.</span>
     </p>}
@@ -193,7 +193,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
           <DialogTitle>Abort the merge of {what}?</DialogTitle>
           <DialogDescription>The checkout goes back to {short(merge.head)}, as it was before the merge (git merge --abort).</DialogDescription>
         </DialogHeader>
-        <ul aria-label="What aborting does" className="ml-5 list-disc space-y-1 text-[13px]">
+        <ul aria-label="What aborting does" className="ml-5 list-disc space-y-1 text-xs">
           {changed.length > 0 && <li className="text-warning">What was done while merging is lost, in {some(changed)}.</li>}
           {merge.fromBase.length > 0 && <li>{count(merge.fromBase.length, "file", "files")} from {what} leave the checkout. {what} still has them.</li>}
           <li className="text-muted-foreground">Untracked files stay. Git changes nothing if aborting would throw away an edit it cannot put back.</li>

@@ -6,7 +6,7 @@
  */
 import { thisComputer } from "@/lib/platform";
 import { useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Check, Copy, Hash, Loader2, Send } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -15,6 +15,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { botsApi, errorMessage } from "@/lib/api";
 import { chatAppName, refreshChatApps, setChatApps, useChatApps } from "@/lib/botChatApps";
 import { cn } from "@/lib/cn";
+import { confirmInApp } from "@/lib/confirm";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
 import type { BotChatAppsView, ChatAppMadeCode, ChatAppService, ChatAppServiceView } from "@/types/botChatApps";
@@ -37,7 +38,7 @@ export function chatAppRow(bot: Pick<Bot, "name">, service: ChatAppService, view
   return { state: view.state === "connecting" ? "Connecting…" : "Connected", on: view.state !== "connecting", detail: places.length ? `${where} · ${how}` : `${view.account?.name ?? ""} · ${where}` };
 }
 
-const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 font-mono text-[12.5px] outline-none focus:border-ring";
+const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 font-mono text-xs outline-none focus:border-ring";
 
 const STEPS: Record<ChatAppService, { title: string; steps: string[]; fields: { key: string; label: string; placeholder: string }[] }> = {
   telegram: {
@@ -115,7 +116,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
 
         {!shown?.connected ? (
           <form className="mt-3 flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) void connect(); }}>
-            <div className="text-[12.5px] font-medium text-foreground">{steps.title}</div>
+            <div className="text-xs font-medium text-foreground">{steps.title}</div>
             <ol className="list-decimal space-y-1 pl-4 text-xs leading-[18px] text-muted-foreground">
               {steps.steps.map((step) => <li key={step}>{step}</li>)}
             </ol>
@@ -134,7 +135,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 />
               </label>
             ))}
-            <p className="text-[11.5px] leading-4 text-faint">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its chats.</p>
+            <p className="text-xs leading-4 text-faint">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its chats.</p>
             {error && <p role="alert" className="text-xs text-destructive" data-testid="bot-chat-app-error">{error}</p>}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" size="sm" onClick={onClose}>Cancel</Button>
@@ -148,15 +149,15 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
           <div className="mt-3 flex flex-col gap-3">
             {shown.state === "failing" && <p role="alert" className="text-xs text-destructive">{shown.why || `${name} did not answer.`}</p>}
             <div>
-              <div className="mb-1 text-[12px] font-medium text-muted-foreground">Linked chats</div>
+              <div className="mb-1 text-xs font-medium text-muted-foreground">Linked chats</div>
               {shown.links.length === 0 ? (
                 <p className="text-xs text-faint">None yet: make a code and send it from the chat to link.</p>
               ) : (
                 <ul className="rounded-md border border-hairline px-2.5" data-testid="bot-chat-app-links">
                   {shown.links.map((link) => (
-                    <li key={link.chat} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-[12.5px] first:border-t-0">
+                    <li key={link.chat} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
                       <span className="min-w-0 flex-1 truncate">{link.direct ? "Direct chat" : link.name}</span>
-                      <span className="shrink-0 text-[11.5px] text-faint">{`by ${link.by} · ${relativeTime(link.linked)}`}</span>
+                      <span className="shrink-0 text-xs text-faint">{`by ${link.by} · ${relativeTime(link.linked)}`}</span>
                       <Button variant="ghost" size="xs" disabled={!!busy} onClick={() => void act(`unlink:${link.chat}`, () => botsApi.chatAppUnlink(bot.id, service, link.chat))} aria-label={`Unlink ${link.direct ? "the direct chat" : link.name}`}>Unlink</Button>
                     </li>
                   ))}
@@ -169,14 +170,14 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                   {service === "telegram" ? `Send this code to ${shown.account?.name ?? "the bot"} from the chat to link, or open the link on your phone.` : `Send this code to the app in a direct message, or mention it with the code in a channel it is in.`}
                 </div>
                 <div className="mt-1.5 flex items-center gap-2">
-                  <span className="font-mono text-[18px] tracking-[0.2em] text-foreground">{made.code}</span>
+                  <span className="font-mono text-lg tracking-[0.2em] text-foreground">{made.code}</span>
                   <WithTooltip label={copied ? "Copied" : "Copy the code"}>
                     <Button variant="ghost" size="icon-xs" aria-label="Copy the code" onClick={() => { void navigator.clipboard?.writeText(made.code); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}>
                       {copied ? <Check /> : <Copy />}
                     </Button>
                   </WithTooltip>
-                  {made.link && <Button variant="outline" size="xs" onClick={() => void openUrl(made.link!)}>Open in Telegram</Button>}
-                  {made.expires && <span className="ml-auto text-[11.5px] text-faint">Good for 10 minutes</span>}
+                  {made.link && <Button variant="outline" size="xs" onClick={() => void openExternalWebUrl(made.link!)}>Open in Telegram</Button>}
+                  {made.expires && <span className="ml-auto text-xs text-faint">Good for 10 minutes</span>}
                 </div>
               </div>
             ) : (
@@ -184,13 +185,31 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void act("link", () => botsApi.chatAppLink(bot.id, service))} data-testid="bot-chat-app-link">
                   {busy === "link" && <Loader2 className="animate-spin" />}{shown.code ? "Make a new code" : "Link a chat"}
                 </Button>
-                {shown.code && <span className="text-[11.5px] text-faint">A code made earlier still waits; a new one replaces it.</span>}
+                {shown.code && <span className="text-xs text-faint">A code made earlier still waits; a new one replaces it.</span>}
               </div>
             )}
             <Activity view={view} service={service} />
             {error && <p role="alert" className="text-xs text-destructive" data-testid="bot-chat-app-error">{error}</p>}
             <div className="flex items-center justify-between gap-2">
-              <Button variant="ghost" size="sm" className="text-destructive" disabled={!!busy} onClick={() => void act("disconnect", () => botsApi.chatAppDisconnect(bot.id, service))} data-testid="bot-chat-app-disconnect">Disconnect</Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-destructive"
+                disabled={!!busy}
+                onClick={async () => {
+                  const yes = await confirmInApp({
+                    title: `Disconnect ${name}?`,
+                    body: `Its stored token and linked chats for ${bot.name} will be removed. You will need to reconnect to use ${name} again.`,
+                    action: "Disconnect",
+                    destructive: true,
+                  });
+                  if (!yes) return;
+                  await act("disconnect", () => botsApi.chatAppDisconnect(bot.id, service));
+                }}
+                data-testid="bot-chat-app-disconnect"
+              >
+                Disconnect
+              </Button>
               <Button size="sm" onClick={onClose}>Done</Button>
             </div>
           </div>
@@ -206,15 +225,15 @@ function Activity({ view, service }: { view: BotChatAppsView | null; service: st
   if (rows.length === 0) return null;
   return (
     <div>
-      <div className="mb-1 text-[12px] font-medium text-muted-foreground">Lately</div>
+      <div className="mb-1 text-xs font-medium text-muted-foreground">Lately</div>
       <ul className="rounded-md border border-hairline px-2.5" data-testid="bot-chat-app-activity">
         {rows.map((message, index) => (
-          <li key={`${message.at}:${index}`} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-[12px] first:border-t-0">
+          <li key={`${message.at}:${index}`} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
             <span className={cn("w-[96px] shrink-0", message.state === "delivered" ? "text-muted-foreground" : "text-faint")}>{MESSAGE_STATE[message.state] ?? message.state}</span>
             <span className="min-w-0 flex-1 truncate text-faint" title={message.why || undefined}>
               {`${message.by} · ${message.direct ? "Direct chat" : message.chat}${message.why ? ` · ${message.why}` : ""}`}
             </span>
-            <span className="shrink-0 text-[11.5px] text-faint">{relativeTime(message.at)}</span>
+            <span className="shrink-0 text-xs text-faint">{relativeTime(message.at)}</span>
           </li>
         ))}
       </ul>
@@ -244,7 +263,7 @@ export function AlsoSendsTo({ botId }: { botId: string }) {
     <DropdownMenu>
       <WithTooltip label="Where its replies to this chat also go">
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="xs" className={cn("gap-1 text-[11.5px]", chosen.length ? "text-muted-foreground" : "text-faint")} disabled={busy} data-testid="bot-also-sends-to">
+          <Button variant="ghost" size="xs" className={cn("gap-1 text-xs", chosen.length ? "text-muted-foreground" : "text-faint")} disabled={busy} data-testid="bot-also-sends-to">
             <span>Also sends to</span>
             <Icon />
             <span>{chosen.length ? chosen.map(chatAppName).join(", ") : "nowhere"}</span>

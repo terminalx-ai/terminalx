@@ -43,6 +43,8 @@ pub(crate) enum Rule {
     KnownWords(#[cfg_attr(not(test), allow(dead_code))] &'static [&'static str]),
     /// True, false, or null for not answered.
     BoolOrNull,
+    /// Fixed remote -> local port mappings (PRO-189).
+    FixedPortMappings,
 }
 
 pub(crate) struct Constraint {
@@ -74,20 +76,33 @@ const CEILING: &str = "expected one of low, medium, high, xhigh or max";
 const PERCENT: &str = "expected a percentage above 0, at most 100, or \"none\" for no limit";
 
 pub(crate) const CONSTRAINTS: &[Constraint] = &[
+    one_of("removeWorkspaceBehavior", &super::REMOVE_WORKSPACE_BEHAVIORS),
     one_of("statusBar.percent", &["used", "remaining"]),
     one_of("statusBar.usageMode", &["detailed", "compact"]),
     one_of("preferences.linkBrowser", &["terminalx", "system", "ask"]),
     one_of("preferences.branchSessions", &["tabs", "sidebar"]),
     one_of("preferences.updateChannel", &["stable", "beta"]),
+    one_of("preferences.sendKey", &["enter", "mod+enter"]),
+    one_of("preferences.completionSound", &["none", "soft-chime", "two-tone", "glass-tap", "typewriter-bell", "shutter-click", "raccoon-chirp", "bubble-pop", "wood-block"]),
     one_of("preferences.fontScale", &["sm", "md", "lg"]),
+    whole("preferences.appZoom", 50, 300, "expected a zoom percentage from 50 to 300"),
+    one_of("preferences.codeFont", &["geist-mono", "ia-writer-mono", "custom"]),
+    one_of("preferences.codeTheme", &["den", "catppuccin-mocha", "dracula", "nord", "tokyo-night", "gruvbox-dark", "solarized-dark", "catppuccin-latte", "github-light"]),
+    one_of("preferences.markdownStyle", &["default", "tufte"]),
+    whole("preferences.terminalFontSize", 10, 20, "expected a terminal font size from 10 to 20"),
     one_of("preferences.transcriptLayout", &["wide", "chat"]),
     one_of("preferences.sidebarLayout", &["simple", "list", "status"]),
     one_of("preferences.organizationDisplay", &["all", "one"]),
     one_of("preferences.theme", &["den", "slate", "moss", "ember"]),
     one_of("preferences.mode", &["system", "light", "dark"]),
+    one_of("preferences.accent", &["default", "amber", "blue", "emerald", "coral", "violet", "teal", "rose"]),
+    one_of("preferences.colourVision", &["default", "red-green", "blue-yellow"]),
+    one_of("preferences.openPrIn", &["github", "linear", "graphite"]),
     one_of("orchestrator.workerMode", &super::WORKER_MODES),
     one_of("orchestrator.projects.*.workerMode", &super::WORKER_MODES),
     intervals("agents.idleStopMinutes", &super::IDLE_STOP_MINUTES),
+    one_of("agents.claudeOutputStyle", &super::CLAUDE_OUTPUT_STYLES),
+    one_of("agents.codexPersonality", &super::CODEX_PERSONALITIES),
     intervals("conversations.archiveIdleDays", &super::ARCHIVE_IDLE_DAYS),
     intervals("mergedCleanup.graceMinutes", &super::GRACE_MINUTES),
     intervals("statusBar.usageRefreshMinutes", &super::USAGE_REFRESH_MINUTES),
@@ -117,6 +132,22 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     // PRO-487: where a machine listens, and whether public callers are answered. Unset until someone chooses.
     Constraint { key: "machines.listen", rule: Rule::KnownWords(&["relay", "tailscale", "lan", "all"]), why: "expected one of relay, tailscale, lan or all" },
     Constraint { key: "machines.allowPublic", rule: Rule::BoolOrNull, why: "expected true or false" },
+    Constraint { key: "pairing.remoteControl", rule: Rule::BoolOrNull, why: "expected true or false" },
+    // PRO-189: cloud workspace port forwarding settings.
+    one_of("portForwarding.strategy", &super::PORT_FORWARDING_STRATEGIES),
+    whole("portForwarding.rangeFrom", 1, 65535, "expected a port from 1 to 65535"),
+    whole("portForwarding.rangeTo", 1, 65535, "expected a port from 1 to 65535"),
+    Constraint {
+        key: "portForwarding.fixedMappings",
+        rule: Rule::FixedPortMappings,
+        why: "expected fixed port mappings with ports from 1 to 65535 and no duplicates",
+    },
+    whole(
+        "terminal.scrollbackMb",
+        super::MIN_TERMINAL_SCROLLBACK_MB,
+        super::MAX_TERMINAL_SCROLLBACK_MB,
+        "expected a scrollback size in MB from 1 to 64",
+    ),
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {
@@ -140,6 +171,32 @@ impl Rule {
             Rule::Cap { max } => super::Cap::from_value(value).is_some_and(|cap| cap.at().is_none_or(|v| v.is_finite() && v > 0.0 && v <= *max)),
             Rule::StringOrNull | Rule::KnownWords(_) => value.is_string() || value.is_null(),
             Rule::BoolOrNull => value.is_boolean() || value.is_null(),
+            Rule::FixedPortMappings => {
+                let Some(items) = value.as_array() else { return false };
+                let mut remotes = std::collections::HashSet::new();
+                let mut locals = std::collections::HashSet::new();
+                for item in items {
+                    let Some(obj) = item.as_object() else { return false };
+                    if obj.keys().any(|k| !matches!(k.as_str(), "remotePort" | "localPort" | "note")) {
+                        return false;
+                    }
+                    let Some(remote) = obj.get("remotePort").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)) else {
+                        return false;
+                    };
+                    let Some(local) = obj.get("localPort").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)) else {
+                        return false;
+                    };
+                    if let Some(note) = obj.get("note") {
+                        if !note.is_string() {
+                            return false;
+                        }
+                    }
+                    if !remotes.insert(remote) || !locals.insert(local) {
+                        return false;
+                    }
+                }
+                true
+            }
         }
     }
 }
@@ -188,6 +245,19 @@ pub(crate) mod generator {
                     json!({"type": ["string", "null"], "enum": choices})
                 }
                 Rule::BoolOrNull => json!({"type": ["boolean", "null"]}),
+                Rule::FixedPortMappings => json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["remotePort", "localPort"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "remotePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                            "localPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                            "note": {"type": "string"}
+                        }
+                    }
+                }),
             }
         }
     }

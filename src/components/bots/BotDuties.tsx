@@ -43,7 +43,7 @@ const WAKES: { label: string; note: string; icon: typeof CalendarClock; group: W
 ];
 
 /** The icon for what wakes a duty. */
-function wakeIcon(duty: Automation): typeof CalendarClock {
+export function wakeIcon(duty: Automation): typeof CalendarClock {
   const wake = wakeOf(duty);
   if (!wake) return CalendarClock;
   return { github: Github, linear: CircleDot, bot: Users, watch: Hourglass, unknown: Zap }[wakeFamily(wake.source)];
@@ -151,7 +151,7 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
       <DutiesCalendar
         bots={bots.bots.some((other) => other.id === bot.id) ? bots.bots : [bot, ...bots.bots]}
         single={bot}
-        lead={<><h2 className="text-[15px] font-semibold text-foreground">Duties</h2><DutiesViewSwitch value={view} onChange={choose} /></>}
+        lead={<><h2 className="text-sm font-semibold text-foreground">Duties</h2><DutiesViewSwitch value={view} onChange={choose} /></>}
         onAdd={(_, slot) => setScreen({ kind: "edit", id: null, initial: slot ? dutyAt(slot.day, slot.minute, slot.timezone) : undefined })}
         onOpenDuty={(_, id) => setScreen({ kind: "duty", id })}
         onOpenSession={onOpenSession}
@@ -168,10 +168,10 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-3">
-              <h2 className="text-[15px] font-semibold text-foreground">Duties</h2>
+              <h2 className="text-sm font-semibold text-foreground">Duties</h2>
               <DutiesViewSwitch value={view} onChange={choose} />
             </div>
-            <p className="mt-0.5 text-[12.5px] text-muted-foreground">What wakes {bot.name}. A quick check runs first; the model runs only when there is something to say.</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">What wakes {bot.name}. A quick check runs first; the model runs only when there is something to say.</p>
           </div>
           <Button size="sm" variant="secondary" onClick={() => setScreen({ kind: "edit", id: null })} data-testid="duty-add"><Plus /> Add a duty</Button>
         </div>
@@ -186,12 +186,12 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
         {!automations.loaded ? (
           <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading the duties…</p>
         ) : duties.length === 0 ? (
-          <p className="mt-6 rounded-lg border border-dashed border-hairline px-4 py-8 text-center text-[12.5px] text-muted-foreground">{bot.name} has no duties yet. Add one that wakes it on a schedule or an event.</p>
+          <p className="mt-6 rounded-lg border border-dashed border-hairline px-4 py-8 text-center text-xs text-muted-foreground">{bot.name} has no duties yet. Add one that wakes it on a schedule or an event.</p>
         ) : (
           <div className="mt-4 min-w-0 overflow-x-auto scrollbar-thin" data-testid="duties-table-scroll">
-            <table className="w-full min-w-[520px] table-fixed border-collapse text-[12.5px]" aria-label={`${bot.name}'s duties`} data-testid="duties-table">
+            <table className="w-full min-w-[520px] table-fixed border-collapse text-xs" aria-label={`${bot.name}'s duties`} data-testid="duties-table">
               <thead>
-                <tr className="border-b border-hairline text-left text-[11px] uppercase tracking-[.06em] text-faint">
+                <tr className="border-b border-hairline text-left text-2xs uppercase tracking-[.06em] text-faint">
                   <th scope="col" className="w-[40%] px-2 py-2 font-medium">Duty</th>
                   <th scope="col" className="w-[19%] px-2 py-2 font-medium">Wakes on</th>
                   <th scope="col" className="w-[17%] px-2 py-2 font-medium">Reports to</th>
@@ -206,10 +206,10 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
                   return (
                     <tr key={duty.id} className="group cursor-pointer border-b border-hairline hover:bg-veil" onClick={() => setScreen({ kind: "duty", id: duty.id })} data-testid="duty-row" data-duty={duty.id}>
                       <td className="px-2 py-2.5 align-top">
-                        <button type="button" className="block max-w-full truncate text-left text-[13px] text-foreground outline-none group-hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={(event) => { event.stopPropagation(); setScreen({ kind: "duty", id: duty.id }); }}>
+                        <button type="button" className="block max-w-full truncate text-left text-xs text-foreground outline-none group-hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={(event) => { event.stopPropagation(); setScreen({ kind: "duty", id: duty.id }); }}>
                           {duty.name}
                         </button>
-                        <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11.5px] text-faint">
+                        <span className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-faint">
                           <Zap className="size-3 shrink-0" />
                           <span className="truncate" title={duty.precheck?.command}>{builtinOf(duty) ? `Built in · ${builtinCheck(duty)}` : duty.precheck ? `First checks: ${duty.precheck.command}` : "No first check: the model looks each time"}</span>
                         </span>
@@ -218,7 +218,7 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
                       <td className="px-2 py-2.5 align-top text-muted-foreground"><span className="block truncate" title={reportsToLabel(duty.bot?.reportsTo, bot, bots.bots)}><AppWindow className="mr-1.5 inline size-3.5 align-[-2px]" />{reportsToLabel(duty.bot?.reportsTo, bot, bots.bots)}</span></td>
                       <td className="px-2 py-2.5 align-top">
                         <span className="block truncate text-foreground">{last ? `${runOutcome(last, leadName)} · ${clockOf(runAt(last))}` : "Never ran"}</span>
-                        <span className="block truncate text-[11.5px] text-faint">{duty.enabled ? (bot.paused ? (wakeOf(duty) ? "Paused: events wait" : "Paused with its bot") : wakeOf(duty) ? "Next: on event" : `Next: ${relativeNext(duty.nextRunAt) || "soon"}`) : "Off"}</span>
+                        <span className="block truncate text-xs text-faint">{duty.enabled ? (bot.paused ? (wakeOf(duty) ? "Paused: events wait" : "Paused with its bot") : wakeOf(duty) ? "Next: on event" : `Next: ${relativeNext(duty.nextRunAt) || "soon"}`) : "Off"}</span>
                       </td>
                     </tr>
                   );
@@ -227,7 +227,7 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
             </table>
           </div>
         )}
-        <h3 className="mt-7 text-[11px] font-medium tracking-[.06em] text-faint uppercase">Add a duty that wakes on</h3>
+        <h3 className="mt-7 text-2xs font-medium tracking-[.06em] text-faint uppercase">Add a duty that wakes on</h3>
         <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-2" data-testid="duty-wakes">
           {WAKES.map(({ label, note, icon: Icon, group }) => {
             const ready = group !== null;
@@ -242,36 +242,36 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
               >
                 <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0">
-                  <span className="block truncate text-[12.5px] text-foreground">{label}</span>
-                  <span className="block truncate text-[11.5px] text-faint">{note}</span>
+                  <span className="block truncate text-xs text-foreground">{label}</span>
+                  <span className="block truncate text-xs text-faint">{note}</span>
                 </span>
               </button>
             );
-            return ready ? tile : <WithTooltip key={label} label="Needs a connector">{tile}</WithTooltip>;
+            return ready ? tile : <WithTooltip key={label} label="Needs a connector"><span className="inline-flex w-full min-w-0">{tile}</span></WithTooltip>;
           })}
         </div>
       </section>
 
       <aside className="flex w-[280px] min-w-0 shrink-0 flex-col gap-5" aria-label="Today" data-testid="duties-aside">
         <section>
-          <h3 className="text-[11px] font-medium tracking-[.06em] text-faint uppercase">Today</h3>
+          <h3 className="text-2xs font-medium tracking-[.06em] text-faint uppercase">Today</h3>
           <div className="mt-2 grid grid-cols-3 gap-2">
             <Stat value={today.checks} label="checks" />
             <Stat value={today.nothingNew} label="nothing new" />
             <Stat value={today.reports} label="reports" accent />
           </div>
-          <p className="mt-2 text-[11.5px] text-faint">A check that finds nothing new costs nothing and tells nobody.</p>
+          <p className="mt-2 text-xs text-faint">A check that finds nothing new costs nothing and tells nobody.</p>
         </section>
         <section aria-label="Log">
-          <h3 className="text-[11px] font-medium tracking-[.06em] text-faint uppercase">Log</h3>
+          <h3 className="text-2xs font-medium tracking-[.06em] text-faint uppercase">Log</h3>
           {log.length === 0 ? (
-            <p className="mt-2 text-[12px] text-faint">Nothing has run yet.</p>
+            <p className="mt-2 text-xs text-faint">Nothing has run yet.</p>
           ) : (
             <ul className="mt-2 flex flex-col gap-1" data-testid="duties-log">
               {log.map(({ duty, run }) => {
                 const cost = run.sessionId ? spent(run.sessionId) : null;
                 return (
-                  <li key={run.runId} className="flex min-w-0 items-baseline gap-2 text-[12px]">
+                  <li key={run.runId} className="flex min-w-0 items-baseline gap-2 text-xs">
                     <span className="shrink-0 font-mono text-faint tabular-nums">{clockOf(runAt(run))}</span>
                     <span className="min-w-0 flex-1 truncate text-muted-foreground" title={checkFound(run) ?? undefined}>
                       {duty.name} · {runOutcome(run, leadName).toLowerCase()}{run.repeatCount > 1 ? ` ×${run.repeatCount}` : ""}
@@ -292,8 +292,8 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
 function Stat({ value, label, accent = false }: { value: number; label: string; accent?: boolean }) {
   return (
     <div className="min-w-0 rounded-lg border border-hairline bg-card px-2.5 py-2" data-testid="duties-stat">
-      <p className={cn("text-[18px] font-semibold tabular-nums", accent ? "text-primary" : "text-foreground")}>{value}</p>
-      <p className="truncate text-[11px] text-faint">{label}</p>
+      <p className={cn("text-lg font-semibold tabular-nums", accent ? "text-primary" : "text-foreground")}>{value}</p>
+      <p className="truncate text-2xs text-faint">{label}</p>
     </div>
   );
 }
@@ -326,14 +326,14 @@ export function QuietHoursCard({ bot, quiet, loaded, onSaved }: { bot: Bot; quie
   return (
     <section aria-label="Quiet hours" data-testid="quiet-hours">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[11px] font-medium tracking-[.06em] text-faint uppercase">Quiet hours</h3>
+        <h3 className="text-2xs font-medium tracking-[.06em] text-faint uppercase">Quiet hours</h3>
         {!editing && <Button size="xs" variant="ghost" disabled={!loaded} onClick={() => setEditing(true)} data-testid="quiet-hours-edit">Edit</Button>}
       </div>
       {editing ? (
         <div className="mt-2 flex flex-col gap-2">
-          <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
-            <label className="flex items-center gap-1.5">From <input type="time" value={from} onChange={(event) => setFrom(event.target.value)} className="h-7 rounded-md bg-well px-2 text-[12.5px] text-foreground outline-none focus:ring-2 focus:ring-ring/30" /></label>
-            <label className="flex items-center gap-1.5">to <input type="time" value={to} onChange={(event) => setTo(event.target.value)} className="h-7 rounded-md bg-well px-2 text-[12.5px] text-foreground outline-none focus:ring-2 focus:ring-ring/30" /></label>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <label className="flex items-center gap-1.5">From <input type="time" value={from} onChange={(event) => setFrom(event.target.value)} className="h-7 rounded-md bg-well px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/30" /></label>
+            <label className="flex items-center gap-1.5">to <input type="time" value={to} onChange={(event) => setTo(event.target.value)} className="h-7 rounded-md bg-well px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/30" /></label>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button size="xs" disabled={busy || !from || !to || from === to} onClick={() => save({ from, to })}>Save</Button>
@@ -342,7 +342,7 @@ export function QuietHoursCard({ bot, quiet, loaded, onSaved }: { bot: Bot; quie
           </div>
         </div>
       ) : (
-        <p className="mt-2 flex items-start gap-2 text-[12.5px] text-muted-foreground"><Moon className="mt-0.5 size-3.5 shrink-0" /> {quietText(quiet)}</p>
+        <p className="mt-2 flex items-start gap-2 text-xs text-muted-foreground"><Moon className="mt-0.5 size-3.5 shrink-0" /> {quietText(quiet)}</p>
       )}
       {error && <MachineHostError error={error} onRestarted={() => { setError(null); if (pending) save(pending.value); }} onFailed={setError} className="mt-1.5" />}
     </section>

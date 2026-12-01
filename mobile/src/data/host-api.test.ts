@@ -3,6 +3,15 @@ import type { HostConnection } from "../transport/connection";
 import { HostApi } from "./host-api";
 
 vi.mock("expo-crypto", () => ({ randomUUID: () => "client-id" }));
+vi.mock("expo-secure-store", () => {
+  const store = new Map<string, string>();
+  return {
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+    getItemAsync: async (key: string) => store.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { store.set(key, value); },
+    deleteItemAsync: async (key: string) => { store.delete(key); },
+  };
+});
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() },
 }));
@@ -483,5 +492,32 @@ describe("pins on the computer (#1403)", () => {
     await expect(api.pins()).resolves.toBe(false);
     await expect(api.cloudPins()).resolves.toEqual({});
     expect(older.mock.calls.map(([method]) => method)).toEqual(["sync.capabilities"]);
+  });
+
+  it("preserves exact cached SessionSummary[] reference when host answers notModified (P-46)", async () => {
+    const summary = {
+      id: "s1",
+      title: "Fix perf",
+      project: "Repo",
+      worktree: "wt",
+      modified: "2026-11-01T00:00:00Z",
+      tabs: [{ id: "t1", harness: "claude", status: "idle" as const }],
+    };
+    let count = 0;
+    const request = vi.fn(async (method: string) => {
+      if (method === "sync.capabilities") return { ok: true, value: { conditionalLists: 1 } };
+      count++;
+      if (count === 1) return { ok: true, value: { sessions: [summary], version: "v1" } };
+      return { ok: true, value: { notModified: true, version: "v1" } };
+    });
+    const api = hostApi(request);
+    const first = await api.summaries();
+    const second = await api.summaries();
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+
+    const status = await api.summariesWithStatus();
+    expect(status.notModified).toBe(true);
+    expect(status.sessions).toBe(first);
   });
 });

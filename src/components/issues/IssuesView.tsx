@@ -3,7 +3,7 @@ import { setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import { EmptyView } from "@/components/start/EmptyView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Check, ChevronDown, Cloud, Copy, ExternalLink, Github, LogoLinear, FolderGit2, GitBranch, Loader2, Plus, RefreshCw, Search, Settings2, Users } from "@/icons";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { GH_INSTALL_URL, ghInstallCommand } from "@/lib/ghInstall";
 import { Button } from "@/components/ui/button";
 import { showError } from "@/lib/errorToasts";
@@ -846,7 +846,7 @@ export function IssuesView({
           </div>
         )}
 
-        {workNote && !emptyReason && <div className="px-4 pb-1.5 text-[11px] text-faint" data-testid="issues-work-note">{workNote}</div>}
+        {workNote && !emptyReason && <div className="px-4 pb-1.5 text-2xs text-faint" data-testid="issues-work-note">{workNote}</div>}
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
           {sideError && (
             <div role="alert" className="mx-4 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -866,7 +866,7 @@ export function IssuesView({
           {emptyReason && provider === "linear" && linear && !linear.connected ? (
             <div className="flex flex-col items-center px-4 py-10">
               <ConnectLinear onConnected={() => setLinear({ connected: true })} />
-              <span className="flex items-center gap-1 text-[11px] text-faint">
+              <span className="flex items-center gap-1 text-2xs text-faint">
                 <Settings2 className="size-3" /> Or in Settings → Integrations{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
               </span>
             </div>
@@ -876,7 +876,7 @@ export function IssuesView({
               <span className="max-w-[44ch] text-sm text-muted-foreground">{emptyReason}</span>
               {provider === "github" && ghOk === false && (
                 <div className="mt-1 flex flex-wrap justify-center gap-2">
-                  <Button size="sm" onClick={() => void openUrl(GH_INSTALL_URL).catch(() => {})}>
+                  <Button size="sm" onClick={() => void openExternalWebUrl(GH_INSTALL_URL).catch(() => {})}>
                     Install GitHub CLI <ExternalLink />
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => setTick((n) => n + 1)}>
@@ -940,7 +940,7 @@ export function IssuesView({
           )}
           {!emptyReason && unlisted.length > 0 && (
             <section aria-label="Pipelines on issues not listed above" data-testid="issues-unlisted">
-              <h3 className="px-4 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wide text-faint">Pipelines on issues not listed above</h3>
+              <h3 className="px-4 pb-1 pt-2 text-2xs font-medium uppercase tracking-wide text-faint">Pipelines on issues not listed above</h3>
               <ul className="px-2 pb-4">
                 {unlisted.map(({ issue, pipeline: its }) => (
                   <li key={`${issue.provider}:${issue.id}`}>
@@ -994,7 +994,7 @@ export function IssuesView({
                 </WithTooltip>
                 <IssueTitle key={issueKey} edits={edits} title={current?.title ?? selected.title} />
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
                 {current && projectPath && (
                   <IssueStatusPicker
                     key={`status:${writeKey(current)}`}
@@ -1016,7 +1016,7 @@ export function IssuesView({
                 {projectPath && current && assigneeShown && (
                   <AssigneePicker key={`${current.provider}:${current.id}`} projectPath={projectPath} issue={current} viewer={viewer} onChange={assigned} open={assigneeOpen} onOpenChange={setAssigneeOpen} />
                 )}
-                <button type="button" onClick={() => void openUrl(selected.url)} className="flex items-center gap-1 hover:text-foreground">
+                <button type="button" onClick={() => void openExternalWebUrl(selected.url)} className="flex items-center gap-1 hover:text-foreground">
                   Open in browser <ExternalLink className="size-3" />
                 </button>
               </div>
@@ -1034,7 +1034,7 @@ export function IssuesView({
                 <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5" data-testid="issue-start-row">
                   <AgentMenu selection={agentSelection} disabled={starting} />
                   {cloud ? (
-                    <span className="flex min-w-0 flex-1 basis-40 items-center gap-1 whitespace-nowrap px-1 text-[11px] text-faint" title="A new worktree of a cloud workspace">
+                    <span className="flex min-w-0 flex-1 basis-40 items-center gap-1 whitespace-nowrap px-1 text-2xs text-faint" title="A new worktree of a cloud workspace">
                       <Cloud className="size-3.5 shrink-0" />
                       <span className="truncate font-mono">{issueWorktreeName(selected.identifier, selected.title)}</span>
                       <span className="shrink-0">· cloud workspace</span>
@@ -1042,7 +1042,7 @@ export function IssuesView({
                   ) : !isGit ? (
                     <span className="px-1 text-xs text-faint">Folder · no Git</span>
                   ) : (
-                    <label className="flex min-w-0 flex-1 basis-40 items-center gap-1.5 px-1 text-[11px] text-faint" title={useWorktree ? `A new branch from ${status?.defaultBranch ?? "the default branch"}, in its own worktree` : "Works directly on the project's checkout"}>
+                    <label className="flex min-w-0 flex-1 basis-40 items-center gap-1.5 px-1 text-2xs text-faint" title={useWorktree ? `A new branch from ${status?.defaultBranch ?? "the default branch"}, in its own worktree` : "Works directly on the project's checkout"}>
                       <Switch aria-label="Start issue in a new worktree" size="sm" checked={useWorktree} onCheckedChange={setUseWorktree} />
                       <span className={cn("flex min-w-0 items-center gap-1 whitespace-nowrap", !useWorktree && "text-warning")}>
                         <GitBranch className="size-3.5 shrink-0" />
@@ -1106,13 +1106,13 @@ export function IssuesView({
                               ? "No pull request is opened for a session on the project’s own checkout."
                               : null;
                   return line ? (
-                    <p className="px-2 pb-0.5 pt-1.5 text-[11px] text-faint" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>
+                    <p className="px-2 pb-0.5 pt-1.5 text-2xs text-faint" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>
                       {line}
                     </p>
                   ) : null;
                 })()}
                 {startNote && (
-                  <p role="status" className="flex items-start gap-1.5 px-2 pb-0.5 pt-1.5 text-[11px] text-muted-foreground" data-testid="issue-start-note">
+                  <p role="status" className="flex items-start gap-1.5 px-2 pb-0.5 pt-1.5 text-2xs text-muted-foreground" data-testid="issue-start-note">
                     <span>{startNote}</span>
                     {cloud && cloudPlan?.kind === "create" && (
                       <button type="button" className="shrink-0 text-foreground underline-offset-2 hover:underline" onClick={() => startCloudSessionIn(cloud.project.key)}>
@@ -1137,7 +1137,7 @@ export function IssuesView({
                 )}
                 {detailText != null && (
                   <IssueDescription key={issueKey} edits={edits}>
-                    {detailText.trim() ? <Markdown text={detailText} /> : <div className="text-sm text-faint">No description.</div>}
+                    {detailText.trim() ? <Markdown text={detailText} webLinksOnly remoteImages={false} /> : <div className="text-sm text-faint">No description.</div>}
                   </IssueDescription>
                 )}
               </div>

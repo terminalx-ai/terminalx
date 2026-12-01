@@ -36,13 +36,15 @@ export function MachineApprovalHost() {
 export function MachineApprovalDialog({ request }: { request: PendingComputer }) {
   const host = useMachineHost();
   const keepAwake = host.view?.keepAwake ?? true;
-  const decline = () => void declineMachine(request.requestId);
+  const decline = () => {
+    if (!host.busy) void declineMachine(request.requestId);
+  };
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        // Closing it is an answer: the computer was not allowed.
-        if (!open) decline();
+        // Closing it is an answer: the computer was not allowed. Block dismissal while an approval or decline is in flight.
+        if (!open && !host.busy) decline();
       }}
     >
       <DialogContent width="max-w-[560px]" showClose={false} className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto p-0" data-testid="machine-approval">
@@ -51,8 +53,8 @@ export function MachineApprovalDialog({ request }: { request: PendingComputer })
             <PlatformIcon platform={request.platform} className="size-[18px] text-muted-foreground" />
           </span>
           <div className="min-w-0">
-            <DialogTitle className="text-[15px] font-semibold leading-6">Let {request.label} operate {thisComputer}?</DialogTitle>
-            <DialogDescription className="text-[12.5px] text-muted-foreground">
+            <DialogTitle className="text-sm font-semibold leading-6">Let {request.label} operate {thisComputer}?</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
               It asked to pair a moment ago, {request.transport === "relay" ? "through TerminalX Relay" : "over this network"}.
             </DialogDescription>
           </div>
@@ -61,7 +63,7 @@ export function MachineApprovalDialog({ request }: { request: PendingComputer })
           <FingerprintBox fingerprint={request.fingerprint} caption={`Allow only if ${request.label} shows the same one`} />
           <section className="grid gap-2" aria-label="It will be able to">
             <div className={sectionLabel}>It will be able to</div>
-            <ul className="grid gap-1.5 text-[13px]">
+            <ul className="grid gap-1.5 text-xs">
               {ABLE.map((item) => (
                 <li key={item} className="flex items-start gap-2.5">
                   <Check className="mt-0.5 size-4 shrink-0 text-add" aria-hidden />
@@ -72,7 +74,7 @@ export function MachineApprovalDialog({ request }: { request: PendingComputer })
           </section>
           <section className="grid gap-2" aria-label="TerminalX won't let it">
             <div className={sectionLabel}>TerminalX won’t let it</div>
-            <ul className="grid gap-1.5 text-[13px]">
+            <ul className="grid gap-1.5 text-xs">
               {NOT_OFFERED.map((item) => (
                 <li key={item} className="flex items-start gap-2.5">
                   <X className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
@@ -80,10 +82,10 @@ export function MachineApprovalDialog({ request }: { request: PendingComputer })
                 </li>
               ))}
             </ul>
-            <p className="text-[12.5px] leading-[19px] text-muted-foreground">Its terminals and agents run as you, so they can reach anything your account can.</p>
+            <p className="text-xs leading-[19px] text-muted-foreground">Its terminals and agents run as you, so they can reach anything your account can.</p>
           </section>
           <label className="flex items-center gap-3 border-t border-hairline pt-4">
-            <span className="text-[13px]">Keep {thisComputer} awake while it is connected{!isMac && <span className="block text-xs text-muted-foreground">Available on macOS only.</span>}</span>
+            <span className="text-xs">Keep {thisComputer} awake while it is connected{!isMac && <span className="block text-xs text-muted-foreground">Available on macOS only.</span>}</span>
             <Switch
               className="ml-auto"
               aria-label={`Keep ${thisComputer} awake while it is connected`}
@@ -104,7 +106,7 @@ export function MachineApprovalDialog({ request }: { request: PendingComputer })
           )}
         </div>
         <footer className="flex flex-wrap items-center gap-2 border-t border-hairline px-6 py-3.5">
-          <span className="mr-auto text-[12.5px] text-muted-foreground">You can revoke it later in Settings → Machines.</span>
+          <span className="mr-auto text-xs text-muted-foreground">You can revoke it later in Settings → Machines.</span>
           <Button variant="outline" size="sm" disabled={host.busy} onClick={decline}>
             Don’t allow
           </Button>

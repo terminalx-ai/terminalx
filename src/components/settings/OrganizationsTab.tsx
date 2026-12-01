@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PrivacyEmptyState } from "./DataPrivacySettings";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -13,6 +14,8 @@ import { OrganizationSettings, type OrganizationPage } from "./OrganizationSetti
 import { openCloudSetup, unfinishedFlow } from "@/lib/cloudSetupFlow";
 import { loadSetups } from "@/lib/organizationSetup";
 import { OrganizationInvitations } from "@/components/invites/OrganizationInvitations";
+import { SsoSignInModal } from "@/components/account/SsoSignInModal";
+import type { OrganizationSummary } from "@/lib/api";
 
 interface OrganizationsTabProps {
   /** The organization whose pages are open in the menu; none: the list of organizations. */
@@ -29,6 +32,8 @@ export function OrganizationsTab(props: OrganizationsTabProps = {}) {
 function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: OrganizationsTabProps) {
   const prefs = usePrefs();
   const { status, busy } = useAccount();
+  const [ssoOrg, setSsoOrg] = useState<OrganizationSummary | null>(null);
+  const signedInViaSso = status.identity?.authMethod === "sso";
   const { all, selectedOrganization, temporaryOrganization } = useOrganizationVisibility();
   const catalog = useCloudCatalog();
   const switchingEnabled = useOrganizationSwitchingEnabled();
@@ -44,20 +49,38 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
     forgetAgentLoginsRequest();
     onOpenOrganization?.(id);
   };
-  const settingsButton = (org: (typeof memberships)[number]) => (
-    <>
-      {/* A setup left with "Finish later" resumes at the same step (PRO-370). */}
-      {unfinished.has(org.id) && (
-        <Button size="xs" aria-label={`Finish setting up ${organizationName(org)}`} onClick={() => openCloudSetup({ kind: "resume", organizationId: org.id })}>
-          Finish setting up
+  const ssoBlocked = (org: (typeof memberships)[number]) =>
+    Boolean(org.sso?.enabled && org.sso.required && !org.sso.canBypass && !signedInViaSso);
+  const settingsButton = (org: (typeof memberships)[number]) => {
+    const blocked = ssoBlocked(org);
+    return (
+      <>
+        {blocked && (
+          <span
+            className="rounded-md bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning"
+            data-testid={`org-requires-sso-${org.id}`}
+          >
+            Requires single sign-on
+          </span>
+        )}
+        {org.sso?.enabled && !signedInViaSso && (
+          <Button size="xs" variant={blocked ? "default" : "outline"} onClick={() => setSsoOrg(org)} data-testid={`org-sso-sign-in-${org.id}`}>
+            Sign in with SSO
+          </Button>
+        )}
+        {/* A setup left with "Finish later" resumes at the same step (PRO-370). */}
+        {unfinished.has(org.id) && (
+          <Button size="xs" aria-label={`Finish setting up ${organizationName(org)}`} onClick={() => openCloudSetup({ kind: "resume", organizationId: org.id })}>
+            Finish setting up
+          </Button>
+        )}
+        {/* Its own pages, opened in the menu: agent logins and the organization's other settings (PRO-107, PRO-464). */}
+        <Button size="xs" variant="outline" aria-label={`Settings for ${organizationName(org)}`} onClick={() => (blocked ? setSsoOrg(org) : openPage(org.id))}>
+          Settings
         </Button>
-      )}
-      {/* Its own pages, opened in the menu: agent logins and the organization's other settings (PRO-107, PRO-464). */}
-      <Button size="xs" variant="outline" aria-label={`Settings for ${organizationName(org)}`} onClick={() => openPage(org.id)}>
-        Settings
-      </Button>
-    </>
-  );
+      </>
+    );
+  };
   return (
     <div className="flex flex-col">
       {/* Invitations addressed to the person lead the page (PRO-175, 12.20). */}
@@ -106,6 +129,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
       {memberships.filter((org) => !all.some((listed) => listed.id === org.id)).map((org) => (
         <RegisteredSetting setting="organizations.organization" instance={org.id} key={org.id} label={organizationName(org)} description={org.role} control={<div className="flex items-center gap-2">{settingsButton(org)}</div>} />
       ))}
+      <SsoSignInModal organization={ssoOrg} onClose={() => setSsoOrg(null)} />
     </div>
   );
 }

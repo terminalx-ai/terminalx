@@ -24,7 +24,7 @@ export const PIECE_STATE_STYLE: Record<ShownPieceState, { icon: typeof CircleChe
 /** A piece's state as the Run view labels it: its mark and its name. */
 export function PieceStateMark({ state }: { state: ShownPieceState }) {
   const { icon: Icon, className } = PIECE_STATE_STYLE[state];
-  return <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-[13px]", className)}><Icon aria-hidden className="size-3.5 shrink-0" />{PIECE_STATE_LABEL[state]}</span>;
+  return <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", className)}><Icon aria-hidden className="size-3.5 shrink-0" />{PIECE_STATE_LABEL[state]}</span>;
 }
 
 /** The mark alone, as a worker row leads with it; the state is its name. */

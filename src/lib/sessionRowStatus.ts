@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { SESSION_STATUSES, combinedSessionStatus, sessionStatus, type SessionStatusInput, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { api } from "./api";
 import type { SessionEntry } from "@/types/session";
@@ -95,9 +95,40 @@ export function useSessionRowStatuses(sessions: readonly StatusSession[]): Recor
 /** Live local facts for consumers that need to classify sessions, not just display a status label. */
 export function useSessionRowFacts(sessions: readonly StatusSession[]): Record<string, SessionStatusInput> {
   useVisibleRows(sessions);
-  const ids = JSON.stringify(sessions.filter((session) => isLocalKey(session.id)).map((session) => session.id).sort());
-  const selected = useSyncExternalStore(subscribe, () => JSON.stringify(Object.fromEntries(
-    (JSON.parse(ids) as string[]).filter((id) => snapshot[id]).map((id) => [id, snapshot[id]]),
-  )));
-  return useMemo(() => JSON.parse(selected) as Record<string, SessionStatusInput>, [selected]);
+  const localIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const session of sessions) {
+      if (isLocalKey(session.id)) ids.push(session.id);
+    }
+    ids.sort();
+    return ids;
+  }, [sessions]);
+  const cacheRef = useRef<{ ids: string[]; snap: Record<string, SessionStatusInput>; value: Record<string, SessionStatusInput> } | null>(null);
+  return useSyncExternalStore(subscribe, () => {
+    const prev = cacheRef.current;
+    if (prev && prev.ids === localIds && prev.snap === snapshot) return prev.value;
+    // Check whether the slice for `localIds` actually changed before minting a new object.
+    if (prev && prev.ids.length === localIds.length) {
+      let same = true;
+      for (let i = 0; i < localIds.length; i++) {
+        const id = localIds[i];
+        if (prev.ids[i] !== id || prev.value[id] !== snapshot[id]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        prev.ids = localIds;
+        prev.snap = snapshot;
+        return prev.value;
+      }
+    }
+    const next: Record<string, SessionStatusInput> = {};
+    for (const id of localIds) {
+      const entry = snapshot[id];
+      if (entry) next[id] = entry;
+    }
+    cacheRef.current = { ids: localIds, snap: snapshot, value: next };
+    return next;
+  });
 }

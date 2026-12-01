@@ -1,18 +1,20 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pencil, Trash2 } from "@/icons";
 import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { showError } from "@/lib/errorToasts";
-import { setPrefs, usePrefs, type PromptSnippet } from "@/lib/prefs";
+import { usePrefs, type PromptSnippet } from "@/lib/prefs";
 import { orgLabel, refreshSharedSetups, sharedSetupsApi, useOrganizationSnippets, useSharedSetupsOrg, type OrganizationSnippet } from "@/lib/sharedSetups";
+import { deleteSnippet, loadSnippets } from "@/lib/snippets";
 import { RegisteredSetting } from "./settingsRegistry";
 
-/** The saved prompts offered under `/` in the composer. */
+/** The saved prompts offered under `/` and `;` in the composer. */
 export function SnippetManager() {
   const prefs = usePrefs();
   const [editing, setEditing] = useState<PromptSnippet | "new" | null>(null);
-  const remove = (id: string) => setPrefs({ promptSnippets: prefs.promptSnippets.filter((snippet) => snippet.id !== id) });
+  useEffect(() => { void loadSnippets(); }, []);
+  const remove = (id: string) => { void deleteSnippet(id); };
   // PRO-154: the organization's snippets, and which of the two lists to show.
   const org = useSharedSetupsOrg();
   const orgSnippets = useOrganizationSnippets();
@@ -35,7 +37,7 @@ export function SnippetManager() {
     <section className="flex min-w-0 flex-col gap-2 py-3 outline-none">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-[13px] font-medium">Prompt snippets</h3>
+          <h3 className="text-xs font-medium">Prompt snippets</h3>
           <p className="text-xs leading-relaxed text-muted-foreground">Type / and a name in the composer to insert one. Use {"{{name}}"} for a value to fill in each time.</p>
         </div>
         <Button variant="secondary" size="sm" className="shrink-0" onClick={() => setEditing("new")}>New snippet</Button>
@@ -58,7 +60,7 @@ export function SnippetManager() {
                 <Button variant="ghost" size="xs" onClick={() => setConfirming(null)}>Cancel</Button>
                 <Button variant="destructive" size="xs" onClick={() => void removeShared(snippet)}>Delete</Button>
               </> : <>
-                <span className="max-w-[10rem] shrink-0 truncate text-[11px] text-faint" title={org?.name}>{org?.name}</span>
+                <span className="max-w-[10rem] shrink-0 truncate text-2xs text-faint" title={org?.name}>{org?.name}</span>
                 {(org?.isAdmin || snippet.mine === true) && (
                   <Button variant="ghost" size="icon-xs" aria-label={`Delete /${snippet.keyword} from ${org?.name}`} onClick={() => setConfirming(snippet.id)}><Trash2 aria-hidden /></Button>
                 )}

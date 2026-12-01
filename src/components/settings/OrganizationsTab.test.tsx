@@ -1,5 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import type { AccountStatus } from "@/lib/api";
 import { SettingsPage } from "./SettingsPage";
 import { getPrefs, setPrefs } from "@/lib/prefs";
@@ -9,8 +19,8 @@ import { onOpenCloudSetup } from "@/lib/cloudSetupFlow";
 import { newSetup, saveSetup } from "@/lib/organizationSetup";
 import { openAgentLogins, openOrganizationSettings, takeAgentLoginsRequest, takeOrganizationRequest } from "@/lib/settingsLinks";
 
-const mocks = vi.hoisted(() => ({ status: null as unknown as AccountStatus, ask: vi.fn(), refreshAccount: vi.fn(), signIn: vi.fn() }));
-vi.mock("@/lib/account", () => ({ getAccount: () => ({ status: mocks.status }), subscribeAccount: () => () => {}, useAccount: () => ({ status: mocks.status, ready: true, busy: false }), refreshAccount: mocks.refreshAccount, signIn: mocks.signIn, deleteOrganization: vi.fn() }));
+const mocks = vi.hoisted(() => ({ status: null as unknown as AccountStatus, ask: vi.fn(), refreshAccount: vi.fn(), signIn: vi.fn(), signInWithSso: vi.fn(), cancelSignIn: vi.fn(), signOut: vi.fn() }));
+vi.mock("@/lib/account", () => ({ getAccount: () => ({ status: mocks.status }), subscribeAccount: () => () => {}, useAccount: () => ({ status: mocks.status, ready: true, busy: false }), refreshAccount: mocks.refreshAccount, signIn: mocks.signIn, signInWithSso: mocks.signInWithSso, cancelSignIn: mocks.cancelSignIn, signOut: mocks.signOut, deleteOrganization: vi.fn() }));
 vi.mock("@/lib/confirm", () => ({ confirmInApp: mocks.ask }));
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -257,5 +267,29 @@ describe("Organizations in the Settings menu (PRO-464)", () => {
     fireEvent.click(document.getElementById("settings-result-organizations.agentLogins")!);
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(shown()?.dataset).toMatchObject({ organization: "b", organizationPage: "agentLogins" });
+  });
+
+  it("shows Requires single sign-on badge and opens the SSO required dialog on enforced orgs (PRO-126)", () => {
+    mocks.status = {
+      ...mocks.status,
+      identity: { name: "Ada", email: "ada@example.com", organization: "Acme", organizationId: "a", authMethod: "email_otp" },
+      organizations: [
+        {
+          id: "a",
+          name: "Acme",
+          role: "member",
+          isPersonal: false,
+          cloud: { enabled: true, flags: {} },
+          sso: { enabled: true, required: true, providerName: "Okta", connectionId: "conn-okta", protocol: "saml", canBypass: false },
+        },
+      ],
+    };
+    mount();
+    expect(screen.getByTestId("org-requires-sso-a").textContent).toBe("Requires single sign-on");
+    fireEvent.click(screen.getByRole("button", { name: "Settings for Acme" }));
+    const modal = screen.getByTestId("sso-sign-in-modal");
+    expect(modal.textContent).toContain("Acme requires single sign-on");
+    expect(modal.textContent).toContain("Required by an admin");
+    expect(modal.textContent).toContain("Continue with Okta");
   });
 });

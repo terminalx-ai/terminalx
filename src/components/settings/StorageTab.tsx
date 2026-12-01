@@ -173,7 +173,7 @@ export function StorageTab() {
               {run?.checking ? "Checking everything again before anything is deleted…" : progress.current ? `Deleting ${progress.current.label}…` : "Working…"}
             </span>
           </div>
-          <p className="mt-1.5 text-[11px] text-muted-foreground">You can leave Settings: this carries on, and shows in the corner of the window.</p>
+          <p className="mt-1.5 text-2xs text-muted-foreground">You can leave Settings: this carries on, and shows in the corner of the window.</p>
         </div>
       )}
 
@@ -194,8 +194,8 @@ export function StorageTab() {
 
       {projects.map(([path, group]) => (
         <section key={path} aria-label={group.name} className="flex flex-col gap-1">
-          <h3 className="text-[13px] font-medium">{group.name}</h3>
-          <div className="truncate font-mono text-[11px] text-faint">{path}</div>
+          <h3 className="text-xs font-medium">{group.name}</h3>
+          <div className="truncate font-mono text-2xs text-faint">{path}</div>
           <ul className="mt-1 flex flex-col divide-y divide-hairline rounded-lg bg-well">
             {group.items.map((item) => {
               const reason = failures[item.id] ?? item.keptBecause;
@@ -213,14 +213,14 @@ export function StorageTab() {
                   />
                   <label htmlFor={inputId} className="min-w-0 flex-1">
                     <span className="block truncate text-xs text-foreground">{describe(item)}</span>
-                    <span className="block text-[11px] text-muted-foreground">{KIND_LABEL[item.kind]}</span>
+                    <span className="block text-2xs text-muted-foreground">{KIND_LABEL[item.kind]}</span>
                     {item.paths[0] && item.kind !== "branch" && (
-                      <span className="block truncate font-mono text-[11px] text-faint">
+                      <span className="block truncate font-mono text-2xs text-faint">
                         {item.paths[0]}
                         {item.paths.length > 1 ? ` and ${item.paths.length - 1} more` : ""}
                       </span>
                     )}
-                    {reason && <span className="block text-[11px] text-warning">Kept: {failure ? archiveFailureMessage(failure) : reason}</span>}
+                    {reason && <span className="block text-2xs text-warning">Kept: {failure ? archiveFailureMessage(failure) : reason}</span>}
                   </label>
                   {failure && item.kind === "worktree" && item.paths[0] && <Button size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: item.projectPath, path: item.paths[0], name: item.name, mode: "settle", archiveFailure: failure })}>Review removal / Open log</Button>}
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.kind === "branch" ? "" : formatSize(item.sizeBytes)}</span>
@@ -254,7 +254,7 @@ export function StorageTab() {
                 <li key={item.id} className="flex items-start gap-3 px-3 py-2">
                   <div className="min-w-0 flex-1">
                     <div className="break-words text-xs text-foreground">{describe(item)}</div>
-                    <div className="break-words text-[11px] text-muted-foreground">
+                    <div className="break-words text-2xs text-muted-foreground">
                       {item.projectName} · {KIND_LABEL[item.kind]}
                     </div>
                   </div>

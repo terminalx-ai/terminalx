@@ -10,7 +10,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
     <section aria-label="Start log" data-testid="cloud-start-log" className="shrink-0 border-t border-hairline px-4 py-2">
       <h3 className="text-xs font-medium">Start log</h3>
       {logs?.length ? (
-        <ol aria-live="polite" className="mt-1 max-h-28 overflow-auto font-mono text-[11px] text-muted-foreground">
+        <ol aria-live="polite" className="mt-1 max-h-28 overflow-auto font-mono text-2xs text-muted-foreground">
           {logs.map(({ occurredAt, content, source }, index) => (
             <li key={`${occurredAt}:${index}`} className="whitespace-pre-wrap wrap-anywhere">
               <span className="text-faint">{new Date(occurredAt).toLocaleTimeString()} {source} </span>{content}
@@ -18,7 +18,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
           ))}
         </ol>
       ) : history?.length ? (
-        <ol aria-live="polite" className="mt-1 max-h-28 overflow-auto text-[11px] text-muted-foreground">
+        <ol aria-live="polite" className="mt-1 max-h-28 overflow-auto text-2xs text-muted-foreground">
           {history.map(({ id, occurredAt, label }) => (
             <li key={id}><span className="text-faint">{new Date(occurredAt).toLocaleTimeString()} </span>{label}</li>
           ))}

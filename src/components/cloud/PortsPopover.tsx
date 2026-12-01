@@ -5,7 +5,8 @@ import { InlineError, SurfaceState } from "@/components/ui/SurfaceState";
 import { Switch } from "@/components/ui/controls";
 import { Button } from "@/components/ui/button";
 import { AUTO_FORWARD_SKIPPED } from "@/lib/api";
-import { FORWARDING_OFF, INVALID_PORT, SSH_PORT_RESERVED, PortInput, PortRows, PortsEmpty, PortsUnavailable, usePorts, validPort, type PortsInputs, type PortsModel } from "./CloudPorts";
+import { openSettingRow } from "@/lib/settingsLinks";
+import { FORWARDING_OFF, INVALID_PORT, PREVIEW_LINK_COPIED_TOAST, PREVIEW_LINK_EXPLANATORY_NOTE, SSH_PORT_RESERVED, PortInput, PortRows, PortsEmpty, PortsUnavailable, RangeExhaustedError, StopOtherWorkspaceDialog, usePorts, validPort, type PortsInputs, type PortsModel } from "./CloudPorts";
 import { PortSection } from "./PortRow";
 
 /** "32768–60999": the ports automatic forwarding leaves alone. */
@@ -27,20 +28,20 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
   const empty = !!props.phase2 && model.detected && model.listening !== null && !rows.length;
   const setForwarding = props.onSetForwarding ?? ((enabled: boolean) => model.setSettings({ enabled }));
   return (
-    <div className="text-[13px]" data-testid="ports-popover">
+    <div className="text-xs" data-testid="ports-popover">
       <div className="flex h-11 items-center gap-2.5 border-b border-hairline px-3.5">
         <PlugZap className="size-[15px] shrink-0 text-add" aria-hidden />
         <span className="font-medium text-foreground">Forward ports</span>
         <span className="text-xs text-faint">to {thisComputer}</span>
         {switches && (
           <span className="ml-auto flex items-center gap-2">
-            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-[11px] text-muted-foreground" aria-hidden>⌘Y</kbd>}
+            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-2xs text-muted-foreground" aria-hidden>⌘Y</kbd>}
             <Switch aria-label="Forwarding" aria-keyshortcuts={props.shortcut ? "Meta+Y" : undefined} checked={model.settings.enabled} onCheckedChange={setForwarding} />
           </span>
         )}
       </div>
       {switches && (
-        <label className="flex h-10 items-center gap-2.5 border-b border-hairline px-3.5 text-[12.5px] text-foreground">
+        <label className="flex h-10 items-center gap-2.5 border-b border-hairline px-3.5 text-xs text-foreground">
           <ChevronsRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           Forward new ports automatically
           <span className="ml-auto flex items-center">
@@ -64,7 +65,17 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
             {empty ? "No ports detected" : "Ports detected"}
           </PortSection>
           {props.forwardingError && <InlineError className="mx-3.5 mt-1">The forwarding switch could not be changed. Try again.</InlineError>}
-          {model.error && <InlineError className="mx-3.5 mt-1">{model.error}</InlineError>}
+          {model.previewCopiedToast && (
+            <p className="mx-3.5 mt-1 rounded-md border border-hairline bg-raised px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
+              {PREVIEW_LINK_COPIED_TOAST}
+            </p>
+          )}
+          {model.error && (
+            <InlineError className="mx-3.5 mt-1">
+              {model.rangeExhausted ? <RangeExhaustedError from={model.rangeExhausted.from} to={model.rangeExhausted.to} /> : model.error}
+            </InlineError>
+          )}
+          <StopOtherWorkspaceDialog model={model} />
           {adding && model.usable && !props.phase2 && <PortInput model={model} autoFocus className="mx-3.5 my-1.5" onDone={() => setAdding(false)} />}
           <div className="max-h-72 overflow-y-auto">
             <PortRows model={model} rows={rows} forwardingOff={forwardingOff} />
@@ -79,10 +90,26 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
           )}
         </>
       )}
-      <div className="mt-1 border-t border-hairline px-3.5 py-2.5 text-xs leading-4 text-faint">
-        {forwardingOff
-          ? FORWARDING_OFF
-          : <>Forwards listen on 127.0.0.1 only and travel inside {machine ? `your encrypted connection to ${machine.name}` : "the encrypted relay"}. Auto-forwarding skips {SKIPPED_RANGE}.</>}
+      <div className="mt-1 flex flex-col gap-1.5 border-t border-hairline px-3.5 py-2.5 text-xs leading-4 text-faint">
+        {model.previewLinksEnabled && (
+          <div className="text-muted-foreground" data-testid="preview-links-note">
+            {PREVIEW_LINK_EXPLANATORY_NOTE}
+          </div>
+        )}
+        <div>
+          {forwardingOff
+            ? FORWARDING_OFF
+            : <>Forwards listen on 127.0.0.1 only and travel inside {machine ? `your encrypted connection to ${machine.name}` : "the encrypted relay"}. Auto-forwarding skips {SKIPPED_RANGE}.</>}
+        </div>
+        {!machine && (
+          <button
+            type="button"
+            className="self-start text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
+            onClick={() => openSettingRow("integrations.portForwardingStrategy")}
+          >
+            Manage in Settings › Connections
+          </button>
+        )}
       </div>
     </div>
   );

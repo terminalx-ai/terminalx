@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { MediaPreview } from "@/components/editor/MediaPane";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -10,6 +10,9 @@ import type { GitSource } from "@/lib/gitSource";
 import mediaTypes from "@/lib/mediaTypes.json";
 import { fileName } from "@/lib/paths";
 import { DiffModeToggle, DiffViewOptionsMenu } from "./DiffOptions";
+import { OpenInSplitButton } from "@/components/external/OpenInButton";
+import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
+import { bindingText } from "@/lib/shortcuts";
 import { DiffPane } from "./DiffPane";
 import { EmptyState } from "./EmptyState";
 
@@ -26,7 +29,7 @@ export function formatSize(bytes: number): string {
 /** The diff header's file: icon and path in a chip, the path cut from the start of its folders last. */
 export function PathChip({ path, size }: { path: string; size?: number | null }) {
   return <>
-    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border border-hairline px-2 font-mono text-[12.5px]" title={path}>
+    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border border-hairline px-2 font-mono text-xs" title={path}>
       <FileTypeIcon name={fileName(path)} isDir={false} size={13} />
       <span className="min-w-0 truncate">{path}</span>
     </span>
@@ -114,6 +117,38 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
   }, [source, path, oldPath, base, head, kind, retry, text]);
 
   const textView = pair?.kind === "text" && (kind !== "svg" || raw);
+  const localRoot = !source.cloud && source.key.startsWith("local:") ? source.key.slice(6) : null;
+  const externalPath = localRoot ? `${localRoot}/${path}` : null;
+  const { defaultApp: defaultExternalApp } = useExternalApps(Boolean(externalPath));
+  const firstChangedLine = useMemo(() => {
+    if (pair?.kind !== "text") return 1;
+    const a = pair.before;
+    const b = pair.after;
+    let ia = 0;
+    let ib = 0;
+    let line = 1;
+    while (ia <= a.length || ib <= b.length) {
+      const na = a.indexOf("\n", ia);
+      const nb = b.indexOf("\n", ib);
+      const ea = na === -1 ? a.length : na;
+      const eb = nb === -1 ? b.length : nb;
+      if (ea - ia !== eb - ib || a.slice(ia, ea) !== b.slice(ib, eb)) {
+        return line;
+      }
+      if (na === -1 && nb === -1) return 1;
+      if (na === -1) return line + 1;
+      if (nb === -1) return Math.max(1, line);
+      ia = na + 1;
+      ib = nb + 1;
+      line++;
+    }
+    return 1;
+  }, [pair]);
+  const openExternal = externalPath ? {
+    label: defaultExternalApp ? `Open in ${defaultExternalApp.name} at line ${firstChangedLine}` : `Open at line ${firstChangedLine}`,
+    shortcut: bindingText("mod+o"),
+    onSelect: () => { void openInDefaultExternalApp({ path: externalPath, line: firstChangedLine }); },
+  } : undefined;
   const [copied, setCopied] = useState(false);
   const copy = pair?.kind === "text" ? () => {
     setCopyStatus(null);
@@ -129,7 +164,8 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
         {kind === "svg" && pair?.kind === "text" && <Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button>}
         {copy && <Button size="icon-xs" variant="ghost" aria-label="Copy file contents" title="Copy file contents" onClick={copy}>{copied ? <Check /> : <Copy />}</Button>}
         {textView && <DiffModeToggle />}
-        <DiffViewOptionsMenu fileKey={fileKey} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />
+        {externalPath && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={path} />}
+        <DiffViewOptionsMenu fileKey={fileKey} openExternal={openExternal} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />
       </div>
     </div>}
     {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}

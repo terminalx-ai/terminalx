@@ -66,7 +66,7 @@ try {
     await settings.getByText("2 ignored files match").or(settings.getByText("3 ignored files match")).first().waitFor();
     await settings.getByText("terminalx-ai/terminalx", { exact: false }).waitFor();
     const checks = {
-      "the project row lists its five pages": JSON.stringify(await pages.getByRole("button").allTextContents()) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Settings files"]),
+      "the project row lists its six pages": JSON.stringify(await pages.getByRole("button").allTextContents()) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]),
       "General is the current page": await pages.getByRole("button", { name: "General" }).getAttribute("aria-current") === "page",
       "the breadcrumb reads Projects › terminalx › General": (await crumb.textContent()) === "ProjectsterminalxGeneral",
       "the split button opens the project's shared file": await settings.getByRole("button", { name: "Open .terminalx/settings.json", exact: true }).isVisible(),
@@ -83,7 +83,7 @@ try {
       return { titleSize: getComputedStyle(title).fontSize, titleText: title.textContent, sectionSizes: [...new Set(sizes)],
         crumbClear: crumb.right <= open.left, overflow: column.scrollWidth > column.clientWidth + 1 || root.scrollWidth > root.clientWidth + 1 };
     });
-    checks["one page title, about 22px"] = layout.titleSize === "22px" && layout.titleText === "General";
+    checks["one page title, 20px"] = layout.titleSize === "20px" && layout.titleText === "General";
     checks["section titles are all 14px"] = JSON.stringify(layout.sectionSizes) === JSON.stringify(["14px"]);
     checks["breadcrumb and Open button do not overlap"] = layout.crumbClear;
     checks["nothing scrolls sideways"] = !layout.overflow;

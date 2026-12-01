@@ -41,7 +41,7 @@ export function TeamArtifactsPublishSetting() {
         description="Off: agents cannot publish. On: agents in local sessions may publish files from their session's folder to everyone in your organization, where every member can open them. Tabs that ask before acting still ask you each time."
         control={<Switch aria-label={TITLE} checked={on} onCheckedChange={change} />}
       />
-      {reason && <p role="status" data-testid="team-artifacts-publish-reason" className="pb-2 text-[11px] text-amber-600 dark:text-amber-400">{reason}</p>}
+      {reason && <p role="status" data-testid="team-artifacts-publish-reason" className="pb-2 text-2xs text-amber-600 dark:text-amber-400">{reason}</p>}
     </>
   );
 }

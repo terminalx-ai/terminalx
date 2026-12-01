@@ -188,7 +188,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
         </div>
       )}
       {!manage && (
-        <p className="mt-1 text-[11px] text-muted-foreground">Only owners and admins can invite or manage members.</p>
+        <p className="mt-1 text-2xs text-muted-foreground">Only owners and admins can invite or manage members.</p>
       )}
 
       <ul aria-label="Organization members" className="mt-2 flex flex-col divide-y divide-hairline">
@@ -236,7 +236,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
       )}
 
       {manage && !canInvite && (
-        <p className="mt-3 text-[11px] text-muted-foreground">This organization cannot invite members.</p>
+        <p className="mt-3 text-2xs text-muted-foreground">This organization cannot invite members.</p>
       )}
       {canInvite && (
         <form
@@ -272,9 +272,9 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
               {busy?.startsWith("invite:") ? <Loader2 className="animate-spin" /> : "Invite"}
             </Button>
           </div>
-          {emailInvalid && <p className="text-[11px] text-destructive">Enter a valid email address.</p>}
-          {alreadyMember && <p className="text-[11px] text-muted-foreground">That person is already a member.</p>}
-          <p className="text-[11px] leading-relaxed text-faint">
+          {emailInvalid && <p className="text-2xs text-destructive">Enter a valid email address.</p>}
+          {alreadyMember && <p className="text-2xs text-muted-foreground">That person is already a member.</p>}
+          <p className="text-2xs leading-relaxed text-faint">
             Invitees get no access to workspaces or compute until they accept. Admins can invite, change roles, and remove members.
           </p>
         </form>
@@ -354,7 +354,7 @@ function MemberRow({
             {name}
             {isSelf && <span className="ml-1 font-normal text-faint">(you)</span>}
           </div>
-          {member.displayName && <div className="truncate text-[11px] text-muted-foreground">{member.email}</div>}
+          {member.displayName && <div className="truncate text-2xs text-muted-foreground">{member.email}</div>}
         </div>
         {rowBusy && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
         {editable ? (
@@ -375,7 +375,7 @@ function MemberRow({
             </Button>
           </>
         ) : (
-          <span className="text-[11px] text-muted-foreground">{roleLabel(member.role)}</span>
+          <span className="text-2xs text-muted-foreground">{roleLabel(member.role)}</span>
         )}
         {profiles && <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
@@ -390,7 +390,7 @@ function MemberRow({
       {copyNotice && <div role="status" className="fixed bottom-4 right-4 z-(--z-menu) rounded-lg bg-popover px-4 py-3 text-xs shadow-surface hairline">{copyNotice}</div>}
       {confirming && (
         <div className="mt-2 rounded-md border border-destructive/25 bg-destructive/5 p-2">
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
+          <p className="text-2xs leading-relaxed text-muted-foreground">
             {name} loses access to this organization immediately, including any open cloud workspace connections.
           </p>
           <div className="mt-2 flex gap-2">
@@ -427,7 +427,7 @@ function InviteRow({
     <li className="flex items-center gap-2 py-2" aria-label={invite.email}>
       <div className="min-w-0 flex-1">
         <div className="truncate text-xs">{invite.email}</div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-2xs text-muted-foreground">
           {roleLabel(invite.role)} · {expired ? "Expired" : "Pending"}
           {!expired && invite.expiresAt ? ` until ${new Date(invite.expiresAt).toLocaleDateString()}` : ""}
         </div>
@@ -451,13 +451,13 @@ function InviteRow({
 function IssuedNotice({ invite, copied, onCopied }: { invite: IssuedInvite; copied: boolean; onCopied: () => void }) {
   if (invite.deduplicated) {
     return (
-      <p className="mt-2 text-[11px] text-muted-foreground">
+      <p className="mt-2 text-2xs text-muted-foreground">
         An invite to {invite.email} was sent moments ago, so no new email went out. Resend after a minute if it did not arrive.
       </p>
     );
   }
   return (
-    <div className="mt-2 rounded-md bg-well p-2 text-[11px]" role="status">
+    <div className="mt-2 rounded-md bg-well p-2 text-2xs" role="status">
       <p className="text-muted-foreground">
         {invite.emailSent
           ? `Invite emailed to ${invite.email}.`
@@ -465,7 +465,7 @@ function IssuedNotice({ invite, copied, onCopied }: { invite: IssuedInvite; copi
       </p>
       {invite.inviteUrl && (
         <div className="mt-1.5 flex items-center gap-1.5">
-          <code className="min-w-0 flex-1 truncate font-mono text-[10px]">{invite.inviteUrl}</code>
+          <code className="min-w-0 flex-1 truncate font-mono text-2xs">{invite.inviteUrl}</code>
           <Button
             variant="ghost"
             size="icon-xs"

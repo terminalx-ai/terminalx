@@ -35,7 +35,7 @@ export function DataPrivacySettings() {
       <RegisteredSetting
         setting="account.dataPrivacy"
         titleAccessory={privacy.managed ? (
-          <span className="inline-flex items-center gap-1 rounded-md bg-well px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+          <span className="inline-flex items-center gap-1 rounded-md bg-well px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
             <Lock className="size-3" aria-hidden /> Managed by your organisation
           </span>
         ) : undefined}
@@ -54,7 +54,7 @@ export function DataPrivacySettings() {
       />
       {card && (
         <div className="pb-2">
-          <p className="mt-2 text-[11px] font-medium uppercase tracking-wider text-faint">Turned off while it’s on</p>
+          <p className="mt-2 text-2xs font-medium uppercase tracking-wider text-faint">Turned off while it’s on</p>
           <ul className="mt-2 flex flex-col gap-1.5 text-xs text-muted-foreground">
             {TURNED_OFF.map((item) => (
               <li key={item.label} className="flex items-start gap-2">

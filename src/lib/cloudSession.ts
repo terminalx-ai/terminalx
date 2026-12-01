@@ -34,6 +34,7 @@ import {
 import { lastKnownWorkspace, refreshCloudCatalog, repositoryOf, useCloudCatalog } from "@/lib/cloudCatalog";
 import { phaseOf, settled } from "@/lib/cloudCreate";
 import { deletion, isOpen, machineReachable, machineRunning, machineStarting, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
+import { ensureCloudSyncReady } from "@/lib/cloudMirror";
 import {
   accessLoss,
   accessLostReason,
@@ -57,7 +58,7 @@ import { cloudGitSource, desktopGitIdentity, type GitSource } from "@/lib/gitSou
 import { cloudWorkspaceHost } from "@/lib/cloudWorkspaceHost";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import { agentPtyServed, clearCloudWake, cloudAsleep, cloudSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
-import { selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
+import { closeTerminal, getTerminalState, openTerminal as openLocalPty, selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
 import { cloudProviderLabel, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { useTheme } from "@/lib/theme";
 import { cloudFileSource, registerFileSource, type CloudFileSource } from "@/lib/workspaceFiles";
@@ -287,6 +288,11 @@ export interface CloudSessionModel {
    * once the runtime is back. Without it a stopped workspace stays stopped.
    */
   openTerminal(options?: { wake?: boolean }): Promise<void>;
+  /**
+   * A local PTY opened in this workspace's synced folder once its initial copy
+   * has landed on this computer (PRO-143).
+   */
+  openLocalTerminal?: () => Promise<void>;
   /** Adds an agent tab and selects it; resolves to its id where the runtime names it. */
   addAgentTab(params: { agent: string; model?: string; effort?: string | null; mode?: string }): Promise<string | void>;
   /**
@@ -914,6 +920,13 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     [backend.readOnlyReason, client, connected, asleep, canWakeForTerminal, orgId, workspaceId, workspaceKey, terminalBase, runtimeSessionId, key],
   );
 
+  const openLocalTerminal = useCallback(async () => {
+    const rootDir = await ensureCloudSyncReady({ orgId, workspaceId });
+    const existingLocal = getTerminalState().panes.filter((pane) => pane.sessionId === key && !pane.hidden);
+    const title = existingLocal.length === 0 ? "Local terminal" : `Local terminal ${existingLocal.length + 1}`;
+    await openLocalPty(key, rootDir, 100, 30, { title });
+  }, [orgId, workspaceId, key]);
+
   const addAgentTab = useCallback(
     async (params: { agent: string; model?: string; effort?: string | null; mode?: string }) => {
       if (backend.readOnlyReason) throw new Error(backend.readOnlyReason);
@@ -930,6 +943,9 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   const closeBlockedReason = backend.readOnlyReason ?? (manage ? null : CLOSE_NEEDS_MANAGER);
   const closeTab = useCallback(
     async (tab: SelectedSessionTab) => {
+      if (tab.kind === "terminal" && getTerminalState().panes.some((pane) => pane.id === tab.id)) {
+        return closeTerminal(tab.id);
+      }
       if (closeBlockedReason) throw new Error(closeBlockedReason);
       if (tab.kind === "terminal") return closeCloudTerminal(workspaceKey, connected ? client : null, tab.id);
       if (tab.kind !== "agent") return;
@@ -976,6 +992,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     asleep,
     terminals: locked ? NO_TERMINALS : terminals,
     openTerminal,
+    openLocalTerminal,
     addAgentTab,
     closeTab,
     closeBlockedReason,

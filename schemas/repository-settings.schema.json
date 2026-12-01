@@ -53,23 +53,74 @@
                 "TERM_PROGRAM",
                 "PATH",
                 "HOME",
+                "SHELL",
                 "LD_PRELOAD",
                 "CODEX_HOME",
                 "CLAUDE_CONFIG_DIR",
                 "CLAUDECODE",
                 "CLAUDE_CODE_SESSION_ID",
                 "CLAUDE_CODE_CHILD_SESSION",
-                "CLAUDE_CODE_BRIDGE_SESSION_ID"
+                "CLAUDE_CODE_BRIDGE_SESSION_ID",
+                "BASH_ENV",
+                "ENV",
+                "ZDOTDIR",
+                "IFS",
+                "CDPATH",
+                "SHELLOPTS",
+                "BASHOPTS",
+                "PROMPT_COMMAND",
+                "FPATH",
+                "PS4",
+                "GLOBIGNORE",
+                "NODE_OPTIONS",
+                "NODE_PATH",
+                "PYTHONSTARTUP",
+                "PYTHONPATH",
+                "PYTHONHOME",
+                "RUBYOPT",
+                "RUBYLIB",
+                "PERL5OPT",
+                "PERL5LIB",
+                "PERLLIB",
+                "JAVA_TOOL_OPTIONS",
+                "JDK_JAVA_OPTIONS",
+                "DOTNET_STARTUP_HOOKS",
+                "GCONV_PATH",
+                "GLIBC_TUNABLES",
+                "HOSTALIASES",
+                "GIT_SSH",
+                "GIT_SSH_COMMAND",
+                "GIT_EXEC_PATH",
+                "GIT_TEMPLATE_DIR",
+                "GIT_ASKPASS",
+                "GIT_EXTERNAL_DIFF",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_SYSTEM",
+                "SSH_ASKPASS",
+                "OPENCODE_SERVER_PASSWORD",
+                "OPENCODE_SERVER_USERNAME"
               ]
             },
             {
-              "pattern": "^(?:TERMINALX_|RACCOON_|DYLD_)"
+              "pattern": "^(?:TERMINALX_|RACCOON_|DYLD_|LD_|BASH_FUNC_)"
             }
           ]
         },
         "pattern": "^[A-Z_][A-Z0-9_]*$"
       },
       "type": "object"
+    },
+    "removeWorkspaceBehavior": {
+      "default": "ask",
+      "description": "The default branch-deletion choice in the remove workspace dialog for this repository.",
+      "enum": [
+        "ask",
+        "keep",
+        "delete"
+      ],
+      "type": "string"
     },
     "setupScript": {
       "description": "Shell script run by /bin/sh in each new worktree of this repository, after it is created. At most 64 KiB. A shared value needs the person's trust; a local or saved script replaces it.",

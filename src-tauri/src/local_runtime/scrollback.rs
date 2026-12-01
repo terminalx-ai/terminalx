@@ -6,8 +6,10 @@ use anyhow::{bail, Context, Result};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-pub(crate) const TOTAL_BYTES: usize = 32 * 1024 * 1024;
-const FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const TOTAL_BYTES: usize = crate::pty::MAX_TOTAL_SCROLLBACK_BYTES;
+const MAX_PANE_BYTES: usize = crate::pty::MAX_SCROLLBACK_BYTES;
+const MAX_PANE_BASE64_BYTES: usize = MAX_PANE_BYTES.div_ceil(3) * 4;
+const FILE_BYTES: u64 = 384 * 1024 * 1024;
 const MAX_PANES: usize = 4096;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -31,7 +33,7 @@ mod bytes {
     }
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<u8>, D::Error> {
         let value = String::deserialize(deserializer)?;
-        if value.len() > 1024 * 1024 { return Err(serde::de::Error::custom("terminal tail is too large")); }
+        if value.len() > MAX_PANE_BASE64_BYTES { return Err(serde::de::Error::custom("terminal tail is too large")); }
         base64::engine::general_purpose::STANDARD.decode(value).map_err(serde::de::Error::custom)
     }
 }
@@ -64,7 +66,7 @@ fn validate(history: &[History]) -> Result<()> {
     for pane in history {
         if pane.id.is_empty() || pane.id.len() > 256 || pane.cwd.len() > 16384 || pane.created.len() > 128
             || pane.title.as_ref().is_some_and(|title| title.len() > 16384)
-            || pane.data.len() > 512 * 1024 || !ids.insert(&pane.id) {
+            || pane.data.len() > MAX_PANE_BYTES || !ids.insert(&pane.id) {
             bail!("invalid terminal history entry");
         }
     }
@@ -127,16 +129,45 @@ mod tests {
     #[test]
     fn retained_bytes_are_bounded_and_never_restore_a_pid() {
         let terminals = crate::pty::Terminals::new();
+        terminals.set_scrollback_limits(512 * 1024, 32 * 1024 * 1024);
         terminals.restore_history((0..100).map(|n| History { id: format!("fixture:{n}"), cwd: "/fixture".into(),
             created: "now".into(), title: None, renamed: false, docked: None, data: vec![b'x'; 512 * 1024] }).collect());
-        let history = terminals.history(TOTAL_BYTES);
+        let history = terminals.history(32 * 1024 * 1024);
         assert_eq!(history.len(),100);
-        assert!(history.iter().map(|pane| pane.data.len()).sum::<usize>() <= TOTAL_BYTES);
+        assert!(history.iter().map(|pane| pane.data.len()).sum::<usize>() <= 32 * 1024 * 1024);
         assert!(history.iter().all(|pane| pane.data.len() <= 512 * 1024));
         assert!(terminals.panes().iter().all(|pane| pane.pid.is_none() && !pane.running));
         assert!(terminals.shells().iter().all(|pane| pane.exited));
         terminals.kill("fixture:0");
         assert!(terminals.read_output("fixture:0").is_none());
+    }
+
+    #[test]
+    fn twenty_mb_setting_keeps_full_twenty_mb_across_replay_save_and_restore() {
+        let twenty_mb = 20 * 1024 * 1024;
+        let terminals = crate::pty::Terminals::new();
+        terminals.set_scrollback_limits(twenty_mb, TOTAL_BYTES);
+        let mut payload = vec![b'a'; twenty_mb];
+        payload[0..6].copy_from_slice(b"START\n");
+        payload[twenty_mb - 4..].copy_from_slice(b"END\n");
+        terminals.restore_history(vec![History {
+            id: "session:big".into(),
+            cwd: "/fixture".into(),
+            created: "now".into(),
+            title: Some("Big build".into()),
+            renamed: true,
+            docked: None,
+            data: payload,
+        }]);
+        let saved = terminals.history(TOTAL_BYTES);
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].data.len() >= twenty_mb - 4096, "retained {} bytes", saved[0].data.len());
+        assert!(saved[0].data.ends_with(b"END\n"));
+        validate(&saved).unwrap();
+        let encoded = serde_json::to_vec(&saved).unwrap();
+        let decoded: Vec<History> = serde_json::from_slice(&encoded).unwrap();
+        validate(&decoded).unwrap();
+        assert_eq!(decoded[0].data.len(), saved[0].data.len());
     }
 
     #[test]

@@ -5,9 +5,9 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Square, Unmute, Users, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Users, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { canReadAloud, readAloud, stopReading, useReadingAloud } from "@/lib/readAloud";
+import { ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
@@ -17,8 +17,11 @@ import { MessageTime } from "./MessageTime";
 import { dividerLabel } from "@/lib/turnDivider";
 import { messageTime } from "@terminalx/portable/transcript";
 import { Markdown } from "./Markdown";
+import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
+import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
+import { AnsweredAskRow } from "./AskCards";
 import { ShellBlock } from "./ShellBlock";
 import { usePrefs } from "@/lib/prefs";
 import { turnFileChanges } from "@/lib/turnChanges";
@@ -27,7 +30,7 @@ import { DisclosureScope, useDisclosure, useSearchSection } from "./disclosures"
 import { ChatMedia } from "./ChatMedia";
 import { MessageFiles } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
-import { classifyRecovery } from "@/lib/recovery";
+import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/lib/recovery";
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { BotMessageCard, botAuthored, HandoffNoteRow } from "@/components/bots/BotMessageCards";
@@ -77,6 +80,9 @@ interface TurnProps {
   /** What the turn details say for settings a turn's own record lacks. */
   turnFallback?: TurnFallback;
   onReset?: (endSeq: number) => void;
+  /** Indexed reset callback so callers can pass a stable reference without allocating per-turn closures. */
+  onResetAt?: (endSeq: number, turnIndex: number) => void;
+  turnIndex?: number;
   /** The agent's name, for what a message taken mid-turn says ("Codex reads it at its next tool call"). */
   agent?: { id: string; name: string };
   /** When the agent started working on the running turn (ms): the working line counts up from it. */
@@ -85,6 +91,8 @@ interface TurnProps {
   onRetry?: (seq: number) => void;
   /** Take a failed turn's prompt to a new chat. */
   onRetryInNewChat?: (turn: Turn) => void;
+  /** Compact the conversation in place when a turn fails with a context-limit error (PRO-232). */
+  onCompact?: () => void;
   /**
    * Why an action this session cannot take here is off (#1289): shown as a
    * disabled control with that reason where the action would be, instead of
@@ -94,6 +102,7 @@ interface TurnProps {
   resetUnavailable?: string;
   secondOpinionUnavailable?: string;
   retryInNewChatUnavailable?: string;
+  webLinksOnly?: boolean;
 }
 
 function TurnBody({
@@ -115,37 +124,97 @@ function TurnBody({
   onSaveSnippet,
   turnFallback,
   onReset,
+  onResetAt,
+  turnIndex,
   workingSince,
   onRetry,
   onRetryInNewChat,
+  onCompact,
   forkUnavailable,
   resetUnavailable,
   secondOpinionUnavailable,
   retryInNewChatUnavailable,
+  webLinksOnly = false,
 }: TurnProps) {
   const prefs = usePrefs();
   const [expanded, setExpanded] = useDisclosure("fold");
-  const hasAnswer = turn.work.some((w) => w.kind === "text");
-  const toolItems = turn.work.filter((w) => !outsideFold(w));
+  const { hasAnswer, toolItems, failure, work, outsideWork, foldedSteps, trailingSteps } = useMemo(() => {
+    const hasAnswer = turn.work.some((w) => w.kind === "text");
+    const toolItems = turn.work.filter((w) => !outsideFold(w));
+    const failure = failureOf(turn);
+    const work = failure ? turn.work.filter((w) => !failure.merged.has(w.key)) : turn.work;
+    const lastStep = work.reduce((last, w, i) => (outsideFold(w) ? last : i), -1);
+    return {
+      hasAnswer,
+      toolItems,
+      failure,
+      work,
+      lastStep,
+      outsideWork: work.filter(outsideFold),
+      foldedSteps: work.slice(0, lastStep + 1),
+      trailingSteps: work.slice(lastStep + 1),
+    };
+  }, [turn]);
   const foldable = prefs.foldToolCalls && !turn.live && toolItems.some(inFoldSummary) && (hasAnswer || turn.completed);
-  const streamText = stream.filter((s) => s.kind === "text" && s.text);
-  const streamThinking = stream.filter((s) => s.kind === "thinking" && s.text && !s.done);
+  const streamText = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "text" && s.text) : []), [stream]);
+  const streamThinking = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "thinking" && s.text && !s.done) : []), [stream]);
   const linkContext = useMemo(() => cwd ? { sessionId, cwd } : undefined, [cwd, sessionId]);
   const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn) : []), [prefs.turnChanges, turn]);
-  const outcome = turnOutcome(turn);
-  // A failed turn says why once (one card), not as an error row and again as the turn's failure.
-  const failure = useMemo(() => failureOf(turn), [turn]);
-  const work = failure ? turn.work.filter((w) => !failure.merged.has(w.key)) : turn.work;
-  // Opened, the fold holds everything up to the last step, in the order it happened: the agent's words before and
-  // between its steps stay where it said them. What it said after its last step is the answer, under the fold.
-  const lastStep = work.reduce((last, w, i) => (outsideFold(w) ? last : i), -1);
-  const row = (w: WorkItem) => <WorkRow key={w.key} item={w} cwd={cwd} linkContext={linkContext} onSendQueuedNow={onSendQueuedNow} onSendAgain={onSendAgain} agent={agent} />;
+  const outcome = useMemo(() => turnOutcome(turn), [turn]);
+  const effectiveOnReset = useMemo(
+    () => (onReset ?? (onResetAt && turnIndex != null ? (endSeq: number) => onResetAt(endSeq, turnIndex) : undefined)),
+    [onReset, onResetAt, turnIndex],
+  );
+  const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
+  // Collapse superseded TodoWrite calls in the same turn so the checklist updates in place (PRO-227).
+  const todoState = useMemo(() => {
+    const todoKeys: string[] = [];
+    for (const w of work) {
+      if (w.kind === "tool" && w.call.name === "TodoWrite") todoKeys.push(w.key);
+    }
+    return { count: todoKeys.length, latestKey: todoKeys.at(-1) ?? null };
+  }, [work]);
+  // Collapse repeated TerminalX `update_progress` calls in the same turn so one card updates in place (PRO-229).
+  const progressState = useMemo(() => {
+    const progressKeys: string[] = [];
+    for (const w of work) {
+      if (w.kind === "tool" && isProgressUpdateTool(w.call.name)) progressKeys.push(w.key);
+    }
+    return { count: progressKeys.length, latestKey: progressKeys.at(-1) ?? null };
+  }, [work]);
+  const row = (w: WorkItem) => {
+    if (w.kind === "tool" && w.call.name === "TodoWrite" && todoState.latestKey && w.key !== todoState.latestKey) {
+      return null;
+    }
+    if (w.kind === "tool" && isProgressUpdateTool(w.call.name) && progressState.latestKey && w.key !== progressState.latestKey) {
+      return null;
+    }
+    const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
+      ? { ...w, text: stripSycophanticOpener(w.text) }
+      : w;
+    return (
+      <WorkRow
+        key={w.key}
+        item={item}
+        cwd={cwd}
+        sessionId={sessionId}
+        tabId={tabId}
+        todoUpdateCount={w.kind === "tool" && w.call.name === "TodoWrite" ? todoState.count : undefined}
+        progressUpdateCount={w.kind === "tool" && isProgressUpdateTool(w.call.name) ? progressState.count : undefined}
+        linkContext={linkContext}
+        onSendQueuedNow={onSendQueuedNow}
+        onSendAgain={onSendAgain}
+        agent={agent}
+        webLinksOnly={webLinksOnly}
+      />
+    );
+  };
 
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
     <div className="transcript-turn group/turn flow-root pb-8" data-turn={turn.key}>
       {/* What TerminalX put in a bot's chat is a card on the left, never the reader's bubble (PRO-539, PRO-518). */}
-      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-4" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-4" onSendAgain={onSendAgain} />)}
+      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-4" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-4" onSendAgain={onSendAgain} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onSaveSnippet={onSaveSnippet} />)}
 
       {foldable ? (
         <div className="mb-3">
@@ -153,7 +222,7 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-[13px] text-muted-foreground hover:bg-veil-raised"
+            className="flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground hover:bg-veil-raised"
             data-testid="turn-fold"
           >
             <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", expanded && "rotate-90")} />
@@ -163,12 +232,12 @@ function TurnBody({
           {expanded ? (
             <>
               <div className="ml-1 mt-1 border-l border-hairline pl-3.5" data-testid="turn-fold-body">
-                {work.slice(0, lastStep + 1).map(row)}
+                {foldedSteps.map(row)}
               </div>
-              {work.slice(lastStep + 1).map(row)}
+              {trailingSteps.map(row)}
             </>
           ) : (
-            work.filter(outsideFold).map(row)
+            outsideWork.map(row)
           )}
         </div>
       ) : (
@@ -178,34 +247,37 @@ function TurnBody({
       )}
 
       {streamThinking.map((s) => (
-        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-2 flex items-start gap-2 text-[13px] text-thinking">
+        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-2 flex items-start gap-2 text-xs text-thinking">
           <Brain className="mt-1 size-3.5 shrink-0 animate-pulse-soft" />
           <div className="line-clamp-3 whitespace-pre-wrap italic opacity-80"><LinkedText text={s.text.slice(-600)} context={linkContext} /></div>
         </div>
       ))}
       {streamingTool && (
-        <div className="mb-1 flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-[13px]">
+        <div className="mb-1 flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs">
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
           <span className="shrink-0 text-warning">{streamingTool.toolName ?? "Calling a tool"}</span>
-          <span className="min-w-0 truncate font-mono text-[12px] text-muted-foreground"><LinkedText text={previewFromPartialJson(streamingTool.partialJson)} context={linkContext} /></span>
+          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground"><LinkedText text={previewFromPartialJson(streamingTool.partialJson)} context={linkContext} /></span>
         </div>
       )}
-      {streamText.map((s) => (
-        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3"><Markdown text={s.text} streaming linkContext={linkContext} /></div>
-      ))}
+      {streamText.map((s, index) => {
+        const text = prefs.hideSycophanticOpener && index === 0 && firstTextKey === null
+          ? stripSycophanticOpener(s.text)
+          : s.text;
+        return <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3"><Markdown text={text} streaming linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>;
+      })}
 
       {working && !streamText.length && !streamThinking.length && !streamingTool && (
-        <div role="status" className="mb-3 flex items-center gap-2 -mx-1.5 px-1.5 text-[13px] text-warning" data-testid="working-line">
+        <div role="status" className="mb-3 flex items-center gap-2 -mx-1.5 px-1.5 text-xs text-warning" data-testid="working-line">
           <Loader2 className="size-4 shrink-0 animate-spin" />
           <span>Working<Elapsed since={workingSince} /></span>
         </div>
       )}
 
-      {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} retryInNewChatUnavailable={retryInNewChatUnavailable} />}
+      {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} onCompact={onCompact} retryInNewChatUnavailable={retryInNewChatUnavailable} />}
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
-      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={onReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
+      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
     </div>
   );
@@ -257,37 +329,56 @@ function failureOf(turn: Turn): Failure | null {
  * A failed turn's error, once: what went wrong and when, then Retry (the same prompt, sent again) and Retry in a new
  * chat. Its time in view, in the tab in front, is told to the tab's recovery incidents (#815), as the error row was.
  */
-function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, retryInNewChatUnavailable }: { turn: Turn; failure: Failure; linkContext?: { sessionId: string; cwd: string }; onRetry?: (seq: number) => void; onRetryInNewChat?: (turn: Turn) => void; retryInNewChatUnavailable?: string }) {
+function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, onCompact, retryInNewChatUnavailable }: { turn: Turn; failure: Failure; linkContext?: { sessionId: string; cwd: string }; onRetry?: (seq: number) => void; onRetryInNewChat?: (turn: Turn) => void; onCompact?: () => void; retryInNewChatUnavailable?: string }) {
   const section = useSearchSection("failure");
   const reporter = useRecoveryReporter();
   const ref = useRef<HTMLDivElement>(null);
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(failure.text), eventSeq: failure.seq, inView });
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    setRetrying(false);
+  }, [failure.seq, turn.key]);
   const time = messageTime(turn.completed?.ts);
   const seq = turn.prompt?.seq;
-  const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => onRetry(seq) : undefined;
+  const contextLimit = isContextLimitError(failure.text, failure.detail);
+  const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => {
+    if (retrying) return;
+    setRetrying(true);
+    onRetry(seq);
+  } : undefined;
   const fresh = onRetryInNewChat && turn.prompt ? () => onRetryInNewChat(turn) : undefined;
   // Not offered here: the control stays, off, with why (#1289).
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
+  const hasActions = contextLimit ? !!(onCompact || fresh || freshOff || retry) : !!(retry || fresh || freshOff);
   return (
-    <div ref={ref} role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[13px]" data-testid="turn-failure">
+    <div ref={ref} role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs" data-testid="turn-failure" data-context-limit={contextLimit || undefined}>
       <div className="flex items-start gap-2">
         <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0 flex-1 select-text text-foreground">
-          <div {...section} className="whitespace-pre-wrap font-medium"><LinkedText text={failure.text} context={linkContext} citations /></div>
-          {failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
+          <div {...section} className="whitespace-pre-wrap font-medium">
+            {contextLimit ? CONTEXT_LIMIT_MESSAGE : <LinkedText text={failure.text} context={linkContext} citations />}
+          </div>
+          {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
+          {!contextLimit && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
         </div>
         {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
       </div>
-      {(retry || fresh || freshOff) && (
+      {hasActions && (
         <div className="mt-2 flex flex-wrap items-center gap-2 pl-6">
-          {retry && <Button size="xs" variant="secondary" onClick={retry}><RotateCcw /> Retry</Button>}
-          {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
-          {freshOff && (
-            // A disabled button takes no hover, so the reason is on a wrapper that does.
-            <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-              <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
-            </span>
+          {contextLimit ? (
+            <ContextLimitActions onCompact={onCompact} onContinueInNewSession={fresh} continueUnavailable={freshOff} />
+          ) : (
+            <>
+              {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
+              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
+              {freshOff && (
+                // A disabled button takes no hover, so the reason is on a wrapper that does.
+                <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
+                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
+                </span>
+              )}
+            </>
           )}
         </div>
       )}
@@ -302,7 +393,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, re
 function AgentSaid({ text, searchPart }: { text: string; searchPart: string }) {
   const section = useSearchSection(searchPart);
   return (
-    <p className="mt-1 break-words font-mono text-[12px] text-destructive/80" data-testid="agent-said">
+    <p className="mt-1 break-words font-mono text-xs text-destructive/80" data-testid="agent-said">
       <span className="sr-only">The agent said: </span>
       <span {...section}>{text}</span>
     </p>
@@ -366,7 +457,6 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const speechKey = JSON.stringify([sessionId, tabId ?? null, turn.key]);
-  const reading = useReadingAloud(speechKey);
   useEffect(() => {
     if (!copied) return;
     const id = window.setTimeout(() => setCopied(false), 1500);
@@ -408,12 +498,7 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
         </button>
       )}
-      {text && canReadAloud() && (
-        <button type="button" aria-label={reading ? "Stop reading aloud" : "Read aloud"} title={reading ? "Stop reading aloud" : "Read aloud"} aria-pressed={reading}
-          onClick={() => (reading ? stopReading() : readAloud(speechKey, text))} className={cn(icon, !reading && hover, reading && "text-foreground")}>
-          {reading ? <Square className="size-3" /> : <Unmute className="size-3.5" />}
-        </button>
-      )}
+      {text && <ReadAloudButton speechKey={speechKey} text={text} className={icon} hoverClassName={hover} />}
       {settled && hasMenu && (
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
@@ -495,17 +580,17 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-function WorkRow({ item, cwd, linkContext, onSendQueuedNow, onSendAgain, agent }: { item: WorkItem; cwd?: string; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string } }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
-      return <div className="mb-3"><div {...section}><Markdown text={item.text} linkContext={linkContext} /></div>{linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}</div>;
+      return <div className="mb-3"><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}</div>;
     case "reasoning":
       return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} />;
     case "tool":
-      return <ToolCallRow call={item.call} cwd={cwd} linkContext={linkContext} />;
+      return <ToolCallRow call={item.call} cwd={cwd} sessionId={sessionId} tabId={tabId} todoUpdateCount={todoUpdateCount} progressUpdateCount={progressUpdateCount} linkContext={linkContext} />;
     case "tool_group":
-      return <ToolGroupRow name={item.name} calls={item.calls} cwd={cwd} linkContext={linkContext} />;
+      return <ToolGroupRow name={item.name} calls={item.calls} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />;
     case "message":
       // Taken while the agent worked (#551): steering, said above the bubble (PRO-380, 03.12).
       if (botAuthored(item)) return <BotMessageCard message={item} className="my-3" />;
@@ -549,7 +634,7 @@ function WorkRow({ item, cwd, linkContext, onSendQueuedNow, onSendAgain, agent }
       );
     case "subagent":
       return (
-        <div className="flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-[13px] text-muted-foreground">
+        <div className="flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground">
           <Users className="size-3.5" />
           <span className={cn(!item.done && "text-shimmer")}><LinkedText text={item.label ?? "Subagent"} context={linkContext} /></span>
           {item.done && <Check className="size-3.5 text-faint" />}
@@ -560,13 +645,9 @@ function WorkRow({ item, cwd, linkContext, onSendQueuedNow, onSendAgain, agent }
     case "media":
       return linkContext ? <div className="mb-3"><ChatMedia paths={item.paths} context={linkContext} /></div> : null;
     case "decision":
-      return (
-        <div className={cn("-mx-1.5 px-1.5 py-0.5 text-xs", item.allowed ? "text-faint" : "text-destructive/80")}>
-          <LinkedText text={item.label} context={linkContext} />
-        </div>
-      );
+      return <AnsweredAskRow item={item} linkContext={linkContext} />;
   }
-}
+});
 
 /** The prompt an automation or a handoff started the session with, folded under its status line. */
 /** An error in the conversation. Its time in view, in the tab in front, is told to the tab's recovery incidents (#815). */
@@ -577,7 +658,7 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(item.text), eventSeq: item.seq, inView });
   return (
-    <div ref={ref} className="my-1 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
+    <div ref={ref} className="my-1 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 select-text">
         <span {...section} className="whitespace-pre-wrap"><LinkedText text={item.text} context={linkContext} /></span>
@@ -628,7 +709,7 @@ export function QueuedCard({
   [key: `data-${string}`]: string | undefined;
 }) {
   return (
-    <div className="my-3 rounded-lg border border-dashed border-hairline-strong px-3 py-2 text-[13px] text-muted-foreground" data-testid="queued-message" {...data}>
+    <div className="my-3 rounded-lg border border-dashed border-hairline-strong px-3 py-2 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
       <div className="flex flex-wrap items-center gap-2">
         <Clock className="size-3.5 shrink-0" />
         {label && <span className="text-xs">{label}</span>}
@@ -680,7 +761,7 @@ function WithdrawnNote({ seq, unconfirmed, onSendAgain }: { seq?: number; unconf
 }
 
 function MentionedMedia({ text, linkContext }: { text: string; linkContext: { sessionId: string; cwd: string } }) {
-  const paths = useMemo(() => mediaMentions(text), [text]);
+  const paths = useMemo(() => mediaMentions(text, linkContext.cwd), [text, linkContext.cwd]);
   return <ChatMedia paths={paths} context={linkContext} />;
 }
 
@@ -695,7 +776,7 @@ export function SendingMessage({ message, cwd, failed = false }: { message: { te
   return (
     <div className="transcript-turn flow-root" data-testid="sending-message" aria-busy={!failed}>
       <ReaderMessage message={message} cwd={cwd} className="mb-1 opacity-70" />
-      {!failed && <div role="status" className={cn("mb-4 flex px-1 text-[11px] text-muted-foreground", layout === "chat" && "justify-end")}>
+      {!failed && <div role="status" className={cn("mb-4 flex px-1 text-2xs text-muted-foreground", layout === "chat" && "justify-end")}>
         Sending…
       </div>}
     </div>
@@ -741,6 +822,8 @@ function ReaderMessage({
   className,
   onSendAgain,
   steered,
+  speechKey,
+  onSaveSnippet,
 }: {
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
   steered?: string;
@@ -749,20 +832,22 @@ function ReaderMessage({
   linkContext?: { sessionId: string; cwd: string };
   className: string;
   onSendAgain?: (seq: number) => void;
+  speechKey?: string;
+  onSaveSnippet?: (text: string) => void;
 }) {
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
   return (
-    <div className={cn(className, "group/msg relative flex", steered ? cn("flex-col", layout === "chat" ? "items-end" : "items-stretch") : layout === "chat" ? "justify-end" : "justify-stretch")} data-testid="reader-message">
+    <div className={cn(className, "group/msg relative flex flex-col", layout === "chat" ? "items-end" : "items-stretch")} data-testid="reader-message">
       {steered && (
-        <p className="mb-1 flex items-center justify-end gap-1.5 text-[11px] text-info" data-testid="steered-note">
+        <p className="mb-1 flex items-center justify-end gap-1.5 text-2xs text-info" data-testid="steered-note">
           <Navigation aria-hidden className="size-[11px] shrink-0" />
           {steered}
         </p>
       )}
       <div
         className={cn(
-          "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-xl border bg-card px-4 pt-3 pb-2 text-[14px] leading-relaxed",
+          "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-xl border bg-card px-4 pt-3 pb-2 text-sm leading-relaxed",
           layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
           steered ? "border-info/40" : "border-hairline",
         )}
@@ -830,22 +915,27 @@ function ReaderMessage({
         )}
         <BubbleTime ts={message.messageTs} />
       </div>
+      {(speechKey || onSaveSnippet) && <PromptHoverActions text={message.text} speechKey={speechKey} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );
 }
 
 /** The reader's message time, in the bubble's bottom-right corner: the time today, with the day before that. */
-function BubbleTime({ ts }: { ts?: string }) {
+function BubbleTime({ ts, inline = false }: { ts?: string; inline?: boolean }) {
   const time = messageTime(ts);
   if (!time) return null;
   const at = new Date(time.iso);
   const now = new Date();
   const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  const el = (
+    <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
+      {today ? time.short : dividerLabel(at, now)}
+    </time>
+  );
+  if (inline) return el;
   return (
     <div className="mt-1 flex justify-end whitespace-normal">
-      <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
-        {today ? time.short : dividerLabel(at, now)}
-      </time>
+      {el}
     </div>
   );
 }
@@ -908,16 +998,16 @@ function ReasoningRow({ name, text, durationMs, linkContext }: { name: string; t
     <div>
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md -mx-1.5 px-1.5 py-1.5 text-left text-[13.5px] hover:bg-veil-raised"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-md -mx-1.5 px-1.5 py-1.5 text-left text-sm hover:bg-veil-raised"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={open ? "Collapse reasoning" : "Expand reasoning"} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           <Brain className="size-4 shrink-0 text-thinking" />
           <span className="shrink-0 text-thinking">{label}</span>
         </button>
-        {!open && first && <span className="min-w-0 truncate text-[13px] italic text-muted-foreground"><LinkedText text={first} context={linkContext} /></span>}
+        {!open && first && <span className="min-w-0 truncate text-xs italic text-muted-foreground"><LinkedText text={first} context={linkContext} /></span>}
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />
       </div>
-      {open && <div {...section} className="ml-6 mb-2 whitespace-pre-wrap text-[13px] italic text-thinking/90 select-text"><LinkedText text={text} context={linkContext} /></div>}
+      {open && <div {...section} className="ml-6 mb-2 whitespace-pre-wrap text-xs italic text-thinking/90 select-text"><LinkedText text={text} context={linkContext} /></div>}
     </div>
   );
 }

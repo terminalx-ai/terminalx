@@ -37,8 +37,8 @@ export function SectionNameInput({ name, onDone, creating = false }: { creating?
           finish(null);
         }
       }}
-      className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-[12px] outline-none focus:ring-2 focus:ring-ring/40"
+      className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-xs outline-none focus:ring-2 focus:ring-ring/40"
       data-testid="cloud-section-name-input"
-    />{creating && <span className="shrink-0 text-[10px] text-faint">↵ create</span>}</>
+    />{creating && <span className="shrink-0 text-2xs text-faint">↵ create</span>}</>
   );
 }

@@ -29,6 +29,7 @@ export interface Frame {
 
 let state: BrowserState = { loaded: false, pages: [], screencast: {} };
 const listeners = new Set<() => void>();
+const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 function set(patch: Partial<BrowserState>) {
   state = { ...state, ...patch };
   for (const l of listeners) l();
@@ -36,10 +37,7 @@ function set(patch: Partial<BrowserState>) {
 
 export function useBrowser(): BrowserState {
   return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
+    __subscribe_listeners,
     () => state,
     () => state,
   );
@@ -229,6 +227,17 @@ export function isWatched(pageId: string): boolean {
 export async function sendPageInput(pageId: string, events: PageInputEvent[]) {
   if (!events.length) return;
   await invoke("browser_input", { pageId, events });
+}
+
+/** Resolve a concise CSS selector at `(x, y)` CSS pixels on the live page (PRO-250). */
+export async function elementAtPagePoint(pageId: string, x: number, y: number): Promise<string | null> {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  try {
+    const result = await invoke<string | null>("browser_element_at", { pageId, x, y });
+    return typeof result === "string" && result.trim() ? result.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

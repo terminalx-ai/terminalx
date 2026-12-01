@@ -50,7 +50,7 @@ export function ManualStatusMenu({ sessionId, status = "backlog", contextMenu = 
       </Item>)}
       {error && <p role="alert" className="max-w-52 whitespace-normal px-2 py-1 text-xs text-destructive">{error}</p>}
       <Separator />
-      <p className="whitespace-normal px-2 pb-1 text-[11px] leading-4 text-faint">Your own status. The agent and PR state still show on the row.</p>
+      <p className="whitespace-normal px-2 pb-1 text-2xs leading-4 text-faint">Your own status. The agent and PR state still show on the row.</p>
     </Content>
   </Sub>;
 }

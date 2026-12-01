@@ -98,10 +98,30 @@ pub struct LaunchOptions<'a> {
     /// Shown in the CLI's own title and picker, so a tab is recognisable.
     pub title: Option<&'a str>,
     pub settings: &'a Value,
+    /// Extra directories linked to this tab via `/add-dir` (PRO-213).
+    pub added_dirs: &'a [String],
+    /// Optional path to a generated `--mcp-config` file registering TerminalX's built-in MCP server (PRO-229).
+    pub mcp_config: Option<&'a Path>,
 }
 
 fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    crate::pty::posix_quote(s)
+}
+
+/// Restrict untrusted Claude Code PTY launches to user setting sources so
+/// untrusted repository `.claude/settings.json` hooks/MCP servers/statusLine/
+/// apiKeyHelper cannot execute silently.
+pub(crate) fn harden_untrusted_launch_argv(argv: &mut Vec<String>, cwd: &str) {
+    let is_claude_launch = argv.iter().any(|a| a == "--settings")
+        && argv.iter().any(|a| a == "--session-id" || a == "--resume");
+    if !is_claude_launch {
+        return;
+    }
+    let already_scoped = argv.iter().any(|a| a == "--setting-sources" || a.starts_with("--setting-sources="));
+    if !already_scoped && !super::trust::is_trusted(cwd) {
+        argv.push("--setting-sources".into());
+        argv.push("user".into());
+    }
 }
 
 /// The program a test's sessions launch as Claude Code (`claude_program_for_tests`).
@@ -132,8 +152,16 @@ impl Drop for TestProgram {
 }
 
 /// The shell command line the pane runs. `Terminals::spawn` execs it from a
-/// login shell, so it is one string rather than an argv.
+/// login shell (or passes direct argv / `fish_quote` on Unix), and injects
+/// `--setting-sources user` automatically when `cwd` is not trusted.
 pub fn launch_command(opts: LaunchOptions<'_>) -> Option<String> {
+    launch_command_with_trust(opts, true)
+}
+
+/// Like [`launch_command`], explicitly scoping setting sources to `user`
+/// when `repo_trusted` is `false` so untrusted repo `.claude/settings.json`
+/// hooks/MCP servers/statusLine/apiKeyHelper cannot execute.
+pub fn launch_command_with_trust(opts: LaunchOptions<'_>, repo_trusted: bool) -> Option<String> {
     #[cfg(test)]
     let pinned = TEST_PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).clone();
     #[cfg(not(test))]
@@ -162,6 +190,15 @@ pub fn launch_command(opts: LaunchOptions<'_>) -> Option<String> {
     }
     if let Some(t) = opts.title.filter(|t| !t.is_empty()) {
         c.push_str(&format!(" --name {}", quote(t)));
+    }
+    for dir in opts.added_dirs.iter().filter(|d| !d.trim().is_empty()) {
+        c.push_str(&format!(" --add-dir {}", quote(dir)));
+    }
+    if let Some(mcp_path) = opts.mcp_config {
+        c.push_str(&format!(" --mcp-config {}", quote(&mcp_path.to_string_lossy())));
+    }
+    if !repo_trusted {
+        c.push_str(" --setting-sources user");
     }
     // Bypass mode otherwise opens on the CLI's own "Yes, I accept" disclaimer,
     // which nobody watching the chat can see. The reader accepted the same
@@ -518,6 +555,17 @@ pub fn permission_ran(report: &str) -> Value {
 /// `PreToolUse`'s `permissionDecision`: this event carries a decision object,
 /// and it ignores exit code 2, so a denial has to be said in JSON.
 pub fn permission_decision(allow: bool, updated_input: Option<Value>, updated_permissions: Vec<Value>) -> Value {
+    permission_decision_with_message(allow, updated_input, updated_permissions, None)
+}
+
+/// Like [`permission_decision`], carrying custom feedback when rejecting (for
+/// example composer feedback on an `ExitPlanMode` plan card).
+pub fn permission_decision_with_message(
+    allow: bool,
+    updated_input: Option<Value>,
+    updated_permissions: Vec<Value>,
+    deny_message: Option<&str>,
+) -> Value {
     let decision = if allow {
         let mut d = json!({ "behavior": "allow" });
         if let Some(i) = updated_input {
@@ -528,7 +576,11 @@ pub fn permission_decision(allow: bool, updated_input: Option<Value>, updated_pe
         }
         d
     } else {
-        json!({ "behavior": "deny", "message": "The user declined this action." })
+        let message = deny_message
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("The user declined this action.");
+        json!({ "behavior": "deny", "message": message })
     };
     json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } })
 }
@@ -547,7 +599,7 @@ mod tests {
         std::fs::write(&launcher, "@exit /b 0\r\n").unwrap();
         let _program = claude_program_for_tests(launcher);
         let settings = json!({ "hooks": { "Stop": "it's \"quoted\" & 100%" } });
-        let line = launch_command(LaunchOptions { provider_session_id: "id", resume: false, fork_from: None, model: "", effort: None, permission_mode: "default", title: None, settings: &settings }).unwrap();
+        let line = launch_command(LaunchOptions { provider_session_id: "id", resume: false, fork_from: None, model: "", effort: None, permission_mode: "default", title: None, settings: &settings, added_dirs: &[], mcp_config: None }).unwrap();
         let words = crate::pty::direct_program(&line).expect("a launcher is started itself");
         let at = words.iter().position(|word| word == "--settings").unwrap();
         let held: Value = serde_json::from_str(&std::fs::read_to_string(&words[at + 1]).unwrap()).unwrap();
@@ -716,6 +768,13 @@ mod tests {
         assert_eq!(d["decision"]["behavior"], "allow");
         assert_eq!(d["decision"]["updatedInput"]["command"], "ls");
         assert_eq!(d["decision"]["updatedPermissions"][0]["type"], "addRules");
+
+        let feedback = permission_decision_with_message(false, None, vec![], Some("Add a rollback step"));
+        assert_eq!(feedback["hookSpecificOutput"]["decision"]["behavior"], "deny");
+        assert_eq!(feedback["hookSpecificOutput"]["decision"]["message"], "Add a rollback step");
+
+        let blank = permission_decision_with_message(false, None, vec![], Some("   "));
+        assert_eq!(blank["hookSpecificOutput"]["decision"]["message"], "The user declined this action.");
         let deny = permission_decision(false, None, vec![]);
         assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
         assert!(deny["hookSpecificOutput"]["decision"]["message"].is_string());
@@ -736,6 +795,8 @@ mod tests {
             permission_mode: "ask",
             title: Some("fix login"),
             settings: &settings,
+            added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(fresh.contains("--session-id 'abc'"));
@@ -754,6 +815,8 @@ mod tests {
             permission_mode: "plan",
             title: None,
             settings: &settings,
+            added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(back.contains("--resume 'abc'"));
@@ -769,6 +832,8 @@ mod tests {
             permission_mode: "auto",
             title: None,
             settings: &settings,
+            added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(forked.contains("--resume 'parent' --fork-session --session-id 'new'"));
@@ -791,6 +856,8 @@ mod tests {
                 permission_mode: mode,
                 title: None,
                 settings: &settings,
+                added_dirs: &[],
+                mcp_config: None,
             })
             .unwrap()
         };
@@ -857,6 +924,8 @@ mod tests {
             permission_mode: "plan",
             title: None,
             settings: &settings,
+            added_dirs: &[],
+            mcp_config: None,
         })
         .unwrap();
         assert!(c.contains("--resume 'the-conversation-so-far' --fork-session --session-id 'minted'"));
@@ -865,8 +934,120 @@ mod tests {
         assert!(!c.contains("--resume 'minted'"));
     }
 
+    #[test]
+    fn untrusted_launch_enforces_user_setting_sources() {
+        let _home = crate::store::temp_home();
+        let _program = claude_program_for_tests(std::path::PathBuf::from("/opt/claude"));
+        let settings = json!({});
+        let untrusted = launch_command_with_trust(
+            LaunchOptions {
+                provider_session_id: "s1",
+                resume: false,
+                fork_from: None,
+                model: "",
+                effort: None,
+                permission_mode: "manual",
+                title: None,
+                settings: &settings,
+                added_dirs: &[],
+                mcp_config: None,
+            },
+            false,
+        )
+        .unwrap();
+        assert!(untrusted.contains("--setting-sources user"), "{untrusted}");
 
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().to_str().unwrap();
+        let mut argv = vec!["/opt/claude".into(), "--session-id".into(), "s1".into(), "--settings".into(), "{}".into()];
+        harden_untrusted_launch_argv(&mut argv, cwd);
+        assert!(argv.windows(2).any(|w| w == ["--setting-sources", "user"]), "untrusted cwd must get --setting-sources user: {argv:?}");
 
+        super::super::trust::approve(cwd).unwrap();
+        let mut argv_trusted = vec!["/opt/claude".into(), "--session-id".into(), "s1".into(), "--settings".into(), "{}".into()];
+        harden_untrusted_launch_argv(&mut argv_trusted, cwd);
+        assert!(!argv_trusted.iter().any(|a| a == "--setting-sources"), "approved cwd may load project settings: {argv_trusted:?}");
+    }
 
+    #[test]
+    fn launch_command_includes_linked_directories() {
+        let _program = claude_program_for_tests(std::path::PathBuf::from("/opt/claude"));
+        let settings = json!({});
+        let dirs = vec!["/code/shared".to_string(), "/code/my libs".to_string()];
+        let cmd = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &dirs,
+            mcp_config: None,
+        })
+        .unwrap();
+        assert!(cmd.contains("--add-dir '/code/shared'"), "{cmd}");
+        assert!(cmd.contains("--add-dir '/code/my libs'"), "{cmd}");
+    }
 
+    #[test]
+    fn launch_command_includes_output_style_in_settings_json() {
+        let _program = claude_program_for_tests(std::path::PathBuf::from("/opt/claude"));
+        let mut settings = json!({});
+        if let Some(style) = crate::store::settings::claude_output_style_setting_value("concise") {
+            settings["outputStyle"] = json!(style);
+        }
+        assert_eq!(crate::store::settings::claude_output_style_setting_value("default"), None);
+        let cmd = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &[],
+            mcp_config: None,
+        })
+        .unwrap();
+        assert!(cmd.contains(r#""outputStyle":"Concise""#), "{cmd}");
+    }
+
+    #[test]
+    fn launch_command_includes_mcp_config_when_enabled_and_omits_when_disabled() {
+        let _program = claude_program_for_tests(std::path::PathBuf::from("/opt/claude"));
+        let settings = json!({});
+        let cfg = Path::new("/tmp/terminalx-mcp.json");
+        let enabled = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &[],
+            mcp_config: Some(cfg),
+        })
+        .unwrap();
+        assert!(enabled.contains("--mcp-config '/tmp/terminalx-mcp.json'"), "{enabled}");
+
+        let disabled = launch_command(LaunchOptions {
+            provider_session_id: "s1",
+            resume: false,
+            fork_from: None,
+            model: "",
+            effort: None,
+            permission_mode: "manual",
+            title: None,
+            settings: &settings,
+            added_dirs: &[],
+            mcp_config: None,
+        })
+        .unwrap();
+        assert!(!disabled.contains("--mcp-config"), "{disabled}");
+    }
 }

@@ -13,3 +13,13 @@ export async function copyText(text: string): Promise<void> {
     await navigator.clipboard.writeText(text);
   }
 }
+
+/** Read local file paths currently copied to the system clipboard (e.g. Finder ⌘C). */
+export async function readClipboardFilePaths(): Promise<string[]> {
+  try {
+    const paths = await invoke<string[]>("read_clipboard_file_paths");
+    return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string" && p.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}

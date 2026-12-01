@@ -19,7 +19,13 @@ export function loadOrCreateE2EESecretKey(): Promise<Uint8Array> {
 async function loadOrCreate(): Promise<Uint8Array> {
   const stored = await SecureStore.getItemAsync(KEY, OPTIONS);
   if (stored) {
-    const parsed = StoredKeySchema.safeParse(JSON.parse(stored));
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(stored);
+    } catch {
+      throw new Error("The device E2EE key is unavailable. Reinstall TerminalX Mobile and pair again.");
+    }
+    const parsed = StoredKeySchema.safeParse(decoded);
     if (!parsed.success) throw new Error("The device E2EE key is unavailable. Reinstall TerminalX Mobile and pair again.");
     return decodeCanonicalKey(parsed.data.secretKeyB64);
   }

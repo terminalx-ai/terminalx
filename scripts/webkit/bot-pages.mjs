@@ -10,6 +10,9 @@ import { launch, open, openSession, report, serve, sidebar } from "./harness.mjs
 const server = await serve();
 const browser = await launch();
 let failed = 0;
+const matrix = (shots) => shots
+  ? [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }].flatMap((viewport) => ["dark", "light"].map((colorScheme) => ({ viewport, colorScheme })))
+  : [{ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "light" }];
 
 // ---- bot-items ----
 // PRO-469: a bot's Home tab (design 23.01) and a work item's page (23.09), and the Bots page's Needs you queue (23.02),
@@ -108,8 +111,7 @@ async function botItems() {
     }, root);
   }
 
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }]) {
-    for (const colorScheme of ["dark", "light"]) {
+  for (const { viewport, colorScheme } of matrix(shots)) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
       const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
       const errors = [];
@@ -188,7 +190,6 @@ async function botItems() {
       const reads = await queue.getByTestId("needs-you-read").count();
       failed += report(`needs you queue ${name}`, { "fits the main slot": queueProblems.length === 0, "the cut question offers Read and answer": reads >= 1 }, queueProblems);
       await page.close();
-    }
   }
   return failed;
 }
@@ -318,8 +319,10 @@ async function botHandoffs() {
     }, root);
   }
 
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }]) {
-    for (const colorScheme of ["dark", "light"]) {
+  const handoffCases = shots
+    ? matrix(shots)
+    : [{ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "light" }];
+  for (const { viewport, colorScheme } of handoffCases) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
       const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
       const errors = [];
@@ -359,6 +362,13 @@ async function botHandoffs() {
         element.scrollTop = before;
         return { fits, lastInView, scrolls: /auto|scroll/.test(getComputedStyle(element).overflowY), scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
       });
+      // PRO-573: even in the smallest window (760×520), the strip leaves room for messages above the composer.
+      const visibleTranscript = await page.evaluate(() => {
+        const scroller = document.querySelector("[data-chat-scroller]");
+        const composerWrap = document.querySelector("[data-find-scope=chat] textarea")?.closest(".pointer-events-none");
+        if (!scroller || !composerWrap) return null;
+        return composerWrap.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      });
       failed += report(`hand-off strip ${name}`, {
         "every row is in view at once, or in the smallest window the strip scrolls to its last": viewport.width > 760 ? reach.fits && reach.lastInView : reach.scrolls && reach.lastInView,
         "fits the view, nothing spills or overlaps": stripProblems.length === 0,
@@ -366,6 +376,7 @@ async function botHandoffs() {
         "each line is one line high (40px or less)": lineBoxes.length === 2 && lineBoxes.every((line) => line.height > 0 && line.height <= 40) && titles.every((title) => title.height <= title.lineHeight * 1.5),
         "the lines are the full width of the strip, one under the other": lineBoxes.length === 2 && lineBoxes[1].top >= lineBoxes[0].bottom && lineBoxes.every((line) => Math.abs(line.left - lineBoxes[0].left) < 1 && Math.abs(line.right - lineBoxes[0].right) < 1),
         "the strip is far below the old 45% of the panel": stripBox.height <= panel.height * STRIP_SHARE[viewport.width],
+        "the transcript above the composer keeps at least 120px visible (PRO-573)": typeof visibleTranscript === "number" && visibleTranscript >= 120,
         "each open hand-off has its Stop, and there is no third": (await strip.getByTestId("bot-handoff-stop").count()) === 2 && (await lines.nth(0).getByTestId("bot-handoff-stop").count()) === 1 && (await lines.nth(1).getByTestId("bot-handoff-stop").count()) === 1,
         "the answered hand-off is absent: no line, title, state, scope or answer": !stripText.includes("Look at the relay token") && !stripText.includes("Answered") && !stripText.includes("No secret reaches the logs") && (await strip.getByTestId("bot-handoff-answer").count()) === 0 && (await strip.getByTestId("bot-handoff-scope").count()) === 0,
         "an open line has no scope and no asked or due line": !stripText.includes("Read the runner's setup") && !stripText.includes("before the run merges on Friday") && !stripText.includes("asked") && !stripText.includes("#7"),
@@ -377,8 +388,8 @@ async function botHandoffs() {
         "the message waiting for the paused bot's chat is counted on its line": (await waiting.count()) === 1 && (await lines.nth(1).getByTestId("bot-handoff-waiting").textContent())?.trim() === "1" && (await waiting.getAttribute("aria-label")) === "1 message waits for its chat to start",
         "Every bot reads lists the brief": (await view.getByTestId("bot-team-brief-row").textContent())?.includes("2 lines · changed outside"),
         "no page errors": errors.length === 0,
-      }, { stripProblems, stripBox, panel, share: stripBox.height / panel.height, lineBoxes, titles, states, reach, errors });
-      console.log(`     hand-off strip ${name}: strip ${stripBox.height.toFixed(1)}px of a ${panel.height.toFixed(1)}px panel (${(100 * stripBox.height / panel.height).toFixed(1)}%), lines ${lineBoxes.map((line) => line.height.toFixed(1)).join(" and ")}px high, rows ${reach.scrollHeight}px in ${reach.clientHeight}px`);
+      }, { stripProblems, stripBox, panel, share: stripBox.height / panel.height, visibleTranscript, lineBoxes, titles, states, reach, errors });
+      console.log(`     hand-off strip ${name}: strip ${stripBox.height.toFixed(1)}px of a ${panel.height.toFixed(1)}px panel (${(100 * stripBox.height / panel.height).toFixed(1)}%), transcript ${visibleTranscript?.toFixed(1)}px, lines ${lineBoxes.map((line) => line.height.toFixed(1)).join(" and ")}px high, rows ${reach.scrollHeight}px in ${reach.clientHeight}px`);
 
       // The team brief, where the chat was.
       await view.getByTestId("bot-team-brief-row").click();
@@ -412,7 +423,6 @@ async function botHandoffs() {
         "no page errors": errors.length === 0,
       }, { handProblems, formBox, titleBox, errors });
       await page.close();
-    }
   }
   return failed;
 }
@@ -543,8 +553,7 @@ async function botRuns() {
     }, root);
   }
 
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }]) {
-    for (const colorScheme of ["dark", "light"]) {
+  for (const { viewport, colorScheme } of matrix(shots)) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
       const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
       const errors = [];
@@ -593,7 +602,6 @@ async function botRuns() {
         "no page errors": errors.length === 0,
       }, { itemProblems, errors });
       await page.close();
-    }
   }
   return failed;
 }
@@ -702,8 +710,7 @@ async function botSuggestions() {
     }, root);
   }
 
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }]) {
-    for (const colorScheme of ["dark", "light"]) {
+  for (const { viewport, colorScheme } of matrix(shots)) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
       const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
       const errors = [];
@@ -750,7 +757,6 @@ async function botSuggestions() {
         "no page errors": errors.length === 0,
       }, { after, errors });
       await page.close();
-    }
   }
   return failed;
 }

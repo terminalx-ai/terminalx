@@ -15,7 +15,7 @@ import { privacyEnabled } from "@/lib/dataPrivacy";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
 import type { OrganizationMember } from "@/lib/organizationMembers";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
-import type { Access, AccessMode, ShareDialogProps } from "./CloudShareDialog";
+import { CopyShareLinkButton, type Access, type AccessMode, type ShareDialogProps } from "./CloudShareDialog";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { CloudGeneralAccessControls } from "./CloudGeneralAccessControls";
 import { CloudShareSearch } from "./CloudShareSearch";
@@ -36,7 +36,7 @@ type ShareAttempt = ReturnType<typeof buildShareRequest>;
 type RevisionedShares = CloudWorkspaceShares & { accessRevision: string };
 
 export function CloudShareEditor({
-  orgId, organization, orgRole, contextRevision, workspaceId, name, accessMode = "organization", createdBy, canManage, onClose,
+  orgId, organization, orgRole, contextRevision, workspaceId, name, webUrl, accessMode = "organization", createdBy, canManage, onClose,
   ready, generalReady, privacy, isCurrentScope, canRequest, fallback,
 }: EditorProps) {
   const enabled = ready && !privacy;
@@ -411,7 +411,10 @@ export function CloudShareEditor({
       <DialogHeader>
         <div className="flex items-start justify-between gap-2 pr-6">
           <DialogTitle className="min-w-0 break-words">{title}</DialogTitle>
-          {!paused && (manage || attempt) && <Button size="sm" className="shrink-0" disabled={cannotSave} onClick={generalPending ? saveGeneralAccess : save}>{attempt ? "Retry save" : "Save"}</Button>}
+          <div className="flex shrink-0 items-center gap-2">
+            {webUrl && <CopyShareLinkButton url={webUrl} />}
+            {!paused && (manage || attempt) && <Button size="sm" className="shrink-0" disabled={cannotSave} onClick={generalPending ? saveGeneralAccess : save}>{attempt ? "Retry save" : "Save"}</Button>}
+          </div>
         </div>
         <DialogDescription>{privacy ? "Sharing is paused while data privacy mode is on."
           : paused ? "Workspace group sharing is paused until it is available again."

@@ -65,7 +65,7 @@ export function CloudFilesView({
           <Button size="xs" role="tab" aria-selected={panel === "search"} variant={panel === "search" ? "secondary" : "ghost"} onClick={() => setPanel("search")}>
             <Search className="size-3.5" /> Search
           </Button>
-          {readOnly && connected && <span className="ml-auto text-[11px] text-faint">read-only</span>}
+          {readOnly && connected && <span className="ml-auto text-2xs text-faint">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
           <FileTreeView sessionId={workspaceKey} root={root} rootName={name} active={active && panel === "files"} source={source} />
@@ -153,7 +153,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
           <Regex />
         </SearchToggle>
       </div>
-      <div className="flex shrink-0 items-center gap-1 px-2 py-1 text-[11px] text-faint" role="status">
+      <div className="flex shrink-0 items-center gap-1 px-2 py-1 text-2xs text-faint" role="status">
         {busy && <Loader2 className="size-3 animate-spin" />}
         {error ? (
           <span className="text-destructive">{error}</span>

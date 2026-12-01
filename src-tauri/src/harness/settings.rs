@@ -35,6 +35,7 @@ use crate::store::index::TabEntry;
 pub enum Setting {
     Model,
     Effort,
+    FastMode,
 }
 
 impl Setting {
@@ -42,6 +43,7 @@ impl Setting {
         match self {
             Setting::Model => "model",
             Setting::Effort => "effort",
+            Setting::FastMode => "Fast mode",
         }
     }
 }
@@ -62,6 +64,7 @@ pub enum Apply {
 pub struct Support {
     pub model: Apply,
     pub effort: Apply,
+    pub fast_mode: Apply,
 }
 
 impl Support {
@@ -69,27 +72,28 @@ impl Support {
         match setting {
             Setting::Model => self.model,
             Setting::Effort => self.effort,
+            Setting::FastMode => self.fast_mode,
         }
     }
 }
 
 impl HarnessId {
-    /// How this harness takes a model or effort change from the app.
+    /// How this harness takes a model, effort, or Fast mode change from the app.
     ///
-    /// - Claude Code runs its own `/model <name>` and `/effort <level>`.
+    /// - Claude Code runs its own `/model <name>`, `/effort <level>`, and `/fast`.
     /// - Codex has neither: `/model` only opens a picker, and `/model <name>`
     ///   is sent to the model as a prompt (checked on codex-cli 0.153.4). The
     ///   picker could be driven by keystrokes, but which row is which model
     ///   is only on the screen, so a change restarts the tab instead.
     /// - ACP takes `session/set_model`; OpenCode names the model on every
-    ///   prompt. Neither has an effort setting.
+    ///   prompt. Neither has an effort or Fast mode setting.
     pub fn settings(&self) -> Support {
         match self {
-            HarnessId::Claude => Support { model: Apply::Live, effort: Apply::Live },
-            HarnessId::Codex => Support { model: Apply::Restart, effort: Apply::Restart },
-            HarnessId::Acp(_) => Support { model: Apply::Live, effort: Apply::Unsupported },
-            HarnessId::OpenCode => Support { model: Apply::Live, effort: Apply::Unsupported },
-            HarnessId::Other(_) => Support { model: Apply::Unsupported, effort: Apply::Unsupported },
+            HarnessId::Claude => Support { model: Apply::Live, effort: Apply::Live, fast_mode: Apply::Live },
+            HarnessId::Codex => Support { model: Apply::Restart, effort: Apply::Restart, fast_mode: Apply::Unsupported },
+            HarnessId::Acp(_) => Support { model: Apply::Live, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
+            HarnessId::OpenCode => Support { model: Apply::Live, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
+            HarnessId::Other(_) => Support { model: Apply::Unsupported, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
         }
     }
 }
@@ -170,6 +174,8 @@ pub enum Signal {
     },
     /// The permission stance it is in now, whoever put it there.
     Permissions { stance: Stance },
+    /// Effective Fast mode state reported by Claude's status line or `/fast` output (PRO-216).
+    FastMode { enabled: bool },
 }
 
 impl Signal {
@@ -217,6 +223,12 @@ pub struct Settings {
     pub requested_model: Option<String>,
     pub requested_effort: Option<String>,
     pub requested_permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_fast_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode_notice: Option<String>,
     #[serde(default, skip_serializing_if = "RequestPrivacy::is_empty")]
     pub request_privacy: RequestPrivacy,
 }
@@ -230,6 +242,9 @@ impl Settings {
             requested_model: tab.requested_model.clone(),
             requested_effort: tab.requested_effort.clone(),
             requested_permission_mode: tab.requested_permission_mode.clone(),
+            fast_mode: tab.fast_mode(),
+            requested_fast_mode: tab.requested_fast_mode(),
+            fast_mode_notice: tab.fast_mode_notice(),
             request_privacy: tab.request_privacy.clone(),
         }
     }
@@ -241,6 +256,9 @@ impl Settings {
         tab.requested_model = self.requested_model.clone();
         tab.requested_effort = self.requested_effort.clone();
         tab.requested_permission_mode = self.requested_permission_mode.clone();
+        tab.set_fast_mode(self.fast_mode);
+        tab.set_requested_fast_mode(self.requested_fast_mode);
+        tab.set_fast_mode_notice(self.fast_mode_notice.clone());
         tab.request_privacy = self.request_privacy.clone();
     }
 
@@ -249,6 +267,7 @@ impl Settings {
         match setting {
             Setting::Model => self.requested_model.as_deref(),
             Setting::Effort => self.requested_effort.as_deref(),
+            Setting::FastMode => self.requested_fast_mode.map(|v| if v { "on" } else { "off" }),
         }
     }
 
@@ -305,7 +324,37 @@ impl Settings {
 
     /// Whether anything asked for is still waiting on the provider.
     pub fn waiting(&self) -> bool {
-        self.requested_model.is_some() || self.requested_effort.is_some()
+        self.requested_model.is_some() || self.requested_effort.is_some() || self.requested_fast_mode.is_some()
+    }
+
+    /// The app asks to turn Fast mode on or off (PRO-216). With no running
+    /// process it takes effect immediately for launch; with one, it waits for
+    /// the CLI's status line or `/fast` output to confirm.
+    pub fn request_fast_mode(&mut self, enabled: bool, confirmed_by_provider: bool) {
+        self.fast_mode_notice = None;
+        if !confirmed_by_provider || self.fast_mode == Some(enabled) {
+            self.fast_mode = Some(enabled);
+            self.requested_fast_mode = None;
+        } else {
+            self.requested_fast_mode = Some(enabled);
+        }
+    }
+
+    /// The provider reported its effective Fast mode state (PRO-216).
+    /// Settles a matching request; a mismatch leaves `fast_mode` as the
+    /// provider's effective truth while keeping the request visible or cleared
+    /// by refusal.
+    pub fn reported_fast_mode(&mut self, enabled: bool) {
+        if self.requested_fast_mode == Some(enabled) {
+            self.requested_fast_mode = None;
+            self.fast_mode_notice = None;
+        }
+        self.fast_mode = Some(enabled);
+    }
+
+    /// Record or clear a Fast mode credit/availability notice from the CLI.
+    pub fn set_fast_mode_notice(&mut self, notice: Option<String>) {
+        self.fast_mode_notice = notice.filter(|s| !s.trim().is_empty());
     }
 
     /// The app asks for a permission mode. It is what the next launch is
@@ -434,6 +483,9 @@ impl Settings {
         if let Some(mode) = self.requested_permission_mode.take() {
             self.permission_mode = mode;
         }
+        if let Some(fast) = self.requested_fast_mode.take() {
+            self.fast_mode = Some(fast);
+        }
     }
 
     /// With no process, local requests become the next launch's settings.
@@ -504,7 +556,11 @@ impl Settings {
 
     /// The provider took the change it was asked for.
     pub fn accepted(&mut self, setting: Setting) {
-        self.request_privacy.collaboration.remove(match setting { Setting::Model => "model", Setting::Effort => "effort" });
+        self.request_privacy.collaboration.remove(match setting {
+            Setting::Model => "model",
+            Setting::Effort => "effort",
+            Setting::FastMode => "fast_mode",
+        });
         match setting {
             Setting::Model => {
                 self.request_privacy.model = None;
@@ -519,6 +575,12 @@ impl Settings {
                     self.effort = Some(effort).filter(|effort| !effort.is_empty());
                 }
             }
+            Setting::FastMode => {
+                if let Some(fast) = self.requested_fast_mode.take() {
+                    self.fast_mode = Some(fast);
+                }
+                self.fast_mode_notice = None;
+            }
         }
     }
 
@@ -526,17 +588,27 @@ impl Settings {
     /// value was never touched, so dropping the request is the whole revert.
     /// Returns what had been asked for, if anything was waiting.
     pub fn refused(&mut self, setting: Setting, value: Option<&str>) -> Option<String> {
+        if setting == Setting::FastMode {
+            let asked = self.requested_fast_mode.take()?;
+            return Some(if asked { "on" } else { "off" }.to_string());
+        }
         let waiting = match setting {
             Setting::Model => &mut self.requested_model,
             Setting::Effort => &mut self.requested_effort,
+            Setting::FastMode => unreachable!(),
         };
         if value.is_some_and(|value| waiting.as_deref() != Some(value)) {
             return None;
         }
-        self.request_privacy.collaboration.remove(match setting { Setting::Model => "model", Setting::Effort => "effort" });
+        self.request_privacy.collaboration.remove(match setting {
+            Setting::Model => "model",
+            Setting::Effort => "effort",
+            Setting::FastMode => "fast_mode",
+        });
         match setting {
             Setting::Model => { self.request_privacy.model = None; self.request_privacy.model_request_id = None; },
             Setting::Effort => self.request_privacy.effort = None,
+            Setting::FastMode => {}
         }
         waiting.take()
     }
@@ -598,20 +670,81 @@ mod tests {
     }
 
     #[test]
+    fn harness_settings_request_and_launch_lifecycle() {
+        every_harness_says_how_it_takes_a_change();
+        a_change_with_no_process_running_is_simply_the_setting();
+        a_change_to_a_running_process_waits_for_its_answer();
+        a_refused_change_reverts_to_what_is_running();
+        an_accepted_change_becomes_current_without_a_report();
+        asking_for_what_is_already_running_cancels_the_wait();
+        a_change_made_in_the_terminal_shows_while_another_is_pending();
+        a_waiting_change_rides_with_the_next_launch();
+        no_effort_in_particular_is_a_launch_setting();
+    }
+
+    #[test]
+    fn canonical_model_resolution_rules() {
+        a_report_keeps_the_alias_the_tab_is_on();
+        a_model_changed_in_the_terminal_is_found_in_the_list();
+        an_unknown_model_is_kept_exactly_as_reported();
+        an_alias_the_cli_could_not_resolve_still_matches_its_family();
+    }
+
+    #[test]
+    fn permission_mode_stance_labels_and_signals() {
+        a_mode_asked_for_mid_turn_waits_for_the_restart();
+        a_mode_asked_for_with_no_turn_open_is_the_setting();
+        a_mode_changed_in_the_terminal_shows_while_another_is_pending();
+        a_stance_is_read_by_the_harness_that_reported_it();
+        a_share_takes_every_mode_the_host_chooses();
+        a_mode_with_no_entry_is_named_as_reported();
+        a_signal_with_nothing_in_it_is_no_signal();
+    }
+
     fn every_harness_says_how_it_takes_a_change() {
-        assert_eq!(HarnessId::parse("claude").settings(), Support { model: Apply::Live, effort: Apply::Live });
-        assert_eq!(HarnessId::parse("codex").settings(), Support { model: Apply::Restart, effort: Apply::Restart });
+        assert_eq!(HarnessId::parse("claude").settings(), Support { model: Apply::Live, effort: Apply::Live, fast_mode: Apply::Live });
+        assert_eq!(HarnessId::parse("codex").settings(), Support { model: Apply::Restart, effort: Apply::Restart, fast_mode: Apply::Unsupported });
         for headless in ["cursor", "opencode"] {
             let support = HarnessId::parse(headless).settings();
             assert_eq!(support.of(Setting::Model), Apply::Live);
             assert_eq!(support.of(Setting::Effort), Apply::Unsupported, "{headless} has no effort setting");
+            assert_eq!(support.of(Setting::FastMode), Apply::Unsupported, "{headless} has no Fast mode");
         }
         assert_eq!(HarnessId::parse("something-newer").settings().model, Apply::Unsupported);
     }
 
+    #[test]
+    fn fast_mode_tracks_requested_vs_effective_and_credit_notices() {
+        let mut s = on("opus", Some("high"));
+        assert_eq!((s.fast_mode, s.requested_fast_mode), (None, None));
+        s.reported_fast_mode(false);
+        assert_eq!((s.fast_mode, s.requested_fast_mode), (Some(false), None));
+
+        // Asking to turn Fast on while Claude is running waits for CLI confirmation.
+        s.request_fast_mode(true, true);
+        assert_eq!((s.fast_mode, s.requested_fast_mode), (Some(false), Some(true)));
+        assert!(s.waiting());
+
+        // A stale status frame still saying false keeps the effective value false and leaves the request pending.
+        s.reported_fast_mode(false);
+        assert_eq!((s.fast_mode, s.requested_fast_mode), (Some(false), Some(true)));
+
+        // A credit refusal clears the pending request while preserving the effective false state and notice.
+        assert_eq!(s.refused(Setting::FastMode, None).as_deref(), Some("on"));
+        s.set_fast_mode_notice(Some("Fast mode is off: your extra usage is out of credits.".into()));
+        assert_eq!((s.fast_mode, s.requested_fast_mode), (Some(false), None));
+        assert_eq!(s.fast_mode_notice.as_deref(), Some("Fast mode is off: your extra usage is out of credits."));
+
+        // Enabling later succeeds when the status line confirms fast_mode: true.
+        s.request_fast_mode(true, true);
+        assert_eq!(s.fast_mode_notice, None);
+        s.reported_fast_mode(true);
+        assert_eq!((s.fast_mode, s.requested_fast_mode), (Some(true), None));
+        assert!(!s.waiting());
+    }
+
     /// With nothing running there is nobody to confirm anything: the choice
     /// is what the next launch gets, and that is what "current" means.
-    #[test]
     fn a_change_with_no_process_running_is_simply_the_setting() {
         let mut s = on("opus", Some("high"));
         s.request_model("sonnet", false);
@@ -619,7 +752,6 @@ mod tests {
         assert_eq!(s, on("sonnet", Some("low")));
     }
 
-    #[test]
     fn a_change_to_a_running_process_waits_for_its_answer() {
         let mut s = on("opus", Some("high"));
         s.request_model("sonnet", true);
@@ -639,7 +771,6 @@ mod tests {
         assert_eq!(s, on("sonnet", Some("low")));
     }
 
-    #[test]
     fn a_refused_change_reverts_to_what_is_running() {
         let mut s = on("opus", Some("high"));
         s.request_model("claude-nope-9", true);
@@ -653,7 +784,6 @@ mod tests {
         assert_eq!(s.refused(Setting::Effort, None), None);
     }
 
-    #[test]
     fn an_accepted_change_becomes_current_without_a_report() {
         let mut s = on("opus", None);
         s.request_model("sonnet", true);
@@ -667,7 +797,6 @@ mod tests {
         assert_eq!(s, on("sonnet", Some("max")));
     }
 
-    #[test]
     fn asking_for_what_is_already_running_cancels_the_wait() {
         let mut s = on("opus", Some("high"));
         s.request_model("sonnet", true);
@@ -680,7 +809,6 @@ mod tests {
     /// The reader changed it in the terminal while a change from the chat was
     /// still on its way: the terminal's is what is running, and the chat's is
     /// still to be answered.
-    #[test]
     fn a_change_made_in_the_terminal_shows_while_another_is_pending() {
         let mut s = on("opus", Some("high"));
         s.request_model("sonnet", true);
@@ -690,7 +818,6 @@ mod tests {
 
     /// A restart-only harness (Codex) mid-turn: the request waits for the
     /// turn, then rides with the launch that replaces the process.
-    #[test]
     fn a_waiting_change_rides_with_the_next_launch() {
         let mut s = on("gpt-5.6-sol", Some("low"));
         s.request_model("gpt-6-astra", true);
@@ -703,7 +830,6 @@ mod tests {
         assert_eq!(s, on("gpt-5.6-terra", Some("medium")));
     }
 
-    #[test]
     fn no_effort_in_particular_is_a_launch_setting() {
         let mut s = on("opus", Some("high"));
         s.request_effort(None, true);
@@ -716,7 +842,6 @@ mod tests {
         assert_eq!(s, on("opus", None));
     }
 
-    #[test]
     fn a_report_keeps_the_alias_the_tab_is_on() {
         let models = claude_models();
         // `opus` runs claude-opus-5-5 in the captured list.
@@ -729,7 +854,6 @@ mod tests {
         assert_eq!(canonical_model(&asked, "claude-sonnet-5-5", &models), "sonnet");
     }
 
-    #[test]
     fn a_model_changed_in_the_terminal_is_found_in_the_list() {
         let models = claude_models();
         // `/model sonnet` in the terminal, reported by its full id.
@@ -740,7 +864,6 @@ mod tests {
         assert_eq!(canonical_model(&on("", None), "claude-opus-5-5", &models), "opus");
     }
 
-    #[test]
     fn an_unknown_model_is_kept_exactly_as_reported() {
         let models = claude_models();
         assert_eq!(canonical_model(&on("opus", None), "claude-nova-1-0", &models), "claude-nova-1-0");
@@ -756,7 +879,6 @@ mod tests {
 
     /// The built-in list, used when the CLI could not be asked, names no
     /// version for an alias.
-    #[test]
     fn an_alias_the_cli_could_not_resolve_still_matches_its_family() {
         let models = crate::models::claude_fallback();
         assert!(models.iter().any(|m| m.id == "opus" && m.alias && m.resolved.is_none()));
@@ -774,7 +896,6 @@ mod tests {
 
     /// Mid-turn the mode waits for the restart; the turn in progress is still
     /// judged under the one it started in, and that is what is shown.
-    #[test]
     fn a_mode_asked_for_mid_turn_waits_for_the_restart() {
         let mut s = in_mode("auto");
         s.request_mode("plan", true);
@@ -786,7 +907,6 @@ mod tests {
         assert_eq!(s, in_mode("plan"));
     }
 
-    #[test]
     fn a_mode_asked_for_with_no_turn_open_is_the_setting() {
         let mut s = in_mode("auto");
         s.request_mode("plan", false);
@@ -797,7 +917,6 @@ mod tests {
         assert_eq!(s, in_mode("plan"));
     }
 
-    #[test]
     fn a_mode_changed_in_the_terminal_shows_while_another_is_pending() {
         let mut s = in_mode("auto");
         s.request_mode("plan", true);
@@ -808,13 +927,11 @@ mod tests {
         assert_eq!(s, in_mode("plan"));
     }
 
-    #[test]
     fn a_stance_is_read_by_the_harness_that_reported_it() {
         assert_eq!(Stance::Mode { mode: "default".into() }.mode("plan"), "manual");
         assert_eq!(Stance::Sandboxed { approval: "on-request".into(), sandbox: "read-only".into() }.mode("auto"), "plan");
     }
 
-    #[test]
     /// Sharing takes every mode: a session where nothing asks is shared at the
     /// host's choice, with the share dialog's warning in front of them.
     fn a_share_takes_every_mode_the_host_chooses() {
@@ -823,7 +940,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_mode_with_no_entry_is_named_as_reported() {
         assert_eq!(mode_label("acceptEdits"), "Accept edits");
         assert_eq!(mode_label(BYPASS_MODE), "Bypass");
@@ -831,7 +947,6 @@ mod tests {
         assert_eq!(mode_label("never, workspace-write"), "never, workspace-write");
     }
 
-    #[test]
     fn a_signal_with_nothing_in_it_is_no_signal() {
         assert_eq!(Signal::current(None, None), None);
         assert_eq!(Signal::current(Some("  "), Some("")), None);

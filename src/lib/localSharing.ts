@@ -158,6 +158,13 @@ export function longestShareExpiry(now = Date.now()): number {
   return now + 24 * 3_600_000 - 60_000;
 }
 
+let defaultGuestsMayApprove = false;
+
+/** Update the default for "Guests may approve permissions" from Settings → Devices (PRO-303). */
+export function setDefaultGuestsMayApprove(enabled: boolean): void {
+  defaultGuestsMayApprove = enabled;
+}
+
 export function defaultShareSettings(): ShareSettings {
   return {
     audience: "anyone",
@@ -165,7 +172,7 @@ export function defaultShareSettings(): ShareSettings {
     people: [],
     expiresAt: longestShareExpiry(),
     approveEachPerson: true,
-    canApprove: false,
+    canApprove: defaultGuestsMayApprove,
     maximumPeople: MAX_SHARE_PEOPLE,
     singleUse: false,
   };

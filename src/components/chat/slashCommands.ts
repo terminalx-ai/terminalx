@@ -1,0 +1,204 @@
+import { createElement } from "react";
+import { Bookmark, FolderPlus, RotateCw, Shield, SlashSquare, Sparkles, TerminalSquare, Zap } from "@/icons";
+import type { SlashCommand } from "@/lib/api";
+import type { PromptSnippet } from "@/lib/prefs";
+import type { PickerItem } from "./PickerMenu";
+
+/** A picker row that is a saved snippet, not an agent command: its id follows. */
+export const SNIPPET_PREFIX = "snippet:";
+
+/** TerminalX app-level slash commands listed first in the `/` menu (PRO-211, design 03.07). */
+export type AppSlashCommandName = "clear" | "restart" | "plan" | "compact" | "fast" | "add-dir";
+
+export interface AppSlashCommandDef {
+  name: AppSlashCommandName;
+  description: string;
+  argumentHint?: string;
+  /** Restrict to specific harnesses; omitted means all harnesses. */
+  harnesses?: readonly string[];
+}
+
+export const APP_SLASH_COMMANDS: readonly AppSlashCommandDef[] = [
+  { name: "clear", description: "Start a new chat with the same settings" },
+  { name: "restart", description: "Restart the agent and reload config" },
+  { name: "plan", description: "Switch this chat to plan mode" },
+  { name: "compact", description: "Compact conversation to free context" },
+  { name: "fast", description: "Turn on Fast mode · uses extra usage", harnesses: ["claude"] },
+  { name: "add-dir", description: "Link a folder or session worktree", argumentHint: "[path]" },
+];
+
+const APP_COMMAND_NAMES = new Set<string>(APP_SLASH_COMMANDS.map((c) => c.name));
+
+/**
+ * Interactive CLI slash commands that open a TUI screen; sending one from chat
+ * switches the tab to terminal view and shows the "Back to chat" bar (PRO-211).
+ */
+export const TERMINAL_VIEW_SLASH_COMMANDS = new Set([
+  "mcp",
+  "agents",
+  "hooks",
+  "memory",
+  "permissions",
+  "plugins",
+]);
+
+const AGENT_GROUP_LABELS: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+};
+
+export function agentGroupLabel(harness: string): string {
+  return AGENT_GROUP_LABELS[harness] ?? harness;
+}
+
+/** Parse a leading single-line slash command such as `/clear` or `/add-dir ~/code`. */
+export function parseLeadingSlashCommand(text: string): { name: string; args: string } | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/") || trimmed.includes("\n")) return null;
+  const rest = trimmed.slice(1);
+  if (!rest || /^\s/.test(rest)) return null;
+  const space = rest.search(/\s/);
+  if (space === -1) return { name: rest.toLowerCase(), args: "" };
+  return { name: rest.slice(0, space).toLowerCase(), args: rest.slice(space + 1).trim() };
+}
+
+/** Match one of TerminalX's own app commands (`/clear`, `/restart`, `/plan`, `/fast`, `/add-dir`, `/compact`). */
+export function parseAppSlashCommand(text: string): { name: AppSlashCommandName; args: string } | null {
+  const parsed = parseLeadingSlashCommand(text);
+  if (!parsed || !APP_COMMAND_NAMES.has(parsed.name)) return null;
+  return { name: parsed.name as AppSlashCommandName, args: parsed.args };
+}
+
+/** Return the command name if sending `text` should switch the tab to terminal view. */
+export function terminalViewSlashCommand(text: string): string | null {
+  const parsed = parseLeadingSlashCommand(text);
+  if (!parsed || !TERMINAL_VIEW_SLASH_COMMANDS.has(parsed.name)) return null;
+  return parsed.name;
+}
+
+function appCommandIcon(name: AppSlashCommandName) {
+  switch (name) {
+    case "restart":
+      return createElement(RotateCw, { className: "size-3.5" });
+    case "plan":
+      return createElement(Shield, { className: "size-3.5" });
+    case "fast":
+      return createElement(Zap, { className: "size-3.5" });
+    case "add-dir":
+      return createElement(FolderPlus, { className: "size-3.5" });
+    default:
+      return createElement(SlashSquare, { className: "size-3.5" });
+  }
+}
+
+/**
+ * Build the grouped `/` picker rows in design order (PRO-211, design 03.07):
+ *   1. `TerminalX` (app commands first)
+ *   2. `Snippets` (saved prompt snippets, if any match)
+ *   3. `Claude Code` / `Codex` (agent built-ins, user prompts, plugins; with `opens terminal view` tags)
+ *   4. `Skills` (discovered skills)
+ */
+export interface SlashSnippetLike {
+  id: string;
+  name: string;
+  keyword?: string;
+  body?: string;
+  text?: string;
+  hint?: string;
+}
+
+export function buildSlashPickerItems({
+  harness,
+  query,
+  commands,
+  snippets,
+  fastEnabled = false,
+  includeAppCommands = true,
+}: {
+  harness: string;
+  query: string;
+  commands: readonly SlashCommand[];
+  snippets: readonly (PromptSnippet | SlashSnippetLike)[];
+  fastEnabled?: boolean;
+  includeAppCommands?: boolean;
+}): PickerItem[] {
+  const q = query.trim().toLowerCase();
+  const matches = (name: string, description = "") =>
+    !q || name.toLowerCase().includes(q) || description.toLowerCase().includes(q);
+
+  const appItems: PickerItem[] = includeAppCommands
+    ? APP_SLASH_COMMANDS
+      .filter((cmd) => !cmd.harnesses || cmd.harnesses.includes(harness))
+      .map((cmd) => ({
+        ...cmd,
+        description: cmd.name === "fast" && fastEnabled ? "Turn off Fast mode" : cmd.description,
+      }))
+      .filter((cmd) => matches(cmd.name, cmd.description))
+      .map((cmd) => ({
+        id: cmd.name,
+        label: `/${cmd.name}`,
+        detail: cmd.description,
+        hint: cmd.argumentHint,
+        group: "TerminalX",
+        icon: appCommandIcon(cmd.name),
+      }))
+    : [];
+
+  const snippetItems: PickerItem[] = snippets
+    .filter((snippet) => {
+      const key = "keyword" in snippet && snippet.keyword ? snippet.keyword : snippet.name;
+      const content = ("body" in snippet && snippet.body !== undefined ? snippet.body : ("text" in snippet ? snippet.text : "")) ?? "";
+      return matches(key, content) || matches(snippet.name, content);
+    })
+    .map((snippet) => {
+      const key = "keyword" in snippet && snippet.keyword ? snippet.keyword : snippet.name;
+      const content = ("body" in snippet && snippet.body !== undefined ? snippet.body : ("text" in snippet ? snippet.text : "")) ?? "";
+      return {
+        id: `${SNIPPET_PREFIX}${snippet.id}`,
+        label: `/${key}`,
+        detail: content.split("\n")[0],
+        hint: ("hint" in snippet && snippet.hint) || "Snippet",
+        group: "Snippets",
+        icon: createElement(Bookmark, { className: "size-3.5" }),
+      };
+    });
+
+  const agentCommands: PickerItem[] = [];
+  const skillCommands: PickerItem[] = [];
+  const agentLabel = agentGroupLabel(harness);
+
+  for (const cmd of commands) {
+    if (includeAppCommands && APP_COMMAND_NAMES.has(cmd.name.toLowerCase())) continue;
+    if (!matches(cmd.name, cmd.description)) continue;
+    if (cmd.source === "skill") {
+      skillCommands.push({
+        id: cmd.name,
+        label: `/${cmd.name}`,
+        detail: cmd.description,
+        hint: cmd.argumentHint,
+        group: "Skills",
+        icon: createElement(Sparkles, { className: "size-3.5" }),
+      });
+    } else {
+      const opensTerminal = TERMINAL_VIEW_SLASH_COMMANDS.has(cmd.name.toLowerCase());
+      agentCommands.push({
+        id: cmd.name,
+        label: `/${cmd.name}`,
+        detail: cmd.description,
+        badge: opensTerminal ? "opens terminal view" : undefined,
+        hint: cmd.argumentHint ?? (!opensTerminal && cmd.source !== "builtin" ? cmd.source : undefined),
+        group: agentLabel,
+        icon: createElement(opensTerminal ? TerminalSquare : SlashSquare, { className: "size-3.5" }),
+      });
+    }
+  }
+
+  return [
+    ...appItems,
+    ...snippetItems,
+    ...agentCommands.slice(0, 30),
+    ...skillCommands.slice(0, 30),
+  ];
+}

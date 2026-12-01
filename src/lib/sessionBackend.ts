@@ -177,12 +177,14 @@ export interface HandoffActions {
   context(tabId: string): Promise<ContinuationContext>;
 }
 
-/** A fork made (PRO-379): the session it is in, by its selection key, and its tab. */
+/** A fork made (PRO-236, PRO-379): the session it is in, by its selection key, and its tab. */
 export interface ForkedTab {
   key: string;
   tabId: string;
   /** Said beside the fork when its files are not the turn's. */
   note: string | null;
+  /** The 1-based turn number forked from, when available. */
+  turn?: number | null;
 }
 
 /**
@@ -318,7 +320,7 @@ export interface SessionBackend {
   interrupt(tabId: string): Promise<void>;
   /** The hard stop: the agent's process is ended, and the conversation resumes with the next message. */
   stop(tabId: string): Promise<void>;
-  respondPermission(tabId: string, requestId: string, optionId: string): Promise<void>;
+  respondPermission(tabId: string, requestId: string, optionId: string, message?: string): Promise<void>;
   answerQuestions(tabId: string, requestId: string, answers: Record<string, string>): Promise<void>;
   /**
    * Local only (PRO-460): answer a question the agent's CLI drew in its own
@@ -328,6 +330,12 @@ export interface SessionBackend {
   setModel(tabId: string, model: string): Promise<void>;
   setEffort(tabId: string, effort: string | null): Promise<void>;
   setPermissionMode(tabId: string, mode: string): Promise<void>;
+  /** Local Claude PTY (PRO-216): cycle permission modes live via Shift+Tab. */
+  cyclePermissionMode?(tabId: string): Promise<void>;
+  /** Local Claude PTY (PRO-216): toggle Claude Fast mode live via `/fast`. */
+  setFastMode?(tabId: string, enabled: boolean): Promise<void>;
+  /** Local Claude PTY (PRO-216): dismiss the CLI's Fast mode credit warning. */
+  dismissFastModeNotice?(tabId: string): Promise<void>;
   markRead(tabId: string): Promise<void>;
   /** The UI's copy of a tab. A cloud tab's store updates itself, so this is local only. */
   patchTab(tabId: string, patch: Partial<TabEntry>): void;
@@ -465,12 +473,15 @@ export function localSessionBackend(sessionId: string): SessionBackend {
     resendMessage: (tabId, seq) => agent.resendMessage(sessionId, tabId, seq),
     interrupt: (tabId) => agent.interrupt(sessionId, tabId).then(() => undefined),
     stop: (tabId) => agent.stop(sessionId, tabId),
-    respondPermission: (tabId, requestId, optionId) => agent.respondPermission(sessionId, tabId, requestId, optionId),
+    respondPermission: (tabId, requestId, optionId, message) => agent.respondPermission(sessionId, tabId, requestId, optionId, message),
     answerQuestions: (tabId, requestId, answers) => agent.answerQuestions(sessionId, tabId, requestId, answers),
     answerTerminalPrompt: (tabId, promptId, choice) => agent.answerTerminalPrompt(sessionId, tabId, promptId, choice),
     setModel: (tabId, model) => agent.setModel(sessionId, tabId, model),
     setEffort: (tabId, effort) => agent.setEffort(sessionId, tabId, effort),
     setPermissionMode: (tabId, mode) => agent.setPermissionMode(sessionId, tabId, mode),
+    cyclePermissionMode: (tabId) => agent.cyclePermissionMode(sessionId, tabId),
+    setFastMode: (tabId, enabled) => agent.setFastMode(sessionId, tabId, enabled),
+    dismissFastModeNotice: (tabId) => agent.dismissFastModeNotice(sessionId, tabId),
     markRead: (tabId) => agent.markRead(sessionId, tabId),
     patchTab: (tabId, patch) => patchTab(sessionId, tabId, patch),
     setTabStatus: (tabId, status) => setTabStatus(sessionId, tabId, status),
@@ -495,7 +506,7 @@ function localTurnActions(sessionId: string): TurnActions {
     },
     fork: async (tabId, endSeq, into) => {
       const forked = await forkTurn(sessionId, tabId, endSeq, into);
-      return { key: forked.session.id, tabId: forked.tabId, note: forked.note ?? null };
+      return { key: forked.session.id, tabId: forked.tabId, note: forked.note ?? null, turn: forked.turn ?? null };
     },
   };
 }

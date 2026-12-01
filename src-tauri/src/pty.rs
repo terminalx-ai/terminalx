@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,9 +37,188 @@ pub(crate) mod supervisor;
 use output::{OutputQueue, READ_BYTES};
 const COALESCE: Duration = Duration::from_millis(8);
 pub(crate) const MAX_CHUNK: usize = 32 * 1024;
-/// Enough raw output to reconstruct a useful terminal tail on a newly attached
-/// mobile reader without retaining an unbounded command history in memory.
+/// Frame piece size for terminal stream chunking and legacy test fixtures.
 pub(crate) const SCROLLBACK_BYTES: usize = 512 * 1024;
+/// Configurable per-pane scrollback bounds in bytes (PRO-192: 1–64 MB, default 10 MB).
+#[cfg(test)]
+pub(crate) const MIN_SCROLLBACK_BYTES: usize = crate::store::settings::MIN_TERMINAL_SCROLLBACK_MB as usize * 1024 * 1024;
+pub(crate) const MAX_SCROLLBACK_BYTES: usize = crate::store::settings::MAX_TERMINAL_SCROLLBACK_MB as usize * 1024 * 1024;
+/// Total-across-panes scrollback memory guard (256 MiB across live and retained panes).
+pub(crate) const MAX_TOTAL_SCROLLBACK_BYTES: usize = 256 * 1024 * 1024;
+
+type ScrollbackBuffer = Arc<Mutex<VecDeque<u8>>>;
+
+/// Shared scrollback policy and across-panes memory guard (PRO-192).
+pub(crate) struct ScrollbackTracker {
+    /// Explicit per-pane byte cap, or 0 to follow `store::settings::load().terminal.scrollback_mb`.
+    per_pane_override: AtomicUsize,
+    /// Combined scrollback cap across all live and retained panes.
+    total_budget: AtomicUsize,
+    /// Cached per-pane scrollback limit from settings so PTY flushes never hit
+    /// settings::load() / OS Keychain IPC on the hot path.
+    cached_per_pane: AtomicUsize,
+    /// Settings write counter corresponding to `cached_per_pane` (`u64::MAX` = uninitialized).
+    cached_settings_writes: AtomicU64,
+    /// Tracked bytes across registered live panes.
+    live_bytes: AtomicUsize,
+    /// Tracked bytes across retained (exited) panes.
+    retained_bytes: AtomicUsize,
+    /// Live pane scrollback buffers, keyed by pane id, for trimming when the total budget is exceeded.
+    live_buffers: Mutex<HashMap<String, ScrollbackBuffer>>,
+}
+
+impl Default for ScrollbackTracker {
+    fn default() -> Self {
+        Self {
+            per_pane_override: AtomicUsize::new(0),
+            total_budget: AtomicUsize::new(MAX_TOTAL_SCROLLBACK_BYTES),
+            cached_per_pane: AtomicUsize::new(0),
+            cached_settings_writes: AtomicU64::new(u64::MAX),
+            live_bytes: AtomicUsize::new(0),
+            retained_bytes: AtomicUsize::new(0),
+            live_buffers: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl ScrollbackTracker {
+    fn total_budget_bytes(&self) -> usize {
+        self.total_budget.load(Ordering::Relaxed).max(1)
+    }
+
+    fn per_pane_bytes(&self) -> usize {
+        let override_bytes = self.per_pane_override.load(Ordering::Relaxed);
+        let configured = if override_bytes > 0 {
+            override_bytes
+        } else {
+            let writes = crate::store::settings::file::WRITES.load(Ordering::Acquire);
+            if self.cached_settings_writes.load(Ordering::Acquire) == writes {
+                self.cached_per_pane.load(Ordering::Relaxed)
+            } else {
+                let bytes = crate::store::settings::load_arc().terminal.scrollback_bytes();
+                self.cached_per_pane.store(bytes, Ordering::Relaxed);
+                self.cached_settings_writes.store(writes, Ordering::Release);
+                bytes
+            }
+        };
+        configured.min(self.total_budget_bytes()).max(1)
+    }
+
+    fn register_live(&self, id: &str, buffer: Arc<Mutex<VecDeque<u8>>>) {
+        let len = buffer.lock().unwrap().len();
+        if let Some(prev) = self.live_buffers.lock().unwrap().insert(id.to_string(), buffer) {
+            let prev_len = prev.lock().unwrap().len();
+            self.adjust_live(prev_len, len);
+        } else {
+            self.live_bytes.fetch_add(len, Ordering::Relaxed);
+        }
+    }
+
+    fn unregister_live(&self, id: &str) {
+        if let Some(prev) = self.live_buffers.lock().unwrap().remove(id) {
+            let prev_len = prev.lock().unwrap().len();
+            self.adjust_live(prev_len, 0);
+        }
+    }
+
+    fn set_retained_bytes(&self, bytes: usize) {
+        self.retained_bytes.store(bytes, Ordering::Relaxed);
+    }
+
+    fn adjust_live(&self, before: usize, after: usize) {
+        if after >= before {
+            self.live_bytes.fetch_add(after - before, Ordering::Relaxed);
+        } else {
+            let delta = before - after;
+            let mut cur = self.live_bytes.load(Ordering::Relaxed);
+            while let Err(next) = self.live_bytes.compare_exchange_weak(
+                cur,
+                cur.saturating_sub(delta),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                cur = next;
+            }
+        }
+    }
+
+    fn total_tracked(&self) -> usize {
+        self.live_bytes
+            .load(Ordering::Relaxed)
+            .saturating_add(self.retained_bytes.load(Ordering::Relaxed))
+    }
+
+    /// Enforce the across-panes memory guard by trimming oldest bytes from the
+    /// largest other live panes first, then `preferred_id` only if still over budget.
+    fn enforce_live_budget(&self, preferred_id: Option<&str>) {
+        let budget = self.total_budget_bytes();
+        let retained = self.retained_bytes.load(Ordering::Relaxed);
+        let live_budget = budget.saturating_sub(retained);
+        if self.live_bytes.load(Ordering::Relaxed) <= live_budget {
+            return;
+        }
+        let entries: Vec<(String, ScrollbackBuffer)> = self
+            .live_buffers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut measured: Vec<(String, ScrollbackBuffer, usize)> = entries
+            .into_iter()
+            .map(|(k, buf)| {
+                let len = buf.lock().unwrap().len();
+                (k, buf, len)
+            })
+            .collect();
+        let actual_live: usize = measured.iter().map(|(_, _, len)| *len).sum();
+        self.live_bytes.store(actual_live, Ordering::Relaxed);
+        if actual_live <= live_budget {
+            return;
+        }
+        let mut excess = actual_live - live_budget;
+        // Trim largest other panes first so the active pane keeps as much recent history as possible.
+        measured.sort_by(|a, b| {
+            let a_pref = preferred_id == Some(a.0.as_str());
+            let b_pref = preferred_id == Some(b.0.as_str());
+            a_pref.cmp(&b_pref).then_with(|| b.2.cmp(&a.2))
+        });
+        let mut trimmed_total = 0usize;
+        for (_, buf, _) in measured {
+            if excess == 0 {
+                break;
+            }
+            let mut sb = buf.lock().unwrap();
+            let take = sb.len().min(excess);
+            if take > 0 {
+                sb.drain(..take);
+                excess -= take;
+                trimmed_total += take;
+            }
+        }
+        if trimmed_total > 0 {
+            self.adjust_live(trimmed_total, 0);
+        }
+    }
+
+    fn trim_all_to_per_pane(&self) {
+        let limit = self.per_pane_bytes();
+        let entries: Vec<Arc<Mutex<VecDeque<u8>>>> = self.live_buffers.lock().unwrap().values().cloned().collect();
+        let mut trimmed = 0usize;
+        for buf in entries {
+            let mut sb = buf.lock().unwrap();
+            if sb.len() > limit {
+                let drop_bytes = sb.len() - limit;
+                sb.drain(..drop_bytes);
+                trimmed += drop_bytes;
+            }
+        }
+        if trimmed > 0 {
+            self.adjust_live(trimmed, 0);
+        }
+        self.enforce_live_budget(None);
+    }
+}
 /// How long a pane gets to exit on its own before it is killed outright.
 const TERM_GRACE: Duration = Duration::from_millis(400);
 /// How long a closed pane's processes have after TERM before they are
@@ -240,14 +419,21 @@ struct Pane {
     /// The screen the pane's program has drawn, kept as it draws. Its raw
     /// output is no use for this: a TUI redraws only the cells that changed,
     /// so what one row shows now can have been drawn long before the
-    /// scrollback's window (#722). Every pane keeps one: an agent's CLI runs
-    /// in a shell tab too, when the reader starts it there by hand (#437),
-    /// and the app types into it all the same.
+    /// scrollback's window (#722). Agent panes (`tab:*`) keep it updated
+    /// eagerly; plain shell panes defer VT100 parsing until a caller inspects
+    /// [`Terminals::screen`] (e.g., an agent started by hand in a shell, #437).
     screen: Arc<Mutex<vt100::Parser>>,
+    screen_active: Arc<AtomicBool>,
     output_size: Arc<Mutex<OutputSize>>,
     output: Arc<OutputQueue>,
     #[cfg(unix)]
     reader: Arc<Mutex<Box<dyn Read + Send>>>,
+    /// Duplicate of the master fd so `resize` and `fronts` can run kernel
+    /// ioctls after dropping the global `panes` lock.
+    #[cfg(unix)]
+    master_fd: Arc<std::os::fd::OwnedFd>,
+    #[cfg(unix)]
+    tty: Option<std::path::PathBuf>,
     cwd: String,
     /// When the pane was opened: where its tab stands among the session's.
     created: String,
@@ -421,6 +607,54 @@ impl OwnedGroup {
         });
     }
 }
+/// Shared lazy reaper for orphaned process groups that outlive their PTY
+/// leader. Avoids keeping a dedicated 50 Hz `pty-wait` thread alive per
+/// exited pane: parks on a condvar (0 Hz) whenever no orphaned groups exist,
+/// and retires pending groups with bounded backoff (50 ms -> 1 s).
+fn reap_group_async(group: Arc<OwnedGroup>) {
+    use std::sync::{Condvar, OnceLock};
+    static REAPER: OnceLock<(Mutex<Vec<Arc<OwnedGroup>>>, Condvar)> = OnceLock::new();
+    let state = REAPER.get_or_init(|| (Mutex::new(Vec::<Arc<OwnedGroup>>::new()), Condvar::new()));
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("pty-group-reaper".into()).spawn(move || {
+            let (lock, wake) = REAPER.get().expect("reaper initialized");
+            let mut backoff = Duration::from_millis(50);
+            loop {
+                let (pending, snap_len) = {
+                    let mut groups = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while groups.is_empty() {
+                        backoff = Duration::from_millis(50);
+                        groups = wake.wait(groups).unwrap_or_else(|e| e.into_inner());
+                    }
+                    (groups.clone(), groups.len())
+                };
+                let dead: Vec<Arc<OwnedGroup>> = pending.into_iter().filter(|group| group.pid().is_none()).collect();
+                let mut groups = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let had_new = groups.len() > snap_len;
+                if !dead.is_empty() {
+                    groups.retain(|g| !dead.iter().any(|d| Arc::ptr_eq(g, d)));
+                }
+                if groups.is_empty() {
+                    backoff = Duration::from_millis(50);
+                    continue;
+                }
+                if had_new {
+                    backoff = Duration::from_millis(50);
+                }
+                let wait = backoff;
+                backoff = (backoff * 2).min(Duration::from_secs(1));
+                let _ = wake.wait_timeout(groups, wait).unwrap_or_else(|e| e.into_inner());
+            }
+        });
+    });
+    let mut groups = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    if !groups.iter().any(|existing| Arc::ptr_eq(existing, &group)) {
+        groups.push(group);
+        state.1.notify_all();
+    }
+}
+
 fn group_alive(pid: u32) -> bool {
     #[cfg(unix)]
     // SAFETY: signal zero observes a known PTY process group.
@@ -773,18 +1007,53 @@ fn unread_output(fd: std::os::fd::RawFd) -> std::io::Result<usize> {
     Ok(count.max(0) as usize)
 }
 
+#[cfg(unix)]
+struct ResizeHandles {
+    hold: Arc<Hold>,
+    master_fd: Arc<std::os::fd::OwnedFd>,
+    output: Arc<OutputQueue>,
+    output_size: Arc<Mutex<OutputSize>>,
+    screen: Arc<Mutex<vt100::Parser>>,
+    reader: Arc<Mutex<Box<dyn Read + Send>>>,
+}
+
+#[cfg(unix)]
+impl ResizeHandles {
+    fn from_pane(pane: &Pane) -> Self {
+        Self {
+            hold: pane.hold.clone(),
+            master_fd: pane.master_fd.clone(),
+            output: pane.output.clone(),
+            output_size: pane.output_size.clone(),
+            screen: pane.screen.clone(),
+            reader: pane.reader.clone(),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn resize_fd(fd: std::os::fd::RawFd, next: OutputSize) -> Result<()> {
+    let ws = libc::winsize { ws_row: next.rows, ws_col: next.cols, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: `fd` is kept open by `Arc<OwnedFd>` and `ws` is a valid winsize.
+    if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) } < 0 {
+        return Err(anyhow!("resize: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 /// The caller owns the read lock, so nobody can read bytes at the old size
 /// and enqueue them after the resize completion. Drain the kernel snapshot
 /// before ioctl; a continuous producer cannot keep a resize waiting forever.
 #[cfg(unix)]
-fn resize_with_reader(pane: &Pane, reader: &mut dyn Read, next: OutputSize) -> Result<()> {
-    let mut held = pane.hold.try_running().context("The terminal is being handed over. Retry resizing.")?;
-    let fd = pane.master.as_raw_fd().context("the PTY has no descriptor")?;
+fn resize_with_reader(handles: &ResizeHandles, reader: &mut dyn Read, next: OutputSize) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut held = handles.hold.try_running().context("The terminal is being handed over. Retry resizing.")?;
+    let fd = handles.master_fd.as_raw_fd();
     let remaining = unread_output(fd).context("inspect unread terminal output")?;
-    if !pane.output.can_resize(remaining) {
+    if !handles.output.can_resize(remaining) {
         bail!("Terminal output is catching up. Retry resizing.");
     }
-    let mut size = pane.output_size.lock().unwrap();
+    let mut size = handles.output_size.lock().unwrap();
     let mut buf = vec![0u8; remaining];
     let mut read = 0;
     let mut failure = None;
@@ -800,15 +1069,15 @@ fn resize_with_reader(pane: &Pane, reader: &mut dyn Read, next: OutputSize) -> R
     // Short kernel reads must not use more batches than the capacity reserved
     // above. Publish consumed bytes even if a later read failed.
     for chunk in buf[..read].chunks(READ_BYTES) {
-        if !pane.output.send((chunk.to_vec(), *size)) { bail!("Terminal output closed."); }
+        if !handles.output.send((chunk.to_vec(), *size)) { bail!("Terminal output closed."); }
         held.read += 1;
     }
     if let Some(error) = failure { return Err(error).context("drain terminal output before resizing"); }
-    pane.master.resize(PtySize { rows: next.rows, cols: next.cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow!("resize: {e}"))?;
+    resize_fd(fd, next)?;
     *size = next;
-    pane.screen.lock().unwrap_or_else(|e| e.into_inner()).set_size(screen_size(next.rows), screen_size(next.cols));
+    set_screen_size(&mut handles.screen.lock().unwrap_or_else(|e| e.into_inner()), next);
     // A zero-byte batch is an ordered completion, even for `sleep`/`tail -f`.
-    if !pane.output.send((Vec::new(), next)) { bail!("Terminal output closed."); }
+    if !handles.output.send((Vec::new(), next)) { bail!("Terminal output closed."); }
     held.read += 1;
     Ok(())
 }
@@ -817,7 +1086,7 @@ fn resize_with_reader(pane: &Pane, reader: &mut dyn Read, next: OutputSize) -> R
 /// window and the floating one can show the same terminal at once, and each
 /// is sent, counted and held back for on its own.
 struct Tapped {
-    tap: SizedTap,
+    tap: Arc<Mutex<SizedTap>>,
     /// The window this view is in. A later view from the same window replaces it.
     window: String,
     /// Which attachment this is. A view names its own when it reports or
@@ -888,6 +1157,8 @@ pub struct Terminals {
     taps: Mutex<HashMap<String, TapSlot>>,
     /// Output sent to the webview since launch, for `terminalx status`.
     emitted: Arc<Emitted>,
+    /// Configurable per-pane scrollback limit and across-panes memory guard (PRO-192).
+    scrollback_tracker: Arc<ScrollbackTracker>,
     /// What the reader calls each shell tab ("Terminal 2", or a name they
     /// gave it). Kept here so every window lists the same shells under the
     /// same names; a window's own memory would be known to that window only.
@@ -949,6 +1220,42 @@ pub struct PaneFront {
     pub tty: Option<std::path::PathBuf>,
 }
 
+/// Render raw PTY bytes through a vt100 parser and return up to the last
+/// `max_lines` non-empty-trimmed lines (PRO-213).
+pub fn render_scrollback_lines(raw: &[u8], rows: u16, cols: u16, max_lines: usize) -> String {
+    if raw.is_empty() || max_lines == 0 {
+        return String::new();
+    }
+    let rows = rows.max(4);
+    let cols = cols.max(20);
+    let scrollback_cap = max_lines.max(400);
+    let mut parser = vt100::Parser::new(screen_size(rows), screen_size(cols), scrollback_cap);
+    parser.process(raw);
+
+    parser.screen_mut().set_scrollback(usize::MAX);
+    let total_scrollback = parser.screen().scrollback();
+
+    let mut lines: Vec<String> = Vec::with_capacity(total_scrollback + usize::from(rows));
+    for offset in (1..=total_scrollback).rev() {
+        parser.screen_mut().set_scrollback(offset);
+        if let Some(line) = parser.screen().rows(0, cols).next() {
+            lines.push(line.trim_end().to_string());
+        }
+    }
+    parser.screen_mut().set_scrollback(0);
+    for line in parser.screen().rows(0, cols) {
+        lines.push(line.trim_end().to_string());
+    }
+
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let first_non_empty = lines.iter().position(|line| !line.is_empty()).unwrap_or(lines.len());
+    let slice = &lines[first_non_empty..];
+    let keep_from = slice.len().saturating_sub(max_lines);
+    slice[keep_from..].join("\n")
+}
+
 /// The session a shell pane belongs to: shells are named `<session>:<n>`. An
 /// agent tab's own pane (`tab:<id>`) is not a shell tab, and neither is an
 /// agent setup terminal (`setup:<agent>:<run>`, PRO-152), which has no session.
@@ -969,7 +1276,7 @@ struct Emitted {
 
 impl Default for Terminals {
     fn default() -> Self {
-        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
+        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), scrollback_tracker: Arc::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
     }
 }
 
@@ -1046,6 +1353,11 @@ pub(crate) fn session_environment(overrides: &std::collections::BTreeMap<String,
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     set.extend(fallback_locale(|name| std::env::var(name).ok(), overrides));
+    if !overrides.contains_key("GH_TOKEN") {
+        if let Some(token) = crate::github_pat::current_token() {
+            set.push(("GH_TOKEN".into(), token.to_string()));
+        }
+    }
     set.push(("PATH".into(), crate::binpath::login_path()));
     (set, &UNINHERITED_ENV)
 }
@@ -1157,12 +1469,87 @@ fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
     Some(vec![node.to_string_lossy().into_owned(), script.to_string_lossy().into_owned()])
 }
 
+/// Single-quote a word for POSIX shells (`sh`, `bash`, `zsh`, `dash`, `ksh`).
+/// Do NOT pass POSIX-quoted strings directly to `fish -c` (in `fish`, `\`
+/// escapes `'` inside single quotes); use [`fish_quote`] or pass direct argv.
+pub(crate) fn posix_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Single-quote a word for `fish`, escaping both `\` and `'` inside `'...'`
+/// so `\'` sequences can never break out of single quotes.
+pub(crate) fn fish_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('\'');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// True when `shell` refers to the `fish` shell (by executable file name).
+pub(crate) fn is_fish_shell(shell: &str) -> bool {
+    std::path::Path::new(shell)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "fish" || name.eq_ignore_ascii_case("fish.exe"))
+}
+
+/// Build the argv passed to a Unix shell `sh` when launching an optional
+/// POSIX-quoted `command` in `cwd`.
+///
+/// - For structured commands (`posix_words` succeeds):
+///   - Applies untrusted Claude Code launch hardening (`--setting-sources user`).
+///   - For `fish`: re-quotes every argument with [`fish_quote`] so `\'` can never
+///     break out of single quotes.
+///   - For POSIX shells (`sh`, `bash`, `zsh`, `dash`, `ksh`): passes the exact
+///     argv via `-l -c 'exec "$@"' _ <argv...>` so the shell never re-parses
+///     untrusted argument text.
+/// - For complex shell scripts (`posix_words` returns `None`):
+///   - For `fish`: runs `exec /bin/sh -c <fish_quote(c)>` so POSIX script syntax
+///     and quotes are never misinterpreted by `fish`.
+///   - For POSIX shells: runs `-l -c "exec {c}"`.
+#[cfg(unix)]
+fn unix_shell_args(sh: &str, command: Option<&str>, cwd: &str) -> Vec<String> {
+    let known_shell = sh.ends_with("zsh") || sh.ends_with("bash") || sh.ends_with("fish") || (sh.ends_with("sh") && !sh.ends_with("pwsh"));
+    match command {
+        Some(c) if known_shell => {
+            if let Some(mut argv) = posix_words(c).filter(|w| !w.is_empty()) {
+                crate::harness::claude::pty::harden_untrusted_launch_argv(&mut argv, cwd);
+                if is_fish_shell(sh) {
+                    let quoted: Vec<String> = argv.iter().map(|w| fish_quote(w)).collect();
+                    vec!["-l".into(), "-c".into(), format!("exec {}", quoted.join(" "))]
+                } else {
+                    let mut args = Vec::with_capacity(argv.len() + 4);
+                    args.push("-l".into());
+                    args.push("-c".into());
+                    args.push("exec \"$@\"".into());
+                    args.push("_".into());
+                    args.extend(argv);
+                    args
+                }
+            } else if is_fish_shell(sh) {
+                vec!["-l".into(), "-c".into(), format!("exec /bin/sh -c {}", fish_quote(c))]
+            } else {
+                vec!["-l".into(), "-c".into(), format!("exec {c}")]
+            }
+        }
+        Some(c) => vec!["-c".into(), c.into()],
+        None if known_shell => vec!["-l".into()],
+        None => Vec::new(),
+    }
+}
+
 /// Split `command` into words as a POSIX shell would, for quoting only:
 /// `'...'`, `"..."` with `\` escapes, and `\` outside quotes. None when it
 /// uses anything a shell would expand or run (`$`, `` ` ``, `;`, `|`, `&`,
 /// `<`, `>`, `(`, `)`, `*`, `?`, `~` at a word's start) outside single quotes,
 /// or a quote is left open.
-#[cfg(windows)]
 pub(crate) fn posix_words(command: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -1323,29 +1710,47 @@ fn screen_size(n: u16) -> std::num::NonZeroU16 {
 }
 
 #[cfg(test)]
-fn append_scrollback(scrollback: &Mutex<VecDeque<u8>>, bytes: &[u8]) {
-    push_scrollback(&mut scrollback.lock().unwrap(), bytes);
+thread_local! {
+    static SCREEN_SET_SIZE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Output of the pane's own program, counted under the scrollback's lock so
-/// that `program_output` never sees the one without the other.
-fn append_own_output(scrollback: &Mutex<VecDeque<u8>>, printed: &AtomicU64, bytes: &[u8]) {
-    let mut scrollback = scrollback.lock().unwrap();
-    push_scrollback(&mut scrollback, bytes);
-    printed.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-}
-
-fn push_scrollback(scrollback: &mut VecDeque<u8>, bytes: &[u8]) {
-    if bytes.len() >= SCROLLBACK_BYTES {
-        scrollback.clear();
-        scrollback.extend(bytes[bytes.len() - SCROLLBACK_BYTES..].iter().copied());
-        return;
+/// Only invoke `vt100::Parser::set_size` when the grid dimensions actually changed.
+fn set_screen_size(parser: &mut vt100::Parser, size: OutputSize) -> bool {
+    let target = (screen_size(size.rows), screen_size(size.cols));
+    if parser.screen().size() == target {
+        return false;
     }
-    let overflow = scrollback.len().saturating_add(bytes.len()).saturating_sub(SCROLLBACK_BYTES);
+    #[cfg(test)]
+    SCREEN_SET_SIZE_CALLS.with(|count| count.set(count.get() + 1));
+    parser.set_size(target.0, target.1);
+    true
+}
+
+/// Agent panes (`tab:*`) inspect the VT100 screen continuously; plain shell
+/// panes skip eager VT100 parsing unless a caller inspects [`Terminals::screen`].
+fn eager_screen_tracking(id: &str) -> bool {
+    id.starts_with("tab:")
+}
+
+#[cfg(test)]
+fn append_scrollback(scrollback: &Mutex<VecDeque<u8>>, bytes: &[u8]) {
+    push_scrollback_limited(&mut scrollback.lock().unwrap(), bytes, SCROLLBACK_BYTES);
+}
+
+pub(crate) fn push_scrollback_limited(scrollback: &mut VecDeque<u8>, bytes: &[u8], limit: usize) -> (usize, usize) {
+    let before = scrollback.len();
+    let limit = limit.max(1);
+    if bytes.len() >= limit {
+        scrollback.clear();
+        scrollback.extend(bytes[bytes.len() - limit..].iter().copied());
+        return (before, scrollback.len());
+    }
+    let overflow = scrollback.len().saturating_add(bytes.len()).saturating_sub(limit);
     if overflow > 0 {
         scrollback.drain(..overflow);
     }
     scrollback.extend(bytes.iter().copied());
+    (before, scrollback.len())
 }
 
 impl Terminals {
@@ -1361,6 +1766,73 @@ impl Terminals {
     }
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Current per-pane scrollback limit in bytes (PRO-192).
+    pub fn scrollback_limit_bytes(&self) -> usize {
+        self.scrollback_tracker.per_pane_bytes()
+    }
+
+    /// Current across-panes scrollback memory cap in bytes (PRO-192).
+    pub fn scrollback_total_budget_bytes(&self) -> usize {
+        self.scrollback_tracker.total_budget_bytes()
+    }
+
+    /// Apply a new per-pane scrollback limit in MB (clamped 1–64 MB) and trim
+    /// any live or retained panes exceeding the new cap.
+    pub fn set_scrollback_mb(&self, mb: u32) {
+        let bytes = (mb.clamp(
+            crate::store::settings::MIN_TERMINAL_SCROLLBACK_MB,
+            crate::store::settings::MAX_TERMINAL_SCROLLBACK_MB,
+        ) as usize)
+            * 1024
+            * 1024;
+        self.scrollback_tracker.per_pane_override.store(bytes, Ordering::Relaxed);
+        self.trim_scrollback_to_limits();
+    }
+
+    /// Explicitly configure per-pane and total-across-panes byte limits (used by tests).
+    #[cfg(test)]
+    pub(crate) fn set_scrollback_limits(&self, per_pane_bytes: usize, total_budget_bytes: usize) {
+        self.scrollback_tracker
+            .total_budget
+            .store(total_budget_bytes.max(1), Ordering::Relaxed);
+        self.scrollback_tracker
+            .per_pane_override
+            .store(per_pane_bytes.max(1), Ordering::Relaxed);
+        self.trim_scrollback_to_limits();
+    }
+
+    fn trim_scrollback_to_limits(&self) {
+        let per_pane = self.scrollback_limit_bytes();
+        let total_budget = self.scrollback_total_budget_bytes();
+        let mut retained = self.retained.lock().unwrap();
+        for pane in retained.values_mut() {
+            if pane.data.len() > per_pane {
+                let drop_bytes = pane.data.len() - per_pane;
+                pane.data.drain(..drop_bytes);
+            }
+        }
+        let mut retained_total: usize = retained.values().map(|pane| pane.data.len()).sum();
+        if retained_total > total_budget {
+            let mut excess = retained_total - total_budget;
+            let mut keys: Vec<(String, usize)> = retained.iter().map(|(k, v)| (k.clone(), v.data.len())).collect();
+            keys.sort_by_key(|a| std::cmp::Reverse(a.1));
+            for (key, _) in keys {
+                if excess == 0 {
+                    break;
+                }
+                if let Some(pane) = retained.get_mut(&key) {
+                    let take = pane.data.len().min(excess);
+                    pane.data.drain(..take);
+                    excess -= take;
+                    retained_total -= take;
+                }
+            }
+        }
+        self.scrollback_tracker.set_retained_bytes(retained_total);
+        drop(retained);
+        self.scrollback_tracker.trim_all_to_per_pane();
     }
 
     pub fn environment_changed(&self, id: &str) -> Result<Option<crate::store::environment::Status>> {
@@ -1454,8 +1926,6 @@ impl Terminals {
         let pair = pty.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow!("openpty: {e}"))?;
         let sh = shell();
         let mut cmd = CommandBuilder::new(executable.map_or(std::ffi::OsStr::new(&sh), |program| program.executable));
-        // A login shell so PATH and prompts match the reader's own terminal.
-        let known_shell = sh.ends_with("zsh") || sh.ends_with("bash") || sh.ends_with("fish") || sh.ends_with("sh") && !sh.ends_with("pwsh");
         if let Some(program) = executable {
             for arg in program.args { cmd.arg(arg); }
             // A lifecycle hook is not a provider/CLI call on behalf of an agent.
@@ -1463,30 +1933,54 @@ impl Terminals {
                 if name.to_string_lossy().starts_with("RACCOON_") { cmd.env_remove(name); }
             }
             cmd.env_remove("TERMINALX_SESSION_ID");
-        } else { match command {
-            Some(c) if known_shell => {
-                cmd.arg("-l");
-                cmd.arg("-c");
-                cmd.arg(format!("exec {c}"));
+        } else {
+            #[cfg(unix)]
+            for arg in unix_shell_args(&sh, command, cwd) {
+                cmd.arg(arg);
             }
             #[cfg(windows)]
-            Some(c) => match direct_program(c) {
-                // An agent's launch line names its CLI by absolute path in
-                // POSIX quoting, which PowerShell and cmd do not read: the CLI
-                // is started itself, with those words as its arguments.
-                Some(argv) => cmd = CommandBuilder::from_argv(argv.into_iter().map(std::ffi::OsString::from).collect()),
-                None => for arg in windows_command_args(&sh, c) { cmd.arg(arg); },
-            },
-            #[cfg(unix)]
-            Some(c) => {
-                cmd.arg("-c");
-                cmd.arg(c);
+            {
+                let known_shell = sh.ends_with("zsh") || sh.ends_with("bash") || sh.ends_with("fish") || (sh.ends_with("sh") && !sh.ends_with("pwsh"));
+                match command {
+                    Some(c) if known_shell => {
+                        if let Some(mut argv) = posix_words(c).filter(|w| !w.is_empty()) {
+                            crate::harness::claude::pty::harden_untrusted_launch_argv(&mut argv, cwd);
+                            if is_fish_shell(&sh) {
+                                let quoted: Vec<String> = argv.iter().map(|w| fish_quote(w)).collect();
+                                cmd.arg("-l");
+                                cmd.arg("-c");
+                                cmd.arg(format!("exec {}", quoted.join(" ")));
+                            } else {
+                                cmd.arg("-l");
+                                cmd.arg("-c");
+                                cmd.arg("exec \"$@\"");
+                                cmd.arg("_");
+                                for arg in argv { cmd.arg(arg); }
+                            }
+                        } else if is_fish_shell(&sh) {
+                            cmd.arg("-l");
+                            cmd.arg("-c");
+                            cmd.arg(format!("exec /bin/sh -c {}", fish_quote(c)));
+                        } else {
+                            cmd.arg("-l");
+                            cmd.arg("-c");
+                            cmd.arg(format!("exec {c}"));
+                        }
+                    }
+                    Some(c) => match direct_program(c) {
+                        Some(mut argv) => {
+                            crate::harness::claude::pty::harden_untrusted_launch_argv(&mut argv, cwd);
+                            cmd = CommandBuilder::from_argv(argv.into_iter().map(std::ffi::OsString::from).collect());
+                        }
+                        None => for arg in windows_command_args(&sh, c) { cmd.arg(arg); },
+                    },
+                    None if known_shell => {
+                        cmd.arg("-l");
+                    }
+                    None => {}
+                }
             }
-            None if known_shell => {
-                cmd.arg("-l");
-            }
-            None => {}
-        } }
+        }
         cmd.cwd(cwd);
         let (session_env, uninherited) = session_environment(&environment.values);
         for (name, value) in &session_env {
@@ -1540,9 +2034,12 @@ impl Terminals {
         let pid = child.process_id();
         if let Some(startup) = &startup { startup.spawned(pid); }
         let mut screen = vt100::Parser::new(screen_size(rows), screen_size(cols), 0);
-        screen.process(&printed);
-        let mut scrollback = VecDeque::with_capacity(SCROLLBACK_BYTES);
-        push_scrollback(&mut scrollback, &printed);
+        if eager_screen_tracking(id) {
+            screen.process(&printed);
+        }
+        let limit = self.scrollback_limit_bytes();
+        let mut scrollback = VecDeque::with_capacity(printed.len().min(limit).min(64 * 1024));
+        push_scrollback_limited(&mut scrollback, &printed, limit);
         self.start(sink, id, Parts {
             reader: pair.master.try_clone_reader().map_err(|e| anyhow!("pty reader: {e}"))?,
             #[cfg(not(target_os = "linux"))]
@@ -1614,9 +2111,12 @@ impl Terminals {
         #[cfg(not(unix))]
         let mut reader = reader;
         #[cfg(unix)]
-        let (readable, room) = {
+        let (readable, room, master_fd, tty) = {
             let room = non_blocking(master.as_ref())?;
-            (room.try_clone()?, room)
+            let readable = room.try_clone()?;
+            let master_fd = Arc::new(room.try_clone()?);
+            let tty = master.tty_name();
+            (readable, room, master_fd, tty)
         };
         *self.sink.lock().unwrap() = Some(sink.clone());
         let alive = Arc::new(Mutex::new(true));
@@ -1633,10 +2133,13 @@ impl Terminals {
         }
         let last_output = Arc::new(Mutex::new(last_output));
         let scrollback = Arc::new(Mutex::new(scrollback));
+        self.scrollback_tracker.register_live(id, scrollback.clone());
+        let scrollback_tracker = self.scrollback_tracker.clone();
         let own = Arc::new(AtomicU64::new(printed));
         let (rows, cols) = screen.screen().size();
         let output_size = Arc::new(Mutex::new(OutputSize { cols: cols.get(), rows: rows.get() }));
         let screen = Arc::new(Mutex::new(screen));
+        let screen_active = Arc::new(AtomicBool::new(eager_screen_tracking(id)));
         let hold = Arc::new(Hold::default());
         let output = Arc::new(OutputQueue::default());
         let tap = self.tap_slot(id);
@@ -1658,7 +2161,9 @@ impl Terminals {
             let scrollback = scrollback.clone();
             let own = own.clone();
             let screen = screen.clone();
+            let screen_active = screen_active.clone();
             let emitted = self.emitted.clone();
+            let scrollback_tracker = scrollback_tracker.clone();
             let tap = tap.clone();
             let exited = exited.clone();
             #[cfg(unix)]
@@ -1737,25 +2242,55 @@ impl Terminals {
             std::thread::Builder::new().name(format!("pty-emit-{id}")).spawn(move || {
                 let _emit_end = emit_end;
                 let flush = |acc: &mut Vec<u8>, size: OutputSize| {
-                    {
-                        // Held across both, so a view attaching now gets these
-                        // bytes exactly once: in the scrollback it is handed,
-                        // or from its tap.
+                    type TapDelivery = (String, Arc<Mutex<SizedTap>>);
+                    let (track_screen, deliveries): (bool, Vec<TapDelivery>) = {
+                        // Held across scrollback update and view snapshotting, so a view
+                        // attaching now gets these bytes exactly once: in the scrollback
+                        // it is handed, or from its tap. Dropped before VT100 processing
+                        // and before invoking synchronous tap callbacks so ack/attach/detach
+                        // are never blocked on rendering or IPC delivery.
                         let mut views = tap.0.lock().unwrap();
-                        append_own_output(&scrollback, &own, acc);
+                        let track_screen = {
+                            let mut sb = scrollback.lock().unwrap();
+                            let limit = scrollback_tracker.per_pane_bytes();
+                            let (before, after) = push_scrollback_limited(&mut sb, acc, limit);
+                            scrollback_tracker.adjust_live(before, after);
+                            own.fetch_add(acc.len() as u64, Ordering::Relaxed);
+                            screen_active.load(Ordering::Acquire)
+                        };
+                        let deliveries = views
+                            .0
+                            .iter_mut()
+                            .map(|view| {
+                                view.sent += acc.len() as u64;
+                                (view.token.clone(), view.tap.clone())
+                            })
+                            .collect();
+                        (track_screen, deliveries)
+                    };
+                    if scrollback_tracker.total_tracked() > scrollback_tracker.total_budget_bytes() {
+                        scrollback_tracker.enforce_live_budget(Some(&id));
+                    }
+                    if track_screen {
                         let latest = *latest_size.lock().unwrap();
                         let mut screen = screen.lock().unwrap_or_else(|e| e.into_inner());
-                        screen.set_size(screen_size(size.rows), screen_size(size.cols));
-                        screen.process(acc);
-                        screen.set_size(screen_size(latest.rows), screen_size(latest.cols));
-                        drop(screen);
-                        views.0.retain_mut(|view| {
-                            let received = (view.tap)(acc, Some(size));
-                            if received {
-                                view.sent += acc.len() as u64;
-                            }
-                            received
-                        });
+                        set_screen_size(&mut screen, size);
+                        if !acc.is_empty() {
+                            screen.process(acc);
+                        }
+                        set_screen_size(&mut screen, latest);
+                    }
+                    let mut dead = Vec::new();
+                    for (token, view_tap) in deliveries {
+                        let received = (view_tap.lock().unwrap())(acc, Some(size));
+                        if !received {
+                            dead.push(token);
+                        }
+                    }
+                    if !dead.is_empty() {
+                        let mut views = tap.0.lock().unwrap();
+                        views.0.retain(|view| !dead.contains(&view.token));
+                        tap.1.notify_all();
                     }
                     if !acc.is_empty() {
                         emitted.events.fetch_add(1, Ordering::Relaxed);
@@ -1839,11 +2374,13 @@ impl Terminals {
                     sink.emit(crate::status::resources::CHANGED_EVENT, &());
                 }
                 sink.emit("pty_exit", &PtyExit { id, code });
-                while group.pid().is_some() { std::thread::sleep(Duration::from_millis(20)); }
+                if group.pid().is_some() {
+                    reap_group_async(group);
+                }
             })?;
         }
-        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, environment, alive, group, last_output, scrollback, printed: own, screen, output_size, output, cwd, created, hold,
-            #[cfg(unix)] reader });
+        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, output_size, output, cwd, created, hold,
+            #[cfg(unix)] reader, #[cfg(unix)] master_fd, #[cfg(unix)] tty });
         self.keep_slot(id, &tap);
         self.changed();
         Ok(())
@@ -1898,14 +2435,14 @@ impl Terminals {
         if let Some(printed) = self.read_output(id).filter(|bytes| !bytes.is_empty()) {
             // A full scrollback was cut at an arbitrary byte, perhaps inside
             // a character or an escape sequence: start at the next line.
-            let cut = printed.len() >= SCROLLBACK_BYTES;
+            let cut = printed.len() >= self.scrollback_limit_bytes();
             let start = cut.then(|| printed.iter().take(4096).position(|byte| *byte == b'\n').map(|at| at + 1)).flatten().unwrap_or(0);
             if !tap(&printed[start..], None) {
                 return;
             }
             sent = printed.len() - start;
         }
-        views.put(Tapped { tap, window: window.to_string(), token: token.to_string(), sent: sent as u64, drawn: 0, forgiven: 0, stalled: false });
+        views.put(Tapped { tap: Arc::new(Mutex::new(tap)), window: window.to_string(), token: token.to_string(), sent: sent as u64, drawn: 0, forgiven: 0, stalled: false });
         slot.1.notify_all();
         drop(views);
         // The pane was closed, or closed and opened again, while this was
@@ -2163,6 +2700,18 @@ impl Terminals {
         }
     }
 
+    /// Render the pane's vt100 scrollback and live screen as plain text lines
+    /// (up to `max_lines`, newest at the end) for attaching terminal output
+    /// from the `@` menu (PRO-213).
+    pub fn dump_scrollback(&self, id: &str, max_lines: usize) -> Result<String> {
+        let raw = self.read_output(id).ok_or_else(|| anyhow!("no such terminal"))?;
+        if raw.is_empty() {
+            return Ok(String::new());
+        }
+        let (cols, rows) = self.size(id).unwrap_or((120, 40));
+        Ok(render_scrollback_lines(&raw, rows, cols, max_lines))
+    }
+
     /// What the pane's own program printed, as far as the scrollback still
     /// holds it: not what an earlier program in the same pane left there.
     /// Still there once the program has exited, until the pane is replaced.
@@ -2175,27 +2724,55 @@ impl Terminals {
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
-        let panes = self.panes.lock().unwrap();
-        let pane = panes.get(id).context("no such terminal")?;
         #[cfg(unix)]
-        return resize_with_reader(pane, pane.reader.lock().unwrap().as_mut(), OutputSize { cols, rows });
+        {
+            let handles = {
+                let panes = self.panes.lock().unwrap();
+                let pane = panes.get(id).context("no such terminal")?;
+                ResizeHandles::from_pane(pane)
+            };
+            let mut reader = handles.reader.lock().unwrap();
+            resize_with_reader(&handles, reader.as_mut(), OutputSize { cols, rows })
+        }
         #[cfg(not(unix))]
         {
-        if !pane.output.can_resize(0) { bail!("Terminal output is catching up. Retry resizing."); }
-        let mut size = pane.output_size.lock().unwrap();
-        pane.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow!("resize: {e}"))?;
-        *size = OutputSize { cols, rows };
-        pane.screen.lock().unwrap_or_else(|e| e.into_inner()).set_size(screen_size(rows), screen_size(cols));
-        pane.output.send((Vec::new(), *size));
-        Ok(())
+            let panes = self.panes.lock().unwrap();
+            let pane = panes.get(id).context("no such terminal")?;
+            if !pane.output.can_resize(0) { bail!("Terminal output is catching up. Retry resizing."); }
+            let mut size = pane.output_size.lock().unwrap();
+            let next = OutputSize { cols, rows };
+            pane.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow!("resize: {e}"))?;
+            *size = next;
+            set_screen_size(&mut pane.screen.lock().unwrap_or_else(|e| e.into_inner()), next);
+            pane.output.send((Vec::new(), *size));
+            Ok(())
         }
     }
 
     /// Read the screen pane `id`'s program has drawn, as it stands now.
     /// `None` when there is no such pane.
     pub fn screen<R>(&self, id: &str, read: impl FnOnce(&vt100::Screen) -> R) -> Option<R> {
-        let screen = self.panes.lock().unwrap().get(id)?.screen.clone();
-        let parser = screen.lock().unwrap_or_else(|e| e.into_inner());
+        let (screen, screen_active, scrollback, output_size) = {
+            let panes = self.panes.lock().unwrap();
+            let pane = panes.get(id)?;
+            (pane.screen.clone(), pane.screen_active.clone(), pane.scrollback.clone(), pane.output_size.clone())
+        };
+        let mut parser = screen.lock().unwrap_or_else(|e| e.into_inner());
+        if !screen_active.load(Ordering::Acquire) {
+            /// Cap initial VT100 replay to the trailing 256 KiB of scrollback:
+            /// visible terminal prompts/viewports never need megabytes of ancient output.
+            const MAX_VT100_REPLAY_BYTES: usize = 256 * 1024;
+            let current = *output_size.lock().unwrap();
+            let mut fresh = vt100::Parser::new(screen_size(current.rows), screen_size(current.cols), 0);
+            let bytes: Vec<u8> = {
+                let sb = scrollback.lock().unwrap();
+                screen_active.store(true, Ordering::Release);
+                let skip = sb.len().saturating_sub(MAX_VT100_REPLAY_BYTES);
+                sb.iter().skip(skip).copied().collect()
+            };
+            fresh.process(&bytes);
+            *parser = fresh;
+        }
         Some(read(parser.screen()))
     }
 
@@ -2252,7 +2829,12 @@ impl Terminals {
     }
 
     pub fn kill(&self, id: &str) {
-        self.retained.lock().unwrap().remove(id);
+        let removed_retained = self.retained.lock().unwrap().remove(id).map(|pane| pane.data.len()).unwrap_or(0);
+        if removed_retained > 0 {
+            let remaining: usize = self.retained.lock().unwrap().values().map(|pane| pane.data.len()).sum();
+            self.scrollback_tracker.set_retained_bytes(remaining);
+        }
+        self.scrollback_tracker.unregister_live(id);
         if let Some(pane) = self.panes.lock().unwrap().remove(id) {
             pane.group.terminate();
             drop(pane);
@@ -2381,18 +2963,27 @@ impl Terminals {
     pub fn fronts(&self) -> Vec<PaneFront> {
         #[cfg(unix)]
         {
-            let panes = self.panes.lock().unwrap();
-            panes
-                .iter()
-                .filter(|(_, pane)| *pane.alive.lock().unwrap())
-                .filter_map(|(id, pane)| {
-                    let foreground = pane.master.process_group_leader().and_then(|pgid| u32::try_from(pgid).ok())?;
-                    // SAFETY: tcgetattr fills the struct it is given; the fd is the pane's, which the lock keeps open.
-                    let raw = pane.master.as_raw_fd().is_some_and(|fd| unsafe {
+            use std::os::fd::AsRawFd;
+            let snapshot: Vec<_> = {
+                let panes = self.panes.lock().unwrap();
+                panes
+                    .iter()
+                    .filter(|(_, pane)| *pane.alive.lock().unwrap())
+                    .filter_map(|(id, pane)| Some((id.clone(), pane.pid?, pane.master_fd.clone(), pane.tty.clone())))
+                    .collect()
+            };
+            snapshot
+                .into_iter()
+                .filter_map(|(id, pid, master_fd, tty)| {
+                    let fd = master_fd.as_raw_fd();
+                    // SAFETY: `master_fd` keeps the descriptor open across these tty queries.
+                    let pgid = unsafe { libc::tcgetpgrp(fd) };
+                    let foreground = u32::try_from(pgid).ok()?;
+                    let raw = unsafe {
                         let mut mode: libc::termios = std::mem::zeroed();
                         libc::tcgetattr(fd, &mut mode) == 0 && mode.c_lflag & (libc::ICANON | libc::ECHO) == 0
-                    });
-                    Some(PaneFront { id: id.clone(), pid: pane.pid?, foreground, raw, tty: pane.master.tty_name() })
+                    };
+                    Some(PaneFront { id, pid, foreground, raw, tty })
                 })
                 .collect()
         }
@@ -2578,7 +3169,8 @@ impl Terminals {
         use crate::local_runtime::scrollback::History;
         let mut history = self.retained.lock().unwrap().clone();
         let panes = self.panes.lock().unwrap();
-        let each = (budget / (history.len() + panes.len()).max(1)).min(SCROLLBACK_BYTES);
+        let effective_budget = budget.min(self.scrollback_total_budget_bytes());
+        let each = (effective_budget / (history.len() + panes.len()).max(1)).min(self.scrollback_limit_bytes());
         let titles = self.titles.lock().unwrap();
         let renamed = self.renamed.lock().unwrap();
         for (id, pane) in panes.iter() {
@@ -2614,6 +3206,7 @@ impl Terminals {
         drop(renamed);
         drop(titles);
         *self.retained.lock().unwrap() = history.into_iter().map(|pane| (pane.id.clone(), pane)).collect();
+        self.trim_scrollback_to_limits();
     }
 
     pub fn stats(&self) -> TerminalStats {
@@ -3282,8 +3875,8 @@ time.sleep(60)
             std::thread::sleep(Duration::from_millis(1));
         }
         {
-            let panes = terminals.panes.lock().unwrap();
-            resize_with_reader(&panes["unread"], gate.as_mut(), OutputSize { cols: 18, rows: 8 }).unwrap();
+            let handles = ResizeHandles::from_pane(&terminals.panes.lock().unwrap()["unread"]);
+            resize_with_reader(&handles, gate.as_mut(), OutputSize { cols: 18, rows: 8 }).unwrap();
         }
         drop(gate);
         let mut drained = Vec::new();
@@ -4000,6 +4593,48 @@ time.sleep(60)
     }
 
     #[test]
+    fn configurable_scrollback_keeps_twenty_mb_and_enforces_across_panes_memory_guard() {
+        let twenty_mb = 20 * 1024 * 1024;
+        let terminals = Terminals::new();
+        terminals.set_scrollback_mb(20);
+        assert_eq!(terminals.scrollback_limit_bytes(), twenty_mb);
+
+        // A 20 MB setting keeps 20 MB of output on one pane across tab switches (attach/read_output).
+        let buf = Arc::new(Mutex::new(VecDeque::new()));
+        terminals.scrollback_tracker.register_live("pane:big", buf.clone());
+        let (before, after) = push_scrollback_limited(&mut buf.lock().unwrap(), &vec![b'z'; twenty_mb + 1024], terminals.scrollback_limit_bytes());
+        terminals.scrollback_tracker.adjust_live(before, after);
+        assert_eq!(buf.lock().unwrap().len(), twenty_mb);
+        terminals.scrollback_tracker.unregister_live("pane:big");
+
+        // Total-across-panes memory guard trims oldest bytes from other panes when combined usage exceeds budget.
+        let guarded = Terminals::new();
+        let per_pane = 4 * 1024 * 1024;
+        let total_cap = 6 * 1024 * 1024;
+        guarded.set_scrollback_limits(per_pane, total_cap);
+        let p1 = Arc::new(Mutex::new(VecDeque::new()));
+        let p2 = Arc::new(Mutex::new(VecDeque::new()));
+        guarded.scrollback_tracker.register_live("pane:1", p1.clone());
+        guarded.scrollback_tracker.register_live("pane:2", p2.clone());
+
+        let (b1, a1) = push_scrollback_limited(&mut p1.lock().unwrap(), &vec![b'1'; per_pane], guarded.scrollback_limit_bytes());
+        guarded.scrollback_tracker.adjust_live(b1, a1);
+        let (b2, a2) = push_scrollback_limited(&mut p2.lock().unwrap(), &vec![b'2'; per_pane], guarded.scrollback_limit_bytes());
+        guarded.scrollback_tracker.adjust_live(b2, a2);
+        guarded.scrollback_tracker.enforce_live_budget(Some("pane:2"));
+
+        let total = p1.lock().unwrap().len() + p2.lock().unwrap().len();
+        assert!(total <= total_cap, "expected combined scrollback <= {total_cap}, got {total}");
+        assert_eq!(p2.lock().unwrap().len(), per_pane, "active pane keeps its recent scrollback while other pane trims first");
+
+        // Clamping lower limit trims existing buffers immediately.
+        guarded.set_scrollback_mb(1);
+        assert_eq!(guarded.scrollback_limit_bytes(), MIN_SCROLLBACK_BYTES);
+        assert!(p1.lock().unwrap().len() <= MIN_SCROLLBACK_BYTES);
+        assert!(p2.lock().unwrap().len() <= MIN_SCROLLBACK_BYTES);
+    }
+
+    #[test]
     fn gives_a_pane_a_utf8_locale_when_nothing_names_one() {
         let got = fallback_locale(|_| None, &std::collections::BTreeMap::new());
         if cfg!(windows) {
@@ -4020,5 +4655,176 @@ time.sleep(60)
         assert_eq!(fallback_locale(|name| (name == "LANG").then(|| "C".to_string()), &none), None, "even C, when chosen");
         let overrides = std::collections::BTreeMap::from([("LC_ALL".to_string(), "fr_FR.UTF-8".to_string())]);
         assert_eq!(fallback_locale(|_| None, &overrides), None);
+    }
+
+    #[test]
+    fn set_screen_size_skips_unchanged_dimensions() {
+        let mut parser = vt100::Parser::new(screen_size(24), screen_size(80), 0);
+        SCREEN_SET_SIZE_CALLS.with(|count| count.set(0));
+        assert!(!set_screen_size(&mut parser, OutputSize { cols: 80, rows: 24 }));
+        assert_eq!(SCREEN_SET_SIZE_CALLS.with(|count| count.get()), 0);
+        assert!(set_screen_size(&mut parser, OutputSize { cols: 100, rows: 30 }));
+        assert_eq!(SCREEN_SET_SIZE_CALLS.with(|count| count.get()), 1);
+        assert!(!set_screen_size(&mut parser, OutputSize { cols: 100, rows: 30 }));
+        assert_eq!(SCREEN_SET_SIZE_CALLS.with(|count| count.get()), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plain_shell_skips_eager_vt100_and_tap_callback_does_not_hold_tap_lock() {
+        let terminals = Arc::new(Terminals::new());
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(64));
+        let dir = tempfile::tempdir().unwrap();
+        let acked = Arc::new(AtomicBool::new(false));
+        let acked_cb = acked.clone();
+        let terminals_cb = terminals.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        terminals.attach(
+            "main",
+            "sess:1",
+            "tok-1",
+            Box::new(move |bytes| {
+                // Calling `ack` inside the synchronous tap callback would deadlock
+                // if `pty-emit` still held `tap.0`.
+                terminals_cb.ack("sess:1", "tok-1", bytes.len() as u64);
+                acked_cb.store(true, Ordering::SeqCst);
+                let _ = tx.send(bytes.to_vec());
+                true
+            }),
+        );
+        let spec = PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("sh -c 'printf SHELL-READY; exec sleep 60'"), env: &[] };
+        terminals.spawn(sink.clone(), "sess:1", spec).unwrap();
+        read_until(&rx, "SHELL-READY");
+        assert!(acked.load(Ordering::SeqCst), "ack inside tap callback completed without deadlocking");
+        // Plain shell pane has not activated VT100 until `screen()` is requested.
+        let active_before = terminals.panes.lock().unwrap()["sess:1"].screen_active.load(Ordering::Acquire);
+        assert!(!active_before, "plain shell pane must skip eager VT100 parsing");
+        // Calling `screen()` lazily replays scrollback and activates VT100.
+        assert!(terminals.screen("sess:1", |s| s.contents()).unwrap().contains("SHELL-READY"));
+        let active_after = terminals.panes.lock().unwrap()["sess:1"].screen_active.load(Ordering::Acquire);
+        assert!(active_after);
+        // Agent pane (`tab:*`) tracks VT100 eagerly from spawn.
+        let agent_spec = PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("sleep 60"), env: &[] };
+        terminals.spawn(sink, "tab:agent-1", agent_spec).unwrap();
+        assert!(terminals.panes.lock().unwrap()["tab:agent-1"].screen_active.load(Ordering::Acquire));
+        terminals.kill_all();
+    }
+
+    // ---- S-06 security regression tests ----
+
+    /// Minimal faithful parser for fish single-quoted strings (`\` escapes `\` and `'`).
+    fn parse_fish_single_quoted(s: &str) -> Result<String, String> {
+        let mut chars = s.chars();
+        if chars.next() != Some('\'') {
+            return Err("missing opening quote".into());
+        }
+        let mut out = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some(esc @ ('\\' | '\'')) => out.push(esc),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => return Err("dangling backslash".into()),
+                },
+                '\'' => {
+                    if chars.next().is_some() {
+                        return Err(format!("broke out of fish single quotes in: {s}"));
+                    }
+                    return Ok(out);
+                }
+                other => out.push(other),
+            }
+        }
+        Err("unterminated single quote".into())
+    }
+
+    #[test]
+    fn fish_quote_neutralizes_backslash_quote_breakout_payloads() {
+        let payloads = [
+            r"foo\' ; touch /tmp/pwned ; echo '",
+            r"branch\'$(id)`id`",
+            r"a\\\'b'\''c",
+            r"/tmp/repo\'/worktree",
+            "title with 'single' and \\' and \\\\ and $HOME and (cmd)",
+        ];
+        for payload in payloads {
+            // Confirm why POSIX quoting breaks fish:
+            let posix = posix_quote(payload);
+            if payload.contains(r"\'") {
+                assert!(
+                    parse_fish_single_quoted(&posix).is_err(),
+                    "POSIX quote must fail fish parser on \\' payload: {posix}"
+                );
+            }
+            // Confirm fish_quote round-trips cleanly with zero breakout:
+            let fished = fish_quote(payload);
+            assert_eq!(
+                parse_fish_single_quoted(&fished).unwrap(),
+                payload,
+                "fish_quote failed round-trip for {payload:?}: {fished}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_shell_args_prevents_fish_injection_and_passes_direct_argv_on_posix() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let evil_title = r"PR #1 \' ; touch /tmp/pwned ; echo '";
+        let posix_cmd = format!(
+            "{} --session-id {} --name {} --settings {}",
+            posix_quote("/opt/claude"),
+            posix_quote("sid-1"),
+            posix_quote(evil_title),
+            posix_quote("{}")
+        );
+
+        // On POSIX shells (zsh/bash/sh), structured commands pass direct argv via `exec "$@"`.
+        let zsh_args = unix_shell_args("/bin/zsh", Some(&posix_cmd), cwd);
+        assert_eq!(zsh_args[0], "-l");
+        assert_eq!(zsh_args[1], "-c");
+        assert_eq!(zsh_args[2], "exec \"$@\"");
+        assert_eq!(zsh_args[3], "_");
+        assert_eq!(zsh_args[4], "/opt/claude");
+        assert!(zsh_args.contains(&evil_title.to_string()), "exact literal title passed as argv: {zsh_args:?}");
+        // Untrusted cwd also automatically receives `--setting-sources user` (S-04).
+        assert!(
+            zsh_args.windows(2).any(|w| w == ["--setting-sources", "user"]),
+            "untrusted claude launch must enforce --setting-sources user: {zsh_args:?}"
+        );
+
+        // On fish, structured commands are re-quoted with fish_quote (escaping both `\` and `'`).
+        let fish_args = unix_shell_args("/opt/homebrew/bin/fish", Some(&posix_cmd), cwd);
+        assert_eq!(fish_args[0], "-l");
+        assert_eq!(fish_args[1], "-c");
+        let exec_line = &fish_args[2];
+        assert!(exec_line.starts_with("exec "), "{exec_line}");
+        assert!(exec_line.contains(&fish_quote(evil_title)), "title must be fish-quoted: {exec_line}");
+        assert!(!exec_line.contains(&posix_quote(evil_title)), "must not leave raw POSIX quote in fish command: {exec_line}");
+
+        // Complex POSIX scripts on fish are wrapped in `/bin/sh -c <fish_quote>` instead of raw fish parsing.
+        let complex = r"echo 'a\' && exit 0";
+        let fish_complex = unix_shell_args("/usr/bin/fish", Some(complex), cwd);
+        assert_eq!(fish_complex[2], format!("exec /bin/sh -c {}", fish_quote(complex)));
+    }
+
+    #[test]
+    fn render_scrollback_lines_strips_ansi_and_caps_line_count() {
+        let mut raw = Vec::new();
+        for i in 1..=30 {
+            raw.extend_from_slice(format!("\x1b[32mline {i:02}\x1b[0m\r\n").as_bytes());
+        }
+        let rendered = render_scrollback_lines(&raw, 10, 80, 12);
+        let lines: Vec<_> = rendered.lines().collect();
+        assert_eq!(lines.len(), 12, "{lines:?}");
+        assert_eq!(lines.first().copied(), Some("line 19"));
+        assert_eq!(lines.last().copied(), Some("line 30"));
+        assert!(!rendered.contains("\x1b["), "ANSI escapes must be stripped");
+        assert_eq!(render_scrollback_lines(b"", 10, 80, 400), "");
     }
 }

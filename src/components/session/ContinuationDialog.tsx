@@ -326,7 +326,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, revi
         <HandoffScene className="mb-8 mt-6" />
         <DialogHeader>
           <DialogTitle className="text-base font-semibold">{hasPrompt ? (retry ? "Retry in a new chat" : "Second opinion") : into ? "Link to a Project" : "Continue in New Session"}</DialogTitle>
-          <DialogDescription className="text-[13px] text-muted-foreground">
+          <DialogDescription className="text-xs text-muted-foreground">
             {hasPrompt && retry ? `Sends the failed turn's prompt to ${agentName} again, in a new tab in this workspace.` : hasPrompt ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new tab in this workspace.` : into
               ? `Opens a new session in ${into.project.name} that carries over this chat's context. This chat is archived once it starts.`
               : "Opens a new conversation that carries over this chat's context, so the agent picks up where it left off. This chat stays open."}

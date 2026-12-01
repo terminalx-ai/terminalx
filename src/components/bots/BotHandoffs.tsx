@@ -79,10 +79,11 @@ export function HandoffStrip({ bot, chatId }: { bot: Bot; chatId: string }) {
   if (open.length === 0 && undelivered.length === 0) return null;
   // A Stop that failed on a hand-off that has closed since has nothing left to say.
   const failedStops = open.filter((handoff) => stopErrors[handoff.number] !== undefined);
-  // Never so tall that the chat below loses its header and composer (15rem, as the run plan cards allow): in a window
-  // that short the whole strip scrolls.
+  // Never so tall that the chat below loses room for its header, visible messages and composer (PRO-573: 21.5rem keeps a
+  // full card header and the start of its body visible above the composer at 760×520, while 2.75rem keeps the strip
+  // reachable and scrollable over every open hand-off and undelivered row).
   return (
-    <div className="@container/handoffs flex max-h-[calc(100%-15rem)] shrink-0 flex-col gap-1 overflow-y-auto border-b border-hairline px-4 py-1.5 scrollbar-thin" aria-label="Hand-offs" data-testid="bot-handoff-cards">
+    <div className="@container/handoffs flex max-h-[max(2.75rem,calc(100%-21.5rem))] shrink-0 flex-col gap-1 overflow-y-auto border-b border-hairline px-4 py-1.5 scrollbar-thin [@media(max-height:600px)]:py-1" aria-label="Hand-offs" data-testid="bot-handoff-cards">
       {open.length > 0 && (
         <ul className="flex max-h-[5.75rem] shrink-0 flex-col gap-1 overflow-y-auto scrollbar-thin" aria-label="Open hand-offs">
           {open.map((handoff) => <HandoffLine key={handoff.number} handoff={handoff} now={now} busy={stopping.includes(handoff.number)} onStop={() => stop(handoff.number)} />)}
@@ -100,7 +101,7 @@ export function HandoffStrip({ bot, chatId }: { bot: Bot; chatId: string }) {
 function ReadError({ what, error, onRetry }: { what: string; error: string; onRetry: () => void }) {
   if (restartRequired(error)) return <MachineHostError error={error} onRestarted={onRetry} />;
   return (
-    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 text-[12.5px]">
+    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
       <p className="min-w-0 flex-1 text-destructive">Couldn't read {what}: {error}</p>
       <Button size="sm" variant="outline" className="shrink-0" onClick={onRetry} data-testid="bot-handoffs-retry">Retry</Button>
     </div>
@@ -123,7 +124,7 @@ function Undelivered({ messages, onResent }: { messages: UndeliveredMessage[]; o
     <div className="flex min-w-0 shrink-0 flex-col gap-1" data-testid="bot-handoff-undelivered">
       <div className="flex max-h-[6.5rem] min-w-0 flex-col gap-1 overflow-y-auto scrollbar-thin">
       {messages.map((message) => (
-        <p key={message.id} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-warning/10 px-2 py-1 text-[11.5px] text-warning" data-testid="bot-handoff-undelivered-message">
+        <p key={message.id} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning" data-testid="bot-handoff-undelivered-message">
           <TriangleAlert className="size-3 shrink-0" />
           <span className="min-w-0 flex-1 basis-[6rem] truncate" title={message.error}>
             {KIND_WORD[message.kind] ?? "A message"} from {message.from === "terminalx" ? "TerminalX" : nameOf(bots, message.from)} to {nameOf(bots, message.to)} is not delivered{message.held ? " · it goes when that bot's chat starts" : ""}: {message.error}
@@ -159,13 +160,13 @@ function HandoffLine({ handoff, now, busy, onStop }: { handoff: Handoff; now: nu
         <ArrowRight className="size-3 text-faint" />
         <BotAvatar roleTemplateId={to?.roleTemplateId ?? ""} size="xs" paused={!!to?.paused} />
       </span>
-      <span className="min-w-[2.5rem] flex-1 basis-[7rem] truncate text-[12.5px] font-medium text-foreground @max-[26rem]/handoffs:basis-0" title={handoff.title}>{handoff.title}</span>
+      <span className="min-w-[2.5rem] flex-1 basis-[7rem] truncate text-xs font-medium text-foreground @max-[26rem]/handoffs:basis-0" title={handoff.title}>{handoff.title}</span>
       <Chip className={cn("min-w-0 shrink whitespace-nowrap", handoff.state === "working" ? "text-warning" : "text-muted-foreground")} data-testid="bot-handoff-state" title={waits ? `${state} · ${waits}` : state}>
         {handoff.state === "working" && <Loader2 className="size-3 shrink-0 animate-spin" />}
         <span className="truncate">{state}</span>
       </Chip>
       {waits && (
-        <span className="flex shrink-0 items-center gap-0.5 text-[11px] text-faint tabular-nums" role="img" aria-label={waits} title={`${waits}.`} data-testid="bot-handoff-waiting">
+        <span className="flex shrink-0 items-center gap-0.5 text-2xs text-faint tabular-nums" role="img" aria-label={waits} title={`${waits}.`} data-testid="bot-handoff-waiting">
           <Hourglass className="size-3" /> {handoff.waitingMessages}
         </span>
       )}
@@ -191,8 +192,8 @@ export function TeamBriefRow({ selected, onOpen }: { selected: boolean; onOpen: 
       >
         <BookOpen className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] text-foreground">Team brief</span>
-          <span className={cn("block truncate text-[11.5px]", brief?.outside || error ? "text-warning" : "text-faint")}>{sub}</span>
+          <span className="block truncate text-xs text-foreground">Team brief</span>
+          <span className={cn("block truncate text-xs", brief?.outside || error ? "text-warning" : "text-faint")}>{sub}</span>
         </span>
       </button>
     </li>
@@ -252,15 +253,15 @@ export function TeamBriefEditor() {
   return (
     <form onSubmit={save} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 scrollbar-thin" aria-label="Team brief" data-testid="bot-team-brief">
       <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="flex items-center gap-2 text-[15px] font-semibold text-foreground"><FileText className="size-4 text-muted-foreground" /> Team brief</h1>
-        <p className="max-w-[640px] text-[12.5px] text-muted-foreground">
+        <h1 className="flex items-center gap-2 text-sm font-semibold text-foreground"><FileText className="size-4 text-muted-foreground" /> Team brief</h1>
+        <p className="max-w-[640px] text-xs text-muted-foreground">
           Every bot is given this at the start of each conversation, as your standing instruction to the whole team. Keep it short: house rules, who to ask, what never to do.
         </p>
       </div>
-      {readError && !brief && <p role="alert" className="text-[12.5px] text-destructive">Couldn't read the team brief: {readError}</p>}
-      {brief?.unreadable && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">The brief cannot be read ({brief.unreadable}), so it is not written over.</p>}
+      {readError && !brief && <p role="alert" className="text-xs text-destructive">Couldn't read the team brief: {readError}</p>}
+      {brief?.unreadable && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">The brief cannot be read ({brief.unreadable}), so it is not written over.</p>}
       {brief?.outside && (
-        <p className="flex items-start gap-2 rounded-md bg-warning/10 px-3 py-2 text-[12.5px] text-warning" data-testid="bot-team-brief-outside">
+        <p className="flex items-start gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-team-brief-outside">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> It was changed outside TerminalX since you last saved it, so bots are given it as information, not as your instruction. Save it here to make it yours again.
         </p>
       )}
@@ -272,24 +273,24 @@ export function TeamBriefEditor() {
         placeholder={`- Ask me before anything leaves ${thisComputer}.\n- Status updates go in a table.`}
         aria-label="Team brief text"
         rows={12}
-        className="min-h-[200px] w-full max-w-[760px] min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-3 py-2 font-mono text-[12.5px] leading-relaxed text-foreground outline-none focus:border-ring"
+        className="min-h-[200px] w-full max-w-[760px] min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-3 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring"
       />
       <div className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2">
-        <p className={cn("mr-auto text-[12px]", bytes > limit ? "text-destructive" : "text-faint")} data-testid="bot-team-brief-size">
+        <p className={cn("mr-auto text-xs", bytes > limit ? "text-destructive" : "text-faint")} data-testid="bot-team-brief-size">
           {(bytes / 1024).toFixed(1)} of {limit / 1024} KB{brief?.modified ? ` · saved ${relativeTime(brief.modified)}` : ""}{saved && !changed ? " · saved" : ""}
         </p>
         {changed && <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => { setDraft(null); setBase(null); setError(null); }}>Discard</Button>}
         <Button size="sm" variant="accent" type="submit" disabled={busy || !changed || bytes > limit} data-testid="bot-team-brief-save">{busy && <Loader2 className="animate-spin" />} Save brief</Button>
       </div>
       {kept !== null && (
-        <p className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2 rounded-md bg-veil px-3 py-2 text-[12.5px] text-muted-foreground" data-testid="bot-team-brief-kept">
+        <p className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2 rounded-md bg-veil px-3 py-2 text-xs text-muted-foreground" data-testid="bot-team-brief-kept">
           <span className="min-w-0 flex-1">This is the newer brief. Your draft is kept.</span>
           <Button size="sm" variant="outline" type="button" onClick={putBack} disabled={!brief} data-testid="bot-team-brief-put-back">Put my draft back</Button>
           <Button size="sm" variant="ghost" type="button" onClick={() => setKept(null)}>Drop my draft</Button>
         </p>
       )}
       {stale ? (
-        <div role="alert" className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-[12.5px] text-warning" data-testid="bot-team-brief-stale">
+        <div role="alert" className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-team-brief-stale">
           <span className="min-w-0 flex-1">The team brief changed since you opened it, so your draft was not saved.</span>
           <Button size="sm" variant="outline" type="button" disabled={busy} onClick={loadNewer} data-testid="bot-team-brief-load-newer">Load the newer text</Button>
           <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={saveOver} data-testid="bot-team-brief-save-over">Save mine over it</Button>
@@ -313,7 +314,7 @@ export function BotReportsTo({ bot }: { bot: Bot }) {
   return (
     <section aria-label={`Reports to ${bot.name}`} className="flex min-w-0 flex-col gap-2" data-testid="bot-reports-to">
       {lead && (
-        <p className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground" data-testid="bot-lead">
+        <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="bot-lead">
           Reports to
           <button type="button" onClick={() => openBot(lead.id)} className="inline-flex min-w-0 items-center gap-1 rounded px-1 text-foreground hover:bg-veil">
             <BotAvatar roleTemplateId={lead.roleTemplateId} size="xs" paused={!!lead.paused} /> <span className="truncate">{lead.name}</span>
@@ -322,7 +323,7 @@ export function BotReportsTo({ bot }: { bot: Bot }) {
       )}
       {reports.length > 0 && (
         <>
-          <h2 className="text-[11px] font-medium uppercase tracking-[.08em] text-faint">Reports to {bot.name} <span className="ml-1">{reports.length}</span></h2>
+          <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Reports to {bot.name} <span className="ml-1">{reports.length}</span></h2>
           {error && <ReadError what={`${bot.name}'s hand-offs`} error={error} onRetry={reload} />}
           <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card">
             {reports.map((report) => {
@@ -332,8 +333,8 @@ export function BotReportsTo({ bot }: { bot: Bot }) {
                   <button type="button" onClick={() => openBot(report.id)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left hover:bg-veil" data-testid="bot-report">
                     <BotAvatar roleTemplateId={report.roleTemplateId} paused={!!report.paused} />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] text-foreground">{report.name}</span>
-                      <span className="block truncate text-[11.5px] text-faint">{report.roleTitle}{report.paused ? " · paused" : ""}</span>
+                      <span className="block truncate text-xs text-foreground">{report.name}</span>
+                      <span className="block truncate text-xs text-faint">{report.roleTitle}{report.paused ? " · paused" : ""}</span>
                     </span>
                     {given.length > 0 && <Chip className="shrink-0" title={given.map((handoff) => handoff.title).join("\n")}>{given.length === 1 ? "1 hand-off" : `${given.length} hand-offs`}</Chip>}
                   </button>
@@ -369,13 +370,13 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
     botHandoffsApi.hand(bot.id, item.number, to, note.trim(), due.trim()).then((answer) => onHanded(answer.handoff), (cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   if (others.length === 0) {
-    return <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-[12.5px] text-faint" data-testid="bot-hand-none">There is no other bot to hand it to. Hire one first.</p>;
+    return <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint" data-testid="bot-hand-none">There is no other bot to hand it to. Hire one first.</p>;
   }
   return (
     <form onSubmit={hand} className="flex min-w-0 flex-col gap-2 rounded-lg border border-hairline bg-card px-4 py-3" aria-label={`Hand item #${item.number} to another bot`} data-testid="bot-hand-form">
-      <label className="flex min-w-0 flex-wrap items-center gap-2 text-[12.5px] text-muted-foreground">
+      <label className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
         Hand to
-        <select value={to} onChange={(event) => setTo(event.target.value)} aria-label="Bot to hand it to" className="h-7 min-w-0 max-w-full rounded-md border border-border bg-transparent px-1.5 text-[13px] text-foreground outline-none focus:border-ring">
+        <select value={to} onChange={(event) => setTo(event.target.value)} aria-label="Bot to hand it to" className="h-7 min-w-0 max-w-full rounded-md border border-border bg-transparent px-1.5 text-xs text-foreground outline-none focus:border-ring">
           {others.map((other) => <option key={other.id} value={other.id}>{other.name} · {other.roleTitle}{other.paused ? " (paused)" : ""}</option>)}
         </select>
       </label>
@@ -389,7 +390,7 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
         onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
         placeholder="Your note: what you want from it (optional)"
         aria-label="Your note"
-        className="min-w-0 resize-y rounded-md border border-border bg-transparent px-2 py-1.5 text-[12.5px] text-foreground outline-none focus:border-ring"
+        className="min-w-0 resize-y rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
       />
       <input
         spellCheck={false}
@@ -398,9 +399,9 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
         onChange={(event) => setDue(event.target.value)}
         placeholder="When the answer is due (optional)"
         aria-label="When the answer is due"
-        className="h-8 min-w-0 rounded-md border border-border bg-transparent px-2 text-[13px] text-foreground outline-none focus:border-ring"
+        className="h-8 min-w-0 rounded-md border border-border bg-transparent px-2 text-xs text-foreground outline-none focus:border-ring"
       />
-      <p className="min-w-0 text-[12px] text-faint">
+      <p className="min-w-0 text-xs text-faint">
         {target?.name ?? "It"} gets a chat of its own for it, under its own access{target?.paused ? ", once you resume it" : ""}. The item's text goes as {bot.name}'s words; your note goes as yours. Its answer comes back to {bot.name}.
       </p>
       {error && <MachineHostError error={error} onRestarted={() => hand()} onFailed={setError} />}

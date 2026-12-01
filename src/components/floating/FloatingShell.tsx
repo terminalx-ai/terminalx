@@ -14,6 +14,7 @@ import { CloseUndoNotices } from "@/components/ui/CloseUndoNotices";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { DeviceStatus } from "@/components/pairing/DeviceStatus";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { BypassDialog } from "@/components/session/BypassDialog";
 import { NewSessionView } from "@/components/session/NewSessionView";
 import { QuickChatMenuItems, RenameSessionItem } from "@/components/session/QuickChatMenuItems";
@@ -26,12 +27,14 @@ import { cn } from "@/lib/cn";
 import { confirmDeleteSession } from "@/lib/deleteSessionFlow";
 import { bootFloating, hideFloatingWindow, saveFloatingSettings, setFloatingSession, useFloating } from "@/lib/floating";
 import { hasEscapeOverlay, inTerminal, useShortcut } from "@/lib/hotkeys";
+import { toggleMode } from "@/lib/theme";
 import { loadModels } from "@/lib/models";
 import { startNotifications } from "@/lib/notify";
 import { bootPairing } from "@/lib/pairing";
 import { isQuickChat, quickChatsOf } from "@/lib/quickChats";
 import { bootSessions, openTarget, selectSession, useSessionStore } from "@/lib/sessions";
 import { subscribeTabPty } from "@/lib/tabViews";
+import { subscribeTerminals } from "@/lib/terminal";
 import { getTerminalState } from "@/lib/terminal";
 import { sessionStatus, TAB_STATUS_LABEL, type SessionEntry, type TabStatus } from "@/types/session";
 import { WindowControls } from "@/components/layout/WindowControls";
@@ -74,6 +77,7 @@ export function FloatingShell() {
   useEffect(() => {
     void subscribeAgentEvents();
     void subscribeTabPty();
+    void subscribeTerminals();
     void bootSessions();
     void bootPairing();
     void loadModels();
@@ -117,6 +121,7 @@ export function FloatingShell() {
     requestAnimationFrame(focusPrompt);
   }, []);
   useShortcut("app.newSession", newChat);
+  useShortcut("app.toggleMode", toggleMode);
 
   // Shown again (the shortcut, the tray, a notification): ready to type.
   const visible = standalone || floating.visible;
@@ -169,7 +174,7 @@ export function FloatingShell() {
         </main>
       ) : (
         <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-          <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2" style={{ paddingLeft: TITLEBAR_INSET }}>
+          <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }}>
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm">
               <QuickChatSwitcher current={null} onNew={newChat} />
             </div>
@@ -299,7 +304,7 @@ function QuickChatSwitcher({ current, onNew }: { current: SessionEntry | null; o
               );
             })}
             {chats.length > recent.length && (
-              <div role="note" className="px-2 py-1 text-[11px] text-muted-foreground">
+              <div role="note" className="px-2 py-1 text-2xs text-muted-foreground">
                 {chats.length - recent.length} older {chats.length - recent.length === 1 ? "chat is" : "chats are"} listed under Quick chats in the main window.
               </div>
             )}

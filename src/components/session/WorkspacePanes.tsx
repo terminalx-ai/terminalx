@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
@@ -9,37 +9,34 @@ import { tabViewIn } from "@/lib/tabFront";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
 import { isTerminalTab } from "@/lib/tabFront";
 import { useShortcutKeys } from "@/lib/hotkeys";
-import { useSessionStore } from "@/lib/sessions";
 import { Kbd } from "@/components/ui/tooltip";
 import { MessageSquare, SquareTerminal } from "@/icons";
-import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
-import type { SelectedSessionTab } from "@/lib/terminal";
+import { useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import type { SessionEntry } from "@/types/session";
 import type { CloudSessionModel } from "@/lib/cloudSession";
-import { BrowserView } from "@/components/browser/BrowserView";
-import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
-import { ReviewTab } from "@/components/editor/EditorSplit";
 import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { TerminalView } from "@/components/terminal/TerminalView";
+import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { EmptySession } from "./EmptySession";
 import { TabView } from "./TabView";
 import { TabActions } from "./TabStrip";
 import { WorkspaceTabStrip, stripTabId } from "./WorkspaceTabStrip";
 
+const BrowserView = lazy(() => import("@/components/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
+const ReviewTab = lazy(() => import("@/components/editor/EditorSplit").then((m) => ({ default: m.ReviewTab })));
+
 /** Stable, keyed tab bodies share a grid: moving a tab never remounts its chat,
  * composer or xterm. Both visible terminals observe their own changing boxes. */
 /**
  * The switch at the right end of a pane's tab strip (PRO-381, screen 03.14):
- * "⇧⌘T terminal view" over a chat, and over its terminal view which agent
- * runs there ("Claude Code · same process"), which switches back. A tab that
+ * a terminal icon and the configured shortcut over a chat, and a chat icon to switch back. A tab that
  * is a terminal (#437) offers it only when it held a conversation.
  */
 export function TerminalViewSwitch({ session, tab, onToggle }: { session: SessionEntry; tab: TabEntry; /** A remote tab's switch, through its runtime (`RemoteTabs.terminalView`); a local tab's is `toggleTabView`. */ onToggle?: () => void }) {
   const views = useTabViews();
   const keys = useShortcutKeys("session.toggleTerminalView");
-  const agent = useSessionStore().harnesses.find((harness) => harness.id === tab.harness)?.name ?? cloudAgentLabel(tab.harness);
   const terminal = isTerminalTab(tab);
   if (terminal && !tab.providerSessionId && !tab.history?.length) return null;
   const on = tabViewIn(views.views, tab) === "terminal";
@@ -47,10 +44,9 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
   return (
     <button type="button" data-testid="strip-terminal-view" aria-label={label} title={label} aria-pressed={on} disabled={!!views.switching[tab.id]}
       onClick={() => (onToggle ? onToggle() : void toggleTabView(session, tab))}
-      className={cn("flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 text-[12px] text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60")}>
-      {/* A narrow strip keeps its room for the tabs: the switch is then its keys, or an icon, alone. */}
-      {on ? <><MessageSquare className="size-3.5 @[560px]/strip:hidden" aria-hidden /><span className="hidden @[560px]/strip:inline">{agent} · same process</span></>
-        : <>{keys.length ? <Kbd>{joinKeycaps(keys)}</Kbd> : <SquareTerminal className="size-3.5 @[560px]/strip:hidden" aria-hidden />}<span className="hidden @[560px]/strip:inline">terminal view</span></>}
+      className={cn("flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 text-xs text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60")}>
+      {on ? <MessageSquare className="size-3.5" aria-hidden />
+        : <>{keys.length > 0 && <Kbd>{joinKeycaps(keys)}</Kbd>}<SquareTerminal className="size-3.5" aria-hidden /></>}
     </button>
   );
 }
@@ -82,7 +78,17 @@ export interface RemotePaneParts {
   empty: ReactNode;
 }
 
-export function WorkspacePanes({ session, selected, strip, layout, selectionRequested, continuationOpen, remote }: {
+/** Defer mounting a hidden tab's body until it becomes active for the first time, then keep it alive across tab switches. */
+export function LazyTabBody({ active, children }: { active: boolean; children: ReactNode }) {
+  const [everActive, setEverActive] = useState(active);
+  useEffect(() => {
+    if (active) setEverActive(true);
+  }, [active]);
+  if (!everActive && !active) return null;
+  return <>{children}</>;
+}
+
+export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, strip, layout, selectionRequested, continuationOpen, remote }: {
   session: SessionEntry;
   selected: SelectedSessionTab | null;
   strip: boolean;
@@ -194,18 +200,22 @@ export function WorkspacePanes({ session, selected, strip, layout, selectionRequ
           style={{ gridColumn: index * 2 + 1, gridRow: showStrip ? 2 : 1 }}
           onPointerDownCapture={() => { if (active) focusPane(pane.id); }} onFocusCapture={() => { if (active) focusPane(pane.id); }}>
           {tab.kind === "agent" && remote ? (
-            <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen}
-              backend={remote.cloud.backend} gitSource={remote.cloud.gitSource} workspace={remote.cloud.removableWorkspace} />
-          ) : tab.kind === "agent" ? <>
-            <EnvironmentNotice id={tab.tab.pane ?? `tab:${tab.id}`} active={active && tabViewIn(views.views, tab.tab) !== "terminal"} />
-            <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen} workspace={localRemovableWorkspace(owner)} />
-          </> : tab.kind === "terminal" && remote ? (
+            <LazyTabBody active={active}>
+              <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen}
+                backend={remote.cloud.backend} gitSource={remote.cloud.gitSource} workspace={remote.cloud.removableWorkspace} />
+            </LazyTabBody>
+          ) : tab.kind === "agent" ? (
+            <LazyTabBody active={active}>
+              <EnvironmentNotice id={tab.tab.pane ?? `tab:${tab.id}`} active={active && tabViewIn(views.views, tab.tab) !== "terminal"} />
+              <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen} workspace={localRemovableWorkspace(owner)} />
+            </LazyTabBody>
+          ) : tab.kind === "terminal" && remote ? (
             <RemoteTerminal cloud={remote.cloud} id={tab.id} active={active} />
           ) : tab.kind === "terminal" ? <>
             <TerminalView id={tab.id} visible={active} focused={active && pane.id === focused.id} moveToDock />
-            {tab.pane.exited && <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-[11px] text-muted-foreground hairline">Process exited{tab.pane.exitCode != null ? ` (${tab.pane.exitCode})` : ""}.</div>}
-          </> : tab.kind === "review" ? <ReviewTab entry={peerEditor(tab)} visible={active} focused={active && pane.id === focused.id} embedded />
-          : <BrowserView session={session} page={tab.page} active={active} />}
+            {tab.pane.exited && <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">Process exited{tab.pane.exitCode != null ? ` (${tab.pane.exitCode})` : ""}.</div>}
+          </> : tab.kind === "review" ? <Suspense fallback={null}><ReviewTab entry={peerEditor(tab)} visible={active} focused={active && pane.id === focused.id} embedded /></Suspense>
+          : active ? <Suspense fallback={null}><BrowserView session={session} page={tab.page} active={active} /></Suspense> : null}
         </div>;
       })}
       {!selected && !split && <div className="flex min-h-0 flex-col" style={{ gridColumn: 1, gridRow: showStrip ? 2 : 1 }}>{remote ? remote.empty : <EmptySession session={session} />}</div>}
@@ -213,12 +223,26 @@ export function WorkspacePanes({ session, selected, strip, layout, selectionRequ
         style={dragTarget === "right" ? { right: 0, width: split ? `${(1 - ratio) * 100}%` : "50%" } : { left: 0, width: `${ratio * 100}%` }}>{split ? "Move to pane" : "Split right"}</div>}
     </div>
   );
-}
+});
 
-/** A runtime's shell in a pane: attached while it is on screen, as the cloud view always has (a hidden one streams nothing). */
+/** A runtime's shell (or a local synced-folder PTY) in a pane. */
 function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: string; active: boolean }) {
   const terminal = cloud.terminals.find((candidate) => candidate.id === id);
-  if (!active || !terminal || !cloud.client) return null;
+  const localPane = useTerminals().panes.find((pane) => pane.id === id);
+  if (!active) return null;
+  if (localPane && !terminal) {
+    return (
+      <>
+        <TerminalView id={localPane.id} visible={active} shell />
+        {localPane.exited && (
+          <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
+            Process exited{localPane.exitCode != null ? ` (${localPane.exitCode})` : ""}.
+          </div>
+        )}
+      </>
+    );
+  }
+  if (!terminal || !cloud.client) return null;
   return (
     <CloudTerminalPane
       workspace={cloud.workspaceKey}

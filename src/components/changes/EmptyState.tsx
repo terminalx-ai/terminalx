@@ -15,7 +15,7 @@ export function EmptyState({ icon, title, children, actions, className, role = "
 }) {
   return <div role={role} className={cn("animate-panel-content flex flex-col items-center px-6 pb-6 pt-14 text-center", className)} data-testid="changes-empty-state">
     <div aria-hidden className="mb-3 grid size-10 place-items-center rounded-lg bg-veil-raised text-muted-foreground [&_svg]:size-[18px]">{icon}</div>
-    <p className="text-[13px] font-medium text-foreground">{title}</p>
+    <p className="text-xs font-medium text-foreground">{title}</p>
     {children && <div className="mt-1 max-w-[400px] text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{children}</div>}
     {actions && <div className="mt-3 flex flex-wrap justify-center gap-2">{actions}</div>}
   </div>;

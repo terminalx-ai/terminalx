@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DownloadEvent } from "@tauri-apps/plugin-updater";
+import { UpdateStageError } from "@/lib/updateErrors";
 
 export interface Update {
   version: string;
@@ -19,9 +20,17 @@ export async function check({ headers }: { headers: { "X-Raccoon-Channel": strin
     async downloadAndInstall(onmessage, beforeInstall) {
       const progress = new Channel<DownloadEvent>();
       progress.onmessage = onmessage;
-      await invoke("app_update_download", { id: found.id, progress });
+      try {
+        await invoke("app_update_download", { id: found.id, progress });
+      } catch (error) {
+        throw new UpdateStageError("download", error);
+      }
       await beforeInstall?.();
-      await invoke("app_update_apply", { id: found.id });
+      try {
+        await invoke("app_update_apply", { id: found.id });
+      } catch (error) {
+        throw new UpdateStageError("install", error);
+      }
     },
   };
 }

@@ -233,7 +233,7 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
       <ul className="mt-1.5 flex flex-col gap-0.5">
         {data.reviewers.map((reviewer) => <li key={`${reviewer.kind}:${reviewer.login}`} className="flex h-7 min-w-0 items-center gap-2" data-testid="pr-reviewer">
           <Avatar login={reviewer.login} />
-          <span className="min-w-0 truncate text-[12.5px] text-foreground" title={reviewer.login}>{reviewer.name ?? reviewer.login}</span>
+          <span className="min-w-0 truncate text-xs text-foreground" title={reviewer.login}>{reviewer.name ?? reviewer.login}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             <ReviewerState reviewer={reviewer} />
             {editable && open && reviewer.kind !== "bot" && <>
@@ -242,15 +242,15 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
             </>}
           </span>
         </li>)}
-        {!data.reviewers.length && <li className="text-[12px] text-faint">No reviewers yet.</li>}
+        {!data.reviewers.length && <li className="text-xs text-faint">No reviewers yet.</li>}
       </ul>
       {canRequest && requesting && <div className="mt-1.5">
-        <input autoFocus aria-label="Search reviewers" placeholder="Request a reviewer…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setRequesting(false); setQuery(""); } }} disabled={working} className="h-7 w-full rounded-md border border-hairline bg-transparent px-2 text-[12px] outline-none focus:border-ring" />
+        <input autoFocus aria-label="Search reviewers" placeholder="Request a reviewer…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setRequesting(false); setQuery(""); } }} disabled={working} className="h-7 w-full rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring" />
         {searching && <p className="mt-1 text-faint">Searching…</p>}
         {searchError && <p role="alert" className="mt-1 text-destructive">{searchError}</p>}
         {query.trim().length >= 2 && !searching && !searchError && <ul aria-label="Reviewer search results" className="mt-1 flex flex-col gap-0.5">
           {candidates.map((login) => <li key={login} className="flex h-7 min-w-0 items-center gap-2">
-            <Avatar login={login} /><span className="min-w-0 flex-1 truncate text-[12.5px]">{login}</span>
+            <Avatar login={login} /><span className="min-w-0 flex-1 truncate text-xs">{login}</span>
             <Button size="xs" variant="secondary" aria-label={`Request ${login}`} disabled={working || data.reviewers.some((reviewer) => reviewer.requested && reviewer.login.toLowerCase() === login.toLowerCase())} onClick={() => void act({ kind: "request", login, team: false })}>Request</Button>
           </li>)}
           {!candidates.length && <li className="text-faint">No matching users.</li>}
@@ -262,17 +262,17 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
       <SectionHead title="Description" action={editable && !editing && <SectionAction aria-label="Edit title and description" onClick={() => { setTitle(data.title); setBody(data.body); setEditBase({ title: data.title, body: data.body }); setEditing(true); }}>Edit</SectionAction>} />
       <div className="mt-1">
         {editing ? <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (editBase) void act({ kind: "edit", title: title.trim(), body, expectedTitle: editBase.title, expectedBody: editBase.body }); }}>
-          <input aria-label="Pull request title" value={title} onChange={(event) => setTitle(event.target.value)} disabled={working} className="h-8 rounded-md border border-hairline bg-transparent px-2 text-[12.5px]" />
-          <textarea aria-label="Pull request description" value={body} onChange={(event) => setBody(event.target.value)} disabled={working} rows={8} className="rounded-md border border-hairline bg-transparent p-2 text-[12.5px]" />
+          <input aria-label="Pull request title" value={title} onChange={(event) => setTitle(event.target.value)} disabled={working} className="h-8 rounded-md border border-hairline bg-transparent px-2 text-xs" />
+          <textarea aria-label="Pull request description" value={body} onChange={(event) => setBody(event.target.value)} disabled={working} rows={8} className="rounded-md border border-hairline bg-transparent p-2 text-xs" />
           <div className="flex gap-1"><Button type="submit" size="xs" variant="accent" disabled={!title.trim() || working || !editable}>Save</Button><Button type="button" size="xs" variant="ghost" disabled={working} onClick={() => setEditing(false)}>Cancel</Button></div>
-        </form> : data.body ? <div className="prose-pr" data-testid="pr-description"><Markdown text={data.body} remoteImages={false} webLinksOnly /></div> : <p className="text-[12.5px] text-faint">No description.</p>}
+        </form> : data.body ? <div className="prose-pr" data-testid="pr-description"><Markdown text={data.body} remoteImages={false} webLinksOnly /></div> : <p className="text-xs text-faint">No description.</p>}
       </div>
     </section>}
     {data && <section aria-label="Activity">
       <SectionHead title="Activity" summary={`${items.length}`} action={<SectionAction aria-label="Activity order" title={order === "oldest" ? "Showing oldest first" : "Showing newest first"} onClick={() => setOrder(order === "oldest" ? "newest" : "oldest")}>{order === "oldest" ? "Oldest first" : "Newest first"}<ArrowDownUp className="size-3" /></SectionAction>} />
       <div className="mt-1.5 max-h-[32rem] overflow-y-auto overscroll-contain scrollbar-thin" aria-label="Pull request activity" tabIndex={0}>
         {items.map((item) => <ActivityItem key={item.id} item={item} />)}
-        {!items.length && <p className="text-[12px] text-faint">No activity yet.</p>}
+        {!items.length && <p className="text-xs text-faint">No activity yet.</p>}
       </div>
     </section>}
   </div>;
@@ -288,17 +288,17 @@ export function SectionHead({ title, summary, action }: { title: string; summary
 }
 
 export function SectionAction({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button type="button" className={cn("flex items-center gap-1 rounded text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50", className)} {...props} />;
+  return <button type="button" className={cn("flex items-center gap-1 rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50", className)} {...props} />;
 }
 
 function TextAction({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button type="button" className={cn("rounded text-[12px] text-faint outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50", className)} {...props} />;
+  return <button type="button" className={cn("rounded text-xs text-faint outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50", className)} {...props} />;
 }
 
 const TINT = { info: "bg-info/15 text-info", accent: "bg-accent/15 text-accent", merged: "bg-merged/15 text-merged", add: "bg-add/15 text-add" } as const;
 
 function Avatar({ login }: { login: string }) {
-  return <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-full text-[9px] font-semibold", TINT[authorTint(login)])}>{authorInitials(login.split("/").pop() ?? login)}</span>;
+  return <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-full text-3xs font-semibold", TINT[authorTint(login)])}>{authorInitials(login.split("/").pop() ?? login)}</span>;
 }
 
 /** "2h", "18h", "Nov 3": an age at the end of a row. */
@@ -311,7 +311,7 @@ function ReviewerState({ reviewer }: { reviewer: PrReviewer }) {
     : reviewer.state === "CHANGES_REQUESTED" ? [CircleX, "Changes requested", "text-destructive"]
     : reviewer.state === "DISMISSED" ? [CircleX, "Dismissed", "text-faint"]
     : [MessageSquare, stateLabel(reviewer.state), "text-muted-foreground"];
-  return <span className={cn("flex items-center gap-1 text-[12px]", tone)} title={reviewer.at ? new Date(reviewer.at).toLocaleString() : undefined}>
+  return <span className={cn("flex items-center gap-1 text-xs", tone)} title={reviewer.at ? new Date(reviewer.at).toLocaleString() : undefined}>
     <Icon aria-hidden className="size-3.25" />{label}{when && ` · ${when}`}
   </span>;
 }
@@ -350,11 +350,11 @@ function MergedCard({ number, base, url, conversation }: { number: number; base:
   return <section aria-label="Merged pull request" data-testid="pr-merged-card" className="grid gap-1 rounded-lg border border-merged/30 bg-merged/5 px-3 py-3">
     <div className="flex min-w-0 items-center gap-2">
       <GitMerge aria-hidden className="size-4 shrink-0 text-merged" />
-      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">Merged into <span className="font-mono text-[12.5px]">{base || "its base"}</span></span>
-      <span className="ml-auto shrink-0 font-mono text-[12px] text-faint">#{number}</span>
+      <span className="min-w-0 truncate text-xs font-medium text-foreground">Merged into <span className="font-mono text-xs">{base || "its base"}</span></span>
+      <span className="ml-auto shrink-0 font-mono text-xs text-faint">#{number}</span>
     </div>
-    {line && <div className="pl-6 text-[12px] text-muted-foreground" data-testid="pr-merged-by">{line}</div>}
-    {merged?.branchDeleted && <div className="pl-6 text-[12px] text-muted-foreground">Remote branch deleted on GitHub</div>}
+    {line && <div className="pl-6 text-xs text-muted-foreground" data-testid="pr-merged-by">{line}</div>}
+    {merged?.branchDeleted && <div className="pl-6 text-xs text-muted-foreground">Remote branch deleted on GitHub</div>}
   </section>;
 }
 
@@ -389,7 +389,7 @@ const ActivityItem = memo(function ActivityItem({ item }: { item: PrActivity }) 
     </span>
     <time dateTime={item.at} title={new Date(item.at).toLocaleString()} className="ml-auto shrink-0 pl-2 text-faint">{age(item.at)}</time>
   </>;
-  return <div data-testid="pr-activity-item" className="py-0.5 pr-2 text-[12px]">
+  return <div data-testid="pr-activity-item" className="py-0.5 pr-2 text-xs">
     {text ? <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex h-6 w-full min-w-0 items-center gap-2 rounded text-left outline-none hover:bg-veil focus-visible:ring-1 focus-visible:ring-ring">{line}</button>
       : <div className="flex h-6 min-w-0 items-center gap-2">{line}</div>}
     {open && <div className="prose-pr mb-1.5 ml-5 mt-0.5">

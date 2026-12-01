@@ -389,7 +389,7 @@ pub(crate) fn shareable_url(target: &str) -> bool {
         && url::Url::parse(target).is_ok_and(|url| url.scheme() == "https" && url.host().is_some_and(|host| public_host(&host)))
 }
 
-fn public_host(host: &url::Host<&str>) -> bool {
+pub(super) fn public_host(host: &url::Host<&str>) -> bool {
     use std::net::{Ipv4Addr, Ipv6Addr};
     let v4 = |ip: Ipv4Addr| {
         let [a, b, ..] = ip.octets();

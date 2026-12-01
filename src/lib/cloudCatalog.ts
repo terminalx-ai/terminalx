@@ -908,7 +908,7 @@ export function refreshCloudWorkspaces(orgId: string | null = defaultOrgId(getAc
 
 /** While the window can be seen or has the focus. */
 export const POLL_FOCUSED_MS = 30_000;
-export const POLL_CHANGING_MS = 3_000;
+export const POLL_CHANGING_MS = 750;
 /** While the window is hidden: minimized, on another space, or wholly covered by other windows. */
 export const POLL_BACKGROUND_MS = 120_000;
 /** A burst of access changes (a share dialog, several role notifications) lists once. */

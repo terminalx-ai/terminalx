@@ -271,10 +271,10 @@ export function OrganizationGithubApp({
   return (
     <div className="rounded-lg border border-hairline p-3">
       {header}
-      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
         Cloud workspaces reach GitHub through a GitHub App installed on your GitHub account or organization. Each workspace gets short-lived access to the repositories chosen here, and nothing else.
       </p>
-      {!canManage && <p className="mt-1 text-[11px] text-muted-foreground">Only owners and admins can connect GitHub or choose repositories.</p>}
+      {!canManage && <p className="mt-1 text-2xs text-muted-foreground">Only owners and admins can connect GitHub or choose repositories.</p>}
 
       {summary.installations.length === 0 ? (
         <p className="mt-2 text-xs text-muted-foreground">No GitHub installation is connected yet.</p>
@@ -329,7 +329,7 @@ export function OrganizationGithubApp({
       {canManage && (
         <div className="mt-3 flex flex-col gap-1.5">
           {waiting && attempt ? (
-            <div className="rounded-md bg-well p-2 text-[11px]" role="status">
+            <div className="rounded-md bg-well p-2 text-2xs" role="status">
               <div className="flex items-center gap-2 text-muted-foreground">
                 <Loader2 className="size-3.5 animate-spin" />
                 {attempt.browserOpened
@@ -358,7 +358,7 @@ export function OrganizationGithubApp({
       )}
 
       {notice && (
-        <p className="mt-2 text-[11px] text-muted-foreground" role="status">
+        <p className="mt-2 text-2xs text-muted-foreground" role="status">
           {notice}
         </p>
       )}
@@ -407,7 +407,7 @@ function InstallationRow({
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs font-medium">{installation.accountLogin}</div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-2xs text-muted-foreground">
             {state} · {installation.repositorySelection === "all" ? "All repositories" : "Selected repositories"}
           </div>
         </div>
@@ -427,10 +427,10 @@ function InstallationRow({
         )}
       </div>
       {installation.state === "suspended" && (
-        <p className="mt-1 text-[11px] text-muted-foreground">Suspended on GitHub. Workspaces cannot reach its repositories until it is unsuspended in its settings on GitHub.</p>
+        <p className="mt-1 text-2xs text-muted-foreground">Suspended on GitHub. Workspaces cannot reach its repositories until it is unsuspended in its settings on GitHub.</p>
       )}
       {installation.state === "revoked" && (
-        <p className="mt-1 text-[11px] text-muted-foreground">The app was uninstalled on GitHub. Disconnect this installation and connect GitHub again.</p>
+        <p className="mt-1 text-2xs text-muted-foreground">The app was uninstalled on GitHub. Disconnect this installation and connect GitHub again.</p>
       )}
       {repositories.length > 0 ? (
         <ul aria-label={`Repositories for ${installation.accountLogin}`} className="mt-1.5 flex flex-col gap-1">
@@ -439,11 +439,11 @@ function InstallationRow({
           ))}
         </ul>
       ) : (
-        <p className="mt-1 text-[11px] text-faint">No repositories chosen for cloud workspaces.</p>
+        <p className="mt-1 text-2xs text-faint">No repositories chosen for cloud workspaces.</p>
       )}
       {confirming && (
         <div className="mt-2 rounded-md border border-destructive/25 bg-destructive/5 p-2">
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
+          <p className="text-2xs leading-relaxed text-muted-foreground">
             Cloud workspaces lose access to {installation.accountLogin}'s repositories, and its repository choices are removed. The app stays installed on GitHub; uninstall it there if you no longer need it.
           </p>
           <div className="mt-2 flex gap-2">
@@ -464,7 +464,7 @@ function RepositoryRow({ repository, manageUrl, onOpen }: { repository: Selected
   const explanation = repositoryExplanation(repository);
   return (
     <li aria-label={repository.fullName} className="rounded-md bg-well px-2 py-1.5">
-      <div className="flex items-center gap-2 text-[11px]">
+      <div className="flex items-center gap-2 text-2xs">
         <span className="min-w-0 flex-1 truncate font-mono">{repository.fullName}</span>
         <span className={repository.state === "accessible" ? "text-muted-foreground" : "text-destructive"}>
           {REPOSITORY_STATE_LABEL[repository.state] ?? repository.state}
@@ -472,7 +472,7 @@ function RepositoryRow({ repository, manageUrl, onOpen }: { repository: Selected
       </div>
       {explanation && (
         <div className="mt-1 flex items-start gap-2">
-          <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-muted-foreground">{explanation}</p>
+          <p className="min-w-0 flex-1 text-2xs leading-relaxed text-muted-foreground">{explanation}</p>
           {fixedOnGithub(repository) && <ManageLink url={manageUrl} onOpen={onOpen} />}
         </div>
       )}
@@ -549,7 +549,7 @@ function RepositoryChooser({
       {live && (
         <>
           {live.repositories.length === 0 ? (
-            <p className="mt-2 text-[11px] text-muted-foreground">No repositories match.</p>
+            <p className="mt-2 text-2xs text-muted-foreground">No repositories match.</p>
           ) : (
             <ul aria-label="Available repositories" className="mt-2 flex max-h-64 flex-col gap-0.5 overflow-y-auto">
               {live.repositories.map((repository) => (
@@ -563,17 +563,17 @@ function RepositoryChooser({
                       onChange={() => onToggle(repository.githubRepositoryId)}
                     />
                     <span className="min-w-0 flex-1 truncate font-mono">{repository.fullName}</span>
-                    {repository.private && <span className="text-[10px] text-faint">private</span>}
+                    {repository.private && <span className="text-2xs text-faint">private</span>}
                   </label>
                 </li>
               ))}
             </ul>
           )}
           {live.truncated && (
-            <p className="mt-1 text-[11px] text-muted-foreground">Only the first 1,000 repositories are listed. Search to narrow the list.</p>
+            <p className="mt-1 text-2xs text-muted-foreground">Only the first 1,000 repositories are listed. Search to narrow the list.</p>
           )}
           {live.missing.length > 0 && (
-            <div className="mt-2 text-[11px] text-muted-foreground">
+            <div className="mt-2 text-2xs text-muted-foreground">
               <p>
                 These chosen repositories are no longer granted to the installation and are removed when you save:{" "}
                 {live.missing.map((repository) => repository.fullName).join(", ")}. To keep them, grant them on GitHub, then refresh.
@@ -582,16 +582,16 @@ function RepositoryChooser({
             </div>
           )}
           {droppedElsewhere > 0 && (
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className="mt-1 text-2xs text-muted-foreground">
               Saving also removes {droppedElsewhere} repositor{droppedElsewhere === 1 ? "y" : "ies"} from other installations that are no longer accessible.
             </p>
           )}
-          {tooMany && <p className="mt-1 text-[11px] text-destructive">Choose at most {MAX_SELECTED_REPOSITORIES} repositories in total.</p>}
+          {tooMany && <p className="mt-1 text-2xs text-destructive">Choose at most {MAX_SELECTED_REPOSITORIES} repositories in total.</p>}
           <div className="mt-2 flex items-center gap-2">
             <Button size="xs" disabled={Boolean(busy) || tooMany || !chooser.draft} onClick={onSave}>
               {busy === "save" ? <Loader2 className="animate-spin" /> : "Save selection"}
             </Button>
-            <span className="text-[11px] text-faint">{draft.size} selected</span>
+            <span className="text-2xs text-faint">{draft.size} selected</span>
           </div>
         </>
       )}

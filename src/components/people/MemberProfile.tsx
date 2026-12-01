@@ -15,7 +15,7 @@ function Photo({ member, className }: { member: OrganizationMember; className?: 
   const privacy = useDataPrivacy();
   const name = memberName(member);
   return (
-    <span className={cn("flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-veil-strong text-[10px] font-medium text-foreground", className)}>
+    <span className={cn("flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-veil-strong text-2xs font-medium text-foreground", className)}>
       {member.photoUrl && failedUrl !== member.photoUrl && !(privacy.enabled && externalImage(member.photoUrl))
         ? <PrivacyImage className="size-full object-cover" src={member.photoUrl} alt={name} referrerPolicy="no-referrer" onError={() => setFailedUrl(member.photoUrl!)} />
         : <span aria-hidden>{initials(name)}</span>}

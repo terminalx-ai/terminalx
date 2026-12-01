@@ -9,6 +9,9 @@ import type { ChatLinkContext } from "@/lib/chatLinks";
 import { useDisclosure, useSearchRevealed, useSearchSection } from "./disclosures";
 import { editLineCounts } from "@/lib/turnChanges";
 import { ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
+import { extractCodexPlan, extractPlanText, ReadOnlyPlanCard } from "./PlanCard";
+import { resolveToolRenderer, ToolErrorBoundary, type ToolCardProps } from "./tools/registry";
+import { McpServerBadge, parseMcpToolName } from "./mcp/mcpIcons";
 
 export function iconFor(toolType: string) {
   switch (toolType) {
@@ -38,9 +41,9 @@ export function iconFor(toolType: string) {
  * What a step acted on, beside its label: plain muted code, no chip, so the verb leads and the target reads as its
  * object. Shared with a group's file names.
  */
-export const STEP_TARGET = "min-w-0 truncate font-mono text-[12px] text-muted-foreground";
+export const STEP_TARGET = "min-w-0 truncate font-mono text-xs text-muted-foreground";
 /** The facts after a target ("301 lines", "6 matches in 3 files"): quieter still. */
-const STEP_FACT = "shrink-0 text-[12px] text-faint";
+const STEP_FACT = "shrink-0 text-xs text-faint";
 /** A row's open/closed mark: right after what the row says, never pinned to the column's far edge. */
 function RowChevron({ open }: { open: boolean }) {
   return <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />;
@@ -178,7 +181,50 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: ToolCall; cwd?: string; defaultOpen?: boolean; linkContext?: ChatLinkContext }) {
+export function ToolCallRow({
+  call,
+  cwd,
+  sessionId,
+  tabId,
+  defaultOpen,
+  linkContext,
+  todoUpdateCount,
+  progressUpdateCount,
+  loadSubagentTranscript,
+}: ToolCardProps) {
+  const comment = reviewComment(call);
+  if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
+  if (call.name === "update_plan" && extractCodexPlan(call.input)) {
+    return <ReadOnlyPlanCard input={call.input} label="Plan" linkContext={linkContext} />;
+  }
+  if (call.name === "ExitPlanMode" && extractPlanText(call.input).trim()) {
+    return <ReadOnlyPlanCard input={call.input} label="Proposed plan" linkContext={linkContext} />;
+  }
+
+  const Renderer = resolveToolRenderer(call);
+  if (Renderer) {
+    const fallback = <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} />;
+    return (
+      <ToolErrorBoundary callKey={call.callId} fallback={fallback}>
+        <Renderer
+          call={call}
+          cwd={cwd}
+          sessionId={sessionId}
+          tabId={tabId}
+          defaultOpen={defaultOpen}
+          linkContext={linkContext}
+          todoUpdateCount={todoUpdateCount}
+          progressUpdateCount={progressUpdateCount}
+          loadSubagentTranscript={loadSubagentTranscript}
+        />
+      </ToolErrorBoundary>
+    );
+  }
+
+  return <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} />;
+}
+
+export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: ToolCall; cwd?: string; defaultOpen?: boolean; linkContext?: ChatLinkContext }) {
   const [open, setOpen] = useDisclosure(`call:${call.callId}`, defaultOpen ?? false);
   const outputSection = useSearchSection(`output:${call.callId}`);
   const commandSection = useSearchSection(`command:${call.callId}`);
@@ -189,8 +235,13 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
   const shell = isShell(call);
   const command = shell ? callTarget(call) ?? "" : "";
   const git = shell ? gitStep(command) : null;
+  const mcpCall = parseMcpToolName(call.name);
   const Icon = git?.kind === "commit" ? GitCommitHorizontal : git?.kind === "push" ? ArrowUpFromLine : iconFor(call.toolType);
-  const hasBody = !!call.result?.text || !!call.edits?.length || (shell && !!command);
+  const rawInputJson =
+    call.toolType === "other" && !shell && !call.edits?.length && call.input && typeof call.input === "object" && Object.keys(call.input as Record<string, unknown>).length > 0
+      ? JSON.stringify(call.input, null, 2)
+      : null;
+  const hasBody = !!call.result?.text || !!call.edits?.length || (shell && !!command) || !!rawInputJson;
   // A finished commit names itself: "Committed ede0b4d Make slugify…", not the command that made it.
   const committed = git?.kind === "commit" && done && !failed && call.result ? commitLine(call.result.text) : null;
   const target = committed ?? targetOf(call, cwd);
@@ -208,15 +259,12 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
   const safetyCheck = call.result?.safetyCheck;
   const SafetyIcon = failed ? ShieldX : ShieldCheck;
 
-  const comment = reviewComment(call);
-  if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
-
   return (
     <div className="group/tool">
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[13.5px]",
+          "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm",
           expandable && "cursor-pointer hover:bg-veil-raised",
         )}
         data-testid="tool-row"
@@ -226,6 +274,8 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" data-testid="tool-running" />
         ) : failed ? (
           <CircleAlert className="size-4 shrink-0 text-destructive" />
+        ) : mcpCall ? (
+          <McpServerBadge name={mcpCall.server} className="size-4" />
         ) : (
           <Icon className={cn("size-4 shrink-0", toneFor(call.toolType))} />
         )}
@@ -244,14 +294,14 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
         {searchFound && <span className={STEP_FACT}>· {searchFound}</span>}
         {readLines ? <span className={STEP_FACT}>· {readLines} {readLines === 1 ? "line" : "lines"}</span> : null}
         {safetyCheck && (
-          <span className="flex min-w-0 max-w-[45%] items-center gap-1 text-[12px] text-warning" title={safetyCheck} data-testid="tool-safety-check">
+          <span className="flex min-w-0 max-w-[45%] items-center gap-1 text-xs text-warning" title={safetyCheck} data-testid="tool-safety-check">
             <SafetyIcon className="size-3 shrink-0" />
             <span className="truncate">{safetyCheck}</span>
           </span>
         )}
         {call.edits?.length ? <EditCounts edits={call.edits} /> : null}
         {exit != null && (
-          <span className={cn("shrink-0 font-mono text-[12px] tabular-nums", exit === 0 ? "text-add" : "text-destructive")} data-testid="tool-exit">
+          <span className={cn("shrink-0 font-mono text-xs tabular-nums", exit === 0 ? "text-add" : "text-destructive")} data-testid="tool-exit">
             exit {exit}{ran != null ? ` · ${stepDuration(ran)}` : ""}
           </span>
         )}
@@ -271,17 +321,28 @@ export function ToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: Too
             </div>
           ) : null}
           {shell && (
-            <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap select-text">
+            <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text">
               <span className="text-faint">$ </span>
               <span {...commandSection} data-chat-search-tool><LinkedText text={command} context={linkContext} /></span>
               {call.result?.text ? <><br /><span {...outputSection} data-chat-search-tool><LinkedText text={call.result.text} context={linkContext} /></span></> : null}
             </pre>
           )}
+          {rawInputJson && (
+            <div className="mt-1 space-y-1">
+              <div className="flex items-center gap-2 text-2xs text-faint">
+                <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono uppercase">raw call</span>
+                <span>This tool has no card yet, so its input and output are shown as sent.</span>
+              </div>
+              <pre className="max-h-48 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+                {rawInputJson}
+              </pre>
+            </div>
+          )}
           {/* An edit's diff is its result: the tool's "ok" is only shown when the edit failed. */}
           {!shell && call.result?.text && (!call.edits?.length || failed) && (
             <pre
               className={cn(
-                "mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap select-text",
+                "mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
                 failed && "text-destructive",
               )}
             >
@@ -305,7 +366,7 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
   }
   if (!add && !del) return null;
   return (
-    <span className="shrink-0 font-mono text-[12px] tabular-nums" data-testid="edit-counts">
+    <span className="shrink-0 font-mono text-xs tabular-nums" data-testid="edit-counts">
       {add > 0 && <span className="text-add">+{add}</span>}
       {add > 0 && del > 0 && " "}
       {del > 0 && <span className="text-destructive">−{del}</span>}
@@ -313,7 +374,7 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
   );
 }
 
-export function ToolGroupRow({ name, calls, cwd, linkContext }: { name: string; calls: ToolCall[]; cwd?: string; linkContext?: ChatLinkContext }) {
+export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }: { name: string; calls: ToolCall[]; cwd?: string; sessionId?: string; tabId?: string; linkContext?: ChatLinkContext }) {
   const [open, setOpen] = useDisclosure(`group:${calls[0].callId}`);
   const done = calls.every((c) => c.result || c.abandoned);
   const targets = groupTargets(calls);
@@ -330,7 +391,7 @@ export function ToolGroupRow({ name, calls, cwd, linkContext }: { name: string; 
     <div>
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[13.5px] hover:bg-veil-raised"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm hover:bg-veil-raised"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         {!done ? (
@@ -353,7 +414,7 @@ export function ToolGroupRow({ name, calls, cwd, linkContext }: { name: string; 
       {open && (
         <div className="ml-3 border-l border-hairline pl-1">
           {calls.map((c) => (
-            <ToolCallRow key={c.callId} call={c} cwd={cwd} linkContext={linkContext} />
+            <ToolCallRow key={c.callId} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />
           ))}
         </div>
       )}

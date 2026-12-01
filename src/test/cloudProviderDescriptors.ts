@@ -14,6 +14,23 @@ const base = {
 };
 
 export const DESCRIPTORS: Record<string, CloudProviderDescriptor> = {
+  // TerminalX-managed compute pool (PRO-146): ready without a BYO provider account.
+  terminalx_managed: {
+    ...base,
+    id: "terminalx_managed",
+    label: "TerminalX compute",
+    icon: "cloud",
+    order: 4,
+    description: "Managed · No cloud account needed. Launch cloud workspaces immediately on TerminalX-managed compute.",
+    billing: "Included in your TerminalX plan Hour Pool",
+    billedByProvider: false,
+    listed: true,
+    credentialSource: "platform",
+    credentialFields: [],
+    allowedIdleSuspendMinutes: [5, 10, 15, 30, 60],
+    capabilities: { ...base.capabilities, computeRunsUntilStopped: true },
+    offering: { ...base.offering, sources: "none", pricingSource: "estimate", suspendedBilling: "unknown" },
+  },
   // A provider TerminalX itself provides (PRO-452): `credentialSource` says
   // `platform` and nobody is asked for a credential. The others are an
   // organization's; a server older than platform providers leaves the field

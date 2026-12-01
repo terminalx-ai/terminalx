@@ -112,7 +112,7 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
               onChange={(event) => setFilter(event.target.value)}
               placeholder="Filter repositories"
               aria-label="Filter repositories"
-              className="h-8 rounded-md bg-well px-2 text-[13px] outline-none focus:ring-2 focus:ring-ring/40"
+              className="h-8 rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
             />
             <ul className="max-h-72 overflow-y-auto scrollbar-thin" role="listbox" aria-label="Repositories">
               {repositories.map((repository) => {
@@ -127,12 +127,12 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
                       aria-selected={false}
                       disabled={!usable || already}
                       onClick={() => identity && add(identity)}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-veil-raised disabled:opacity-50"
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-veil-raised disabled:opacity-50"
                     >
                       <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{repository.fullName}</span>
                       {repository.private && <Lock className="size-3 shrink-0 text-faint" aria-label="Private" />}
-                      <span className="shrink-0 text-[11px] text-faint">{already ? "Added" : !usable ? (repository.reason ?? repository.state) : ""}</span>
+                      <span className="shrink-0 text-2xs text-faint">{already ? "Added" : !usable ? (repository.reason ?? repository.state) : ""}</span>
                     </button>
                   </li>
                 );
@@ -193,7 +193,7 @@ export function NewBlankProjectDialog({ orgId, orgName, onClose }: { orgId: stri
             onChange={(event) => setName(event.target.value)}
             placeholder="scratch"
             aria-label="Project name"
-            className="h-8 w-full rounded-md bg-well px-2 text-[13px] outline-none focus:ring-2 focus:ring-ring/40"
+            className="h-8 w-full rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
           />
           {problem && <p className="mt-1 text-xs text-destructive">{problem}</p>}
           {mayStart === false && (

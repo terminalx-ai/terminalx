@@ -69,6 +69,10 @@ impl RuntimeLink for BootstrapLink {
             Err(CallError::Transient(error)) => Err(error),
         }
     }
+
+    fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        Some(Arc::clone(&self.cloud.session_notify))
+    }
 }
 
 /// Shared by the authenticated bootstrap link and refresh-path regressions.

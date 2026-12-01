@@ -559,9 +559,8 @@ pub fn branch_checks(value: &Value, branch: &str) -> Vec<BotEvent> {
 /// Comments that mention the bot, found by Linear itself, newest first and at
 /// most [`MENTION_PAGES`] pages; past that the read says how many it looked at.
 fn linear_mentions(source: &BotSource, since: Option<&str>) -> Result<BotRead, SourceError> {
-    let key = crate::store::settings::load()
-        .linear_api_key
-        .filter(|key| !key.trim().is_empty())
+    let key = crate::linear_oauth::active_auth_header()
+        .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(crate::automations::sources::NO_LINEAR_KEY))?;
     let handle = source.handle();
     let mut filter = json!({"body": {"containsIgnoreCase": format!("@{handle}")}});
@@ -671,12 +670,16 @@ fn watch(automation: &Automation, source: &BotSource) -> Result<BotEvent, Source
     })
 }
 
+fn fetch_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| crate::data_privacy::http_agent().timeout(std::time::Duration::from_secs(20)).redirects(5).build())
+}
+
 fn fetch(url: &str) -> Result<Vec<u8>, SourceError> {
     use std::io::Read as _;
-    let agent = crate::data_privacy::http_agent().timeout(std::time::Duration::from_secs(20)).redirects(5).build();
     // An error names the URL as it is shown, and never says what the transport saw (it may repeat the URL whole).
     let shown = shown_url(url);
-    match agent.get(url).call() {
+    match fetch_agent().get(url).call() {
         Ok(response) => {
             let mut bytes = Vec::new();
             response.into_reader().take(WATCH_BYTES).read_to_end(&mut bytes).map_err(|_| plain(format!("Could not read {shown}.")))?;
@@ -1009,3 +1012,13 @@ pub fn event_prompt(template: &str, event: &BotEvent) -> String {
 #[cfg(all(test, unix))]
 #[path = "wakes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod agent_pool_tests {
+    use super::*;
+
+    #[test]
+    fn fetch_agent_is_pooled_across_calls() {
+        assert!(std::ptr::eq(fetch_agent(), fetch_agent()));
+    }
+}

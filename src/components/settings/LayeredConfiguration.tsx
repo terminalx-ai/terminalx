@@ -16,7 +16,7 @@ import { SettingRowActions } from "./SettingRowActions";
 import { isLocalKey } from "@/types/target";
 
 /** Labels and fields at the size of the setting rows around them: 13px (PRO-374). */
-const fieldClass = "h-8 w-full rounded-md border border-border bg-well px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const fieldClass = "h-8 w-full rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 export function LayeredConfiguration() {
   const { projects } = useSessionStore();
@@ -25,9 +25,9 @@ export function LayeredConfiguration() {
   const local = projects.filter((p) => p.kind !== "folder" && isLocalKey(p.path) && !p.archived);
   return <RegisteredSetting setting="general.layeredConfiguration"><section className="flex flex-col gap-3 border-b border-hairline py-3.5" aria-label="Layered configuration">
     {/* Its one “…” sits beside Branch prefix, the value it sets (design 09.23). */}
-    <h3 className="text-[13px] font-medium">Layered configuration</h3>
+    <h3 className="text-xs font-medium">Layered configuration</h3>
     <p className="-mt-2 text-xs text-muted-foreground">Managed settings take priority, followed by repository local, repository shared, user settings and defaults. Changes apply to new launches.</p>
-    <div className="flex flex-col gap-1"><label htmlFor={repositoryId} className="text-[13px] font-medium">Repository</label>
+    <div className="flex flex-col gap-1"><label htmlFor={repositoryId} className="text-xs font-medium">Repository</label>
       <select id={repositoryId} className={fieldClass} value={project} onChange={(e) => setProject(e.target.value)}>
         <option value="">User settings</option>
         {local.map((p) => <option value={p.path} key={p.path}>{p.name}</option>)}
@@ -164,7 +164,7 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
     </div>}
     <div role="radiogroup" aria-labelledby={groupId} className="group/setting flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span id={groupId} className="text-[13px] font-medium">Branch prefix</span>
+        <span id={groupId} className="text-xs font-medium">Branch prefix</span>
         {value && <ValueSource value={value} label="Branch prefix" repository={!!project} files={files ?? []} onReset={resetLayer} />}
         <SettingRowActions id="general.layeredConfiguration" title="Layered configuration" label="Branch prefix"
           reset={{ value: defaultPrefix ? defaultPrefix : "none", disabled: busy || !value || !resettable, onReset: () => { if (resettable) void resetLayer(resettable.layer); } }} />
@@ -176,7 +176,7 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
         ["custom", "Custom", null],
         ["none", "None", null],
       ] as const).map(([option, title, shown]) => <div key={option} className="flex flex-col gap-1.5">
-        <label className={cn("flex w-fit items-center gap-2.5 text-[13px]", (locked || (option === "github" && !login)) && "opacity-60")}>
+        <label className={cn("flex w-fit items-center gap-2.5 text-xs", (locked || (option === "github" && !login)) && "opacity-60")}>
           <input type="radio" name={groupId} value={option} checked={choice === option} disabled={locked || (option === "github" && !login)}
             className="size-3.5 accent-accent" onChange={() => choose(option)} />
           <span>{title}</span>
@@ -194,7 +194,7 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
     </div>
     {value?.locked && <p className="text-xs text-muted-foreground">Locked by managed configuration</p>}
     {project && value && (value.source === "repositoryShared" || value.source === "repositoryLocal") && <p className="text-xs text-muted-foreground">This repository overrides the user prefix. Saving to User affects repositories that inherit it.</p>}
-    {project && repositoryAllowed && <div className="flex flex-col gap-1"><label htmlFor={layerId} className="text-[13px] font-medium">Save to</label>
+    {project && repositoryAllowed && <div className="flex flex-col gap-1"><label htmlFor={layerId} className="text-xs font-medium">Save to</label>
       <select id={layerId} className={fieldClass} value={layer} disabled={busy || value?.locked} onChange={(e) => setLayer(e.target.value as ConfigurationLayer)}>
         <option value="user">User</option>
         <option value="repositoryLocal">Save for this repository (local)</option><option value="repositoryShared">Repository shared (committed)</option>

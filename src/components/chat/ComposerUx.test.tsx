@@ -1,0 +1,317 @@
+import "@testing-library/dom";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+import type { ModelInfo } from "@/lib/api";
+import type { TabEntry } from "@/types/session";
+import { mouseClick } from "@/test/press";
+
+const { dragDropListener, invoke, openDialog, chooseMode } = vi.hoisted(() => ({
+  dragDropListener: vi.fn(),
+  invoke: vi.fn(),
+  openDialog: vi.fn(),
+  chooseMode: vi.fn((_harness: string, mode: string, onSetMode: (m: string) => void) => onSetMode(mode)),
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: dragDropListener }),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
+vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/chat/Dictation", () => ({
+  DictationStatus: () => null,
+  MicButton: ({ disabled }: { disabled?: boolean }) => <button aria-label="Dictate" disabled={disabled} />,
+  useDictationInto: () => ({ dictating: false, available: true, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
+  useDictationShortcuts: vi.fn(),
+}));
+vi.mock("@/lib/hotkeys", () => ({
+  keycaps: () => [],
+  useHotkey: vi.fn(),
+  useShortcut: vi.fn(),
+  useShortcutKeys: () => [],
+  useShortcutKeycaps: () => (id: string) =>
+    id === "composer.openModelPicker"
+      ? ["⌘", "/"]
+      : id === "composer.cycleEffort"
+        ? ["⇧", "⌘", "/"]
+        : id === "composer.snippets"
+          ? ["⌘", ";"]
+          : [],
+}));
+const listed = vi.hoisted(() => ({ models: [] as ModelInfo[], loaded: true }));
+vi.mock("@/lib/models", async (original) => ({
+  ...(await original<typeof import("@/lib/models")>()),
+  EFFORT_LABEL: { low: "Low", medium: "Medium", high: "High" },
+  PERMISSION_MODES: [
+    { id: "auto", label: "Auto", hint: "" },
+    { id: "manual", label: "Ask every time", hint: "" },
+    { id: "plan", label: "Plan mode", hint: "" },
+  ],
+  refreshModels: vi.fn(),
+  upgradeHint: () => null,
+  useModels: () => listed.models,
+  useModelsLoaded: () => listed.loaded,
+}));
+vi.mock("@/lib/dialogs", () => ({ chooseMode }));
+
+const { Composer } = await import("./Composer");
+const {
+  composerPlaceholder,
+  IDLE_PLACEHOLDER,
+  PLAN_OPEN_PLACEHOLDER,
+  VIEW_ONLY_PLACEHOLDER,
+  WAKING_PLACEHOLDER,
+  WORKING_HOLD_PLACEHOLDER,
+  WORKING_STEER_PLACEHOLDER,
+} = await import("./composerPlaceholder");
+const { sendShortcut } = await import("@/lib/shortcuts");
+const { setPrefs } = await import("@/lib/prefs");
+const { resetSnippetsCache, saveSnippet } = await import("@/lib/snippets");
+
+const baseTab: TabEntry = {
+  id: "tab-208",
+  harness: "claude",
+  model: "claude-opus-5-5",
+  effort: "low",
+  permissionMode: "auto",
+  status: "idle",
+  created: "2026-09-04T00:00:00Z",
+  modified: "2026-09-04T00:00:00Z",
+};
+
+const modelEntry = (id: string, label: string, description: string | null = null): ModelInfo => ({
+  id,
+  label,
+  harness: "claude",
+  efforts: ["low", "medium", "high"],
+  defaultEffort: "medium",
+  acceptsImages: true,
+  isDefault: id === "claude-opus-5-5",
+  upgrade: null,
+  description,
+});
+
+beforeEach(() => {
+  resetSnippetsCache();
+  setPrefs({ promptSnippets: [] });
+  listed.models = [
+    modelEntry("claude-opus-5-5", "Opus 5.5", "Most capable"),
+    modelEntry("claude-sonnet-5-5", "Sonnet 5.5", "Fast coding model"),
+    modelEntry("claude-haiku-4-5", "Haiku 4.5", "Lightweight"),
+  ];
+  dragDropListener.mockResolvedValue(vi.fn());
+  invoke.mockReset();
+  invoke.mockResolvedValue([]);
+  chooseMode.mockClear();
+});
+
+afterEach(() => {
+  cleanup();
+  setPrefs({ promptSnippets: [] });
+  resetSnippetsCache();
+  listed.models = [];
+});
+
+describe("PRO-208 state placeholders", () => {
+  it("resolves every composer state placeholder accurately", () => {
+    expect(composerPlaceholder({ busy: false })).toBe(IDLE_PLACEHOLDER);
+    expect(composerPlaceholder({ busy: true, followUps: "now" })).toBe(WORKING_STEER_PLACEHOLDER);
+    expect(composerPlaceholder({ busy: true, followUps: "hold" })).toBe(WORKING_HOLD_PLACEHOLDER);
+    expect(composerPlaceholder({ busy: false, planOpen: true })).toBe(PLAN_OPEN_PLACEHOLDER);
+    expect(composerPlaceholder({ busy: true, editingHeldIndex: 2 })).toBe("Editing held message 2 · esc cancels");
+    expect(composerPlaceholder({ busy: false, disabled: true })).toBe(VIEW_ONLY_PLACEHOLDER);
+    expect(composerPlaceholder({ busy: false, waking: true })).toBe(WAKING_PLACEHOLDER);
+  });
+
+  it("renders the matching placeholder in Composer across states", () => {
+    const props = {
+      tab: baseTab,
+      busy: false,
+      draft: "",
+      onDraftChange: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onSetModel: vi.fn(),
+      onSetEffort: vi.fn(),
+      onSetMode: vi.fn(),
+    };
+    const view = render(<Composer {...props} />);
+    const box = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    expect(box().placeholder).toBe(IDLE_PLACEHOLDER);
+
+    view.rerender(<Composer {...props} busy followUps="hold" />);
+    expect(box().placeholder).toBe(WORKING_HOLD_PLACEHOLDER);
+
+    view.rerender(<Composer {...props} planOpen />);
+    expect(box().placeholder).toBe(PLAN_OPEN_PLACEHOLDER);
+
+    view.rerender(<Composer {...props} editingHeldIndex={2} />);
+    expect(box().placeholder).toBe("Editing held message 2 · esc cancels");
+
+    view.rerender(<Composer {...props} disabled />);
+    expect(box().placeholder).toBe(VIEW_ONLY_PLACEHOLDER);
+
+    view.rerender(<Composer {...props} waking />);
+    expect(box().placeholder).toBe(WAKING_PLACEHOLDER);
+  });
+});
+
+describe("PRO-208 composer options menu & narrow overflow", () => {
+  it("exposes Link issue, Plan mode toggle, and Add snippet from a narrow composer", async () => {
+    await saveSnippet({ name: "Review", keyword: "review", body: "Review the diff carefully." });
+    const onLinkIssue = vi.fn();
+    const onSetMode = vi.fn();
+
+    function NarrowComposer() {
+      const [draft, setDraft] = useState("");
+      const [mode, setMode] = useState("auto");
+      return (
+        <Composer
+          tab={{ ...baseTab, permissionMode: mode }}
+          narrow
+          files={{ key: "repo", search: async () => [] }}
+          busy={false}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={(next) => {
+            setMode(next);
+            onSetMode(next);
+          }}
+          onLinkIssue={onLinkIssue}
+        />
+      );
+    }
+
+    render(<NarrowComposer />);
+    // In narrow mode, secondary buttons fold out of the inline bar into More composer actions.
+    expect(screen.queryByRole("button", { name: "Mention a file" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+
+    const trigger = screen.getByTestId("composer-options-menu");
+    mouseClick(trigger);
+    expect(await screen.findByTestId("composer-option-link-issue")).toBeTruthy();
+    expect(screen.getByTestId("composer-option-plan-mode")).toBeTruthy();
+    expect(screen.getByTestId("composer-option-add-snippet")).toBeTruthy();
+    expect(screen.getByTestId("composer-overflow-mention")).toBeTruthy();
+    expect(screen.getByTestId("composer-overflow-attach")).toBeTruthy();
+
+    // Link issue works
+    fireEvent.click(screen.getByTestId("composer-option-link-issue"));
+    expect(onLinkIssue).toHaveBeenCalledOnce();
+
+    // Plan mode toggles on and off
+    mouseClick(trigger);
+    fireEvent.click(await screen.findByTestId("composer-option-plan-mode"));
+    expect(onSetMode).toHaveBeenLastCalledWith("plan");
+
+    mouseClick(trigger);
+    fireEvent.click(await screen.findByTestId("composer-option-plan-mode"));
+    expect(onSetMode).toHaveBeenLastCalledWith("auto");
+
+    // Add snippet opens the snippet picker
+    mouseClick(trigger);
+    fireEvent.click(await screen.findByTestId("composer-option-add-snippet"));
+    expect(await screen.findByTestId("snippet-picker-dialog")).toBeTruthy();
+  });
+
+  it("keeps AI Editor popover and hidden file input usable from the narrow overflow menu", async () => {
+    const aiEditor = { run: vi.fn(async () => "Improved"), cancel: vi.fn() };
+    function NarrowAiComposer() {
+      const [draft, setDraft] = useState("fix teh draft");
+      return (
+        <Composer
+          tab={baseTab}
+          narrow
+          aiEditor={aiEditor}
+          busy={false}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={vi.fn()}
+        />
+      );
+    }
+
+    const { container } = render(<NarrowAiComposer />);
+    // Inline buttons are hidden in narrow mode, but the hidden file input stays mounted for fallback picking.
+    expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+    expect(screen.queryByTestId("ai-editor")).toBeNull();
+    expect(container.querySelector('input[type="file"]')).toBeTruthy();
+
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-overflow-ai-editor"));
+    expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
+  });
+
+  it("hides Add snippet when no snippets exist", async () => {
+    render(
+      <Composer
+        tab={baseTab}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={vi.fn()}
+        onLinkIssue={vi.fn()}
+      />,
+    );
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    expect(await screen.findByTestId("composer-option-link-issue")).toBeTruthy();
+    expect(screen.queryByTestId("composer-option-add-snippet")).toBeNull();
+  });
+});
+
+describe("PRO-208 model picker search & shortcuts", () => {
+  it("opens the model picker on Cmd+/, filters models, shows no-match state, and cycles effort on Cmd+Shift+/", async () => {
+    const onSetModel = vi.fn();
+    const onSetEffort = vi.fn();
+    render(
+      <Composer
+        tab={baseTab}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={onSetModel}
+        onSetEffort={onSetEffort}
+        onSetMode={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox");
+
+    // Cycle effort via Cmd+Shift+/
+    act(() => sendShortcut("composer.cycleEffort", box));
+    expect(onSetEffort).toHaveBeenCalledWith("medium");
+
+    // Open model picker via Cmd+/
+    act(() => sendShortcut("composer.openModelPicker", box));
+    const search = await screen.findByTestId("model-picker-search");
+
+    // No-match state (screen 04.03)
+    fireEvent.change(search, { target: { value: "gemini" } });
+    expect(screen.getByTestId("model-picker-no-match").textContent).toBe("No models match “gemini”");
+
+    // Matching filter selects a model
+    fireEvent.change(search, { target: { value: "sonnet" } });
+    const menu = screen.getByRole("menu");
+    const items = within(menu).getAllByRole("menuitemradio");
+    expect(items).toHaveLength(1);
+    expect(items[0].textContent).toContain("Sonnet 5.5");
+    fireEvent.click(items[0]);
+    expect(onSetModel).toHaveBeenCalledWith("claude-sonnet-5-5");
+  });
+});

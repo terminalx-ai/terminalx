@@ -43,10 +43,10 @@ export function OrganizationInvitations() {
   if (!enabled || !invites.length) return null;
   return (
     <section aria-labelledby="organization-invitations-title" className="pb-6">
-      <h2 id="organization-invitations-title" className="text-[14px] font-semibold">
+      <h2 id="organization-invitations-title" className="text-sm font-semibold">
         Invitations
       </h2>
-      <p className="mt-0.5 text-[12.5px] text-muted-foreground">An invitation stays here until you answer it or it expires.</p>
+      <p className="mt-0.5 text-xs text-muted-foreground">An invitation stays here until you answer it or it expires.</p>
       <ul className="mt-3 overflow-hidden rounded-lg border border-hairline bg-card">
         {invites.map((invite) => (
           <InvitationRow key={invite.id} invite={invite} deferred={deferred.includes(invite.id)} />
@@ -100,11 +100,11 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
           <InviteOrgMark name={name} size="sm" />
         </span>
         <div className="min-w-0 flex-1 text-muted-foreground">
-          <div className="flex min-w-0 items-center gap-2 text-[13px]">
+          <div className="flex min-w-0 items-center gap-2 text-xs">
             <span className="min-w-0 truncate" title={name}>{name}</span>
             <Chip className="text-muted-foreground">Expired</Chip>
           </div>
-          <div className="mt-0.5 text-[12px] text-faint">
+          <div className="mt-0.5 text-xs text-faint">
             {inviter ? `${inviter} invited you` : "You were invited"}
             {invite.createdAt ? ` on ${dayMonth(invite.createdAt)}` : ""}. {first ? `Ask ${first} for a new invitation.` : "Ask an admin for a new invitation."}
           </div>
@@ -123,12 +123,12 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
       <div className="flex items-start gap-3.5">
         <InviteOrgMark name={name} size="sm" />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] font-medium">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs font-medium">
             <span className="min-w-0 truncate" title={name}>{name}</span>
             {seatCovered && <Chip className="font-normal text-muted-foreground">Teams</Chip>}
             {deferred && <Chip className="border-warning/30 bg-warning/10 font-normal text-warning">You chose Decide later</Chip>}
           </div>
-          <div className="mt-1 flex items-center gap-1.5 text-[12px] text-muted-foreground">
+          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
             {inviter && <Avatar name={inviter} size="sm" decorative />}
             {inviter ? `${inviter} invited you as ${role}` : `You were invited as ${role}`}
             {invite.createdAt ? ` · ${ago(invite.createdAt)}` : ""}
@@ -148,7 +148,7 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
           </Button>
         </div>
       </div>
-      <div className="mt-2.5 grid gap-1.5 pl-[42px] text-[12px] text-muted-foreground">
+      <div className="mt-2.5 grid gap-1.5 pl-[42px] text-xs text-muted-foreground">
         {welcome && (
           <div className="flex items-center gap-2">
             <CheckCircle2 aria-hidden className={cn("size-3.5 shrink-0", "text-add")} />

@@ -37,7 +37,7 @@ export const DropdownMenuRadioGroup = Prim.RadioGroup;
 const COLLISION_PADDING = 8;
 
 const contentClass =
-  "z-(--z-menu) min-w-[10rem] overflow-hidden rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-fade-in";
+  "z-(--z-menu) min-w-[10rem] overflow-hidden rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-menu-in";
 
 export const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof Prim.Content>,
@@ -61,7 +61,7 @@ export const DropdownMenuSubContent = React.forwardRef<
 DropdownMenuSubContent.displayName = "DropdownMenuSubContent";
 
 const itemClass =
-  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-[13px] outline-none data-[highlighted]:bg-veil-strong data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
+  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-xs outline-none data-[highlighted]:bg-veil-strong data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /** A row that opens a submenu, styled as an item; the arrow at its end says so. */
 export const DropdownMenuSubTrigger = React.forwardRef<
@@ -127,7 +127,7 @@ export const DropdownMenuRadioItem = React.forwardRef<
 DropdownMenuRadioItem.displayName = "DropdownMenuRadioItem";
 
 export function DropdownMenuLabel({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-faint", className)} {...props} />;
+  return <div className={cn("px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint", className)} {...props} />;
 }
 
 export function DropdownMenuSeparator({ className }: { className?: string }) {
@@ -136,7 +136,7 @@ export function DropdownMenuSeparator({ className }: { className?: string }) {
 
 export function MenuShortcut({ keys }: { keys: string[] }) {
   return (
-    <span className="ml-auto flex gap-0.5 pl-4 text-[12px] text-faint">
+    <span className="ml-auto flex gap-0.5 pl-4 text-xs text-faint">
       {keys.map((k, i) => (
         <span key={i}>{k}</span>
       ))}
@@ -149,7 +149,7 @@ export function MenuKbd({ keys }: { keys: string | string[] }) {
   const text = Array.isArray(keys) ? joinKeycaps(keys) : keys;
   if (!text) return null;
   return (
-    <kbd aria-hidden data-menu-kbd="" className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[4px] px-1 pl-1 font-sans text-[10.5px] font-medium text-faint hairline">
+    <kbd aria-hidden data-menu-kbd="" className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[4px] px-1 pl-1 font-sans text-2xs font-medium text-faint hairline">
       {text}
     </kbd>
   );
@@ -160,7 +160,7 @@ export function MenuItemText({ label, hint }: { label: React.ReactNode; hint: Re
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       <span className="truncate">{label}</span>
-      <span className="whitespace-normal text-[11.5px] leading-4 text-faint">{hint}</span>
+      <span className="whitespace-normal text-xs leading-4 text-faint">{hint}</span>
     </span>
   );
 }

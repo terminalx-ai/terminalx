@@ -80,9 +80,9 @@ def files_from_api(repository, number, token):
     raise RuntimeError(f"the pull request lists {API_LIMIT} files or more, more than the API returns")
 
 
-def files_from_git():
-    # Checkout's merge commit: its first parent is the base branch.
-    listed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], capture_output=True, text=True, timeout=60)
+def files_from_git(base="HEAD^1", head="HEAD"):
+    # Diff the given commit range (or merge commit against its first parent).
+    listed = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, head], capture_output=True, text=True, timeout=60)
     if listed.returncode != 0:
         raise RuntimeError(listed.stderr.strip() or "git diff failed")
     return [line for line in listed.stdout.splitlines() if line]
@@ -90,6 +90,20 @@ def files_from_git():
 
 def decide():
     event = os.environ.get("EVENT_NAME", "")
+    if event == "push":
+        before = os.environ.get("PUSH_BEFORE", "").strip()
+        head = os.environ.get("PUSH_HEAD", "").strip() or "HEAD"
+        if not before or set(before) == {"0"}:
+            return True, "push has no prior commit (first push or force push), so the two-machine tests run"
+        try:
+            files = files_from_git(before, head)
+        except Exception as error:  # noqa: BLE001 - any failure runs the tests
+            return True, f"push diff could not be listed ({error}), so the two-machine tests run"
+        touched = sorted({path for path in files if relevant(path)})
+        if touched:
+            shown = ", ".join(touched[:10]) + (" and more" if len(touched) > 10 else "")
+            return True, f"this push changes {shown}"
+        return False, f"none of this push's {len(files)} files touch the machines, so the two-machine tests are not run"
     if event != "pull_request":
         return True, f"every {event or 'unknown'} event runs the two-machine tests"
     repository, number, token = os.environ.get("REPOSITORY", ""), os.environ.get("PR_NUMBER", ""), os.environ.get("GH_TOKEN", "")

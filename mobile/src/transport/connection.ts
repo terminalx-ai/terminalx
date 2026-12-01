@@ -3,7 +3,7 @@ import { z } from "zod";
 import { accountPairedHostIds, isCurrentPairingInstance, pairingInstance, revokePairingInstance, type SupportPairing } from "../store/pairing-instance";
 import type { ReportEvent, ReportWindow } from "@terminalx/portable/supportReports";
 import type { RpcCallResult } from "@terminalx/portable/rpc";
-import { PairingGetEndpointsResultSchema, RECONNECT_DELAYS_MS, RECONNECT_TRICKLE_MS } from "../pairing/contracts";
+import { canonicalRelayCellUrl, PairingGetEndpointsResultSchema, RECONNECT_DELAYS_MS, RECONNECT_TRICKLE_MS } from "../pairing/contracts";
 import { updateStoredHost, writeHostCredential, type HostCredential, type StoredHost } from "../store/hosts";
 import { hostDisplayName } from "../store/host-name";
 import { CredentialRefusedError, RelayClient, RelayOuterError, type RelayEvent } from "./relay-client";
@@ -54,7 +54,7 @@ export function scopedConnectionSnapshot(logs: readonly ConnectionLogEntry[], ow
   return { events, retainedSince, pairings: [...contributors.values()] };
 }
 
-const resolvedSchema = z.object({ v: z.literal(1), cellUrl: z.string().url(), assignmentEpoch: z.number().int().nonnegative(), leaseExpiresAt: z.number().int().nonnegative() }).strict();
+const resolvedSchema = z.object({ v: z.literal(1), cellUrl: z.string().refine(canonicalRelayCellUrl), assignmentEpoch: z.number().int().nonnegative(), leaseExpiresAt: z.number().int().nonnegative() }).strict();
 
 /** After a return to the foreground, a reconnect is not shown for this long: most finish sooner and nobody needs to see them. */
 export const RESUME_QUIET_MS = 1_000;
@@ -103,7 +103,7 @@ export class HostConnection {
   private quiet: { timer: ReturnType<typeof setTimeout>; pending: [ConnectionStage, number] | null } | null = null;
   private resumeDeadline = 0;
   private connectedWaiters = new Set<() => void>();
-  private connectedListeners = new Set<() => void>();
+  private connectedListeners = new Set<(kind: "new" | "resumed") => void>();
   private client: RelayClient | null = null;
   private generation = 0;
   /** Why the last generation ended, for the attempt it cut short. */
@@ -220,7 +220,7 @@ export class HostConnection {
         this.endQuiet(false);
         clearInterval(this.refreshTimer);
         this.refreshTimer = setInterval(() => void this.refreshEndpoints(client, generation), 30_000);
-        for (const listener of this.connectedListeners) listener();
+        for (const listener of this.connectedListeners) listener("resumed");
       },
       () => {
         if (generation !== this.generation || this.client !== client || this.backgrounded) return;
@@ -255,7 +255,7 @@ export class HostConnection {
   }
 
   /** Each time a connection is up and usable (the first, a reconnect, a return from the background): time to read what was missed. */
-  onConnected(listener: () => void): () => void {
+  onConnected(listener: (kind: "new" | "resumed") => void): () => void {
     this.connectedListeners.add(listener);
     return () => this.connectedListeners.delete(listener);
   }
@@ -428,9 +428,19 @@ export class HostConnection {
     // Pinned here: a refusal ends the pairing this attempt was made for, even
     // if the person has chosen another computer or paired again meanwhile.
     const contributing: SupportPairing = { hostId: storedHost.id, instance: pairing };
+    const started = performance.now();
     const clientSecretKey = await loadOrCreateE2EESecretKey();
     if (generation !== this.generation || !this.active) throw cancelled();
     const clients = new Set<RelayClient>();
+    const handshakeStarts = new Map<RelayClient, number>();
+    const connect = async (client: RelayClient) => {
+      clients.add(client);
+      this.pendingClients.add(client);
+      const unwatch = client.subscribeState((state) => {
+        if (state === "handshaking") handshakeStarts.set(client, performance.now());
+      });
+      try { await client.connect(); } finally { unwatch(); }
+    };
     let raceFinished = false;
     // Each path's failure is logged as it happens, while the race it belongs to is still on.
     const racing = () => !raceFinished && generation === this.generation;
@@ -443,13 +453,9 @@ export class HostConnection {
     const relayAllFailed = new Promise<void>((resolve) => { relayRefused = resolve; });
     const openDirect = async (endpoint: string): Promise<ConnectionCandidate> => {
       const client = new RelayClient({ transport: "direct", endpoint, deviceToken: credential.deviceToken, desktopPublicKeyB64: storedHost.publicKeyB64, clientSecretKey });
-      clients.add(client);
-      this.pendingClients.add(client);
-      let opened = false;
-      const unwatch = client.subscribeState((state) => { if (state === "handshaking" || state === "connected") opened = true; });
-      const connecting = client.connect();
+      const connecting = connect(client);
       const abandoned = relayAllFailed.then(() => wait(DIRECT_GRACE_MS)).then(() => {
-        if (!opened) throw new Error(`no answer ${DIRECT_GRACE_MS / 1_000} s after Relay failed`);
+        if (!handshakeStarts.has(client)) throw new Error(`no answer ${DIRECT_GRACE_MS / 1_000} s after Relay failed`);
         return connecting;
       });
       try { await Promise.race([connecting, abandoned]); } catch (error) {
@@ -458,8 +464,6 @@ export class HostConnection {
         const reason = `${redactEndpoint(endpoint)}: ${safeError(error)}`;
         if (racing()) this.log("info", "Direct path failed", reason);
         throw new ConnectionAttemptError(reason, pathProblem(error));
-      } finally {
-        unwatch();
       }
       return { client, host: { ...storedHost, endpoint }, path: "direct" };
     };
@@ -478,10 +482,8 @@ export class HostConnection {
           if (!racing()) throw cancelled();
           if (!host.relay) throw new Error("Relay endpoint unavailable");
           const client = new RelayClient({ relay: host.relay, credential: resume.token, credentialKind: "resume", credentialVersion: resume.version, deviceToken: credential.deviceToken, desktopPublicKeyB64: host.publicKeyB64, clientSecretKey });
-          clients.add(client);
-          this.pendingClients.add(client);
           this.log("info", "Opening encrypted relay", redactEndpoint(host.relay.cellUrl));
-          try { await client.connect(); } catch (error) {
+          try { await connect(client); } catch (error) {
             // A grace credential refused after a rotation says nothing about the pairing.
             if (resume === credential.current) this.refusedBy(contributing, error);
             client.close();
@@ -509,11 +511,18 @@ export class HostConnection {
       throw cancelled();
     }
     const { client, host } = winner;
+    const handshake = handshakeStarts.get(client);
+    // Transport includes key lookup, route resolution and opening the winning path.
+    const timing = handshake === undefined ? "" : ` · transport ${Math.round(handshake - started)} ms · handshake ${Math.round(performance.now() - handshake)} ms`;
     this.client = client;
     client.subscribe((event) => {
       if (event.method === "pairing.disconnected" && generation === this.generation && this.client === client) this.holdForMac(event.params);
       for (const listener of this.eventListeners) listener(event);
     });
+    for (const stream of this.streams.values()) {
+      stream.detach?.();
+      stream.detach = client.subscribeStream(stream.method, stream.params, stream.deliver);
+    }
     let wasConnected = false;
     let connectedAt = 0;
     client.subscribeState((state, cause) => {
@@ -522,7 +531,7 @@ export class HostConnection {
         wasConnected = true;
         connectedAt = Date.now();
         this.emitStage("connected", 0);
-        this.log("success", "Connected", `${hostDisplayName(host)} · ${winner.path} · ${redactEndpoint(winner.path === "direct" ? host.endpoint : host.relay!.cellUrl)}`, { kind: "connected", classification: winner.path });
+        this.log("success", "Connected", `${hostDisplayName(host)} · ${winner.path} · ${redactEndpoint(winner.path === "direct" ? host.endpoint : host.relay!.cellUrl)}${timing}`, { kind: "connected", classification: winner.path });
       } else if (state === "disconnected" && wasConnected) {
         this.refusedBy(contributing, cause);
         clearInterval(this.refreshTimer);
@@ -558,17 +567,13 @@ export class HostConnection {
     if (generation !== this.generation || !this.active || this.client !== client) return;
     this.active.host = connectedHost;
     this.active.credential = confirmedCredential;
-    for (const stream of this.streams.values()) {
-      stream.detach?.();
-      stream.detach = client.subscribeStream(stream.method, stream.params, stream.deliver);
-    }
     // The Mac shows this phone by name (docs/PAIRING-APPROVAL.md); an older Mac refuses, and nothing changes.
     void describeDevice(client, this.device);
     const refresh = () => this.refreshEndpoints(client, generation);
     void refresh();
     clearInterval(this.refreshTimer);
     if (!this.backgrounded) this.refreshTimer = setInterval(() => void refresh(), 30_000);
-    for (const listener of this.connectedListeners) listener();
+    for (const listener of this.connectedListeners) listener("new");
     if (winner.path === "relay" && connectedHost.relay && confirmedCredential.current) {
       void rotateCredentialIfNeeded({ client, host: connectedHost, credential: confirmedCredential }).then((rotated) => {
         if (generation === this.generation && this.active && this.client === client) this.active.credential = rotated.credential;
@@ -685,7 +690,7 @@ async function resolveRelay(host: StoredHost & { relay: NonNullable<StoredHost["
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5_000);
   try {
-    const response = await fetch(new URL("/v1/resolve", host.relay.directorUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ v: 1, relayHostId: host.relay.relayHostId, resumeToken }), signal: controller.signal });
+    const response = await fetch(new URL("/v1/resolve", host.relay.directorUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ v: 1, relayHostId: host.relay.relayHostId, resumeToken }), redirect: "error", signal: controller.signal });
     if (!response.ok) throw new Error(`Relay director returned ${response.status}`);
     const raw = await response.text();
     if (new TextEncoder().encode(raw).length > 16 * 1_024) throw new Error("Relay director response too large");

@@ -1,7 +1,7 @@
 import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import { AppWindow, Building2, ChevronDown, Cloud, Eye, Github, Laptop, Loader2, Plus, Send, Server, ShieldAlert, ShieldOff, Hash, SquareKanban, UserRound } from "@/icons";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -93,8 +93,8 @@ function Section({ title, note, children }: { title: string; note: string; child
   return (
     <section aria-labelledby={id} className="grid min-w-0 grid-cols-1 gap-x-8 gap-y-2 border-t border-hairline py-3 first:border-t-0 first:pt-0 @3xl/editor-host:grid-cols-[220px_minmax(0,1fr)]" data-testid="bot-settings-section">
       <div className="min-w-0">
-        <h2 id={id} className="text-[13px] font-medium text-foreground">{title}</h2>
-        <p className="mt-1 text-[12px] leading-[17px] text-faint">{note}</p>
+        <h2 id={id} className="text-xs font-medium text-foreground">{title}</h2>
+        <p className="mt-1 text-xs leading-[17px] text-faint">{note}</p>
       </div>
       <div className="min-w-0">{children}</div>
     </section>
@@ -150,13 +150,13 @@ function ChoiceCard({ icon: Icon, title, note, checked, focusable = false, disab
     >
       <span className="flex min-w-0 items-center gap-2">
         <Icon className={cn("size-3.5 shrink-0", checked ? "text-accent" : "text-muted-foreground")} />
-        <span className="min-w-0 truncate text-[12.5px] font-medium text-foreground">{title}</span>
+        <span className="min-w-0 truncate text-xs font-medium text-foreground">{title}</span>
         <span aria-hidden className={cn("ml-auto grid size-3.5 shrink-0 place-items-center rounded-full border", checked ? "border-accent" : "border-hairline-strong")}>
           {checked && <span className="size-1.5 rounded-full bg-accent" />}
         </span>
       </span>
-      <span className="mt-1 text-[11.5px] leading-4 text-faint">{note}</span>
-      {badge && <span className="mt-1.5 text-[11px] text-muted-foreground">{badge}</span>}
+      <span className="mt-1 text-xs leading-4 text-faint">{note}</span>
+      {badge && <span className="mt-1.5 text-2xs text-muted-foreground">{badge}</span>}
     </button>
   );
 }
@@ -197,25 +197,25 @@ function RunsOn({ bot }: { bot: Bot }) {
         <ChoiceCard icon={Server} title="Another machine" note="A paired computer or a headless server you own." checked={place.kind === "machine"} busy={busy} disabled={place.kind === "other" || place.kind === "cloud"} badge={place.kind === "machine" ? here : undefined} onSelect={() => setChoosing("machine")} testId="bot-runs-on-machine" />
       </div>
       {place.kind === "other" && (
-        <p className="text-[12px] text-warning" data-testid="bot-runs-on-unknown">
+        <p className="text-xs text-warning" data-testid="bot-runs-on-unknown">
           A newer version of TerminalX set this bot to run on “{bot.runsOn}”. This version shows it as it is and cannot change it.
         </p>
       )}
       {elsewhere && !busy && (
-        <p className="text-[12px] text-faint" data-testid="bot-runs-on-elsewhere">
+        <p className="text-xs text-faint" data-testid="bot-runs-on-elsewhere">
           {place.kind === "cloud"
             ? `${bot.name} lives on ${here}: its duties run there on the workspace's schedule, and the workspace sleeps after ${BOT_IDLE_SUSPEND_MINUTES} idle minutes. Its questions reach you on the phone. To move it to another place, bring it back to ${thisComputer} first.`
             : `${bot.name} lives on ${here}: its duties run there. To move it to another place, bring it back to ${thisComputer} first.`}
         </p>
       )}
       {busy && (
-        <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground" role="status" data-testid="bot-runs-on-moving">
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status" data-testid="bot-runs-on-moving">
           <Loader2 className="size-3 animate-spin" /> {MOVE_STEPS[step]}
         </p>
       )}
-      {outcome?.error && <p className="text-[12px] text-destructive" role="alert" data-testid="bot-runs-on-error">{outcome.error}</p>}
+      {outcome?.error && <p className="text-xs text-destructive" role="alert" data-testid="bot-runs-on-error">{outcome.error}</p>}
       {outcome && !outcome.error && outcome.notes.length > 0 && (
-        <ul className="flex flex-col gap-1 text-[12px] text-warning" data-testid="bot-runs-on-notes">
+        <ul className="flex flex-col gap-1 text-xs text-warning" data-testid="bot-runs-on-notes">
           {outcome.notes.map((note) => <li key={note}>{note}</li>)}
         </ul>
       )}
@@ -301,11 +301,11 @@ function Access({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange: (a
         ))}
       </div>
       {!known && (
-        <p className="text-[12px] text-warning" data-testid="bot-access-unknown">
+        <p className="text-xs text-warning" data-testid="bot-access-unknown">
           A newer version of TerminalX set this bot's access to “{bot.access}”. Here it is held to Read and report until you pick a level.
         </p>
       )}
-      <p className="text-[12px] text-faint" data-testid="bot-access-hint">
+      <p className="text-xs text-faint" data-testid="bot-access-hint">
         The next thing the bot does is held to the level you pick, in a conversation already open too. While it is paused it only reads. A web
         search goes to the agent's provider, and reading a connected server's resources reaches that server: both count as reads, so keep secrets
         from a bot that should not send them anywhere. On native Codex, which cannot ask before each action, Ask before outward actions runs in plan
@@ -328,12 +328,12 @@ function ListRow({ icon: Icon, name, state, on, detail, action, testId }: {
   return (
     <li className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-hairline py-2 first:border-t-0" data-testid={testId}>
       <Icon className="size-[15px] shrink-0 text-muted-foreground" />
-      <span className="w-[150px] min-w-0 truncate text-[13px] text-foreground">{name}</span>
-      <span className={cn("flex w-[110px] shrink-0 items-center gap-1.5 text-[12.5px]", on ? "text-muted-foreground" : "text-faint")} data-testid={`${testId}-state`}>
+      <span className="w-[150px] min-w-0 truncate text-xs text-foreground">{name}</span>
+      <span className={cn("flex w-[110px] shrink-0 items-center gap-1.5 text-xs", on ? "text-muted-foreground" : "text-faint")} data-testid={`${testId}-state`}>
         <span aria-hidden className={cn("size-1.5 rounded-full", on ? "bg-add" : "bg-muted-foreground/40")} />
         {state}
       </span>
-      <span className="min-w-0 flex-1 basis-[180px] truncate text-[12.5px] text-faint">{detail}</span>
+      <span className="min-w-0 flex-1 basis-[180px] truncate text-xs text-faint">{detail}</span>
       {action && <span className="ml-auto flex shrink-0 items-center gap-2">{action}</span>}
     </li>
   );
@@ -525,12 +525,12 @@ function ChannelActivity({ bot }: { bot: Bot }) {
   if (rows.length === 0) return null;
   return (
     <div className="mt-3 min-w-0" data-testid="bot-channel-activity">
-      <h3 className="mb-1.5 text-[12px] font-medium text-muted-foreground">Lately on GitHub and Linear</h3>
+      <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">Lately on GitHub and Linear</h3>
       <ListBox label="Lately on GitHub and Linear">
         {rows.map(({ mention, post }) => {
           const thread = (mention ?? post)!.thread;
           const icon = thread.kind === "linear" ? SquareKanban : Github;
-          const open = thread.url ? <Button variant="ghost" size="xs" onClick={() => void openUrl(thread.url)} aria-label={`Open ${threadName(thread)}`}>Open</Button> : undefined;
+          const open = thread.url ? <Button variant="ghost" size="xs" onClick={() => void openExternalWebUrl(thread.url)} aria-label={`Open ${threadName(thread)}`}>Open</Button> : undefined;
           if (post) {
             return <ListRow key={`post:${post.at}:${post.url}`} icon={icon} name={<span title={threadName(thread)}>{threadName(thread)}</span>} state={POST_KIND[post.kind] ?? post.kind} on detail={`On your behalf · ${relativeTime(post.at)}`} action={open} testId="bot-channel-post" />;
           }
@@ -558,7 +558,7 @@ function initials(name: string): string {
 
 function PersonMark({ name, owner = false }: { name: string; owner?: boolean }) {
   return (
-    <span aria-hidden className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-[10px] font-medium", owner ? "bg-accent/15 text-accent" : "bg-merge/15 text-merge")}>
+    <span aria-hidden className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-2xs font-medium", owner ? "bg-accent/15 text-accent" : "bg-merge/15 text-merge")}>
       {initials(name)}
     </span>
   );
@@ -589,7 +589,7 @@ function WhoCanAsk({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange:
     )}
     <ul aria-label="Who can ask" className="min-w-0 rounded-lg border border-hairline bg-card/60 px-3.5" data-testid="bot-who-can-ask">
       <AskerRow mark={<PersonMark name={ownerName} owner />} name={ownerName} role="Owner" testId="bot-asker-owner">
-        <span className="text-[12.5px] text-muted-foreground">{MAY_LABEL.askApprove}</span>
+        <span className="text-xs text-muted-foreground">{MAY_LABEL.askApprove}</span>
       </AskerRow>
       {askers.map((asker, index) => {
         const other = asker.kind === "bot" ? store.bots.find((value) => value.id === asker.id) : undefined;
@@ -603,7 +603,7 @@ function WhoCanAsk({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange:
           <AskerRow key={`${asker.kind}:${asker.id}`} mark={mark} name={name} role={role} inactive={inactive} testId="bot-asker">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button type="button" disabled={busy} className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12.5px] text-muted-foreground outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60" aria-label={`What ${name} may do: ${mayLabel(asker.may)}`} data-testid="bot-asker-may">
+                <button type="button" disabled={busy} className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60" aria-label={`What ${name} may do: ${mayLabel(asker.may)}`} data-testid="bot-asker-may">
                   {mayLabel(asker.may)} <ChevronDown className="size-3.5 text-faint" />
                 </button>
               </DropdownMenuTrigger>
@@ -629,7 +629,7 @@ function WhoCanAsk({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange:
   );
 }
 
-const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 text-[13px] outline-none focus:border-ring";
+const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring";
 
 /** A person's GitHub login: a comment of theirs that mentions the bot on GitHub reaches it. Saved with the list. */
 function GithubLoginDialog({ bot, asker, onClose, onSave }: { bot: Bot; asker: BotAsker; onClose: () => void; onSave: (github: string) => void }) {
@@ -661,8 +661,8 @@ function AskerRow({ mark, name, role, inactive = false, children, testId }: { ma
   return (
     <li className={cn("flex min-h-9 min-w-0 items-center gap-3 border-t border-hairline py-1.5 first:border-t-0", inactive && "opacity-60")} data-inactive={inactive || undefined} data-testid={testId}>
       {mark}
-      <span className="w-[160px] min-w-0 truncate text-[13px] text-foreground" title={name}>{name}</span>
-      <span className="min-w-0 flex-1 truncate text-[12.5px] text-faint">{role}</span>
+      <span className="w-[160px] min-w-0 truncate text-xs text-foreground" title={name}>{name}</span>
+      <span className="min-w-0 flex-1 truncate text-xs text-faint">{role}</span>
       <span className="ml-auto shrink-0">{children}</span>
     </li>
   );
@@ -681,23 +681,23 @@ function AddAsker({ bot, busy, onAdd }: { bot: Bot; busy: boolean; onAdd: (asker
     <li className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-hairline py-1.5 first:border-t-0">
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
-          <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-md text-[12.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60" data-testid="bot-asker-add">
+          <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-md text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60" data-testid="bot-asker-add">
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />} Add a person or a bot
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-[360px] w-[280px] overflow-y-auto">
           <DropdownMenuLabel>Bots</DropdownMenuLabel>
-          {bots.length === 0 && <p className="px-2 py-1.5 text-[12px] text-faint">No other bot to add.</p>}
+          {bots.length === 0 && <p className="px-2 py-1.5 text-xs text-faint">No other bot to add.</p>}
           {bots.map((other) => (
             <DropdownMenuItem key={other.id} onSelect={() => onAdd({ kind: "bot", id: other.id, may: "handOff" })} data-testid="bot-asker-add-bot">
               <BotAvatar roleTemplateId={other.roleTemplateId} size="xs" /> <span className="truncate">{other.name}</span>
-              <span className="ml-auto truncate text-[11.5px] text-faint">{other.roleTitle}</span>
+              <span className="ml-auto truncate text-xs text-faint">{other.roleTitle}</span>
             </DropdownMenuItem>
           ))}
           {open && places.map((org) => <OrganizationPeople key={org.id} org={org} listed={(id) => listed("person", id)} onAdd={onAdd} />)}
         </DropdownMenuContent>
       </DropdownMenu>
-      <span className="ml-auto text-[12px] text-faint" data-testid="bot-asker-note">
+      <span className="ml-auto text-xs text-faint" data-testid="bot-asker-note">
         {orgs.length === 0 ? "Other people can ask once you work in an organisation" : places.length === 0 ? "Turn on an organisation above to add its people" : "Only you approve what it asks, unless you say otherwise"}
       </span>
     </li>
@@ -726,13 +726,13 @@ function OrganizationPeople({ org, listed, onAdd }: { org: OrganizationSummary; 
       <DropdownMenuSeparator />
       <DropdownMenuLabel>People in {org.name}</DropdownMenuLabel>
       {privacy.enabled ? (
-        <p className="px-2 py-1.5 text-[12px] text-faint">Data privacy mode is on: members are not read.</p>
+        <p className="px-2 py-1.5 text-xs text-faint">Data privacy mode is on: members are not read.</p>
       ) : error ? (
-        <p className="px-2 py-1.5 text-[12px] text-destructive">Couldn't read the members: {error}</p>
+        <p className="px-2 py-1.5 text-xs text-destructive">Couldn't read the members: {error}</p>
       ) : !members ? (
-        <p className="flex items-center gap-1.5 px-2 py-1.5 text-[12px] text-faint"><Loader2 className="size-3 animate-spin" /> Reading the members…</p>
+        <p className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-faint"><Loader2 className="size-3 animate-spin" /> Reading the members…</p>
       ) : people.length === 0 ? (
-        <p className="px-2 py-1.5 text-[12px] text-faint">No one else to add.</p>
+        <p className="px-2 py-1.5 text-xs text-faint">No one else to add.</p>
       ) : (
         people.map((member) => {
           const name = member.displayName || member.email;

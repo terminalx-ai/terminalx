@@ -2,7 +2,8 @@ import { revealInFileManager } from "@/lib/platform";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionStatus } from "@/components/ui/SessionStatus";
 import { useEffect, useState } from "react";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Loader2, Plus, RefreshCw, SquarePen } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -59,10 +60,10 @@ export function ProjectOverview({ path }: { path: string }) {
         <header className="flex items-start gap-4">
           {project ? <ProjectGlyph project={project} size={36} /> : null}
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-[26px] font-semibold leading-tight tracking-tight text-foreground">{name}</h1>
-            <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[12px] text-faint">
+            <h1 className="truncate text-2xl font-semibold leading-tight tracking-tight text-foreground">{name}</h1>
+            <div className="mt-1.5 flex min-w-0 items-center gap-2 text-xs text-faint">
               {identity?.repo ? (
-                <button type="button" onClick={() => void openUrl(`https://github.com/${identity.repo}`)} className="truncate hover:text-foreground">
+                <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="truncate hover:text-foreground">
                   github.com/{identity.repo}
                 </button>
               ) : (
@@ -101,7 +102,7 @@ export function ProjectOverview({ path }: { path: string }) {
           </div>
         </header>
 
-        {error ? <div role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-[12px] text-destructive">{error}</div> : null}
+        {error ? <div role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div> : null}
 
         <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat value={overview?.recentCommits} label="Commits" hint="On the default branch, last 30 days" icon={GitCommitHorizontal} loading={loading} />
@@ -115,7 +116,7 @@ export function ProjectOverview({ path }: { path: string }) {
             {projectSessions.map((session) => (
               <li key={session.id}>
                 <button type="button" onClick={() => selectSession(session.id)} className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-veil-raised">
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{session.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs">{session.title}</span>
                   <SessionStatus session={session} className="max-w-[50%]" />
                 </button>
               </li>
@@ -133,10 +134,10 @@ export function ProjectOverview({ path }: { path: string }) {
                 <li key={person.email} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] items-center gap-5 py-2">
                   <span className="flex min-w-0 items-center gap-2.5">
                     <Avatar login={person.login} name={person.name} />
-                    <span className="truncate text-[13px] text-foreground" title={person.email}>{person.name}</span>
+                    <span className="truncate text-xs text-foreground" title={person.email}>{person.name}</span>
                   </span>
                   <ActivityStrip days={person.days} tone={STRIP[index % STRIP.length]} />
-                  <span className="text-right text-[12px] tabular-nums text-muted-foreground">
+                  <span className="text-right text-xs tabular-nums text-muted-foreground">
                     {person.commits} {person.commits === 1 ? "commit" : "commits"}
                   </span>
                 </li>
@@ -152,13 +153,13 @@ export function ProjectOverview({ path }: { path: string }) {
             <ul className="flex flex-col gap-1">
               {prs.recent.map((pr) => (
                 <li key={pr.number}>
-                  <button type="button" onClick={() => void openUrl(pr.url)} className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-veil-raised">
+                  <button type="button" onClick={() => void openExternalWebUrl(pr.url)} className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-veil-raised">
                     <Avatar login={pr.author} name={pr.author} />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] text-foreground">
+                      <span className="block truncate text-xs text-foreground">
                         <span className="text-faint">#{pr.number}</span> {pr.title}
                       </span>
-                      <span className="mt-0.5 block truncate text-[11.5px] text-faint">
+                      <span className="mt-0.5 block truncate text-xs text-faint">
                         {pr.state === "MERGED" ? "Merged" : pr.isDraft ? "Draft" : "Opened"} by {pr.author} · {relativeTime(pr.at)}
                       </span>
                     </span>
@@ -179,13 +180,13 @@ export function ProjectOverview({ path }: { path: string }) {
                 <li key={branch.name} className="group/branch -mx-2 flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-veil-raised">
                   <GitBranch className="size-3.5 shrink-0 text-faint" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-[12.5px] text-foreground">{branch.name}</span>
-                    <span className="mt-0.5 block truncate text-[11.5px] text-faint">
+                    <span className="block truncate font-mono text-xs text-foreground">{branch.name}</span>
+                    <span className="mt-0.5 block truncate text-xs text-faint">
                       {branch.subject} · {branch.author} · {relativeTime(branch.committedAt)}
                     </span>
                   </span>
                   {branch.name !== overview.defaultBranch && (branch.ahead || branch.behind) ? (
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-faint" title={`${branch.ahead} ahead of, ${branch.behind} behind ${overview.defaultBranch ?? "the default branch"}`}>
+                    <span className="shrink-0 font-mono text-2xs tabular-nums text-faint" title={`${branch.ahead} ahead of, ${branch.behind} behind ${overview.defaultBranch ?? "the default branch"}`}>
                       ↑{branch.ahead} ↓{branch.behind}
                     </span>
                   ) : null}
@@ -207,9 +208,9 @@ export function ProjectOverview({ path }: { path: string }) {
             <ul className="flex flex-col">
               {overview.latest.map((commit) => (
                 <li key={commit.sha} className="flex items-center gap-3 py-1.5">
-                  <span className="w-16 shrink-0 font-mono text-[11.5px] text-faint">{commit.sha}</span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{commit.subject}</span>
-                  <span className="shrink-0 text-[11.5px] text-faint">
+                  <span className="w-16 shrink-0 font-mono text-xs text-faint">{commit.sha}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-foreground">{commit.subject}</span>
+                  <span className="shrink-0 text-xs text-faint">
                     {commit.author} · {relativeTime(commit.at)}
                   </span>
                 </li>
@@ -227,10 +228,10 @@ export function ProjectOverview({ path }: { path: string }) {
 function Stat({ value, label, hint, icon: Icon, loading }: { value: number | undefined; label: string; hint?: string; icon: typeof GitBranch; loading: boolean }) {
   return (
     <div className="flex flex-col gap-5 rounded-xl bg-well/50 p-4 ring-1 ring-inset ring-hairline" title={hint}>
-      <span className="text-[24px] font-semibold leading-none tabular-nums text-foreground">
+      <span className="text-2xl font-semibold leading-none tabular-nums text-foreground">
         {value ?? (loading ? <Loader2 className="size-4 animate-spin text-faint" /> : "—")}
       </span>
-      <span className="flex flex-col gap-1.5 text-[12px] text-muted-foreground">
+      <span className="flex flex-col gap-1.5 text-xs text-muted-foreground">
         <Icon className="size-3.5 text-faint" />
         {label}
       </span>
@@ -242,8 +243,8 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   return (
     <section aria-label={title}>
       <div className="mb-3 flex items-baseline gap-2 border-b border-hairline pb-2">
-        <h2 className="text-[13px] font-medium text-foreground">{title}</h2>
-        {note ? <span className="text-[11.5px] text-faint">{note}</span> : null}
+        <h2 className="text-xs font-medium text-foreground">{title}</h2>
+        {note ? <span className="text-xs text-faint">{note}</span> : null}
       </div>
       {children}
     </section>
@@ -251,7 +252,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 }
 
 function Empty({ loading, children }: { loading: boolean; children: React.ReactNode }) {
-  return <div className="py-3 text-[12.5px] text-faint">{loading ? "Reading…" : children}</div>;
+  return <div className="py-3 text-xs text-faint">{loading ? "Reading…" : children}</div>;
 }
 
 /** Their GitHub picture when their login is known, else their initials. */
@@ -261,7 +262,7 @@ function Avatar({ login, name }: { login: string | null; name: string }) {
     return <PrivacyImage src={githubAvatarUrl(login, 28)} alt="" onError={() => setFailed(true)} className="size-7 shrink-0 rounded-full bg-well ring-1 ring-hairline" />;
   }
   const initials = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join("") || "?";
-  return <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-full bg-veil-strong text-[10.5px] font-medium text-muted-foreground">{initials}</span>;
+  return <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-full bg-veil-strong text-2xs font-medium text-muted-foreground">{initials}</span>;
 }
 
 /** Commits a day over two weeks, today at the right: a dot a day, brighter for more. */
@@ -286,7 +287,7 @@ function PrState({ state, draft }: { state: string; draft: boolean }) {
   return (
     <span
       className={cn(
-        "shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ring-1 ring-inset",
+        "shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium ring-1 ring-inset",
         state === "MERGED" ? "text-accent ring-accent/30" : state === "CLOSED" ? "text-faint ring-hairline-strong" : draft ? "text-muted-foreground ring-hairline-strong" : "text-add ring-add/30",
       )}
     >

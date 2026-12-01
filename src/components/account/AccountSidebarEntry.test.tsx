@@ -24,7 +24,7 @@ vi.mock("@/lib/account", () => ({
 import { bootPairing } from "@/lib/pairing";
 import { AccountSidebarEntry } from "./AccountSidebarEntry";
 
-const connected: PairingStatus = { relay: { phase: "connected", message: "Connected", attempt: 0 }, host: null, devices: [], activePairing: null, pendingApproval: null, keepAwake: true, lastError: null, accountListing: { state: "listed" } };
+const connected: PairingStatus = { relay: { phase: "connected", message: "Connected", attempt: 0 }, host: null, devices: [], activePairing: null, pendingApproval: null, remoteControl: true, keepAwake: true, guestsMayApprovePermissions: false, lastError: null, accountListing: { state: "listed" } };
 const reason = "The Relay connection timed out. Retrying automatically. You can use LAN meanwhile.";
 const offline: PairingStatus = { ...connected, relay: { phase: "offline", message: reason, attempt: 12 } };
 const publish = (payload: PairingStatus) => act(() => mocks.listener!({ payload }));
@@ -115,13 +115,15 @@ it("removes the plan entry from an open account menu when privacy is enabled", a
   expect(screen.queryByText("free")).toBeNull();
 });
 
-it("logs out from the account menu", async () => {
+it("logs out from the account menu after confirmation", async () => {
   const { signOut } = await import("@/lib/account");
   publish(connected);
   render(<AccountSidebarEntry onOpenAccount={mocks.open} />);
   fireEvent.keyDown(screen.getByRole("button", { name: "Ada" }), { key: "Enter" });
   expect(await screen.findByText("ada@example.invalid")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "Log out" }));
+  expect(signOut).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
   expect(signOut).toHaveBeenCalledOnce();
   expect(mocks.open).not.toHaveBeenCalled();
 });

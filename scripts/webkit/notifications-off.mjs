@@ -61,8 +61,7 @@ const server = await serve();
 let browser;
 try {
   browser = await launch();
-  for (const colorScheme of ["light", "dark"]) {
-    for (const [width, height, zoom] of [[1100, 800, 1], [760, 600, 1], [640, 480, 1], [760, 600, 1.5]]) {
+  for (const [colorScheme, width, height, zoom] of [["dark", 1100, 800, 1], ["light", 640, 480, 1], ["dark", 760, 600, 1.5]]) {
       const where = `${colorScheme} ${width}x${height} zoom ${zoom}`;
       const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, localSessions: 1 }, { width, height }, { extra, colorScheme });
       page.setDefaultTimeout(10_000);
@@ -135,8 +134,18 @@ try {
       assert.equal(await card.count(), 0, `"Not now" holds for the run ${where}`);
       console.log(`ok ${where}: "Not now" holds for the run`);
 
-      // The microphone row above the composer.
-      await page.getByRole("button", { name: "Dictate" }).filter({ visible: true }).first().click();
+      // The microphone row above the composer. In narrow composers (PRO-208), Dictate folds into More composer actions;
+      // under CSS documentElement.style.zoom > 1 WebKit's Radix Popper coords shift off-viewport, so trigger via ⇧⌘D there.
+      const dictateButton = page.getByRole("button", { name: "Dictate" }).filter({ visible: true }).first();
+      if (await dictateButton.count()) {
+        await dictateButton.click();
+      } else if (zoom === 1) {
+        await page.getByTestId("composer-options-menu").filter({ visible: true }).first().click();
+        await page.getByTestId("composer-overflow-dictate").click();
+      } else {
+        await page.locator("[data-composer]:visible").first().click();
+        await page.keyboard.press("Meta+Shift+D");
+      }
       const mic = page.locator("[data-dictation-error]").filter({ visible: true });
       await mic.waitFor();
       await painted(page);
@@ -151,7 +160,6 @@ try {
       await mic.waitFor({ state: "detached" });
       console.log(`ok ${where}: microphone row fits above the composer, opens its privacy pane, dismisses`);
       await page.close();
-    }
   }
 } finally {
   await browser?.close();

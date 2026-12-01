@@ -46,12 +46,12 @@ export function branchByline(branch: Pick<BranchInfo, "updated" | "author">, now
   return [branch.author ? initials(branch.author) : "", branch.updated ? relativeTime(branch.updated, now) : ""].filter(Boolean).join(" · ");
 }
 
-const IN_USE = "shrink-0 whitespace-nowrap rounded bg-warning/15 px-1.5 text-[11px] leading-5 text-warning";
-const SECOND_LINE = "truncate text-[11px] leading-4 text-faint";
+const IN_USE = "shrink-0 whitespace-nowrap rounded bg-warning/15 px-1.5 text-2xs leading-5 text-warning";
+const SECOND_LINE = "truncate text-2xs leading-4 text-faint";
 
 function Initials({ name }: { name: string }) {
   return (
-    <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-accent/15 text-[9px] font-semibold text-accent">
+    <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-accent/15 text-3xs font-semibold text-accent">
       {initials(name)}
     </span>
   );
@@ -76,8 +76,8 @@ function StateCard({ role, icon, title, text, action }: { role: "status" | "aler
   return (
     <div role={role} className="m-2 grid justify-items-center gap-0.5 rounded-lg border border-hairline px-4 py-4 text-center" data-testid="start-from-state">
       <span className="text-faint [&_svg]:size-[18px]">{icon}</span>
-      <p className="mt-1 text-[12.5px] font-medium text-foreground">{title}</p>
-      <p className="max-w-[44ch] break-words text-[11.5px] leading-relaxed text-muted-foreground">{text}</p>
+      <p className="mt-1 text-xs font-medium text-foreground">{title}</p>
+      <p className="max-w-[44ch] break-words text-xs leading-relaxed text-muted-foreground">{text}</p>
       {action && (
         <Button size="sm" variant="outline" className="mt-2" onClick={action.run}>
           {action.label}
@@ -222,11 +222,11 @@ export function StartFromPicker({
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="shrink-0 font-mono text-xs text-faint">#{pr.number}</span>
                   <span className="min-w-0 truncate">{pr.title}</span>
-                  {pr.headRepository && <span className="shrink-0 whitespace-nowrap rounded bg-veil-strong px-1.5 text-[10.5px] leading-4 text-muted-foreground">from {pr.headRepository}</span>}
+                  {pr.headRepository && <span className="shrink-0 whitespace-nowrap rounded bg-veil-strong px-1.5 text-2xs leading-4 text-muted-foreground">from {pr.headRepository}</span>}
                 </span>
                 {second && <span className={cn(SECOND_LINE, "block font-mono")}>{second}</span>}
               </span>
-              {checkout ? <span className={IN_USE}>{badge}</span> : <span className={cn("shrink-0 text-[11.5px]", pr.state === "OPEN" && !pr.isDraft ? "text-info" : "text-faint")}>{badge}</span>}
+              {checkout ? <span className={IN_USE}>{badge}</span> : <span className={cn("shrink-0 text-xs", pr.state === "OPEN" && !pr.isDraft ? "text-info" : "text-faint")}>{badge}</span>}
               {pr.author && <Initials name={pr.author} />}
             </>
           ),
@@ -243,9 +243,9 @@ export function StartFromPicker({
             body: (
               <>
                 <IssueStateIcon issue={issue} />
-                <span className="min-w-[3.5rem] shrink-0 font-mono text-[11.5px] text-faint">{issue.identifier}</span>
+                <span className="min-w-[3.5rem] shrink-0 font-mono text-xs text-faint">{issue.identifier}</span>
                 <span className="min-w-0 flex-1 truncate">{issue.title}</span>
-                {issue.state && <span className="max-w-32 shrink-0 truncate text-[11px] text-faint">{issue.state}</span>}
+                {issue.state && <span className="max-w-32 shrink-0 truncate text-2xs text-faint">{issue.state}</span>}
                 {issue.assignee && <Avatar person={issue.assignee} />}
               </>
             ),
@@ -310,7 +310,7 @@ export function StartFromPicker({
         body: branchRow(
           branch.name,
           local === defaultBranch ? ["default branch", updated].filter(Boolean).join(" · ") : null,
-          byline ? <span className="shrink-0 whitespace-nowrap text-[11px] text-faint">{byline}</span> : null,
+          byline ? <span className="shrink-0 whitespace-nowrap text-2xs text-faint">{byline}</span> : null,
         ),
       });
     }
@@ -383,7 +383,7 @@ export function StartFromPicker({
             disabled={disabled}
             aria-label="Start from"
             title="Start from a pull request, a branch or an issue"
-            className={cn("flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50", open && "bg-veil-raised text-foreground")}
+            className={cn("flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50", open && "bg-veil-raised text-foreground")}
           >
             <GitPullRequestArrow className="size-[13px]" aria-hidden />
             Start from
@@ -410,7 +410,7 @@ export function StartFromPicker({
                   <Tabs.Trigger
                     key={value}
                     value={value}
-                    className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12.5px] text-muted-foreground data-[state=active]:bg-veil-strong data-[state=active]:text-foreground"
+                    className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground data-[state=active]:bg-veil-strong data-[state=active]:text-foreground"
                   >
                     <Icon className="size-[13px]" aria-hidden />
                     {title}
@@ -418,7 +418,7 @@ export function StartFromPicker({
                 ))}
               </Tabs.List>
               {/* Where issues come from. Choosing one shows its issues. */}
-              <div role="group" aria-label="Issue tracker" className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md bg-well p-0.5 text-[11.5px]">
+              <div role="group" aria-label="Issue tracker" className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md bg-well p-0.5 text-xs">
                 {(
                   [
                     ["linear", "Linear", LogoLinear],
@@ -439,7 +439,7 @@ export function StartFromPicker({
               </div>
             </div>
             <Tabs.Content value={tab} tabIndex={-1}>
-              <div className="flex h-9 items-center gap-2 border-b border-hairline px-3">
+              <div className="flex h-9 items-center gap-2 border-b border-hairline px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
                 <Search className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <input
                   ref={input}
@@ -462,13 +462,13 @@ export function StartFromPicker({
                       e.preventDefault();
                       if (rows[active]) choose(rows[active]);
                     }
-                    // Tab goes to the next list; Shift+Tab still walks back to the tabs and the tracker.
-                    if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                    // Tab cycles lists only when no interactive panel (like ConnectLinear or a retry action) sits below the input.
+                    if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !(tab === "issues" && needsLinear) && !state) {
                       e.preventDefault();
                       setTab(TABS[(TABS.findIndex(([value]) => value === tab) + 1) % TABS.length][0]);
                     }
                   }}
-                  className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-faint"
+                  className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
                 />
               </div>
               {tab === "issues" && needsLinear ? (
@@ -486,7 +486,7 @@ export function StartFromPicker({
                         aria-selected={index === active}
                         onMouseMove={() => setHighlight(index)}
                         onClick={() => choose(row)}
-                        className={cn("flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-[13px] focus-visible:outline-ring", index === active && "bg-veil-strong")}
+                        className={cn("flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-xs focus-visible:outline-ring", index === active && "bg-veil-strong")}
                       >
                         {row.body}
                       </button>
@@ -502,7 +502,7 @@ export function StartFromPicker({
               )}
             </Tabs.Content>
           </Tabs.Root>
-          <div className="flex h-8 items-center gap-3 border-t border-hairline px-3 text-[11px] text-faint" data-testid="start-from-keys">
+          <div className="flex h-8 items-center gap-3 border-t border-hairline px-3 text-2xs text-faint" data-testid="start-from-keys">
             <span>↑↓ move</span>
             <span>↵ select</span>
             <span>Tab next list</span>

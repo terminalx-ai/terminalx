@@ -289,7 +289,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         </ol>
         {!imported && (
           <fieldset className="flex flex-col gap-2 px-5 py-4" disabled={busy} aria-labelledby={`${key}-then`}>
-            <p id={`${key}-then`} className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Then, in the cloud</p>
+            <p id={`${key}-then`} className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">Then, in the cloud</p>
             {([
               ...(mayArchive ? [["archive", `Archive ${workspaceName}`, archiveDetail] as const] : []),
               ["keep", "Keep it running", "Both copies exist; changes don't sync between them."] as const,
@@ -314,7 +314,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         )}
         {!imported && editors && (
           <div className="flex flex-col gap-2 px-5 pb-4">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Or keep it in the cloud and open it in an editor</p>
+            <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Or keep it in the cloud and open it in an editor</p>
             <div className="grid grid-cols-3 gap-2">
               {SSH_EDITORS.map(({ id, label }) => (
                 <Button key={id} variant="outline" className="h-auto justify-between py-2" disabled={busy || editorOpening}

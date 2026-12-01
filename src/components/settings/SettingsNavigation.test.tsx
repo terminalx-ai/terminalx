@@ -45,6 +45,16 @@ vi.mock("@/lib/localEnvironment", async (original) => {
   const actual = await original<typeof import("@/lib/localEnvironment")>();
   return { ...actual, environment: { ...actual.environment, list: mocks.environmentList } };
 });
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
+  WithTooltip: ({ children }: { children: React.ReactNode }) => children,
+  Tooltip: ({ children }: { children: React.ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: React.ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 const { SettingsPage } = await import("./SettingsPage");
 
 beforeEach(() => {
@@ -92,7 +102,7 @@ describe("registry navigation", () => {
     const group = within(screen.getByRole("group", { name: "Projects" }));
     fireEvent.click(group.getByRole("button", { name: "Two" }));
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
-    expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Settings files"]);
+    expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
     expect(projectPages("Two").getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("heading", { name: "General" })).toBeTruthy();
     expect(breadcrumb()).toBe("ProjectsTwoGeneral");
@@ -158,7 +168,7 @@ describe("registry navigation", () => {
     view.rerender(<SettingsPage initialTab="repositories.scripts" initialProjectPath="/repos/two" openRequest={1} onBack={vi.fn()} />);
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     const group = within(screen.getByRole("group", { name: "Projects" }));
-    expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["Project templates", "One", "Two", "General", "Scripts", "Actions", "Environment", "Settings files", "Notes"]);
+    expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["Project templates", "One", "Two", "General", "Scripts", "Actions", "Environment", "Git", "Settings files", "Notes"]);
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
     // Closed by hand, it stays closed while the person moves about Settings.
     fireEvent.click(toggle());
@@ -285,7 +295,7 @@ it("follows an old terminalx://settings/repositories.filesToCopy or .previewUrls
     const view = render(<SettingsPage initialTab={opened[0]!} onBack={vi.fn()} />);
     const nav = projectPages("One");
     expect(nav.getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
-    expect(nav.getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Settings files"]);
+    expect(nav.getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
     expect(screen.getByText("Root path")).toBeTruthy();
     const row = view.container.querySelector<HTMLElement>(`[data-setting-id="${id}"]`);
     expect(row?.getAttribute("data-setting-instance")).toBe("/repos/one");
@@ -300,8 +310,8 @@ describe("row search over repository rows (PRO-127)", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
     const input = screen.getByRole("combobox", { name: "Search settings" });
     fireEvent.change(input, { target: { value: "worktreeinclude" } });
-    const result = screen.getByRole("option", { name: /Files to copy/ });
-    expect(result.closest('[role="group"]')?.textContent).toContain("Projects");
+    const result = screen.getByRole("row", { name: /Files to copy/ });
+    expect(result.closest('[role="rowgroup"]')?.textContent).toContain("Projects");
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-expanded")).toBe("true");
     let row = view.container.querySelector<HTMLElement>('[data-setting-id="repositories.filesToCopy"]');
@@ -311,7 +321,7 @@ describe("row search over repository rows (PRO-127)", () => {
 
     fireEvent.click(within(screen.getByRole("group", { name: "Projects" })).getByRole("button", { name: "Two" }));
     fireEvent.change(input, { target: { value: "worktreeinclude" } });
-    fireEvent.click(screen.getByRole("option", { name: /Files to copy/ }));
+    fireEvent.click(screen.getByRole("row", { name: /Files to copy/ }));
     expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
     row = view.container.querySelector<HTMLElement>('[data-setting-id="repositories.filesToCopy"]');
     expect(row?.getAttribute("data-setting-instance")).toBe("/repos/two");

@@ -1,5 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import { registerHotkey, registerShortcut } from "@/lib/hotkeys";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { bindingsOf } from "@/lib/shortcuts";
@@ -49,27 +59,27 @@ describe("Settings → Shortcuts", () => {
     fireEvent.click(chip("app.toggleSidebar"));
     // The recorder takes the focus, so the keys can be pressed straight away.
     expect(document.activeElement).toBe(recorder());
-    fireEvent.keyDown(recorder(), { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(recorder(), { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     // Nothing is stored until it is saved; Save has the focus, so Return saves.
     expect(getPrefs().shortcuts).toEqual({});
     const save = within(editor()).getByRole("button", { name: "Save" });
     expect(document.activeElement).toBe(save);
     fireEvent.click(save);
-    expect(getPrefs().shortcuts).toEqual({ "app.toggleSidebar": ["mod+shift+v"] });
+    expect(getPrefs().shortcuts).toEqual({ "app.toggleSidebar": ["mod+shift+q"] });
     expect(screen.queryByTestId("shortcut-editor")).toBeNull();
-    expect(within(row("app.toggleSidebar")).getByRole("button", { name: "Toggle sidebar: Ctrl+Shift+V. Change" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("Toggle sidebar is now Ctrl+Shift+V.");
+    expect(within(row("app.toggleSidebar")).getByRole("button", { name: "Toggle sidebar: Ctrl+Shift+Q. Change" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Toggle sidebar is now Ctrl+Shift+Q.");
   });
 
   it("applies the change to a live binding without a restart", () => {
     const handler = vi.fn();
     const unregister = registerShortcut("app.toggleSidebar", handler);
     render(<ShortcutsTab />);
-    record("app.toggleSidebar", { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    record("app.toggleSidebar", { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     fireEvent.click(within(editor()).getByRole("button", { name: "Save" }));
     fireEvent.keyDown(document.body, { key: "b", code: "KeyB", ctrlKey: true });
     expect(handler).not.toHaveBeenCalled();
-    fireEvent.keyDown(document.body, { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     expect(handler).toHaveBeenCalledTimes(1);
     unregister();
   });
@@ -142,7 +152,7 @@ describe("Settings → Shortcuts", () => {
   });
 
   it("resets one row, and all of them after asking", () => {
-    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+v"], "app.issues": [] } });
+    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+q"], "app.issues": [] } });
     render(<ShortcutsTab />);
     // Reset is offered only on a row that was changed.
     expect(within(row("app.newSession")).queryByRole("button", { name: "Reset New session" })).toBeNull();
@@ -158,11 +168,11 @@ describe("Settings → Shortcuts", () => {
   });
 
   it("asks before a reset takes keys another action uses now", () => {
-    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+v"], "app.issues": ["mod+b"] } });
+    setPrefs({ shortcuts: { "app.toggleSidebar": ["mod+shift+q"], "app.issues": ["mod+b"] } });
     render(<ShortcutsTab />);
     fireEvent.click(within(row("app.toggleSidebar")).getByRole("button", { name: "Reset Toggle sidebar" }));
     expect(within(row("app.toggleSidebar")).getByRole("alert").textContent).toContain("Ctrl+B is used by “Issues” now");
-    expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+shift+v"]);
+    expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+shift+q"]);
     fireEvent.click(within(row("app.toggleSidebar")).getByRole("button", { name: "Replace" }));
     expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+b"]);
     expect(bindingsOf("app.issues")).toEqual([]);
@@ -177,7 +187,7 @@ describe("Settings → Shortcuts", () => {
     fireEvent.click(save);
     expect(getPrefs().shortcuts).toEqual({});
     // The recorder is still there for other keys.
-    fireEvent.keyDown(recorder(), { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(recorder(), { key: "Q", code: "KeyQ", ctrlKey: true, shiftKey: true });
     expect(within(editor()).queryByRole("alert")).toBeNull();
     expect(within(editor()).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
   });
@@ -235,5 +245,43 @@ describe("Settings → Shortcuts", () => {
     fireEvent.keyDown(recorder(), { key: "Alt", code: "AltRight", altKey: true });
     fireEvent.keyUp(recorder(), { key: "Alt", code: "AltRight" });
     expect(within(editor()).getByRole("alert").textContent).toContain("only works for dictation");
+  });
+
+  it("filters shortcuts by name and key, supports Press keys to find, and records physical code: keys (PRO-138)", () => {
+    const paletteHandler = vi.fn();
+    const unbind = registerShortcut("app.commandPalette", paletteHandler, { global: true });
+    render(<ShortcutsTab />);
+
+    // Text filter for "tab" lists tab actions with count summary.
+    const filter = screen.getByLabelText("Filter shortcuts");
+    fireEvent.change(filter, { target: { value: "tab" } });
+    expect(screen.getByTestId("shortcuts-search-summary").textContent).toContain("“tab”");
+    expect(document.querySelector('[data-shortcut="session.newTab"]')).not.toBeNull();
+    expect(document.querySelector('[data-shortcut="app.settings"]')).toBeNull();
+
+    // No-match state offers Clear search.
+    fireEvent.change(filter, { target: { value: "nonexistent-action-xyz" } });
+    const noMatch = screen.getByTestId("shortcuts-no-match");
+    expect(noMatch).toBeTruthy();
+    fireEvent.click(within(noMatch).getByRole("button", { name: "Clear search" }));
+    expect((filter as HTMLInputElement).value).toBe("");
+
+    // Press keys to find suspends live hotkeys and jumps to the matching action.
+    fireEvent.click(screen.getByRole("button", { name: "Press keys to find" }));
+    const capture = screen.getByRole("button", { name: /Press keys to find a shortcut/ });
+    fireEvent.keyDown(capture, { key: "k", code: "KeyK", ctrlKey: true });
+    expect(paletteHandler).not.toHaveBeenCalled();
+    expect(screen.getByTestId("press-keys-result").textContent).toContain("1 shortcut uses Ctrl+K.");
+    expect(document.querySelector('[data-shortcut="app.commandPalette"]')).not.toBeNull();
+    expect(document.querySelector('[data-shortcut="app.toggleSidebar"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    // Record a physical key binding with "Use physical key".
+    record("app.toggleSidebar", { key: "z", code: "KeyZ", ctrlKey: true, altKey: true });
+    const physicalToggle = within(editor()).getByLabelText(/Use physical key/);
+    fireEvent.click(physicalToggle);
+    fireEvent.click(within(editor()).getByRole("button", { name: "Save" }));
+    expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+alt+code:KeyZ"]);
+    unbind();
   });
 });

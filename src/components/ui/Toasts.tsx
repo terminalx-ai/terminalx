@@ -8,6 +8,7 @@ import { useSessionStore } from "@/lib/sessions";
 import { WorkspaceSetupToasts } from "@/components/terminal/WorkspaceSetupNotice";
 import { AgentLoginToasts } from "@/components/settings/AgentLoginToasts";
 import { SettingsLinkToasts } from "@/components/settings/SettingsLinkToasts";
+import { ShortcutSaveToasts } from "@/components/settings/ShortcutSaveToasts";
 import { copyText } from "@/lib/clipboard";
 import { dismissAttachmentNotice, useAttachmentNotices, type AttachmentNotice } from "@/lib/attachmentNotices";
 import { dismissError, errorToastText, runErrorAction, useErrorToasts, type ErrorToast, type ErrorToastAction } from "@/lib/errorToasts";
@@ -23,6 +24,7 @@ export function Toasts() {
       <WorkspaceSetupToasts />
       <AgentLoginToasts />
       <SettingsLinkToasts />
+      <ShortcutSaveToasts />
       <MachineToasts />
       {notices.map((n) => {
         if (n.action === "open") return <MachineNoticeCard key={n.id} notice={n} />;
@@ -130,7 +132,7 @@ function ErrorToastCard({ toast }: { toast: ErrorToast }) {
             <>
               {toast.action ? <div>{toast.action}.</div> : null}
               {toast.cause && toast.detail === "line" ? (
-                <div className="mt-1.5 truncate rounded-md bg-raised px-2 py-1 font-mono text-[11.5px] hairline" title={toast.cause} data-error-detail="">{toast.cause}</div>
+                <div className="mt-1.5 truncate rounded-md bg-raised px-2 py-1 font-mono text-xs hairline" title={toast.cause} data-error-detail="">{toast.cause}</div>
               ) : toast.cause ? <div className="font-mono text-foreground" data-error-detail="">{toast.cause}</div> : null}
             </>
           ) : toast.cause ? (
@@ -209,7 +211,7 @@ function AttachmentNoticeCard({ notice }: { notice: AttachmentNotice }) {
     >
       <Icon aria-hidden className={cn("mt-px size-[15px] shrink-0", notice.kind === "limit" ? "text-warning" : "text-destructive")} />
       <div className="min-w-0 flex-1">
-        <div id={`${notice.id}-title`} className="break-words text-[12.5px] font-medium leading-[18px]">{notice.title}</div>
+        <div id={`${notice.id}-title`} className="break-words text-xs font-medium leading-[18px]">{notice.title}</div>
         <div id={`${notice.id}-body`} className="mt-0.5 break-words text-xs leading-[17px] text-muted-foreground">{notice.body}</div>
       </div>
       <button

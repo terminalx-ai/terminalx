@@ -91,13 +91,13 @@ function ProjectAccountRow({ agent, agentName, view, projectPath }: { agent: Age
           <DropdownMenuRadioGroup value={own ?? FOLLOW_AGENT} onValueChange={(value) => void choose(value)}>
             <DropdownMenuRadioItem value={FOLLOW_AGENT}>
               <span>Agent default</span>
-              <span className="ml-auto pl-3 text-[12px] text-faint">{agentDefault}</span>
+              <span className="ml-auto pl-3 text-xs text-faint">{agentDefault}</span>
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
             {view.accounts.map((account) => (
               <DropdownMenuRadioItem key={account.id} value={account.id} disabled={account.missing}>
                 <span className="min-w-0 truncate">{account.label}</span>
-                {account.missing ? <span className="ml-auto pl-3 text-[12px] text-faint">sign in again</span> : null}
+                {account.missing ? <span className="ml-auto pl-3 text-xs text-faint">sign in again</span> : null}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
@@ -105,12 +105,12 @@ function ProjectAccountRow({ agent, agentName, view, projectPath }: { agent: Age
       </DropdownMenu>
       {/* A project with an account of its own may keep its tabs there (#981). */}
       {view.autoSwitch?.offered && (own || never) && (
-        <label className="flex basis-full items-center gap-2 pl-5.5 text-[12px] text-muted-foreground">
+        <label className="flex basis-full items-center gap-2 pl-5.5 text-xs text-muted-foreground">
           <input type="checkbox" checked={never} disabled={busy} onChange={(e) => void neverSwitch(e.target.checked)} />
           Never switch accounts in this project
         </label>
       )}
-      {error && <p role="alert" className="basis-full text-[12px] text-destructive">{error}</p>}
+      {error && <p role="alert" className="basis-full text-xs text-destructive">{error}</p>}
     </div>
   );
 }

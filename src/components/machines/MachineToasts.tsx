@@ -18,7 +18,7 @@ function ToastCard({ icon, title, detail, action, onClose, testId }: { icon: Rea
       <span className="mt-0.5 shrink-0 [&_svg]:size-4">{icon}</span>
       <div className="grid min-w-0 flex-1 gap-0.5">
         <div className="truncate font-medium text-foreground">{title}</div>
-        <div className="text-[12.5px] text-muted-foreground">{detail}</div>
+        <div className="text-xs text-muted-foreground">{detail}</div>
         {action && <div className="mt-2.5 flex items-center gap-2">{action}</div>}
       </div>
       <button type="button" aria-label="Dismiss" onClick={onClose} className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground">

@@ -4,8 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionStage } from "../transport/connection";
 import { connectionBusy, connectionFacts, connectionState, connectionUsable, connectionWords, useWaited, WAITING_AFTER_MS, type ConnectionFacts } from "./connection-view";
+import { hostWords } from "./host-wording";
 
-const facts = (fields: Partial<ConnectionFacts> = {}): ConnectionFacts => ({ stage: "connecting", hasHost: true, waited: false, online: true, updating: false, ...fields });
+const facts = (fields: Partial<ConnectionFacts> = {}): ConnectionFacts => ({ stage: "connecting", hasHost: true, waited: false, online: true, ...fields });
 
 describe("the one connection state (#983)", () => {
   it.each<[string, Partial<ConnectionFacts>, string, string | null]>([
@@ -15,9 +16,8 @@ describe("the one connection state (#983)", () => {
     ["a reconnect", { stage: "reconnecting" }, "connecting", "Connecting…"],
     ["failed attempts within the first 15 s", { stage: "cant-connect" }, "connecting", "Connecting…"],
     ["many failed attempts within the first 15 s", { stage: "unreachable" }, "connecting", "Connecting…"],
-    ["connected, catching up", { stage: "connected", updating: true }, "updating", "Updating…"],
     ["connected", { stage: "connected" }, "connected", "Connected"],
-    ["15 s without an answer", { stage: "reconnecting", waited: true }, "waiting", "Waiting for Mac…"],
+    ["15 s without an answer", { stage: "reconnecting", waited: true }, "waiting", "Waiting for your computer…"],
     ["the phone offline", { stage: "reconnecting", online: false }, "offline", "No internet"],
     ["the phone offline, long after", { stage: "unreachable", online: false, waited: true }, "offline", "No internet"],
     ["connected while the OS says offline", { stage: "connected", online: false }, "connected", "Connected"],
@@ -28,15 +28,23 @@ describe("the one connection state (#983)", () => {
     expect(connectionWords(result)).toBe(words);
   });
 
+  it("names the computer it waits for as that computer's system does, and no other state names one", () => {
+    expect(connectionWords("waiting", hostWords("macos"))).toBe("Waiting for your Mac…");
+    expect(connectionWords("waiting", hostWords("windows"))).toBe("Waiting for your PC…");
+    expect(connectionWords("waiting", hostWords("linux"))).toBe("Waiting for your computer…");
+    expect(connectionWords("waiting", hostWords(undefined))).toBe("Waiting for your computer…");
+    for (const state of ["none", "connecting", "connected", "offline", "held"] as const) expect(connectionWords(state, hostWords("windows"))).toBe(connectionWords(state));
+  });
+
   it("draws a spinner only while something is under way, and sends only while connected", () => {
-    expect(["connecting", "updating"].every((state) => connectionBusy(state as never))).toBe(true);
+    expect(connectionBusy("connecting")).toBe(true);
     expect(["none", "connected", "waiting", "offline", "held"].some((state) => connectionBusy(state as never))).toBe(false);
-    expect(["connected", "updating"].every((state) => connectionUsable(state as never))).toBe(true);
+    expect(connectionUsable("connected")).toBe(true);
     expect(["none", "connecting", "waiting", "offline", "held"].some((state) => connectionUsable(state as never))).toBe(false);
   });
 
-  it("reads an app context without the newer fields as connecting, online and not catching up", () => {
-    expect(connectionFacts({ activeHost: {}, connectionStage: "reconnecting" as ConnectionStage })).toEqual({ stage: "reconnecting", hasHost: true, waited: false, online: true, updating: false });
+  it("reads an app context without the newer fields as online", () => {
+    expect(connectionFacts({ activeHost: {}, connectionStage: "reconnecting" as ConnectionStage })).toEqual({ stage: "reconnecting", hasHost: true, waited: false, online: true });
   });
 });
 

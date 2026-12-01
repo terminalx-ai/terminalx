@@ -550,7 +550,7 @@ fn read_issue(result: Result<crate::issues::Issue>) -> Result<Option<IssueRef>, 
 }
 
 fn linear_key() -> Option<String> {
-    crate::store::settings::load().linear_api_key.filter(|key| !key.trim().is_empty())
+    crate::linear_oauth::active_auth_header().ok().flatten()
 }
 
 impl Lookup for Desktop {
