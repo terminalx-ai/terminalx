@@ -1659,7 +1659,7 @@ export function CommandPalette({
         const members = org && rosterCounts?.account === account ? rosterCounts.counts[id] : undefined;
         const entry = indexPaletteItem({
           id: `palette:organization:${id}`, group: "organizations",
-          primary: org ? `Switch to ${organizationName(org)}` : "Only this Mac",
+          primary: org ? `Switch to ${organizationName(org)}` : `Only ${thisComputer}`,
           secondary: org ? (members === undefined ? "" : `${members} member${members === 1 ? "" : "s"}`) : "Local sessions, nothing shared",
           recentAt: 0,
         });
@@ -1681,7 +1681,7 @@ export function CommandPalette({
         return (local ? !item.cloudKey : workspace && workspace.orgId === currentOrganization) ? [sessionRows[index]] : [];
       });
       const currentOrg = switchTargets.find((target) => target.id === currentOrganization)?.org;
-      const sessionLocation = currentOrg ? organizationName(currentOrg) : "this Mac";
+      const sessionLocation = currentOrg ? organizationName(currentOrg) : thisComputer;
       return [
         { id: "organizations", label: "Organizations", rows: organizationRows, emptyText: "No organizations match" },
         { id: "organization-actions", label: "Actions", rows: [
@@ -1700,7 +1700,7 @@ export function CommandPalette({
           id: "sessions",
           label: deferredQuery.trim() ? `Results for “${deferredQuery.trim()}” in ${sessionLocation}` : `Sessions in ${sessionLocation}`,
           rows: scopedSessions,
-          emptyText: local ? "No sessions on this Mac match" : "No sessions on the server match",
+          emptyText: local ? `No sessions on ${thisComputer} match` : "No sessions on the server match",
         },
       ];
     }
