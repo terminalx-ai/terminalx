@@ -9,9 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Check } from "@/icons";
 import { cn } from "@/lib/cn";
 
+import { thisComputer } from "@/lib/platform";
 const TIERS = [
   {
-    id: "free", name: "Free", description: "Local work on this Mac",
+    id: "free", name: "Free", description: `Local work on ${thisComputer}`,
     features: ["Local sessions with Claude Code and Codex", "Worktrees, diffs, checks and pull requests", "Phone pairing over the encrypted relay", "Local VM and the TerminalX command line"],
   },
   {

@@ -4,7 +4,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { suspendHotkeys } from "@/lib/hotkeys";
-import { isMac } from "@/lib/platform";
+import { isMac, thisComputer } from "@/lib/platform";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { acceptInvite, agentName, decideLater, declineInvite, fetchWelcome, inviteErrorMessage, type InviteWelcome as Welcome, type MyInvite } from "@/lib/myInvites";
 
@@ -211,8 +211,8 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
           {welcome && (
             <p className="mt-5 max-w-[600px] text-sm leading-[22px]">
               {allReady
-                ? "Your team already connected everything a cloud session needs. Accept, and you can start one right away from this Mac or your phone."
-                : "Your team connected most of what a cloud session needs. Accept, and you can start a session from this Mac or your phone."}
+                ? `Your team already connected everything a cloud session needs. Accept, and you can start one right away from ${thisComputer} or your phone.`
+                : `Your team connected most of what a cloud session needs. Accept, and you can start a session from ${thisComputer} or your phone.`}
             </p>
           )}
 
