@@ -336,6 +336,7 @@ impl Api {
         Self { base: base.trim_end_matches('/').to_string(), agent: crate::data_privacy::http_agent().timeout(REQUEST_TIMEOUT).redirects(0).build() }
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn build_path(segments: &[&str], query: &[(&str, String)]) -> Result<String> {
         let mut url = url::Url::parse("https://placeholder.invalid")?;
         {

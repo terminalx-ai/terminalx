@@ -17,6 +17,7 @@ import { OrganizationInvitations } from "@/components/invites/OrganizationInvita
 import { SsoSignInModal } from "@/components/account/SsoSignInModal";
 import type { OrganizationSummary } from "@/lib/api";
 
+import { thisComputer } from "@/lib/platform";
 interface OrganizationsTabProps {
   /** The organization whose pages are open in the menu; none: the list of organizations. */
   organizationId?: string;
@@ -94,7 +95,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
                 if (switchingEnabled) switchOrganization(event.target.value);
                 else setPrefs({ selectedOrganization: event.target.value });
               }} className="h-7 max-w-56 rounded-md border border-hairline bg-well px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-                {switchTargets.map(({ id, org }) => <option key={id} value={id}>{org ? organizationName(org) : "Only this Mac"}</option>)}
+                {switchTargets.map(({ id, org }) => <option key={id} value={id}>{org ? organizationName(org) : `Only ${thisComputer}`}</option>)}
               </select>
             )}
           </div>

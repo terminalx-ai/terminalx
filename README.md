@@ -49,7 +49,7 @@ TerminalX brings no compute of its own: it drives the `claude` and `codex` CLIs 
   session review it, and takes the findings back to the first; it stops at
   *Ready to merge* unless you turn on merging for that issue
   ([docs/ISSUE-PIPELINE.md](docs/ISSUE-PIPELINE.md)).
-- **File explorer** (⇧⌘E) with git status badges and Material icons, **editor
+- **File explorer** (⌥⌘4) with git status badges and Material icons, **editor
   tabs** with a gutter against HEAD and markdown preview, ⌘P quick open and
   ⇧⌘F project search.
 - **Changes, git and pull requests** in the right panel: the last turn's diff
@@ -57,7 +57,7 @@ TerminalX brings no compute of its own: it drives the `claude` and `codex` CLIs 
   GitHub CLI.
 - **Full-height shell tabs** (⌘J) beside agent conversations, whose processes,
   scrollback and working directories survive tab and session switches.
-- **Agent dashboard** (⇧⌘A): every session across every project in three
+- **Agent dashboard** (⌘1): every session across every project in three
   columns — needs you, working, done — with search, filters and keyboard
   navigation.
 - **Projects and workspaces**: a projects rail with colours and logos, and

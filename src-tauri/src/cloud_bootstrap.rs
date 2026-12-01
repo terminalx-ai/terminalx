@@ -1149,7 +1149,7 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         crate::win::fs::create_private_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     {

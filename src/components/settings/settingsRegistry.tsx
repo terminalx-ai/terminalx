@@ -649,7 +649,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "mcp.servers", section: "mcp", title: "MCP servers",
-    description: "MCP servers for Claude Code and Codex on this Mac: added by URL or command, imported from the agents’ own settings, or shared by your organization.",
+    description: `MCP servers for Claude Code and Codex on ${thisComputer}: added by URL or command, imported from the agents’ own settings, or shared by your organization.`,
     searchTerms: ["mcp", "model context protocol", "servers", "tools", "oauth", "bearer", "token", "headers", "import", "claude", "codex", "shared"], scope: "user",
     storage: { kind: "file", location: `$TERMINALX_HOME/mcp-servers.json (servers); ${secretStore} (tokens); ~/.claude.json and ~/.codex/config.toml (written)` }, layout: "content", hideDescription: true,
   }),
