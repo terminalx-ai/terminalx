@@ -99,7 +99,7 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         crate::win::fs::create_private_dir_all(path).with_context(|| format!("create {}", path.display()))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     {
