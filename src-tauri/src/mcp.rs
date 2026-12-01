@@ -161,7 +161,7 @@ where
     snapshot
 }
 
-/// Overlay TerminalX's built-in MCP server (`terminalx · 6 tools · built in`)
+/// Overlay TerminalX's built-in MCP server (`terminalx · 11 tools · built in`)
 /// when `Settings › Experimental › Agent tools over MCP` is enabled (PRO-229).
 pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool) -> McpStatusSnapshot {
     if !enabled || !matches!(snapshot.harness.as_str(), "claude" | "codex") {
