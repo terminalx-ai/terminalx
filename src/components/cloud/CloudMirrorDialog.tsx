@@ -14,7 +14,7 @@ import {
   type CloudMirrorState,
 } from "@/lib/cloudMirror";
 import { cn } from "@/lib/cn";
-import { isMac } from "@/lib/platform";
+import { isMac, thisComputer } from "@/lib/platform";
 import { CloudSyncConflictView } from "./CloudSyncConflictView";
 
 /**
@@ -63,9 +63,9 @@ export function mirrorSummary(state: CloudMirrorState): string {
       if (!state.revision && (!state.progress || state.progress.files === 0)) return "Preparing to sync files…";
       return state.progress ? `Copying files: ${state.progress.files} of ${state.progress.totalFiles}` : "Copying files";
     case "synced":
-      return state.mode === "two-way" ? "Sync to this Mac · In sync" : "File changes synced to this Mac";
+      return state.mode === "two-way" ? `Sync to ${thisComputer} · In sync` : `File changes synced to ${thisComputer}`;
     case "conflicts":
-      return "Sync to this Mac paused for these files · everything else is in sync";
+      return `Sync to ${thisComputer} paused for these files · everything else is in sync`;
     case "failed":
       return "Sync failed";
     case "diverged":
@@ -162,7 +162,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                 <p className="font-medium text-foreground">
                   {state.conflicts.length === 1 ? "1 file changed in both places" : `${state.conflicts.length} files changed in both places`}
                 </p>
-                <p className="text-2xs text-muted-foreground">Sync to this Mac paused for these files · everything else is in sync</p>
+                <p className="text-2xs text-muted-foreground">Sync to {thisComputer} paused for these files · everything else is in sync</p>
               </div>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setResolvingConflicts(true)}>
                 Resolve conflicts
@@ -172,7 +172,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
 
           {state.phase === "synced" && (
             <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-synced-note">
-              {state.mode === "two-way" ? "File changes synced to this Mac and back to the cloud workspace." : "File changes synced to this Mac."}
+              {state.mode === "two-way" ? `File changes synced to ${thisComputer} and back to the cloud workspace.` : `File changes synced to ${thisComputer}.`}
             </p>
           )}
 
@@ -362,7 +362,7 @@ function chipLabel(state: CloudMirrorState): string {
     case "syncing":
       return !state.revision && (!state.progress || state.progress.files === 0) ? "Preparing to sync files…" : "Syncing files";
     case "synced":
-      return state.mode === "two-way" ? "Sync to this Mac · In sync" : "One-way (view only)";
+      return state.mode === "two-way" ? `Sync to ${thisComputer} · In sync` : "One-way (view only)";
     case "conflicts": {
       const count = state.conflicts?.length ?? 0;
       return count === 1 ? "1 sync conflict" : `${count} sync conflicts`;
@@ -390,7 +390,7 @@ export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string;
         attention ? "text-warning" : "text-muted-foreground hover:text-foreground",
       )}
       data-testid="cloud-mirror-chip"
-      title={`Local mirror: ${mirrorSummary(state)}. File changes synced to this Mac; it is not a backup.`}
+      title={`Local mirror: ${mirrorSummary(state)}. File changes synced to ${thisComputer}; it is not a backup.`}
       aria-label={`Local mirror: ${mirrorSummary(state)}`}
     >
       <FolderSync className="size-3" aria-hidden />

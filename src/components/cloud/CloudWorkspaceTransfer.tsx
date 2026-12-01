@@ -10,7 +10,7 @@ import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { SSH_EDITORS } from "@/lib/cloudSsh";
 import { EditorButtonNote, EditorOpenStatus, forwardingNote, openInEditor, useEditorOpen } from "@/components/cloud/CloudEditorOpen";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
-import { isWindows } from "@/lib/platform";
+import { isWindows, thisComputer } from "@/lib/platform";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { workspaceAuthority } from "@/lib/cloudCollab";
 import type { SessionEntry } from "@/types/session";
@@ -171,11 +171,11 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         }
         if (!settled) result = { status: "unconfirmed" };
       }
-      update({ notice: result.status === "archived" ? `Moved to this Mac. ${cloud.workspaceName} is archived.`
-        : result.status === "failed" ? "Moved to this Mac. The cloud workspace was not archived."
-        : "Moved to this Mac. Archiving the cloud workspace could not be confirmed." });
+      update({ notice: result.status === "archived" ? `Moved to ${thisComputer}. ${cloud.workspaceName} is archived.`
+        : result.status === "failed" ? `Moved to ${thisComputer}. The cloud workspace was not archived.`
+        : `Moved to ${thisComputer}. Archiving the cloud workspace could not be confirmed.` });
     } catch {
-      update({ notice: "Moved to this Mac. Archiving the cloud workspace could not be confirmed." });
+      update({ notice: `Moved to ${thisComputer}. Archiving the cloud workspace could not be confirmed.` });
     } finally {
       update({ busy: false });
     }
@@ -209,7 +209,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
       }, current);
       rememberProject(repository, target);
       done = transfer;
-      update({ imported: transfer, notice: chosen === "keep" ? "Moved to this Mac. The cloud workspace keeps running." : null });
+      update({ imported: transfer, notice: chosen === "keep" ? `Moved to ${thisComputer}. The cloud workspace keeps running.` : null });
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : null;
       const detail = error && typeof error === "object" && "message" in error && typeof error.message === "string"
@@ -255,13 +255,13 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
   const uncommitted = shown ? shown.uncommittedFiles : null;
 
   return <>
-    <Button size="sm" variant="ghost" onClick={() => update({ opened: true, preview: imported ? preview : null })}>Move to this Mac…</Button>
+    <Button size="sm" variant="ghost" onClick={() => update({ opened: true, preview: imported ? preview : null })}>Move to {thisComputer}…</Button>
     <Dialog open={opened} onOpenChange={(next) => { if (!busy) update({ opened: next }); }}>
       <DialogContent width="max-w-[38rem]" layout="pinned" className="gap-0 p-0">
         <DialogHeader className="mb-0 flex-row items-start gap-3 border-b border-hairline px-5 py-4">
           <Download className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="flex min-w-0 flex-col gap-0.5">
-            <DialogTitle className="text-sm font-semibold">Move {workspaceName} to this Mac</DialogTitle>
+            <DialogTitle className="text-sm font-semibold">Move {workspaceName} to {thisComputer}</DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
               {[cloud.session.title, cloud.location.provider].filter(Boolean).join(" · ")}
             </DialogDescription>
@@ -353,7 +353,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           )}
           {!imported && !state.confirming && (
             <Button disabled={busy || preview === "loading"} onClick={() => void move()}>
-              {busy ? <><Loader2 className="animate-spin" aria-hidden /> Moving…</> : <><Download aria-hidden /> Move to this Mac</>}
+              {busy ? <><Loader2 className="animate-spin" aria-hidden /> Moving…</> : <><Download aria-hidden /> Move to {thisComputer}</>}
             </Button>
           )}
         </DialogFooter>
