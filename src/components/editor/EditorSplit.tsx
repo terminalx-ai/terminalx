@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PanelRightClose, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -23,6 +23,7 @@ import {
 } from "@/lib/editors";
 import { DiffEditorPane } from "./DiffEditorPane";
 import { CheckLogTab } from "@/components/changes/CheckLogTab";
+import { LocalArtifactViewer } from "@/components/artifacts/LocalArtifactViewer";
 import { PrPanel } from "@/components/changes/PrPanel";
 import { ConflictView } from "@/components/changes/ConflictView";
 import { MediaPane } from "./MediaPane";
@@ -33,21 +34,7 @@ import { tabPanelId } from "@/lib/sessionTabIds";
 
 const MIN_W = 320;
 
-/**
- * The file shortcuts of a session whose files are tabs: Toggle Preview acts
- * on the file tab on screen (`shown`), Close All Files closes the session's
- * file tabs and leaves its chats, diffs and pull requests.
- */
-export function useFileTabShortcuts(sessionId: string, shown: string | null, enabled: boolean) {
-  useShortcut(
-    "files.togglePreview",
-    () => {
-      if (shown) toggleViewMode(shown);
-    },
-    { enabled: enabled && !!shown },
-  );
-  useShortcut("files.closeAll", () => void closeAllEditors(sessionId, true), { enabled });
-}
+export { useFileTabShortcuts } from "./useFileTabShortcuts";
 
 /**
  * The editor pane, where files are not tabs of a session: a cloud
@@ -62,7 +49,7 @@ export function useFileTabShortcuts(sessionId: string, shown: string | null, ena
  * them. Where a session has no panes (the floating window), its file and
  * review tabs are drawn here, one at a time, as the tab strip selects them.
  */
-export function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
+export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
   sessionId: string;
   active: boolean;
   fill?: boolean;
@@ -95,7 +82,7 @@ export function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
   // Leave enough space for the composer in side-by-side mode.
   const maxWidth = useCallback(() => {
     const parent = root.current?.parentElement;
-    return parent ? Math.max(MIN_W, parent.clientWidth - 360) : 1200;
+    return parent && parent.clientWidth > 0 ? Math.max(MIN_W, parent.clientWidth - 360) : 1200;
   }, []);
   const clamp = (w: number, max: number) => Math.max(MIN_W, Math.min(max, w));
   const onDown = useCallback(
@@ -142,7 +129,7 @@ export function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
             <PanelRightClose className="rotate-180" />
           </Button>
         </WithTooltip>
-        <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-[10px] tabular-nums text-faint">{editors.length}</span>
+        <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-2xs tabular-nums text-faint">{editors.length}</span>
       </div>
     )}
     {/* A session whose files are all tabs of its own has no pane here, and no strip of open files. */}
@@ -163,11 +150,30 @@ export function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
     >
       {!fullWidth && <div
         role="separator"
+        aria-label="Resize editor pane"
         aria-orientation="vertical"
+        aria-valuemin={MIN_W}
+        aria-valuemax={maxWidth()}
+        aria-valuenow={Math.round(prefs.editorPaneWidth)}
+        tabIndex={0}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
-        className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize hover:bg-ring/30"
+        onKeyDown={(e) => {
+          const max = maxWidth();
+          const step = e.shiftKey ? 80 : 32;
+          const next =
+            e.key === "ArrowLeft" ? clamp(prefs.editorPaneWidth + step, max)
+            : e.key === "ArrowRight" ? clamp(prefs.editorPaneWidth - step, max)
+            : e.key === "Home" ? MIN_W
+            : e.key === "End" ? max
+            : null;
+          if (next !== null) {
+            e.preventDefault();
+            setPrefs({ editorPaneWidth: next });
+          }
+        }}
+        className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
       />}
       <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-hairline bg-well/40 pl-1 pr-1" role="tablist" aria-label="Open files">
         <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
@@ -176,30 +182,30 @@ export function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
             return (
               <div
                 key={e.id}
-                role="tab"
-                aria-selected={isActive}
-                tabIndex={0}
-                title={"attachment" in e && e.attachment ? shortPath(e.attachment.path) : e.rel}
                 data-attachment={"attachment" in e && e.attachment ? "" : undefined}
-                onClick={() => setActiveEditor(sessionId, e.id)}
-                onKeyDown={(k) => k.key === "Enter" && setActiveEditor(sessionId, e.id)}
                 onAuxClick={(k) => k.button === 1 && void closeEditor(e.id)}
                 className={cn(
-                  "group/tab flex h-6 shrink-0 items-center gap-1.5 rounded-[5px] pl-1.5 pr-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "group/tab flex h-6 shrink-0 items-center gap-0.5 rounded-[5px] pl-1.5 pr-1 text-xs transition-colors",
                   isActive ? "bg-(--surface-thumb) text-foreground shadow-button" : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <FileTypeIcon name={e.name} isDir={false} size={14} />
-                <span className="max-w-[10rem] truncate">{e.name}</span>
-                {e.dirty && <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />}
                 <button
                   type="button"
-                  aria-label="Close file"
-                  onClick={(k) => {
-                    k.stopPropagation();
-                    void closeEditor(e.id);
-                  }}
-                  className="ml-0.5 rounded-sm p-0.5 text-faint opacity-0 hover:bg-veil-strong hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100"
+                  role="tab"
+                  aria-selected={isActive}
+                  title={"attachment" in e && e.attachment ? shortPath(e.attachment.path) : e.rel}
+                  onClick={() => setActiveEditor(sessionId, e.id)}
+                  className="flex h-full min-w-0 items-center gap-1.5 rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  <FileTypeIcon name={e.name} isDir={false} size={14} />
+                  <span className="max-w-[10rem] truncate">{e.name}</span>
+                  {e.dirty && <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Close ${e.name}`}
+                  onClick={() => void closeEditor(e.id)}
+                  className="ml-0.5 rounded-sm p-0.5 text-faint opacity-0 outline-none hover:bg-veil-strong hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   <X className="size-3" />
                 </button>
@@ -220,13 +226,34 @@ export function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
       </div>
       <div className="relative min-h-0 flex-1">
         {editors.map((e) => (
-          <div key={e.id} className={cn("absolute inset-0 flex flex-col", e.id !== activeId && "hidden")}>
-            {e.kind === "diff" ? <DiffEditorPane entry={e} visible={e.id === activeId && active && !collapsed && !reviewShown} /> : e.kind === "conflict" ? <ConflictView entry={e} visible={e.id === activeId && active && !collapsed && !reviewShown} /> : e.kind === "pr" ? <PrPanel cwd={e.root} sessionId={e.sessionId.startsWith("checkout:") ? undefined : e.sessionId} branch={e.pr.head} selectedPr={e.pr} active={e.id === activeId && active && !collapsed && !reviewShown} busy={false} /> : e.kind === "attachment" ? <AttachmentPane entry={e} visible={e.id === activeId && active && !collapsed && !reviewShown} embedded={false} /> : e.kind === "checkLog" ? <CheckLogTab entry={e} visible={e.id === activeId && active && !collapsed && !reviewShown} /> : e.kind === "text" ? <EditorPane entry={e} visible={e.id === activeId && active && !collapsed && !reviewShown} /> : <MediaPane entry={e} visible={e.id === activeId && active && !collapsed && !reviewShown} />}
-          </div>
+          <LazyEditorSlot key={e.id} entry={e} isActive={e.id === activeId} visible={e.id === activeId && active && !collapsed && !reviewShown} />
         ))}
       </div>
     </div>}
   </>;
+});
+
+/** Defer mounting heavy inactive editor/diff/media/PR tabs until first shown, and unmount read-only live panels when hidden. */
+function LazyEditorSlot({ entry: e, isActive, visible }: { entry: ReturnType<typeof useEditors>["editors"][number]; isActive: boolean; visible: boolean }) {
+  const [everVisible, setEverVisible] = useState(visible);
+  useEffect(() => {
+    if (visible) setEverVisible(true);
+  }, [visible]);
+  const mounted = e.kind === "pr" || e.kind === "checkLog" ? visible : everVisible || visible;
+  return (
+    <div className={cn("absolute inset-0 flex flex-col", !isActive && "hidden")}>
+      {mounted && (
+        e.kind === "diff" ? <DiffEditorPane entry={e} visible={visible} />
+          : e.kind === "conflict" ? <ConflictView entry={e} visible={visible} />
+          : e.kind === "pr" ? <PrPanel cwd={e.root} sessionId={e.sessionId.startsWith("checkout:") ? undefined : e.sessionId} branch={e.pr.head} selectedPr={e.pr} active={visible} busy={false} />
+          : e.kind === "attachment" ? <AttachmentPane entry={e} visible={visible} embedded={false} />
+          : e.kind === "checkLog" ? <CheckLogTab entry={e} visible={visible} />
+          : e.kind === "artifact" ? <LocalArtifactViewer entry={e} visible={visible} />
+          : e.kind === "text" ? <EditorPane entry={e} visible={visible} />
+          : <MediaPane entry={e} visible={visible} />
+      )}
+    </div>
+  );
 }
 
 /**
@@ -237,20 +264,28 @@ export function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
  */
 export function ReviewTab({ entry, visible, focused = visible, embedded = false }: { entry: TabEditorEntry; visible: boolean; focused?: boolean; embedded?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
+  const [everVisible, setEverVisible] = useState(visible);
+  useEffect(() => {
+    if (visible) setEverVisible(true);
+  }, [visible]);
   useEffect(() => {
     if (visible && focused) root.current?.focus({ preventScroll: true });
   }, [visible, focused]);
+  const mounted = entry.kind === "pr" || entry.kind === "checkLog" ? visible : everVisible || visible;
   return <div ref={root} role={embedded ? undefined : "tabpanel"} id={embedded ? undefined : tabPanelId({ kind: "review", id: entry.id })}
     aria-label={embedded ? undefined : entry.name} aria-hidden={embedded ? undefined : !visible} tabIndex={-1}
     className={cn("absolute inset-0 z-10 flex min-h-0 flex-col bg-background outline-none", !visible && "hidden")}
     onPointerDownCapture={() => setLastFocused("editor")} onFocusCapture={() => setLastFocused("editor")}>
-    {entry.kind === "diff" ? <DiffEditorPane entry={entry} visible={visible} />
-      : entry.kind === "conflict" ? <ConflictView entry={entry} visible={visible} />
-      : entry.kind === "attachment" ? <AttachmentPane entry={entry} visible={visible} embedded={embedded} />
-      : entry.kind === "pr" ? <PrPanel cwd={entry.root} sessionId={entry.sessionId} branch={entry.pr.head} selectedPr={entry.pr} active={visible} busy={false} />
-      : entry.kind === "checkLog" ? <CheckLogTab entry={entry} visible={visible} />
-      : entry.kind === "text" ? <EditorPane entry={entry} visible={visible} />
-      : <MediaPane entry={entry} visible={visible} />}
+    {mounted && (
+      entry.kind === "diff" ? <DiffEditorPane entry={entry} visible={visible} />
+        : entry.kind === "conflict" ? <ConflictView entry={entry} visible={visible} />
+        : entry.kind === "attachment" ? <AttachmentPane entry={entry} visible={visible} embedded={embedded} />
+        : entry.kind === "pr" ? <PrPanel cwd={entry.root} sessionId={entry.sessionId} branch={entry.pr.head} selectedPr={entry.pr} active={visible} busy={false} />
+        : entry.kind === "checkLog" ? <CheckLogTab entry={entry} visible={visible} />
+        : entry.kind === "artifact" ? <LocalArtifactViewer entry={entry} visible={visible} />
+        : entry.kind === "text" ? <EditorPane entry={entry} visible={visible} />
+        : <MediaPane entry={entry} visible={visible} />
+    )}
   </div>;
 }
 

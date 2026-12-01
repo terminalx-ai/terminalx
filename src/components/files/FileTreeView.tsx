@@ -1,11 +1,10 @@
 import { revealInFileManager } from "@/lib/platform";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AppWindow, AtSign, ChevronDown, ChevronRight, Copy, ExternalLink, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
+  AtSign, ChevronDown, ChevronRight, Copy, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
   ListFilter, Search, Undo2, X,
 } from "@/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { fs } from "@/lib/api";
 import { useWorkingChanges } from "@/lib/changes";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { openDiff, openFile, useEditors } from "@/lib/editors";
@@ -17,8 +16,10 @@ import { fileErrorText, localFileSource, StaleRequestError, type FileSource, typ
 import { cn } from "@/lib/cn";
 import { isContextMenuKey, openContextMenu } from "@/lib/contextMenu";
 import {
-  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
 } from "@/components/ui/menu";
+import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
+import { openInDefaultExternalApp } from "@/lib/externalApps";
 import type { ChangeStatus } from "@/types/session";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { copyText } from "@/lib/clipboard";
@@ -37,6 +38,11 @@ interface Row {
   /** Filtering only: the folder shows the matches inside it. */
   open?: boolean;
 }
+
+/** Fixed height of every tree row (px), used for virtualized windowing. */
+export const FILE_TREE_ROW_HEIGHT = 26;
+const FILE_TREE_OVERSCAN = 15;
+const FALLBACK_VIEWPORT_PX = 2080;
 
 /** The most files the filter reads; past it the count says it is incomplete. */
 export const FILTER_LIMIT = 60_000;
@@ -59,9 +65,24 @@ export function filterRows(paths: string[], query: string): { rows: Row[]; match
   };
   for (const path of paths) {
     if (!path) continue;
+    const sizeBefore = files.size;
     files.add(path);
-    const parts = path.split("/");
-    for (let i = 0; i < parts.length; i++) add(parts.slice(0, i).join("/"), parts.slice(0, i + 1).join("/"), i < parts.length - 1);
+    if (files.size === sizeBefore) continue;
+    // Fast-path: if the full path never contains the query, neither its file name nor any ancestor folder name can match.
+    if (q && !path.toLocaleLowerCase().includes(q)) continue;
+    let parent = "";
+    let idx = 0;
+    while (true) {
+      const slash = path.indexOf("/", idx);
+      if (slash < 0) {
+        add(parent, path, false);
+        break;
+      }
+      const dir = path.slice(0, slash);
+      add(parent, dir, true);
+      parent = dir;
+      idx = slash + 1;
+    }
   }
   const nameOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
   const hit = (p: string) => nameOf(p).toLocaleLowerCase().includes(q);
@@ -158,6 +179,8 @@ function RootedFileTreeView({
   const [tick, setTick] = useState(0);
   const container = useRef<HTMLDivElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
+  const treeId = useId();
+  const rowId = (index: number) => `${treeId}-row-${index}`;
   const [filter, setFilter] = useState("");
   // The filter field shows only while the header's filter button is on.
   const [filterOpen, setFilterOpen] = useState(false);
@@ -167,8 +190,12 @@ function RootedFileTreeView({
   const [allFiles, setAllFiles] = useState<{ paths: string[]; truncated: boolean } | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const query = filter.trim();
+  const deferredQuery = useDeferredValue(query);
   const canFilter = !!reader.listFiles;
   const filtering = canFilter && filterOpen && query !== "";
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [menuPath, setMenuPath] = useState<string | null>(null);
   const keymap = useKeymap();
   const searchKeys = keymap["files.search"][0];
   const quickOpenKeys = keymap["files.quickOpen"][0];
@@ -274,9 +301,18 @@ function RootedFileTreeView({
   useEffect(() => {
     if (!active || !isGit || source) return;
     setTick((t) => t + 1);
-    const id = window.setInterval(() => setTick((t) => t + 1), 5000);
-    return () => window.clearInterval(id);
-  }, [active, statusKey, isGit]);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") setTick((t) => t + 1);
+    }, 5000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") setTick((t) => t + 1);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [active, statusKey, isGit, source]);
   const localChanges = useWorkingChanges(root, active && isGit && !source, tick);
   const cloudChanges = useSourceChanges(source, active && isGit, tick);
   const changes = source ? cloudChanges : localChanges;
@@ -311,8 +347,11 @@ function RootedFileTreeView({
     [children, load, filtering],
   );
 
-  // The visible rows, flattened, so keyboard movement is index arithmetic.
-  const filtered = useMemo(() => (filtering && allFiles ? filterRows(allFiles.paths, query) : null), [filtering, allFiles, query]);
+  // The visible rows, flattened, so keyboard movement and virtualization are O(1) index arithmetic.
+  const filtered = useMemo(
+    () => (filtering && allFiles && deferredQuery !== "" ? filterRows(allFiles.paths, deferredQuery) : null),
+    [filtering, allFiles, deferredQuery],
+  );
   const plainRows = useMemo(() => {
     const out: Row[] = [];
     const walk = (rel: string, depth: number) => {
@@ -331,6 +370,25 @@ function RootedFileTreeView({
   const rows = filtered ? filtered.rows : filtering ? [] : plainRows;
   const noMatch = !!filtered && filtered.matched === 0;
 
+  useEffect(() => {
+    const el = container.current;
+    if (!el) return;
+    const sync = () => setViewportHeight(el.clientHeight);
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const effectiveViewport = viewportHeight > 0 ? viewportHeight : FALLBACK_VIEWPORT_PX;
+  const visibleStart = Math.max(0, Math.floor(scrollTop / FILE_TREE_ROW_HEIGHT) - FILE_TREE_OVERSCAN);
+  const visibleEnd = Math.min(rows.length, Math.ceil((scrollTop + effectiveViewport) / FILE_TREE_ROW_HEIGHT) + FILE_TREE_OVERSCAN);
+  const visibleRows = useMemo(() => rows.slice(visibleStart, visibleEnd), [rows, visibleStart, visibleEnd]);
+  const topSpacer = visibleStart * FILE_TREE_ROW_HEIGHT;
+  const bottomSpacer = Math.max(0, (rows.length - visibleEnd) * FILE_TREE_ROW_HEIGHT);
+  const menuRow = useMemo(() => (menuPath ? rows.find((r) => r.path === menuPath) ?? null : null), [menuPath, rows]);
+
   const activate = useCallback(
     (row: Row) => {
       setFocus(row.path);
@@ -342,7 +400,8 @@ function RootedFileTreeView({
   );
 
   const abs = (rel: string) => (rel ? `${root}/${rel}` : root);
-  const copy = (text: string) => void copyText(text).catch(() => {});
+  const copy = (text: string) => void copyText(text).catch((e) => showError("Couldn’t copy path", e));
+  const focusedIndex = useMemo(() => (focus ? rows.findIndex((r) => r.path === focus) : -1), [rows, focus]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.defaultPrevented) return;
@@ -365,6 +424,14 @@ function RootedFileTreeView({
       e.preventDefault();
       e.stopPropagation();
       copy(abs(row.path));
+      return;
+    }
+    // ⌘O opens the focused file or folder in the default external app (PRO-247).
+    if ((isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === "KeyO") {
+      if (source || row.escapes) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void openInDefaultExternalApp({ path: abs(row.path), line: row.isDir ? undefined : 1 });
       return;
     }
     const go = (j: number) => {
@@ -407,12 +474,28 @@ function RootedFileTreeView({
     }
   };
 
-  // Keep the focused row in view as the arrows move it.
+  // Keep the focused row in view as the arrows move it (including virtualized off-screen rows).
   useEffect(() => {
     if (!focus) return;
-    const el = container.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(focus)}"]`);
+    const scroller = container.current;
+    if (scroller && scroller.clientHeight > 0) {
+      const index = rows.findIndex((r) => r.path === focus);
+      if (index >= 0) {
+        const rowTop = index * FILE_TREE_ROW_HEIGHT;
+        const rowBottom = rowTop + FILE_TREE_ROW_HEIGHT;
+        if (rowTop < scroller.scrollTop) {
+          scroller.scrollTop = rowTop;
+          setScrollTop(rowTop);
+        } else if (rowBottom > scroller.scrollTop + scroller.clientHeight) {
+          const nextTop = rowBottom - scroller.clientHeight;
+          scroller.scrollTop = nextTop;
+          setScrollTop(nextTop);
+        }
+      }
+    }
+    const el = scroller?.querySelector<HTMLElement>(`[data-path="${CSS.escape(focus)}"]`);
     el?.scrollIntoView({ block: "nearest" });
-  }, [focus]);
+  }, [focus, rows]);
 
   const mention = (rel: string) => {
     if (!mentionTabId) return;
@@ -428,7 +511,6 @@ function RootedFileTreeView({
       showError("Couldn’t open the diff", error);
     }
   };
-  const openInDefaultApp = (rel: string) => void fs.openPath(abs(rel)).catch((error) => showError(`Couldn’t open ${rel || rootName}`, error));
 
   const clearFilter = () => {
     setFilter("");
@@ -488,11 +570,11 @@ function RootedFileTreeView({
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3" data-testid="file-tree-header">
         <FolderTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="max-w-[55%] shrink-0 truncate text-[12.5px] text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
+        <span className="max-w-[55%] shrink-0 truncate text-xs text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
           {rootName}
         </span>
         {branch && (
-          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-faint" title={branch} data-testid="file-tree-branch">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint" title={branch} data-testid="file-tree-branch">
             {branch}
           </span>
         )}
@@ -521,7 +603,7 @@ function RootedFileTreeView({
               aria-label="Open file by name"
               title={quickOpenKeys ? `Open file by name (${bindingText(quickOpenKeys)})` : "Open file by name"}
               onClick={() => runShortcut("files.quickOpen")}
-              className={cn(headerButton, "font-sans text-[11.5px]")}
+              className={cn(headerButton, "font-sans text-xs")}
               data-testid="file-tree-quick-open"
             >
               {quickOpenKeys ? <span aria-hidden>{bindingText(quickOpenKeys)}</span> : <FileSearch className="size-3.5" />}
@@ -531,7 +613,7 @@ function RootedFileTreeView({
       </div>
       {canFilter && filterOpen && (
         <div className="shrink-0 border-b border-hairline px-3 py-2" data-testid="file-tree-filter">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-[12.5px] focus-within:border-primary/60">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-xs focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/40">
             <ListFilter className="size-3.5 shrink-0 text-faint" />
             <input
               ref={filterInput}
@@ -557,7 +639,7 @@ function RootedFileTreeView({
             />
             {filtering && filtered && (
               <span
-                className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-faint"
+                className="shrink-0 whitespace-nowrap text-xs tabular-nums text-faint"
                 data-testid="file-tree-filter-count"
                 title={
                   allFiles?.truncated
@@ -578,7 +660,7 @@ function RootedFileTreeView({
       )}
       {creating && (
         <div className="shrink-0 border-b border-hairline px-3 py-2" data-testid="file-tree-new-file">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-[12.5px] focus-within:border-primary/60">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-well px-2.5 text-xs focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/40">
             <FilePlus className="size-3.5 shrink-0 text-faint" />
             {creating.parent && <span className="max-w-[40%] shrink-0 truncate font-mono text-faint">{creating.parent}/</span>}
             <input
@@ -607,7 +689,7 @@ function RootedFileTreeView({
             />
           </div>
           {creating.error && (
-            <div role="alert" className="mt-1 text-[11.5px] text-destructive">
+            <div role="alert" className="mt-1 text-xs text-destructive">
               {creating.error}
             </div>
           )}
@@ -617,8 +699,10 @@ function RootedFileTreeView({
         ref={container}
         role="tree"
         aria-label={`Files in ${rootName}`}
+        aria-activedescendant={focusedIndex >= 0 ? rowId(focusedIndex) : undefined}
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         className="animate-panel-content min-h-0 flex-1 overflow-auto p-1.5 outline-none scrollbar-thin focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {error && <div className="px-3 py-2 text-xs text-destructive">{error}</div>}
@@ -629,7 +713,7 @@ function RootedFileTreeView({
         )}
         {filtering && !listError && !allFiles && <div className="px-3 py-2 text-xs text-faint">Listing files…</div>}
         {filtering && allFiles?.truncated && !noMatch && (
-          <div className="px-3 py-1 text-[11px] text-faint" data-testid="file-tree-filter-truncated">
+          <div className="px-3 py-1 text-2xs text-faint" data-testid="file-tree-filter-truncated">
             Only the first {FILTER_LIMIT.toLocaleString()} files are filtered.
           </div>
         )}
@@ -651,56 +735,79 @@ function RootedFileTreeView({
             </div>
           </div>
         )}
-        {!noMatch &&
-          rows.map((row) => {
-            const open = row.isDir && (filtered ? !!row.open : expanded.has(row.path));
-            const status = row.isDir ? undefined : fileStatus.get(row.path);
-            const dirty = row.isDir && dirsWithChanges.has(row.path);
-            const isActive = !row.isDir && activeRel === row.path;
-            const isFocused = focus === row.path;
-            const FolderGlyph = open ? FolderOpen : Folder;
-            return (
-              <ContextMenu key={row.path}>
-                <ContextMenuTrigger asChild>
-                  <div
-                    role="treeitem"
-                    aria-expanded={row.isDir ? open : undefined}
-                    aria-selected={isActive}
-                    data-path={row.path}
-                    onClick={() => activate(row)}
-                    onContextMenu={() => setFocus(row.path)}
-                    style={{ paddingLeft: row.depth * 14 + 10 }}
-                    className={cn(
-                      "flex h-[26px] w-full min-w-0 cursor-default items-center gap-1.5 rounded-md pr-3 font-mono text-[12.5px]",
-                      isActive ? "bg-veil-strong text-foreground" : "text-foreground/85 hover:bg-veil-raised hover:text-foreground",
-                      isFocused && !isActive && "bg-veil-raised",
-                    )}
-                  >
-                    {row.isDir ? (
-                      open ? (
-                        <ChevronDown className="size-3 shrink-0 text-faint" />
-                      ) : (
-                        <ChevronRight className="size-3 shrink-0 text-faint" />
-                      )
-                    ) : (
-                      <span className="w-3 shrink-0" />
-                    )}
-                    {row.isDir ? (
-                      <FolderGlyph aria-hidden data-folder-icon="" className="size-3.5 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <FileTypeIcon name={row.name} isDir={false} size={14} className="shrink-0" />
-                    )}
-                    <span
-                      className={cn("min-w-0 flex-1 truncate", status && TINT[status], row.escapes && "italic text-faint")}
-                      title={row.escapes ? "A link outside the workspace. It is not followed." : undefined}
+        {!noMatch && rows.length > 0 && (
+          <ContextMenu onOpenChange={(open) => { if (!open) requestAnimationFrame(() => container.current?.focus()); }}>
+            <ContextMenuTrigger asChild>
+              <div
+                onContextMenuCapture={(e) => {
+                  const hit = (e.target as Element | null)?.closest<HTMLElement>("[data-path]")?.getAttribute("data-path") ?? null;
+                  if (hit) {
+                    setFocus(hit);
+                    setMenuPath(hit);
+                  } else {
+                    setMenuPath(null);
+                  }
+                }}
+              >
+                {topSpacer > 0 && <div aria-hidden style={{ height: topSpacer }} />}
+                {visibleRows.map((row, idx) => {
+                  const open = row.isDir && (filtered ? !!row.open : expanded.has(row.path));
+                  const status = row.isDir ? undefined : fileStatus.get(row.path);
+                  const dirty = row.isDir && dirsWithChanges.has(row.path);
+                  const isActive = !row.isDir && activeRel === row.path;
+                  const isFocused = focus === row.path;
+                  const FolderGlyph = open ? FolderOpen : Folder;
+                  return (
+                    <div
+                      key={row.path}
+                      id={rowId(visibleStart + idx)}
+                      role="treeitem"
+                      aria-expanded={row.isDir ? open : undefined}
+                      aria-selected={isActive}
+                      data-path={row.path}
+                      onClick={() => activate(row)}
+                      style={{ paddingLeft: row.depth * 14 + 10 }}
+                      className={cn(
+                        "flex h-[26px] w-full min-w-0 cursor-default items-center gap-1.5 rounded-md pr-3 font-mono text-xs",
+                        isActive ? "bg-veil-strong text-foreground" : "text-foreground/85 hover:bg-veil-raised hover:text-foreground",
+                        isFocused && !isActive && "bg-veil-raised",
+                      )}
                     >
-                      {row.name}
-                    </span>
-                    {row.escapes && <span className="shrink-0 font-sans text-[10px] text-faint">link outside</span>}
-                    {status && <span className={cn("shrink-0 text-[11px] tabular-nums", TINT[status])}>{BADGE[status]}</span>}
-                    {dirty && <span aria-label="Contains changes" className="size-1.5 shrink-0 rounded-full bg-warning/80" />}
-                  </div>
-                </ContextMenuTrigger>
+                      {row.isDir ? (
+                        open ? (
+                          <ChevronDown className="size-3 shrink-0 text-faint" />
+                        ) : (
+                          <ChevronRight className="size-3 shrink-0 text-faint" />
+                        )
+                      ) : (
+                        <span className="w-3 shrink-0" />
+                      )}
+                      {row.isDir ? (
+                        <FolderGlyph aria-hidden data-folder-icon="" className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <FileTypeIcon name={row.name} isDir={false} size={14} className="shrink-0" />
+                      )}
+                      <span
+                        className={cn("min-w-0 flex-1 truncate", status && TINT[status], row.escapes && "italic text-faint")}
+                        title={row.escapes ? "A link outside the workspace. It is not followed." : undefined}
+                      >
+                        {row.name}
+                      </span>
+                      {row.escapes && <span className="shrink-0 font-sans text-2xs text-faint">link outside</span>}
+                      {status && <span className={cn("shrink-0 text-2xs tabular-nums", TINT[status])}>{BADGE[status]}</span>}
+                      {dirty && <span aria-label="Contains changes" className="size-1.5 shrink-0 rounded-full bg-warning/80" />}
+                    </div>
+                  );
+                })}
+                {bottomSpacer > 0 && <div aria-hidden style={{ height: bottomSpacer }} />}
+              </div>
+            </ContextMenuTrigger>
+            {menuRow && (() => {
+              const row = menuRow;
+              const open = row.isDir && (filtered ? !!row.open : expanded.has(row.path));
+              const status = row.isDir ? undefined : fileStatus.get(row.path);
+              const FolderGlyph = open ? FolderOpen : Folder;
+              return (
                 <ContextMenuContent className="w-60" data-testid="file-tree-menu">
                   {row.isDir ? (
                     !filtering && (
@@ -723,22 +830,17 @@ function RootedFileTreeView({
                     <AtSign className="mt-0.5" />
                     <span className="min-w-0 flex-1">
                       <span className="block">Attach in chat</span>
-                      <span className="block truncate text-[11.5px] text-faint" title={`@${row.path}`}>
+                      <span className="block truncate text-xs text-faint" title={`@${row.path}`}>
                         Adds @{row.path}
                       </span>
                     </span>
                   </ContextMenuItem>
-                  {!source && (
-                    <ContextMenuSub>
-                      <ContextMenuSubTrigger>
-                        <ExternalLink /> Open in
-                      </ContextMenuSubTrigger>
-                      <ContextMenuSubContent>
-                        <ContextMenuItem onSelect={() => openInDefaultApp(row.path)}>
-                          <AppWindow /> Default app
-                        </ContextMenuItem>
-                      </ContextMenuSubContent>
-                    </ContextMenuSub>
+                  {!source && !row.escapes && (
+                    <OpenInContextSubmenu
+                      path={abs(row.path)}
+                      line={row.isDir ? undefined : 1}
+                      label="Open in"
+                    />
                   )}
                   {!source && (
                     <ContextMenuItem onSelect={() => copy(abs(row.path))}>
@@ -750,7 +852,7 @@ function RootedFileTreeView({
                     <Copy /> Copy relative path
                   </ContextMenuItem>
                   {!source && (
-                    <ContextMenuItem onSelect={() => void revealItemInDir(abs(row.path)).catch(() => {})}>
+                    <ContextMenuItem onSelect={() => void revealItemInDir(abs(row.path)).catch((e) => showError(`Couldn’t reveal ${row.name}`, e))}>
                       <FolderSearch /> {revealInFileManager}
                     </ContextMenuItem>
                   )}
@@ -763,9 +865,10 @@ function RootedFileTreeView({
                     </>
                   )}
                 </ContextMenuContent>
-              </ContextMenu>
-            );
-          })}
+              );
+            })()}
+          </ContextMenu>
+        )}
         {!filtering && children[""] !== undefined && !children[""]?.length && <div className="px-3 py-2 text-xs text-faint">Empty.</div>}
       </div>
       {git && (
@@ -786,7 +889,7 @@ function RootedFileTreeView({
 /** A menu item's keys at its end; kept out of the item's accessible name. */
 function Keys({ text }: { text: string }) {
   return (
-    <span aria-hidden className="ml-auto pl-4 font-sans text-[11px] text-faint">
+    <span aria-hidden className="ml-auto pl-4 font-sans text-2xs text-faint">
       {text}
     </span>
   );

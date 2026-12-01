@@ -1,5 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
@@ -152,7 +162,9 @@ describe("settings in the command palette", () => {
     const results = screen.getAllByRole("option");
     const pages = within(screen.getByRole("group", { name: "Settings pages" })).getAllByRole("option");
     // Orchestrator and Local VMs are behind their Experimental switches, which are off.
-    expect(pages).toHaveLength(18);
+    expect(pages).toHaveLength(20);
+    expect(pages.map((row) => row.id)).toContain("palette:settings-page:defaultModels");
+    expect(pages.map((row) => row.id)).toContain("palette:settings-page:git");
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:machines");
     // PRO-463: Stats & usage, a page of Settings now.
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:stats");
@@ -177,7 +189,7 @@ describe("settings in the command palette", () => {
     expect(input.getAttribute("aria-activedescendant")).toBe(results[0].id);
     fireEvent.keyDown(input, { key: "Enter" });
     // PRO-401: the pages are in design 07.05's order, General first.
-    expect(pages.slice(0, 10).map((row) => row.id.replace("palette:settings-page:", ""))).toEqual(["general", "account", "appearance", "shortcuts", "integrations", "devices", "machines", "stats", "agents", "environment"]);
+    expect(pages.slice(0, 10).map((row) => row.id.replace("palette:settings-page:", ""))).toEqual(["general", "account", "appearance", "shortcuts", "integrations", "devices", "machines", "stats", "agents", "defaultModels"]);
     await waitFor(() => expect(onOpenSettings).toHaveBeenCalledWith("general"));
   });
 

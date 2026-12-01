@@ -1,6 +1,6 @@
 import { endPairingInstance } from "./pairing-instance";
 import { clearTranscriptCaches } from "../data/transcript-cache";
-import { DirectEndpointsSchema } from "../pairing/contracts";
+import { canonicalHttpsOrigin, canonicalRelayCellUrl, DirectEndpointsSchema } from "../pairing/contracts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { z } from "zod";
@@ -11,11 +11,20 @@ const OPTIONS: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStor
 
 const relaySchema = z.object({
   v: z.literal(1),
-  directorUrl: z.string().url(),
-  cellUrl: z.string().url(),
+  directorUrl: z.string().refine(canonicalHttpsOrigin),
+  cellUrl: z.string().refine(canonicalRelayCellUrl),
   assignmentEpoch: z.number().int().nonnegative(),
   relayHostId: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
   e2eeFraming: z.literal(2),
+});
+
+const storedEndpointSchema = z.string().min(1).max(2_048).refine((value) => {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "ws:" || url.protocol === "wss:") && !!url.hostname && !url.username && !url.password && !url.hash;
+  } catch {
+    return false;
+  }
 });
 
 const hostSchema = z.object({
@@ -29,7 +38,7 @@ const hostSchema = z.object({
   platform: z.string().regex(/^[a-z0-9_-]{1,32}$/).optional(),
   publicKeyB64: z.string().min(1),
   directEndpoints: DirectEndpointsSchema.optional(),
-  endpoint: z.string().min(1),
+  endpoint: storedEndpointSchema,
   relay: relaySchema.optional(),
   lastConnectedAt: z.number().int().nonnegative(),
   // PRO-314: when the Mac disconnected this phone (`pairing.disconnected`). Set, the app does not connect to it by itself; cleared once the person reconnects.

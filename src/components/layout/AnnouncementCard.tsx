@@ -1,4 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { validateExternalWebUrl } from "@/lib/externalUrl";
 import { ArrowUpRight, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/lib/account";
@@ -14,13 +15,13 @@ export function AnnouncementCard() {
   const privacy = useDataPrivacy();
   const { announcement, dismiss } = useAnnouncement(announcementOrg(status, privacy));
   if (!announcement) return null;
-  // The runtime drops any other link already; the card opens only https in the browser.
-  const link = announcement.link?.startsWith("https://") ? announcement.link : null;
+  // The runtime drops any other link already; the card opens only validated https URLs in the browser.
+  const link = announcement.link ? validateExternalWebUrl(announcement.link) : null;
   return (
     <section aria-label="Announcement" data-testid="announcement-card" className="mx-2 mb-2 shrink-0 rounded-lg border border-border bg-raised px-3 py-2.5 text-xs">
       <div className="flex items-start gap-2">
-        {announcement.badge && <span className="mt-px shrink-0 rounded bg-accent px-1.5 text-[10.5px] font-semibold leading-4 text-accent-foreground">NEW</span>}
-        <h2 className="min-w-0 flex-1 text-[13px] font-medium leading-5">{announcement.title}</h2>
+        {announcement.badge && <span className="mt-px shrink-0 rounded bg-accent px-1.5 text-2xs font-semibold leading-4 text-accent-foreground">NEW</span>}
+        <h2 className="min-w-0 flex-1 text-xs font-medium leading-5">{announcement.title}</h2>
         <Button variant="ghost" size="icon-xs" aria-label="Close announcement" className="-mr-1 -mt-0.5 shrink-0" onClick={dismiss}><X /></Button>
       </div>
       <p className="mt-1 leading-[18px] text-muted-foreground">{announcement.body}</p>

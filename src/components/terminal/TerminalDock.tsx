@@ -25,7 +25,7 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 /** Where the project's run actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-export const dockTabClass = (selected: boolean) => cn("flex shrink-0 items-center border-b text-xs", selected ? "border-foreground/60 text-foreground" : "border-transparent text-muted-foreground hover:text-foreground");
+export const dockTabClass = (selected: boolean) => cn("flex shrink-0 items-center rounded-t-sm border-b text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40", selected ? "border-foreground/60 text-foreground" : "border-transparent text-muted-foreground hover:text-foreground");
 
 export function DockDot({ label, className }: { label: string; className: string }) {
   return <span role="img" aria-label={label} title={label} className={cn("ml-1.5 inline-block size-1.5 shrink-0 rounded-full", className)} />;
@@ -149,10 +149,28 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
           role="separator"
           aria-orientation="horizontal"
           aria-label="Resize terminal"
+          aria-valuemin={MIN_HEIGHT}
+          aria-valuemax={MAX_HEIGHT}
+          aria-valuenow={Math.round(height)}
+          tabIndex={0}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
-          className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize hover:bg-ring/30"
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 64 : 24;
+            const next =
+              e.key === "ArrowUp" ? clampHeight(height + step)
+              : e.key === "ArrowDown" ? clampHeight(height - step)
+              : e.key === "Home" ? MIN_HEIGHT
+              : e.key === "End" ? MAX_HEIGHT
+              : null;
+            if (next !== null) {
+              e.preventDefault();
+              setHeight(next);
+              setPrefs({ panelTerminalHeight: next });
+            }
+          }}
+          className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
       <div className="flex h-8 shrink-0 items-center gap-1 px-1.5">
@@ -195,7 +213,7 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
                   type="button"
                   aria-label={`Close ${label}`}
                   onClick={() => void closeTerminal(pane.id)}
-                  className="absolute top-1/2 right-0 flex size-4 -translate-y-1/2 translate-x-1/2 items-center justify-center rounded-sm bg-background text-muted-foreground opacity-0 ring-1 ring-hairline hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                  className="absolute top-1/2 right-0 flex size-4 -translate-y-1/2 translate-x-1/2 items-center justify-center rounded-sm bg-background text-muted-foreground opacity-0 ring-1 ring-hairline outline-none hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   <X className="size-3" />
                 </button>
@@ -240,7 +258,7 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
             <div key={pane.id} className={cn("absolute inset-0", (view !== "terminal" || pane.id !== current?.id) && "invisible")}>
               {/* The terminal's own header row (title, Move to tab, Clear); the dock's row has no Move button of its own. */}
               <TerminalView id={pane.id} visible={view === "terminal" && pane.id === current?.id} redraw={false} moveToTab />
-              {pane.exited && <span className="absolute bottom-2 left-3 rounded bg-popover px-2 py-1 text-[11px] text-muted-foreground">Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.</span>}
+              {pane.exited && <span className="absolute bottom-2 left-3 rounded bg-popover px-2 py-1 text-2xs text-muted-foreground">Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.</span>}
             </div>
           ))}
         </div>
@@ -259,12 +277,12 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
   const runKeys = joinKeycaps(useShortcutKeys("session.runAction"));
   if (!actions.length) {
     return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="run-empty">
-      <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
+      <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
       <p className="text-xs text-muted-foreground">No run script yet. Add one in <span className="text-foreground">{RUN_ACTIONS_PLACE}</span>: it starts the project's dev server or app{runKeys ? <>, and {runKeys} runs it</> : null}.</p>
     </div>;
   }
   return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="run-pane">
-    <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
+    <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
     <ul className="flex flex-col gap-1.5">
       {actions.map((action) => {
         const run = runs.get(action.id);
@@ -274,9 +292,9 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
           <RepositoryIcon value={action.icon} />
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-xs text-foreground">{action.name}</span>
-            <code className="truncate font-mono text-[11px] text-muted-foreground" title={action.command}>{action.command}</code>
+            <code className="truncate font-mono text-2xs text-muted-foreground" title={action.command}>{action.command}</code>
           </div>
-          {state && <span className={cn("shrink-0 text-[11px]", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
+          {state && <span className={cn("shrink-0 text-2xs", running ? "text-add" : run?.exitCode ? "text-destructive" : "text-faint")}>{state}</span>}
           {run && <Button size="xs" variant="ghost" onClick={() => selectSessionTab(sessionId, { kind: "terminal", id: run.paneId })}>Show</Button>}
           <Button size="xs" variant="outline" onClick={() => void startAction({ id: sessionId, cwd }, action, { restart: running && !action.concurrent })}>
             {running && !action.concurrent ? "Restart" : "Run"}

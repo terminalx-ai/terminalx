@@ -50,7 +50,7 @@ export function SetupCheckCoach({ tabId, children }: { tabId: string; children: 
           data-testid="setup-check-coach"
           className="z-(--z-menu) w-[270px] rounded-xl bg-raised p-3 text-foreground shadow-surface hairline outline-none"
         >
-          <div className="text-[13px] font-semibold">Send this to check your new computer</div>
+          <div className="text-xs font-semibold">Send this to check your new computer</div>
           <p className="mt-1.5 text-xs leading-[17px] text-muted-foreground">The agent installs what's missing and runs each repo's tests. Edit the message first if you like.</p>
           <div className="mt-3 flex items-center justify-between">
             <span className="text-xs text-faint">1 of 1</span>

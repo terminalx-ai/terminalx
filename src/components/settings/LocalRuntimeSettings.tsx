@@ -34,7 +34,7 @@ export function LocalRuntimeSettings() {
   if (!available) return null;
   return (
     <RegisteredSetting setting="general.quitBehavior"><section aria-label="Quitting TerminalX" className="space-y-2">
-      <label className="block text-[13px]" htmlFor="local-runtime-quit-behavior">When quitting TerminalX</label>
+      <label className="block text-xs" htmlFor="local-runtime-quit-behavior">When quitting TerminalX</label>
       <select id="local-runtime-quit-behavior" className="w-full rounded-md border border-hairline bg-background px-2 py-1.5 text-xs" value={settings?.quitBehavior ?? "keepRunning"} disabled={!settings || saving} onChange={(event) => void save(event.target.value as QuitBehavior)}>
         <option value="keepRunning">Quit and keep agents running (default)</option>
         <option value="stopAll">Quit and stop all agents and terminals</option>

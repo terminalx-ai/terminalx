@@ -376,7 +376,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="duties-calendar">
       <div className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2" data-testid="calendar-toolbar">
         {lead}
-        <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground" data-testid="calendar-week">
+        <span className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="calendar-week">
           <Button variant="ghost" size="icon-xs" aria-label="The week before" disabled={!data || !weekShown(addDays(data.days[0], -7))} onClick={() => data && setWeek(addDays(data.days[0], -7))}><ChevronLeft /></Button>
           <span className="min-w-[88px] text-center tabular-nums">{data ? weekLabel(data.days, wall?.ymd) : "This week"}</span>
           <Button variant="ghost" size="icon-xs" aria-label="The week after" disabled={!data || !weekShown(addDays(data.days[0], 7))} onClick={() => data && setWeek(addDays(data.days[0], 7))}><ChevronRight /></Button>
@@ -391,7 +391,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                   type="button"
                   aria-pressed={only === bot.id}
                   onClick={() => setOnly((current) => (current === bot.id ? null : bot.id))}
-                  className={cn("inline-flex h-6 max-w-[140px] items-center gap-1.5 rounded-md border pr-2 pl-1 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40", only === bot.id ? "border-primary bg-primary/10 text-foreground" : "border-hairline text-muted-foreground hover:bg-veil", only && only !== bot.id && "opacity-55")}
+                  className={cn("inline-flex h-6 max-w-[140px] items-center gap-1.5 rounded-md border pr-2 pl-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40", only === bot.id ? "border-primary bg-primary/10 text-foreground" : "border-hairline text-muted-foreground hover:bg-veil", only && only !== bot.id && "opacity-55")}
                   data-testid="calendar-filter-bot"
                 >
                   <BotAvatar roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
@@ -404,20 +404,21 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col px-6 pt-3 pb-3" data-testid="calendar-main">
+      <div className="@container/calendar flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col @4xl/calendar:flex-row">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto px-6 pt-3 pb-3 scrollbar-thin" data-testid="calendar-main">
           {error && <WeekError error={error} onRestarted={() => { setError(null); setTick((value) => value + 1); }} />}
           {moveError && pending && (
             <MachineHostError error={moveError} onRestarted={() => { setMoveError(null); move(pending); }} onFailed={setMoveError} className="mb-2" />
           )}
-          {notice && <p role="status" className="mb-2 rounded-md bg-warning/10 px-3 py-1.5 text-[12px] text-warning" data-testid="calendar-notice">{notice}</p>}
+          {notice && <p role="status" className="mb-2 rounded-md bg-warning/10 px-3 py-1.5 text-xs text-warning" data-testid="calendar-notice">{notice}</p>}
           {keyMoving && drag && (
-            <p role="status" className="mb-2 rounded-md bg-veil px-3 py-1.5 text-[12px] text-muted-foreground" data-testid="calendar-key-move">
+            <p role="status" className="mb-2 rounded-md bg-veil px-3 py-1.5 text-xs text-muted-foreground" data-testid="calendar-key-move">
               {drag.to ? `Moving ${dutyName(keyMoving.dutyId)} to ${dayName(drag.to.day)} ${clock(drag.to.minute)}: Enter saves it there, Escape puts it back.` : `${dutyName(keyMoving.dutyId)} is where it was: Alt (Option) and the arrow keys move it.`}
             </p>
           )}
           {moved && !pending && (
-            <p role="status" className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-veil px-3 py-1 text-[12px] text-muted-foreground" data-testid="calendar-moved">
+            <p role="status" className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-veil px-3 py-1 text-xs text-muted-foreground" data-testid="calendar-moved">
               <span className="min-w-0 truncate">
                 {moved.undoing ? `${moved.duty.name} is back to ${scheduleWords(moved.schedule)}.` : `${moved.duty.name} moved: ${scheduleWords(moved.before)} → ${scheduleWords(moved.schedule)}.`}
               </span>
@@ -429,22 +430,22 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
           {logs.length > 0 && (
             <ul className="mb-2 flex flex-col gap-1" data-testid="calendar-logs">
               {logs.map((log) => (
-                <li key={log.dutyId} className={cn("rounded-md px-3 py-1 text-[12px]", log.unreadable ? "bg-destructive/10 text-destructive" : "bg-veil text-muted-foreground")} data-testid="calendar-log">
+                <li key={log.dutyId} className={cn("rounded-md px-3 py-1 text-xs", log.unreadable ? "bg-destructive/10 text-destructive" : "bg-veil text-muted-foreground")} data-testid="calendar-log">
                   {logWords(log, dutyName(log.dutyId), data?.timezone)}
                 </li>
               ))}
             </ul>
           )}
           {!data && !error ? (
-            <p className="flex items-center gap-2 py-6 text-[12.5px] text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading the week…</p>
+            <p className="flex items-center gap-2 py-6 text-xs text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading the week…</p>
           ) : data && (
             <>
               <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))]" data-testid="calendar-head">
                 <div />
                 {data.days.map((ymd, day) => (
-                  <div key={ymd} className={cn("flex h-9 min-w-0 items-center gap-1.5 border-l border-hairline px-2 text-[12px]", day === today ? "font-medium text-foreground" : "text-muted-foreground")} data-testid="calendar-day-head">
+                  <div key={ymd} className={cn("flex h-9 min-w-0 items-center gap-1.5 border-l border-hairline px-2 text-xs", day === today ? "font-medium text-foreground" : "text-muted-foreground")} data-testid="calendar-day-head">
                     {dayName(day)}
-                    <span className={day === today ? "inline-grid size-5 place-items-center rounded-full bg-primary text-[11px] text-primary-foreground" : "text-faint"}>{dayNumber(ymd)}</span>
+                    <span className={day === today ? "inline-grid size-5 place-items-center rounded-full bg-primary text-2xs text-primary-foreground" : "text-faint"}>{dayNumber(ymd)}</span>
                   </div>
                 ))}
               </div>
@@ -454,7 +455,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                 <div className="relative grid grid-cols-[44px_minmax(0,1fr)]" style={{ height: 24 * HOUR_PX }}>
                   <div aria-hidden>
                     {Array.from({ length: 24 }, (_, hour) => (
-                      <div key={hour} className="pt-1.5 font-mono text-[10.5px] leading-none text-faint" style={{ height: HOUR_PX }}>{clock(hour * 60)}</div>
+                      <div key={hour} className="pt-1.5 font-mono text-2xs leading-none text-faint" style={{ height: HOUR_PX }}>{clock(hour * 60)}</div>
                     ))}
                   </div>
                   <div ref={grid} role="group" aria-label={`The week of ${weekLabel(data.days, wall?.ymd)}, by day`} className="relative grid grid-cols-7" data-testid="calendar-grid">
@@ -513,7 +514,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                               data-testid="calendar-not-kept"
                               data-whole={whole}
                             >
-                              {whole && <span className="sticky top-1 ml-1 inline-block rounded bg-background/90 px-1 text-[10.5px] text-faint">history not kept</span>}
+                              {whole && <span className="sticky top-1 ml-1 inline-block rounded bg-background/90 px-1 text-2xs text-faint">history not kept</span>}
                             </div>
                           );
                         })()}
@@ -538,7 +539,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                               onKeyDown={(event) => onBlockKey(event, index)}
                               onBlur={() => setDrag((current) => (current?.pointer === KEYBOARD && current.index === index ? null : current))}
                               className={cn(
-                                "pointer-events-auto absolute flex items-center gap-1 overflow-hidden rounded-[5px] px-1.5 text-left text-[11px] leading-[20px] whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                                "pointer-events-auto absolute flex items-center gap-1 overflow-hidden rounded-[5px] px-1.5 text-left text-2xs leading-[20px] whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                                 block.state === "next" && !block.deleted ? "cursor-grab touch-none" : "cursor-pointer",
                                 blockLook(block.state, bot),
                                 // A deleted duty's run: dimmed, and it cannot be moved.
@@ -570,7 +571,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                                 <button
                                   type="button"
                                   aria-label={`${label}: ${more.members.map((index) => dutyName(blocks[index].dutyId)).join(", ")}`}
-                                  className="pointer-events-auto absolute flex items-start justify-center overflow-hidden rounded-[5px] border border-hairline bg-card px-1 text-[11px] leading-[20px] whitespace-nowrap text-muted-foreground outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/50"
+                                  className="pointer-events-auto absolute flex items-start justify-center overflow-hidden rounded-[5px] border border-hairline bg-card px-1 text-2xs leading-[20px] whitespace-nowrap text-muted-foreground outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/50"
                                   style={{ top: more.top, height: more.height, left: `calc(${(more.lane / more.of) * 100}% + 3px)`, width: `calc(${100 / more.of}% - 6px)` }}
                                   data-testid="calendar-more"
                                 >
@@ -584,11 +585,11 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                                     const bot = byId.get(block.botId);
                                     return (
                                       <li key={index}>
-                                        <button type="button" onClick={() => openBlock(block)} className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12px] outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="calendar-more-item">
-                                          <span className="w-10 shrink-0 font-mono text-[11px] text-faint tabular-nums">{block.continued ? "00:00" : clock(block.minute)}</span>
+                                        <button type="button" onClick={() => openBlock(block)} className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="calendar-more-item">
+                                          <span className="w-10 shrink-0 font-mono text-2xs text-faint tabular-nums">{block.continued ? "00:00" : clock(block.minute)}</span>
                                           <span className={cn("h-2.5 w-2.5 shrink-0 rounded-[3px]", blockLook(block.state, bot), block.deleted && "opacity-55 grayscale")} />
                                           <span className="min-w-0 truncate text-foreground">{dutyName(block.dutyId)}{block.deleted ? " (deleted)" : ""}</span>
-                                          <span className="ml-auto shrink-0 truncate text-[11px] text-faint">{bot?.name ?? "A bot"}</span>
+                                          <span className="ml-auto shrink-0 truncate text-2xs text-faint">{bot?.name ?? "A bot"}</span>
                                         </button>
                                       </li>
                                     );
@@ -599,7 +600,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                           );
                         })}
                         {dragged && drag?.to?.day === day && (
-                          <div aria-hidden className={cn("pointer-events-none absolute right-[3px] left-[3px] truncate rounded-[5px] px-1.5 text-[11px] leading-[20px]", blockLook("next", byId.get(dragged.botId)))} style={blockBox({ minute: drag.to.minute })} data-testid="calendar-drop">
+                          <div aria-hidden className={cn("pointer-events-none absolute right-[3px] left-[3px] truncate rounded-[5px] px-1.5 text-2xs leading-[20px]", blockLook("next", byId.get(dragged.botId)))} style={blockBox({ minute: drag.to.minute })} data-testid="calendar-drop">
                             {clock(drag.to.minute)} {dutyName(dragged.dutyId)}
                           </div>
                         )}
@@ -608,11 +609,11 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                   </div>
                 </div>
               </div>
-              <p className="mt-3 flex shrink-0 items-start gap-2 text-[12px] text-faint" data-testid="calendar-hint">
+              <p className="mt-3 flex shrink-0 items-start gap-2 text-xs text-faint" data-testid="calendar-hint">
                 <MousePointerClick className="mt-0.5 size-3.5 shrink-0" />
                 Click an empty hour to add a duty there. Drag a block still to come to move it. Checks that run many times a day, and duties that wake on an event, are counted in the two rows on top.
               </p>
-              <p className="mt-1 flex shrink-0 items-start gap-2 text-[12px] text-faint" data-testid="calendar-keys">
+              <p className="mt-1 flex shrink-0 items-start gap-2 text-xs text-faint" data-testid="calendar-keys">
                 <Keyboard className="mt-0.5 size-3.5 shrink-0" />
                 On the grid, the arrow keys move between hours and days and Enter adds a duty at the hour. On a block still to come, Alt (Option) and the arrow keys move it; Enter saves it there.
               </p>
@@ -620,8 +621,8 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
           )}
         </div>
 
-        <aside className="w-[288px] shrink-0 overflow-y-auto border-l border-hairline px-5 py-4 scrollbar-thin" aria-label="This week" data-testid="calendar-aside">
-          <h3 className="mb-1 text-[11px] font-medium tracking-[.06em] text-faint uppercase">Next today</h3>
+        <aside className="max-h-[35%] w-full shrink-0 overflow-y-auto border-t border-hairline px-5 py-4 scrollbar-thin @4xl/calendar:max-h-none @4xl/calendar:w-[288px] @4xl/calendar:border-t-0 @4xl/calendar:border-l" aria-label="This week" data-testid="calendar-aside">
+          <h3 className="mb-1 text-2xs font-medium tracking-[.06em] text-faint uppercase">Next today</h3>
           {data && data.nextToday.length > 0 && today >= 0 ? (
             <ul data-testid="calendar-next">
               {data.nextToday.filter((next) => !wall || next.minute >= wall.minute).map((next) => {
@@ -629,40 +630,41 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                 const duty = duties.get(next.dutyId);
                 return (
                   <li key={next.dutyId} className="flex h-10 min-w-0 items-center gap-2.5 border-t border-hairline first:border-t-0">
-                    <span className="w-10 shrink-0 font-mono text-[11.5px] text-faint tabular-nums">{clock(next.minute)}</span>
+                    <span className="w-10 shrink-0 font-mono text-xs text-faint tabular-nums">{clock(next.minute)}</span>
                     {bot && <BotAvatar roleTemplateId={bot.roleTemplateId} size="xs" />}
                     <span className="min-w-0 leading-4">
-                      <span className="block truncate text-[12.5px] text-foreground">{duty?.name ?? "A duty"}</span>
-                      <span className="block truncate text-[11.5px] text-faint">{bot ? `${bot.name} · to ${reportsToLabel(duty?.bot?.reportsTo, bot, bots)}` : ""}</span>
+                      <span className="block truncate text-xs text-foreground">{duty?.name ?? "A duty"}</span>
+                      <span className="block truncate text-xs text-faint">{bot ? `${bot.name} · to ${reportsToLabel(duty?.bot?.reportsTo, bot, bots)}` : ""}</span>
                     </span>
                   </li>
                 );
               })}
             </ul>
           ) : (
-            <p className="text-[12px] text-faint">{data && today < 0 ? "This week is not the current one." : "Nothing more today."}</p>
+            <p className="text-xs text-faint">{data && today < 0 ? "This week is not the current one." : "Nothing more today."}</p>
           )}
 
-          <h3 className="mt-5 mb-2 text-[11px] font-medium tracking-[.06em] text-faint uppercase">{today >= 0 ? "This week so far" : "This week"}</h3>
+          <h3 className="mt-5 mb-2 text-2xs font-medium tracking-[.06em] text-faint uppercase">{today >= 0 ? "This week so far" : "This week"}</h3>
           <div className="grid grid-cols-3 gap-2 text-center" data-testid="calendar-totals">
             <Total value={data?.totals.checks} label="checks" atLeast={data?.totals.atLeast} />
             <Total value={data?.totals.nothingNew} label="nothing new" atLeast={data?.totals.atLeast} />
             <Total value={data?.totals.reports} label="reports" atLeast={data?.totals.atLeast} />
           </div>
 
-          <h3 className="mt-5 mb-1 text-[11px] font-medium tracking-[.06em] text-faint uppercase">How to read it</h3>
+          <h3 className="mt-5 mb-1 text-2xs font-medium tracking-[.06em] text-faint uppercase">How to read it</h3>
           <ul data-testid="calendar-key">
             {[...KEY_ALWAYS, ...KEY_SOMETIMES.filter((state) => states.has(state))].map((state) => (
-              <li key={state} className="flex h-7 items-center gap-2.5 text-[12px] text-muted-foreground" data-testid="calendar-key-row">
+              <li key={state} className="flex h-7 items-center gap-2.5 text-xs text-muted-foreground" data-testid="calendar-key-row">
                 <span className={cn("h-[14px] w-9 shrink-0 rounded-[4px]", blockLook(state, single ?? (only ? byId.get(only) : undefined) ?? bots[0]))} />
                 {STATE_WORDS[state]}
               </li>
             ))}
           </ul>
 
-          <h3 className="mt-5 mb-1.5 text-[11px] font-medium tracking-[.06em] text-faint uppercase">Quiet hours</h3>
+          <h3 className="mt-5 mb-1.5 text-2xs font-medium tracking-[.06em] text-faint uppercase">Quiet hours</h3>
           <QuietHoursList data={data} bots={single ? [single] : only ? bots.filter((bot) => bot.id === only) : bots} />
         </aside>
+        </div>
       </div>
       {kept && (
         <KeptLogDialog
@@ -726,16 +728,16 @@ function KeptLogDialog({ bot, dutyId, timezone, lead, onOpenSession, onClose }: 
           {log ? `${bot.name}'s duty, deleted ${dayAndTime(log.deletedAt, timezone)}. Its runs are kept so the weeks they ran in still show them; it runs no more.` : `${bot.name}'s deleted duty.`}
         </DialogDescription>
         {error ? (
-          <p role="alert" className="mt-3 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">{weekUnknown(error.replace("dutyKeptLog", "dutyWeek")) ? "The TerminalX runtime running is older than this app and does not keep a deleted duty's runs." : error}</p>
+          <p role="alert" className="mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{weekUnknown(error.replace("dutyKeptLog", "dutyWeek")) ? "The TerminalX runtime running is older than this app and does not keep a deleted duty's runs." : error}</p>
         ) : !log ? (
-          <p className="mt-3 flex items-center gap-2 text-[12.5px] text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading its runs…</p>
+          <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading its runs…</p>
         ) : log.runs.length === 0 ? (
-          <p className="mt-3 text-[12.5px] text-faint">No runs are kept.</p>
+          <p className="mt-3 text-xs text-faint">No runs are kept.</p>
         ) : (
           <div className="mt-3 max-h-[50vh] min-w-0 overflow-auto scrollbar-thin">
-            <table className="w-full border-collapse text-[12.5px]" aria-label={`${log.name} runs`} data-testid="calendar-kept-runs">
+            <table className="w-full border-collapse text-xs" aria-label={`${log.name} runs`} data-testid="calendar-kept-runs">
               <thead>
-                <tr className="border-b border-hairline text-left text-[11px] uppercase tracking-[.06em] text-faint">
+                <tr className="border-b border-hairline text-left text-2xs uppercase tracking-[.06em] text-faint">
                   <th scope="col" className="px-2 py-2 font-medium">When</th>
                   <th scope="col" className="px-2 py-2 font-medium">Then</th>
                   <th scope="col" className="px-2 py-2 font-medium">Took</th>
@@ -774,7 +776,7 @@ function WeekError({ error, onRestarted }: { error: string; onRestarted: () => v
   if (weekUnknown(error)) {
     const outdated = state?.state === "connected" ? state.outdated : undefined;
     return (
-      <div role="alert" className="mb-2 grid gap-2 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px]" data-testid="calendar-older-runtime">
+      <div role="alert" className="mb-2 grid gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs" data-testid="calendar-older-runtime">
         <p className="text-destructive">The TerminalX runtime running does not know the week of duties: it is older than this app.</p>
         {outdated && state?.state === "connected"
           ? <OutdatedRuntimeDetails epoch={state.epoch} outdated={outdated} />
@@ -788,9 +790,9 @@ function WeekError({ error, onRestarted }: { error: string; onRestarted: () => v
 function CountedRow({ label, cells, testId }: { label: string; cells: { day: number; words: string; warn: boolean }[]; testId: string }) {
   return (
     <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))] border-t border-hairline" data-testid={testId}>
-      <div className="flex h-7 items-center text-[10.5px] text-faint">{label}</div>
+      <div className="flex h-7 items-center text-2xs text-faint">{label}</div>
       {cells.map(({ day, words, warn }) => (
-        <div key={day} className={cn("flex h-7 min-w-0 items-center border-l border-hairline px-2 text-[11px]", warn ? "text-warning" : "text-faint")} data-testid="calendar-count">
+        <div key={day} className={cn("flex h-7 min-w-0 items-center border-l border-hairline px-2 text-2xs", warn ? "text-warning" : "text-faint")} data-testid="calendar-count">
           <span className="truncate" title={words}>{words}</span>
         </div>
       ))}
@@ -801,8 +803,8 @@ function CountedRow({ label, cells, testId }: { label: string; cells: { day: num
 function Total({ value, label, atLeast }: { value: number | undefined; label: string; atLeast?: boolean }) {
   return (
     <div className="min-w-0 rounded-md border border-hairline bg-card py-2" data-testid="calendar-total" title={atLeast ? "At least: some history is not kept" : undefined}>
-      <p className="text-[16px] font-semibold text-foreground tabular-nums">{atLeast && value !== undefined && <span className="mr-0.5 text-[11px] font-normal text-faint">at least</span>}{value ?? "–"}</p>
-      <p className="truncate text-[11px] text-faint">{label}</p>
+      <p className="text-base font-semibold text-foreground tabular-nums">{atLeast && value !== undefined && <span className="mr-0.5 text-2xs font-normal text-faint">at least</span>}{value ?? "–"}</p>
+      <p className="truncate text-2xs text-faint">{label}</p>
     </div>
   );
 }
@@ -812,11 +814,11 @@ function QuietHoursList({ data, bots }: { data: DutyWeek | null; bots: readonly 
     const hours = data?.quietHours[bot.id];
     return hours ? [{ bot, hours }] : [];
   });
-  if (!quiet.length) return <p className="flex items-start gap-2 text-[12.5px] text-muted-foreground"><Moon className="mt-0.5 size-3.5 shrink-0" /> None: every report reaches your notifications.</p>;
+  if (!quiet.length) return <p className="flex items-start gap-2 text-xs text-muted-foreground"><Moon className="mt-0.5 size-3.5 shrink-0" /> None: every report reaches your notifications.</p>;
   return (
     <ul className="flex flex-col gap-1.5" data-testid="calendar-quiet">
       {quiet.map(({ bot, hours }) => (
-        <li key={bot.id} className="flex items-start gap-2 text-[12.5px] text-muted-foreground">
+        <li key={bot.id} className="flex items-start gap-2 text-xs text-muted-foreground">
           <Moon className="mt-0.5 size-3.5 shrink-0" />
           <span className="min-w-0">{bots.length > 1 ? `${bot.name}: ` : ""}{hours.from}–{hours.to}, only urgent reports reach your notifications</span>
         </li>

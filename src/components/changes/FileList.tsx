@@ -49,13 +49,13 @@ export function FileList({
     return <div key={f.path} className={cn("group flex h-8 min-w-0 items-center rounded-md", leading && "pl-2", selected === f.path ? "bg-selected" : "hover:bg-selected/50")}>
       {leading?.(f)}
       <button type="button" title={`${status.word} · ${f.path}`} onClick={() => onSelect(f.path)}
-        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-        <span className={cn("w-3 shrink-0 font-mono text-[11px]", status.tone)} data-status={f.status}>
+        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        <span className={cn("w-3 shrink-0 font-mono text-2xs", status.tone)} data-status={f.status}>
           <span aria-hidden>{status.letter}</span><span className="sr-only">{status.word}</span>
         </span>
         <span className={cn("min-w-0 shrink truncate font-mono", f.status === "deleted" && "text-muted-foreground line-through")}>{fileName(f.path)}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{!folders && dirName(f.path)}</span>
-        {!!counts.get(f.path) && <span className="shrink-0 text-[11px] text-info">{counts.get(f.path)} {counts.get(f.path) === 1 ? "comment" : "comments"}</span>}
+        {!!counts.get(f.path) && <span className="shrink-0 text-2xs text-info">{counts.get(f.path)} {counts.get(f.path) === 1 ? "comment" : "comments"}</span>}
         <span className="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums">
           {f.additions > 0 && <span className="text-add">+{f.additions}</span>}{f.additions > 0 && f.deletions > 0 && " "}
           {f.deletions > 0 && <span className="text-destructive">−{f.deletions}</span>}

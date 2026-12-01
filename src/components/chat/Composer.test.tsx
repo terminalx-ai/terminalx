@@ -2,6 +2,7 @@ import "@testing-library/dom";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 import { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { FakeAgentRuntime } from "@/test/fakeAgentRuntime";
 import type { TabEntry } from "@/types/session";
@@ -1859,7 +1860,7 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(order).toEqual(["model-picker", "permission-mode", "Context 31% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "Send"]);
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
     expect(screen.getByTestId("permission-mode-label").textContent).toBe("Auto");
-    expect(screen.getByTestId("context-percent").textContent).toBe("31%");
+    expect(screen.getByText("31%").closest("button")?.getAttribute("aria-label")).toBe("Context 31% used");
     expect(screen.queryByRole("button", { name: "More options" })).toBeNull();
   });
 

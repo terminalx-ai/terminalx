@@ -103,7 +103,7 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
             <>
               <DropdownMenuItem data-row="target" onSelect={() => showPanelTab("changes")} title="Changes compares against this branch. Choose another in the Changes panel.">
                 <Target /> Target branch
-                <span className="ml-auto min-w-0 truncate pl-4 font-mono text-[12px] text-muted-foreground" data-testid="session-menu-target">{target ?? "automatic"}</span>
+                <span className="ml-auto min-w-0 truncate pl-4 font-mono text-xs text-muted-foreground" data-testid="session-menu-target">{target ?? "automatic"}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
             </>
@@ -145,7 +145,7 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
                 <FolderSync className="mt-0.5" />
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span>Mirror into repo root</span>
-                  <span className="text-[11px] text-muted-foreground">Test these changes from the main checkout</span>
+                  <span className="text-2xs text-muted-foreground">Test these changes from the main checkout</span>
                 </span>
               </DropdownMenuItem>
             </>

@@ -14,7 +14,7 @@ export function DeviceStatus() {
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="flex h-[19px] items-center gap-1 rounded px-1.5 text-[11px] leading-none text-add outline-none hover:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex h-[19px] items-center gap-1 rounded px-1.5 text-2xs leading-none text-add outline-none hover:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring"
             aria-label={`Device · ${count} connected ${count === 1 ? "phone" : "phones"}`}
           >
             <Smartphone className="size-3.5" aria-hidden />

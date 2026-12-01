@@ -91,10 +91,10 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
       <section role="status" aria-labelledby="bots-paused-title" className="flex flex-wrap items-start gap-3.5 rounded-lg border border-warning/40 bg-warning/[.07] px-4 py-3.5" data-testid="bots-paused-banner">
         <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-warning/15 text-warning"><Pause className="size-[18px]" /></span>
         <div className="min-w-[240px] flex-1">
-          <h2 id="bots-paused-title" className="text-[14px] font-semibold text-foreground">
+          <h2 id="bots-paused-title" className="text-sm font-semibold text-foreground">
             {bots.length === 1 ? `${bots[0].name} is paused` : bots.length === 2 ? "Both bots are paused" : `All ${numberWord(bots.length)} bots are paused`}
           </h2>
-          <p className="mt-0.5 text-[12.5px] leading-5 text-muted-foreground" data-testid="bots-paused-by">
+          <p className="mt-0.5 text-xs leading-5 text-muted-foreground" data-testid="bots-paused-by">
             {pausedBySentence(bots)} {inTurn > 0 ? `Nothing new starts on its own; ${inTurn === 1 ? "1 worker finishes the step it is on" : `${inTurn} workers finish the step they are on`}, then stops.` : "Nothing runs on its own."} A message you send to a bot is still answered, and the answer says the bot is paused; answering is the only thing it spends on.
           </p>
         </div>
@@ -118,10 +118,10 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
 
       <div className="flex min-w-0 flex-col gap-6 @5xl/editor-host:flex-row">
         <div className="min-w-0 flex-1" ref={team}>
-          <h2 className="mb-1 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Team</h2>
+          <h2 className="mb-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">Team</h2>
           <div className="min-w-0 overflow-x-auto scrollbar-thin" data-testid="bots-paused-team-scroll">
             <div className="min-w-[600px]" role="table" aria-label="Team">
-              <div role="row" className="grid h-8 grid-cols-[190px_minmax(0,1fr)_150px_92px] items-center gap-x-3 border-b border-hairline px-4 text-[11px] font-medium uppercase tracking-[.06em] text-faint">
+              <div role="row" className="grid h-8 grid-cols-[190px_minmax(0,1fr)_150px_92px] items-center gap-x-3 border-b border-hairline px-4 text-2xs font-medium uppercase tracking-[.06em] text-faint">
                 <span role="columnheader">Bot</span>
                 <span role="columnheader">State and what is held</span>
                 <span role="columnheader">Runs on</span>
@@ -131,7 +131,7 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
             </div>
           </div>
 
-          <h2 className="mb-1 mt-5 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Held while paused</h2>
+          <h2 className="mb-1 mt-5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Held while paused</h2>
           <HeldList entries={entries} bots={bots} held={held} error={heldError} />
         </div>
         <WhatPauseDoes />
@@ -143,9 +143,9 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
 function Stat({ label, value, note, warn = false }: { label: string; value: string; note: string; warn?: boolean }) {
   return (
     <div className="min-w-0 rounded-lg border border-hairline bg-card px-4 py-3" data-testid="bots-stat">
-      <p className="truncate text-[11px] font-medium uppercase tracking-[.08em] text-faint">{label}</p>
-      <p className={cn("mt-1 truncate text-[20px] font-semibold tracking-[-.01em]", warn ? "text-warning" : "text-foreground")}>{value}</p>
-      <p className="mt-0.5 text-[12px] text-faint">{note}</p>
+      <p className="truncate text-2xs font-medium uppercase tracking-[.08em] text-faint">{label}</p>
+      <p className={cn("mt-1 truncate text-xl font-semibold tracking-[-.01em]", warn ? "text-warning" : "text-foreground")}>{value}</p>
+      <p className="mt-0.5 text-xs text-faint">{note}</p>
     </div>
   );
 }
@@ -164,19 +164,19 @@ function PausedRow({ bot, held, onError }: { bot: Bot; held: PauseHeld | null; o
         <button type="button" onClick={() => openBot(bot.id)} aria-label={`Open ${bot.name}`} className="flex w-full min-w-0 items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" paused />
           <span className="min-w-0 leading-4">
-            <span className="block truncate text-[13px] text-foreground" title={bot.name}>{bot.name}</span>
-            <span className="block truncate text-[11.5px] text-faint">{bot.roleTitle}</span>
+            <span className="block truncate text-xs text-foreground" title={bot.name}>{bot.name}</span>
+            <span className="block truncate text-xs text-faint">{bot.roleTitle}</span>
           </span>
         </button>
       </span>
-      <span role="cell" className="flex min-w-0 items-start gap-2 text-[12.5px] leading-4">
+      <span role="cell" className="flex min-w-0 items-start gap-2 text-xs leading-4">
         <Pause className="mt-px size-[13px] shrink-0 text-warning" />
         <span className="min-w-0">
           <span className="block truncate text-foreground" title={was} data-testid="bots-paused-was">{bot.resumeRequest ? "Paused · asks to resume" : was}</span>
-          <span className="mt-0.5 block truncate text-[11.5px] text-faint" title={holding} data-testid="bots-paused-held">{holding}</span>
+          <span className="mt-0.5 block truncate text-xs text-faint" title={holding} data-testid="bots-paused-held">{holding}</span>
         </span>
       </span>
-      <span role="cell" className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[12.5px] text-muted-foreground">
+      <span role="cell" className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
         <RunsOnIcon runsOn={bot.runsOn} className="size-[13px] shrink-0" />
         <span className="truncate">{runsOnLabel(bot.runsOn)}</span>
       </span>
@@ -210,20 +210,20 @@ export function HeldList({ entries, bots, held, error }: { entries: readonly Pau
   return (
     <div className="min-w-0" data-testid="bots-held">
       {problems.map((problem) => (
-        <p key={problem} role="alert" className="mb-1.5 rounded-md bg-destructive/10 px-3 py-1.5 text-[12px] text-destructive">{problem}</p>
+        <p key={problem} role="alert" className="mb-1.5 rounded-md bg-destructive/10 px-3 py-1.5 text-xs text-destructive">{problem}</p>
       ))}
       <ul className="rounded-lg border border-hairline bg-card/60 px-3.5" aria-label="Held while paused">
-        {!held && !error && <li className="flex h-9 items-center text-[12.5px] text-faint">Reading what is held…</li>}
-        {held && entries.length === 0 && <li className="flex h-9 items-center text-[12.5px] text-faint" data-testid="bots-held-empty">Nothing has come due or arrived since the pause.</li>}
+        {!held && !error && <li className="flex h-9 items-center text-xs text-faint">Reading what is held…</li>}
+        {held && entries.length === 0 && <li className="flex h-9 items-center text-xs text-faint" data-testid="bots-held-empty">Nothing has come due or arrived since the pause.</li>}
         {entries.map((entry, index) => {
           const Icon = entryIcon(entry);
           const text = heldEntryText(entry, bots);
           return (
-            <li key={`${entry.source}-${entry.botId}-${entry.at}-${index}`} className="flex h-9 min-w-0 items-center gap-2.5 border-t border-hairline text-[12.5px] first:border-t-0" data-testid="bots-held-entry" data-kind={entry.kind}>
-              <span className="w-10 shrink-0 font-mono text-[11.5px] text-faint">{clockTime(entry.at)}</span>
+            <li key={`${entry.source}-${entry.botId}-${entry.at}-${index}`} className="flex h-9 min-w-0 items-center gap-2.5 border-t border-hairline text-xs first:border-t-0" data-testid="bots-held-entry" data-kind={entry.kind}>
+              <span className="w-10 shrink-0 font-mono text-xs text-faint">{clockTime(entry.at)}</span>
               <Icon className="size-[13px] shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate text-foreground" title={text}>{text}</span>
-              <span className={cn("shrink-0 whitespace-nowrap pl-3 text-[12px]", entry.kind === "kept" ? "text-muted-foreground" : "text-faint")}>{heldEntryStatus(entry)}</span>
+              <span className={cn("shrink-0 whitespace-nowrap pl-3 text-xs", entry.kind === "kept" ? "text-muted-foreground" : "text-faint")}>{heldEntryStatus(entry)}</span>
             </li>
           );
         })}
@@ -243,21 +243,21 @@ function WhatPauseDoes() {
   ];
   return (
     <aside className="w-full shrink-0 @5xl/editor-host:w-[300px]" aria-labelledby="bots-pause-does" data-testid="bots-pause-does">
-      <h2 id="bots-pause-does" className="mb-1 text-[11px] font-medium uppercase tracking-[.08em] text-faint">What pause does</h2>
+      <h2 id="bots-pause-does" className="mb-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">What pause does</h2>
       {items.map(({ icon: Icon, warn, title, text }) => (
         <div key={title} className="flex gap-3 border-t border-hairline py-2.5 first-of-type:border-t-0">
           <Icon className={cn("mt-0.5 size-[15px] shrink-0", warn ? "text-warning" : "text-muted-foreground")} />
           <div className="leading-[18px]">
-            <p className="text-[12.5px] font-medium text-foreground">{title}</p>
-            <p className="mt-0.5 text-[12px] text-faint">{text}</p>
+            <p className="text-xs font-medium text-foreground">{title}</p>
+            <p className="mt-0.5 text-xs text-faint">{text}</p>
           </div>
         </div>
       ))}
-      <h2 className="mb-1.5 mt-4 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Where you can pause</h2>
-      <p className="text-[12.5px] leading-[19px] text-muted-foreground" data-testid="bots-pause-where">
+      <h2 className="mb-1.5 mt-4 text-2xs font-medium uppercase tracking-[.08em] text-faint">Where you can pause</h2>
+      <p className="text-xs leading-[19px] text-muted-foreground" data-testid="bots-pause-where">
         The Pause button on every bot and its row's menu, Pause all here
-        {keys.length > 0 ? <>, and <kbd className="rounded border border-hairline bg-well px-1 font-sans text-[11.5px] text-foreground">{bindingText(keys[0])}</kbd> from anywhere in TerminalX</> : null}
-        . From a terminal, <code className="font-mono text-[11.5px]">terminalx bots pause-all</code>.
+        {keys.length > 0 ? <>, and <kbd className="rounded border border-hairline bg-well px-1 font-sans text-xs text-foreground">{bindingText(keys[0])}</kbd> from anywhere in TerminalX</> : null}
+        . From a terminal, <code className="font-mono text-xs">terminalx bots pause-all</code>.
       </p>
     </aside>
   );

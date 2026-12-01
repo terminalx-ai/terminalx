@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args?: Record<string, unknown>) => mocks.guard.invoke(command, args) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : () => null) }));
 // The connection manager (CS-7) holds the connection; the native side still has it while it does.
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), workspaceConnection: mocks.workspaceConnection, hasWorkspaceConnection: () => true }));
 vi.mock("@/lib/cloudCatalog", async (importOriginal) => ({
@@ -1985,7 +1986,12 @@ describe("the session header's New tab menu", () => {
     mouseClick(plus());
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByText("New tab")).toBeTruthy();
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Claude Code", "Terminalon the VM", "Ports and previewsside panel"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
+      "Claude Code",
+      "Cloud terminalon the VM",
+      "Local terminalsynced folder",
+      "Ports and previewsside panel",
+    ]);
     expect(plus().getAttribute("aria-expanded")).toBe("true");
     // The tooltip around it must not mark the open menu's trigger closed.
     expect(plus().getAttribute("data-state")).toBe("open");
@@ -2229,11 +2235,11 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
       const menu = await asleep(role);
       // Terminals are a manager's: no wake is offered that would end in a refusal.
       expect(within(menu).queryByRole("menuitem", { name: /wakes the workspace/ })).toBeNull();
-      expect(within(menu).getByRole("menuitem", { name: /Terminal/ }).getAttribute("aria-disabled")).toBe("true");
+      expect(within(menu).getByRole("menuitem", { name: /Cloud terminal/ }).getAttribute("aria-disabled")).toBe("true");
       cleanup();
     }
     const menu = await asleep("manager");
-    expect(within(menu).getByRole("menuitem", { name: "Terminal on the VM: wakes the workspace" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Cloud terminal on the VM: wakes the workspace" })).toBeTruthy();
     expect(activate).not.toHaveBeenCalled();
   });
 });

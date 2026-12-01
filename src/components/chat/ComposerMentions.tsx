@@ -34,11 +34,11 @@ export function PersonAvatar({ person, online, className }: { person: MentionPer
 export function MentionChip({ person, className }: { person: MentionPerson; className?: string }) {
   return (
     <span
-      className={cn("mx-0.5 inline-flex h-[22px] items-center gap-1 rounded-md bg-mention/15 pl-[3px] pr-1.5 align-[1px] text-[12.5px] font-medium text-mention", className)}
+      className={cn("mx-0.5 inline-flex h-[22px] items-center gap-1 rounded-md bg-mention/15 pl-[3px] pr-1.5 align-[1px] text-xs font-medium text-mention", className)}
       data-testid="mention-chip"
       data-user-id={person.userId}
     >
-      <PersonAvatar person={person} className="size-4 select-none text-[8px]" />
+      <PersonAvatar person={person} className="size-4 select-none text-3xs" />
       {/* Copying the message gives back what was typed. */}
       <span aria-hidden className="sr-only">@</span>
       {person.name}
@@ -93,11 +93,11 @@ export function mentionsTooFast(error: unknown): boolean {
 export function MentionRefusal({ refused, onShare, onDismiss }: { refused: MentionRefused; onShare: () => void; onDismiss: () => void }) {
   const message = refused.kind === "no-access" ? refused.message : REFUSED[refused.kind];
   return (
-    <div role="alert" className="mb-2 flex items-center gap-2.5 rounded-lg border border-mention/40 bg-mention/5 px-3 py-2 text-[12.5px] text-foreground" data-testid="mention-refused">
+    <div role="alert" className="mb-2 flex items-center gap-2.5 rounded-lg border border-mention/40 bg-mention/5 px-3 py-2 text-xs text-foreground" data-testid="mention-refused">
       <AtSign aria-hidden className="size-3.5 shrink-0 text-mention" />
       <span className="min-w-0 flex-1">{message}</span>
       {refused.kind === "no-access" && (
-        <Button variant="outline" size="sm" className="h-6 shrink-0 gap-1 px-2 text-[12px]" onClick={onShare} data-testid="mention-refused-share">
+        <Button variant="outline" size="sm" className="h-6 shrink-0 gap-1 px-2 text-xs" onClick={onShare} data-testid="mention-refused-share">
           <Share2 className="size-3" />
           Share
         </Button>

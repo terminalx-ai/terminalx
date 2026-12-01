@@ -192,7 +192,7 @@ function setupSummary(setup: NonNullable<CloudPlacementOffer["setup"]>): string 
   ].filter(Boolean).join(" · ");
 }
 
-const chip = "flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-[12.5px] text-muted-foreground";
+const chip = "flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground";
 
 export function CloudPlacementChips({ accessMode, onAccessMode, orgName, quote, checkingPrice, disabled }: {
   accessMode: CloudCreatePlacement["accessMode"];

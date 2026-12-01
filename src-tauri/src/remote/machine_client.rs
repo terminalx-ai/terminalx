@@ -579,42 +579,105 @@ async fn prove(connection: &mut Connection, target: &Target, deadline: tokio::ti
 
 async fn open_direct(target: &Target, endpoint: &str) -> Result<Connection, DialFailure> {
     let deadline = tokio::time::Instant::now() + DIRECT_TIMEOUT;
-    let request = endpoint.into_client_request().map_err(DialFailure::unreachable)?;
+    match open_direct_once(target, endpoint, deadline, false).await {
+        Ok(connection) => Ok(connection),
+        // Older released runtimes (<= v0.2.42) reject `clientEphemeralPublicKeyB64`
+        // on `e2ee_hello` (`deny_unknown_fields`) and close the socket before
+        // sending `e2ee_ready`. Retry once with the legacy v2 hello.
+        Err(DirectAttemptError::HelloRejected(_)) => open_direct_once(target, endpoint, deadline, true)
+            .await
+            .map_err(DirectAttemptError::into_dial_failure),
+        Err(other) => Err(other.into_dial_failure()),
+    }
+}
+
+enum DirectAttemptError {
+    HelloRejected(DialFailure),
+    Fatal(DialFailure),
+}
+
+impl DirectAttemptError {
+    fn into_dial_failure(self) -> DialFailure {
+        match self {
+            Self::HelloRejected(failure) | Self::Fatal(failure) => failure,
+        }
+    }
+}
+
+async fn open_direct_once(
+    target: &Target,
+    endpoint: &str,
+    deadline: tokio::time::Instant,
+    legacy_hello: bool,
+) -> Result<Connection, DirectAttemptError> {
+    let request = endpoint.into_client_request().map_err(|e| DirectAttemptError::Fatal(DialFailure::unreachable(e)))?;
     let (mut socket, _) = match tokio::time::timeout_at(deadline, crate::data_privacy::connect(request, Some(websocket_config()), true)).await {
-        Err(_) => return Err(DialFailure::unreachable("timed out")),
+        Err(_) => return Err(DirectAttemptError::Fatal(DialFailure::unreachable("timed out"))),
         Ok(Err(error)) => {
             let denied = local_network_denied(endpoint, &error);
-            return Err(DialFailure::Unreachable { local_network_denied: denied, reason: protocol::redact(&error.to_string()) });
+            return Err(DirectAttemptError::Fatal(DialFailure::Unreachable {
+                local_network_denied: denied,
+                reason: protocol::redact(&error.to_string()),
+            }));
         }
         Ok(Ok(opened)) => opened,
     };
-    let handshake = E2eeClientHandshake::with_secret(*target.client_secret, &target.public_key_b64, "direct", None).map_err(DialFailure::unreachable)?;
+    let handshake = if legacy_hello {
+        E2eeClientHandshake::with_secret_legacy(*target.client_secret, &target.public_key_b64, "direct", None)
+    } else {
+        E2eeClientHandshake::with_secret(*target.client_secret, &target.public_key_b64, "direct", None)
+    }
+    .map_err(|e| DirectAttemptError::Fatal(DialFailure::unreachable(e)))?;
     use futures_util::SinkExt;
-    let hello = serde_json::to_string(handshake.hello()).map_err(DialFailure::unreachable)?;
-    socket.send(tokio_tungstenite::tungstenite::Message::Text(hello.into())).await.map_err(DialFailure::unreachable)?;
-    let ready = client::plaintext(&mut socket, deadline).await.map_err(|closed| DialFailure::unreachable(closed.reason))?;
+    let hello = serde_json::to_string(handshake.hello()).map_err(|e| DirectAttemptError::Fatal(DialFailure::unreachable(e)))?;
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(hello.into()))
+        .await
+        .map_err(|e| DirectAttemptError::Fatal(DialFailure::unreachable(e)))?;
+    let ready = client::plaintext(&mut socket, deadline)
+        .await
+        .map_err(|closed| DirectAttemptError::HelloRejected(DialFailure::unreachable(closed.reason)))?;
     // Pinned: another key is not this machine.
-    let session = handshake.accept_ready(&ready).map_err(DialFailure::unreachable)?;
+    let session = handshake.accept_ready(&ready).map_err(|e| DirectAttemptError::Fatal(DialFailure::unreachable(e)))?;
     let mut connection = Connection { socket, session };
-    prove(&mut connection, target, deadline).await?;
+    prove(&mut connection, target, deadline).await.map_err(DirectAttemptError::Fatal)?;
     Ok(connection)
+}
+
+fn resolve_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| crate::data_privacy::http_agent().redirects(0).build())
+}
+
+fn valid_relay_access(access: &RelayAccess, expected_machine_id: &str) -> bool {
+    access.relay_host_id == expected_machine_id
+        && super::host::valid_relay_origin(&access.director_url)
+        && super::host::valid_relay_origin(&access.cell_url)
+        && super::host::valid_opaque_id(&access.relay_device_id)
+        && super::host::valid_base64url_32(&access.invite_token)
 }
 
 /// The cell for the credential, from the director as the phone asks
 /// (`POST /v1/resolve`), else the saved one.
 async fn resolve_cell(relay: &RelayCredential) -> (String, u64) {
     let saved = (relay.info.cell_url.clone(), relay.info.assignment_epoch);
+    if !super::host::valid_relay_origin(&relay.info.director_url) {
+        log::warn!("machines: refusing relay resolve against untrusted director origin");
+        return saved;
+    }
     let url = format!("{}/v1/resolve", relay.info.director_url.trim_end_matches('/'));
     let body = json!({ "v": 1, "relayHostId": relay.info.relay_host_id, "resumeToken": relay.resume_token.as_str() });
     let resolved = tokio::task::spawn_blocking(move || -> Result<(String, u64)> {
-        let response: Value = crate::data_privacy::http_agent()
-            .build()
+        let response: Value = resolve_agent()
             .post(&url)
             .timeout(Duration::from_secs(5))
             .send_json(body)
             .map_err(|error| anyhow!("relay resolve failed: {}", protocol::redact(&error.to_string())))?
             .into_json()?;
         let cell = response["cellUrl"].as_str().ok_or_else(|| anyhow!("resolve lacks cellUrl"))?.to_string();
+        if !super::host::valid_relay_origin(&cell) {
+            bail!("resolve returned untrusted cellUrl");
+        }
         let epoch = response["assignmentEpoch"].as_u64().ok_or_else(|| anyhow!("resolve lacks assignmentEpoch"))?;
         Ok((cell, epoch))
     })
@@ -633,6 +696,9 @@ async fn open_relay(target: &Target) -> Result<Connection, DialFailure> {
     let relay = target.relay.as_ref().ok_or_else(|| DialFailure::unreachable("no relay credential"))?;
     let deadline = tokio::time::Instant::now() + RELAY_TIMEOUT;
     let (cell_url, _) = resolve_cell(relay).await;
+    if !super::host::valid_relay_origin(&cell_url) {
+        return Err(DialFailure::unreachable("relay cell origin is not trusted"));
+    }
     let route = RelayRoute { cell_url: &cell_url, relay_host_id: &relay.info.relay_host_id, public_key_b64: &target.public_key_b64, client_secret: Some(*target.client_secret) };
     let mut connection = match relay_connect(&route, &Credential::Resume(relay.resume_token.to_string()), None, deadline).await {
         Ok(connection) => connection,
@@ -689,9 +755,9 @@ async fn establish(connection: &mut Connection, target: &Target, want_relay_acce
     let relay_access = if want_relay_access && granted(super::machine::MACHINE_2) {
         match request(connection, "machine.relayAccess", json!({})).await? {
             Ok(answer) if answer["relay"].is_object() => match serde_json::from_value::<RelayAccess>(answer["relay"].clone()) {
-                Ok(access) if access.relay_host_id == target.machine_id => Some(access),
+                Ok(access) if valid_relay_access(&access, &target.machine_id) => Some(access),
                 _ => {
-                    log::warn!("machines: the machine's relay access was not for it");
+                    log::warn!("machines: the machine's relay access was invalid or untrusted");
                     None
                 }
             },
@@ -739,8 +805,8 @@ fn spawn_pump(connection: Connection, link: u64, events: LinkEvents) -> mpsc::Un
 }
 
 async fn provision(target: &Target, access: RelayAccess, user_id: String) -> Result<RelayCredential> {
-    if access.relay_host_id != target.machine_id {
-        bail!("relay access for another machine");
+    if !valid_relay_access(&access, &target.machine_id) {
+        bail!("relay access is invalid or untrusted");
     }
     let deadline = tokio::time::Instant::now() + RELAY_TIMEOUT;
     let route = RelayRoute { cell_url: &access.cell_url, relay_host_id: &access.relay_host_id, public_key_b64: &target.public_key_b64, client_secret: Some(*target.client_secret) };
@@ -804,6 +870,9 @@ pub struct RelayPairer<'a> {
 /// a resume credential on that same invite connection, as
 /// `machine.relayAccess` provisioning does for a paired computer.
 pub async fn pair_through_relay(invite: &crate::machine_wire::MachineRelay, me: RelayPairer<'_>, approval_wait: Duration) -> RelayPairing {
+    if !super::host::valid_relay_origin(&invite.director_url) || !super::host::valid_relay_origin(&invite.cell_url) {
+        return RelayPairing::Unreachable("relay origin is not trusted".into());
+    }
     let deadline = tokio::time::Instant::now() + RELAY_TIMEOUT;
     let route = RelayRoute { cell_url: &invite.cell_url, relay_host_id: &invite.relay_host_id, public_key_b64: me.public_key_b64, client_secret: Some(me.client_secret) };
     let mut connection = match relay_connect(&route, &Credential::Invite(invite.invite_token.clone()), None, deadline).await {
@@ -1643,3 +1712,90 @@ impl Owners {
 #[cfg(test)]
 #[path = "machine_client_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod agent_pool_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_agent_is_pooled_across_calls() {
+        assert!(std::ptr::eq(resolve_agent(), resolve_agent()));
+    }
+
+    #[test]
+    fn relay_access_validation_pins_trusted_https_origins() {
+        let valid = RelayAccess {
+            director_url: "https://relay.terminalx.ai".into(),
+            cell_url: "https://cell-1.relay.terminalx.ai".into(),
+            assignment_epoch: 1,
+            relay_host_id: "cs1uhCLEB_ttCYaQ".into(),
+            relay_device_id: "computer-1".into(),
+            invite_token: "a".repeat(43),
+            invite_expires_at: 1_900_000_000_000,
+        };
+        assert!(valid_relay_access(&valid, "cs1uhCLEB_ttCYaQ"));
+        assert!(!valid_relay_access(&valid, "other-machine-id"));
+        for (director, cell) in [
+            ("http://relay.terminalx.ai", "https://cell-1.relay.terminalx.ai"),
+            ("https://relay.terminalx.ai", "http://cell-1.relay.terminalx.ai"),
+            ("https://attacker.example", "https://cell-1.relay.terminalx.ai"),
+            ("https://relay.terminalx.ai", "http://169.254.169.254"),
+        ] {
+            let mut bad = valid.clone();
+            bad.director_url = director.into();
+            bad.cell_url = cell.into();
+            assert!(!valid_relay_access(&bad, "cs1uhCLEB_ttCYaQ"), "{director} / {cell}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_cell_disables_redirects_and_rejects_untrusted_origins() {
+        use std::io::{BufRead, Write};
+        // 1. Untrusted director_url must never be contacted; falls back to saved.
+        let untrusted = RelayCredential {
+            info: RelayInfo {
+                director_url: "http://169.254.169.254".into(),
+                cell_url: "https://cell-1.relay.terminalx.ai".into(),
+                assignment_epoch: 7,
+                relay_host_id: "cs1uhCLEB_ttCYaQ".into(),
+                relay_device_id: "computer-1".into(),
+                user_id: "u1".into(),
+            },
+            resume_token: Zeroizing::new("r".repeat(43)),
+        };
+        assert_eq!(resolve_cell(&untrusted).await, ("https://cell-1.relay.terminalx.ai".into(), 7));
+
+        // 2. resolve_agent must not follow 3xx redirects with resume_token.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let redirect_target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = redirect_target.local_addr().unwrap();
+        redirect_target.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        });
+        let redirecting = RelayCredential {
+            info: RelayInfo {
+                director_url: format!("http://{addr}"),
+                cell_url: "https://cell-1.relay.terminalx.ai".into(),
+                assignment_epoch: 9,
+                relay_host_id: "cs1uhCLEB_ttCYaQ".into(),
+                relay_device_id: "computer-1".into(),
+                user_id: "u1".into(),
+            },
+            resume_token: Zeroizing::new("secret-resume-token".into()),
+        };
+        assert_eq!(resolve_cell(&redirecting).await, ("https://cell-1.relay.terminalx.ai".into(), 9));
+        assert!(redirect_target.accept().is_err(), "redirect target must never receive resume_token");
+        server.join().unwrap();
+    }
+}

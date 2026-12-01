@@ -50,13 +50,15 @@ export function attachmentMeta(name: string, size?: number): string {
  * not load falls back to the card. `onRemove` puts the × on it (the
  * composer); `onOpen` makes a card a button (a sent file opens in a tab).
  */
-export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen, onRemove, title }: {
+export function AttachmentPreview({ name, size, thumbnail, text, note, onView, onOpen, onRemove, title }: {
   name: string;
   size?: number;
   /** A URL the web view can draw: a `blob:`, `data:`, media-server or asset URL. */
   thumbnail?: string;
   /** The first lines of a text file. */
   text?: string | null;
+  /** Optional smart-paste note (e.g. re-encoded size or pasted char count, PRO-238). */
+  note?: string;
   /** Open the larger preview of an image. */
   onView?: () => void;
   onOpen?: () => void;
@@ -65,8 +67,8 @@ export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen,
 }) {
   const [broken, setBroken] = useState(false);
   useEffect(() => setBroken(false), [thumbnail]);
-  const meta = attachmentMeta(name, size);
-  const tip = title ?? name;
+  const meta = note ?? attachmentMeta(name, size);
+  const tip = title ?? (note ? `${name} · ${note}` : name);
   const remove = onRemove && (
     <button
       type="button"
@@ -96,6 +98,11 @@ export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen,
           <span className="block size-16 overflow-hidden rounded-lg border border-hairline bg-raised">{image}</span>
         )}
         <span className="sr-only" data-testid="attachment-name">{name}</span>
+        {note && (
+          <span className="pointer-events-none absolute inset-x-0.5 bottom-0.5 truncate rounded bg-background/85 px-1 text-center text-3xs text-foreground" data-testid="attachment-note">
+            {note}
+          </span>
+        )}
         {remove}
       </span>
     );
@@ -109,12 +116,12 @@ export function AttachmentPreview({ name, size, thumbnail, text, onView, onOpen,
           <Glyph aria-hidden className="size-4 text-muted-foreground" />
         </span>
         <span className="flex min-w-0 flex-col text-left">
-          <span className="truncate text-[12px] text-foreground" data-testid="attachment-name">{name}</span>
-          {meta && <span className="truncate text-[11px] text-faint" data-testid="attachment-meta">{meta}</span>}
+          <span className="truncate text-xs text-foreground" data-testid="attachment-name">{name}</span>
+          {meta && <span className="truncate text-2xs text-faint" data-testid="attachment-meta">{meta}</span>}
         </span>
       </span>
       {text && (
-        <pre className="mt-1.5 max-h-[3.5em] overflow-hidden whitespace-pre font-mono text-[10px] leading-[1.15] text-muted-foreground" data-testid="attachment-text" aria-hidden>
+        <pre className="mt-1.5 max-h-[3.5em] overflow-hidden whitespace-pre font-mono text-2xs leading-[1.15] text-muted-foreground" data-testid="attachment-text" aria-hidden>
           {text}
         </pre>
       )}

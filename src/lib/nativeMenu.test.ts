@@ -28,8 +28,8 @@ describe("native menus and the action registry", () => {
     expect(groups.map((group) => [group.id, group.items.map((item) => item.id.split(":").at(-1))])).toEqual([
       ["app", ["app.about", "app.settings", "app.checkUpdates"]],
       ["file", ["app.newSession", "app.newWindow", "app.startFrom", "app.addProject", "app.openRecent", "session.closeTab", "app.closeWindow"]],
-      ["view", ["app.toggleSidebar", "app.togglePanel", "session.latestShell", "session.toggleTerminalView", "app.zoomIn", "app.zoomOut", "app.zoomReset", "app.fullscreen"]],
-      ["go", ["app.agentDashboard", "app.issues", "app.automations", "app.runView", "app.nextSession", "app.previousSession", "app.nextAttention"]],
+      ["view", ["app.toggleSidebar", "app.togglePanel", "app.zenMode", "session.latestShell", "session.toggleTerminalView", "app.zoomIn", "app.zoomOut", "app.zoomReset", "app.fullscreen"]],
+      ["go", ["nav.back", "nav.forward", "app.agentDashboard", "app.issues", "app.automations", "app.runView", "app.nextSession", "app.previousSession", "app.nextAttention"]],
       ["help", ["app.docs", "app.shortcuts", "app.showIntro", "app.reportIssue", "app.supportReport"]],
     ]);
     const ids = leaves(groups.flatMap((group) => group.items)).map((item) => item.id.split(":").at(-1));

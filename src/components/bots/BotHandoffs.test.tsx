@@ -269,6 +269,27 @@ describe("the strip of open hand-offs above a bot's chat (PRO-520)", () => {
     expect(handoffStateLabel(handoff(1, { state: "stopped", stoppedBy: "owner" }), "Sentry")).toBe("Stopped by you");
     expect(handoffStateLabel(handoff(1, { state: "failed", stoppedBy: "deleted", answer: { at: "", text: "x", by: "terminalx", failed: true } }), "a bot no longer here")).toBe("Failed · its bot was deleted");
   });
+
+  it("keeps 3 open hand-offs and an undelivered row compact and scrollable so a short window keeps room for the chat (PRO-573)", async () => {
+    list.handoffs = [
+      handoff(5, { title: "Check the runner's secrets" }),
+      handoff(4, { to: "b3", state: "waiting", toSession: undefined, title: "Watch the queue time on main", waitingMessages: 1 }),
+      handoff(3, { title: "List the runner's open ports", state: "waiting", toSession: undefined }),
+    ];
+    list.undelivered = [
+      { id: "m1", at: "2026-11-21T10:00:00Z", from: "b2", to: "b1", kind: "answer", handoff: 2, tries: 3, error: "the tab is gone", held: true },
+    ];
+    render(<HandoffStrip bot={atlas} chatId="atlas-home" />);
+    const lines = await screen.findAllByTestId("bot-handoff-line");
+    expect(lines).toHaveLength(3);
+    expect(lines.every((line) => line.className.includes("h-7"))).toBe(true);
+    expect(screen.getAllByTestId("bot-handoff-stop")).toHaveLength(3);
+    expect(screen.getAllByTestId("bot-handoff-undelivered-message")).toHaveLength(1);
+    expect(screen.getAllByTestId("bot-handoff-resend")).toHaveLength(1);
+    const strip = screen.getByTestId("bot-handoff-cards");
+    expect(strip.className).toContain("overflow-y-auto");
+    expect(strip.className).toContain("max-h-[max(2.75rem,calc(100%-21.5rem))]");
+  });
 });
 
 describe("the team brief (Every bot reads)", () => {

@@ -1,6 +1,16 @@
 import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd data-slot="kbd">{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
+}));
 import { fileManager } from "@/lib/platform";
 
 vi.mock("@tauri-apps/api/core", async () => {
@@ -181,14 +191,14 @@ describe("a tab's right-click menu", () => {
       "Mute notifications for this tab",
       "Move to the right pane",
       "Switch to terminal view",
-      "Fork conversation to new session",
-      "Copy transcript",
-      "As Markdown",
-      "As plain text",
+      "Fork to new tab",
+      "Copy concise transcript",
+      "Copy full transcript",
       "Copy link to this tab",
       "Restart agent",
       "More",
       "Duplicate tab",
+      "Fork conversation to new session",
       "Hand off to Codex",
       "Open in floating window",
       "Copy",
@@ -316,6 +326,9 @@ describe("a tab's right-click menu", () => {
     expect(backend.calls.find((call) => call.command === "fork_session")?.args).toEqual({ sessionId: "a", tabId: "a2" });
     // The open tab was never touched.
     expect(getTerminalState().selected.a).toEqual({ kind: "agent", id: "a1" });
+
+    await choose("Fork to new tab");
+    expect(backend.calls.find((call) => call.command === "fork_tab")?.args).toEqual({ sessionId: "a", tabId: "a2" });
   });
 
   it.each([
@@ -351,10 +364,10 @@ describe("a tab's right-click menu", () => {
     await choose("Copy link to this tab");
     expect(copied()).toEqual({ text: "terminalx://tab/a/a2" });
 
-    await choose("As Markdown");
+    await choose("Copy concise transcript");
     await waitFor(() => expect(copied()).toEqual({ text: "## You\n\nWhy is the test flaky?\n\n## Codex\n\nIt races the clock." }));
-    await choose("As plain text");
-    await waitFor(() => expect(copied()).toEqual({ text: "You:\nWhy is the test flaky?\n\nCodex:\nIt races the clock." }));
+    await choose("Copy full transcript");
+    await waitFor(() => expect(copied()).toEqual({ text: "## You\n\nWhy is the test flaky?\n\n## Codex\n\nIt races the clock." }));
 
     // One pane: the tab splits off to the right; from there it goes back to the left.
     await choose("Move to the right pane");
@@ -362,6 +375,19 @@ describe("a tab's right-click menu", () => {
     expect(offered("Move to the left pane")).toBe(true);
     // Closing keeps the menu's own colour: it is no destructive act.
     expect(item("Close tab").className ?? "").not.toContain("destructive");
+  });
+
+  it("shows an empty-chat toast when copying transcript from a tab with no messages (PRO-232)", async () => {
+    const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
+    for (const toast of [...getErrorToasts()]) dismissError(toast.id);
+    backend.events["a/a1"] = [];
+    render(<Menu tab="agent:a1" />);
+    await choose("Copy concise transcript");
+    await waitFor(() => {
+      const toast = getErrorToasts().find((entry) => entry.key === "copy-transcript:a:a1");
+      expect(toast?.title).toBe("Nothing to copy — this chat has no messages yet");
+      expect(toast?.tone).toBe("warning");
+    });
   });
 
   it("opens the rename dialog, and offers to reset a title the reader gave", async () => {

@@ -1,10 +1,12 @@
 import { WorkspaceFollowButton } from "./WorkspaceFollowing";
+import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Cloud, Loader2, PanelLeft, Play, RotateCcw } from "@/icons";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { workspaceRowState } from "@/components/layout/cloud/rowState";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { NotSharedNotice } from "./CloudCollab";
@@ -176,9 +178,8 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     setResuming(true);
     setError(null);
     try {
-      // The explicit action: one resume, then the list follows it to running.
+      // The explicit action: one resume (which already updates the catalog snapshot), then polling follows it to running.
       await resumeCloudWorkspace(item);
-      void refreshCloudCatalog(item.workspace.orgId);
     } catch (e) {
       setError(lifecycleErrorMessage(errorCode(e)));
     } finally {
@@ -234,7 +235,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       <header
         data-tauri-drag-region="deep"
         className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline px-2"
-        style={{ paddingLeft: sidebarOpen ? 8 : TITLEBAR_INSET }}
+        style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
       >
         {!sidebarOpen && (
           <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
@@ -251,7 +252,12 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
             <span className="shrink-0 text-xs text-faint" aria-hidden>›</span>
           </>
         )}
-        <span className="min-w-0 truncate text-sm font-medium">{item?.workspace.name ?? "Cloud workspace"}</span>
+        <span className="min-w-0 truncate text-sm font-medium">{item ? workspaceLabel(item.workspace) : "Cloud workspace"}</span>
+        {item && workspaceOwner(item.workspace) && (
+          <span className="truncate text-xs text-faint" data-testid="cloud-workspace-owner">
+            {workspaceOwner(item.workspace)}
+          </span>
+        )}
         {item && !locked && <CloudWorkspaceDetails item={item} />}
         {item && !locked && <WorkspaceFollowButton key={`${item.workspace.orgId}:${item.workspace.id}`} item={item} />}
         {item && <ExecutionLocation provider={item.workspace.provider} name={item.workspace.name} />}

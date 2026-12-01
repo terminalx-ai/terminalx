@@ -132,15 +132,13 @@ export function getInvites(): InvitesState {
   return state;
 }
 
+const subscribeInvites = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
 export function useInvites(): InvitesState {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => state,
-    () => state,
-  );
+  return useSyncExternalStore(subscribeInvites, () => state, () => state);
 }
 
 const pending = (invite: MyInvite) => !invite.expired && invite.expiresAt > Date.now();

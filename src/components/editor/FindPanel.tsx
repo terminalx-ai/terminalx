@@ -177,7 +177,7 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
             aria-label="Find"
             spellCheck={false}
             autoComplete="off"
-            className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-foreground outline-none placeholder:font-sans placeholder:text-faint"
+            className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-faint"
           />
           <span
             className={cn("shrink-0 tabular-nums", query.search && query.valid && counts.total === 0 ? "text-destructive" : "text-faint")}
@@ -223,7 +223,7 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
               aria-label="Replace"
               spellCheck={false}
               autoComplete="off"
-              className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-foreground outline-none placeholder:font-sans placeholder:text-faint"
+              className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-faint"
             />
           </div>
           <WithTooltip label="Replace" keys={keycaps("enter")}>

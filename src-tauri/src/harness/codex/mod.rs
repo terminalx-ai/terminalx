@@ -11,6 +11,7 @@ pub mod appserver;
 pub mod by_hand;
 #[cfg(target_os = "macos")]
 mod browser_use_macos;
+pub mod commands;
 pub mod home;
 pub mod models;
 // Dormant Host sink boundary; no engine, launch path or reader opts in yet.

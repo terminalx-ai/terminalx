@@ -37,7 +37,9 @@ def version_order(version):
     if not match:
         raise ValueError(f"Invalid OpenSSH version: {version}")
     parts = tuple(int(field or "0") for field in match.groups())
-    if any(part >= 2**32 for part in parts) or parts[:3] < (9, 6, 1):
+    # Upstream portable releases before 9.9p2 lack regreSSHion (CVE-2024-6387)
+    # and CVE-2025-26465/26466 fixes; never build a private payload below 9.9p2.
+    if any(part >= 2**32 for part in parts) or parts[:3] < (9, 9, 2):
         raise ValueError(f"Unsupported OpenSSH version: {version}")
     return parts
 

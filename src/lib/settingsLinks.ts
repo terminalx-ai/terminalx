@@ -17,17 +17,29 @@ let wantedLogins: { organizationId: string | null; signIn: AgentLoginProvider | 
 /** The agent a taken request asked to sign in again, for the logins section that took it. */
 let wantedSignIn: { organizationId: string; agent: AgentLoginProvider } | null = null;
 
-function request(organizationId: string | null, logins: boolean, signIn: AgentLoginProvider | null = null): void {
+export type OrganizationSettingsRow = "organizations.overview" | "organizations.agentLogins" | "organizations.billing" | "organizations.providers";
+
+function request(organizationId: string | null, row: OrganizationSettingsRow, signIn: AgentLoginProvider | null = null): void {
   wantedOrganization = organizationId;
   // A request replaces whatever an earlier one asked for, the logins coming into view included.
-  wantedLogins = logins ? { organizationId, signIn } : null;
+  wantedLogins = row === "organizations.agentLogins" ? { organizationId, signIn } : null;
   wantedSignIn = null;
-  window.dispatchEvent(new CustomEvent(OPEN_ORGANIZATION_SETTINGS, { detail: logins ? "organizations.agentLogins" : "organizations.overview" }));
+  window.dispatchEvent(new CustomEvent(OPEN_ORGANIZATION_SETTINGS, { detail: row }));
 }
 
 /** Open `organizationId`'s page in Settings (the active organization's when null). */
 export function openOrganizationSettings(organizationId: string | null): void {
-  request(organizationId, false);
+  request(organizationId, "organizations.overview");
+}
+
+/** Open `organizationId`'s Billing page in Settings (PRO-146). */
+export function openOrganizationBilling(organizationId: string | null): void {
+  request(organizationId, "organizations.billing");
+}
+
+/** Open `organizationId`'s Cloud compute providers page in Settings (PRO-146). */
+export function openOrganizationProviders(organizationId: string | null): void {
+  request(organizationId, "organizations.providers");
 }
 
 /**
@@ -35,11 +47,11 @@ export function openOrganizationSettings(organizationId: string | null): void {
  * that agent's sign-in is opened there too (#667), at the consent it always asks for first.
  */
 export function openAgentLogins(organizationId: string | null, signIn: AgentLoginProvider | null = null): void {
-  request(organizationId, true, signIn);
+  request(organizationId, "organizations.agentLogins", signIn);
 }
 
-export function onOpenOrganizationSettings(listener: (row: "organizations.overview" | "organizations.agentLogins") => void): () => void {
-  const handler = (event: Event) => listener((event as CustomEvent<"organizations.overview" | "organizations.agentLogins">).detail);
+export function onOpenOrganizationSettings(listener: (row: OrganizationSettingsRow) => void): () => void {
+  const handler = (event: Event) => listener((event as CustomEvent<OrganizationSettingsRow>).detail);
   window.addEventListener(OPEN_ORGANIZATION_SETTINGS, handler);
   return () => window.removeEventListener(OPEN_ORGANIZATION_SETTINGS, handler);
 }

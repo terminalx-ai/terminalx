@@ -22,8 +22,11 @@ name: Release desktop (Windows, Linux)
 #   sidecars, the bundled runtime and the installer. Without them the
 #   installer is unsigned and Windows says the publisher is unknown.
 #
-# The build job runs third-party build scripts with a read-only token and no
-# GH_TOKEN. Only `publish` can write, and only to this repository's release.
+# The build job runs third-party build scripts with a read-only token, no
+# GH_TOKEN, and NO signing secrets (neither TAURI_SIGNING_PRIVATE_KEY nor
+# WINDOWS_CERTIFICATE). Authenticode signing (`sign-windows`) and updater
+# signing (`sign-updater`) each run in isolated post-build jobs gated strictly
+# on release tags. Only `publish` can write, and only to this repository's release.
 # Linux builds on Ubuntu 22.04: glibc floor 2.35, as release-serve.yml.
 on:
   release:
@@ -118,15 +121,19 @@ jobs:
             echo "::error::$TAG does not match the version $package"; exit 1
           fi
           echo "version=$package" >> "$GITHUB_OUTPUT"
-      # Whether each kind of signing can run. Only these booleans leave this step.
+      # Whether each kind of signing can run. Only these booleans leave this step,
+      # and signing is strictly disabled on non-release runs (empty tag).
       - id: secrets
         env:
+          TAG: ${{ steps.plan.outputs.tag }}
           HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' && vars.WINDOWS_TIMESTAMP_URL != '' }}
         run: |
-          echo "sign_updater=$HAS_UPDATER_KEY" >> "$GITHUB_OUTPUT"
-          echo "sign_windows=$HAS_WINDOWS_CERTIFICATE" >> "$GITHUB_OUTPUT"
-          echo "Updater signing: $HAS_UPDATER_KEY. Windows Authenticode: $HAS_WINDOWS_CERTIFICATE."
+          if [ -n "$TAG" ] && [ "$HAS_UPDATER_KEY" = true ]; then sign_updater=true; else sign_updater=false; fi
+          if [ -n "$TAG" ] && [ "$HAS_WINDOWS_CERTIFICATE" = true ]; then sign_windows=true; else sign_windows=false; fi
+          echo "sign_updater=$sign_updater" >> "$GITHUB_OUTPUT"
+          echo "sign_windows=$sign_windows" >> "$GITHUB_OUTPUT"
+          echo "Updater signing: $sign_updater. Windows Authenticode: $sign_windows."
 
   build:
     needs: plan
@@ -166,38 +173,14 @@ jobs:
         run: rustup show && cargo --version
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
-      # The certificate goes into this user's store for the build only, and the
-      # build is told its thumbprint: Tauri signs the app, its sidecars and the
-      # installer, and scripts/build-local-runtime.mjs the bundled runtime.
-      - name: Prepare Windows signing
-        if: runner.os == 'Windows' && needs.plan.outputs.sign_windows == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
-          $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
-          Remove-Item $pfx
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          $config = @{ bundle = @{ windows = @{ certificateThumbprint = $certificate.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = $env:WINDOWS_TIMESTAMP_URL } } } | ConvertTo-Json -Depth 5
-          Set-Content -Path (Join-Path $env:RUNNER_TEMP 'windows-signing.json') -Value $config -Encoding utf8
-          "TERMINALX_WINDOWS_CERTIFICATE_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
-          "TERMINALX_WINDOWS_TIMESTAMP_URL=$env:WINDOWS_TIMESTAMP_URL" >> $env:GITHUB_ENV
-          "TERMINALX_SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
-      # No updater artifacts here: they need the private key, which never
-      # reaches this job. In Tauri 2 the installer itself is what the updater
-      # downloads; `sign-updater` signs it.
+      # No signing keys ever enter the untrusted build job: neither Windows
+      # Authenticode certificates nor the Tauri updater key are present while
+      # npm, Vite, or Cargo build scripts execute. `sign-windows` and
+      # `sign-updater` sign the built artifacts in isolated post-build jobs.
       - name: Build the installers
         run: |
           set -euo pipefail
-          signing=()
-          if [ -f "$RUNNER_TEMP/windows-signing.json" ]; then signing=(--config "$RUNNER_TEMP/windows-signing.json"); fi
-          pnpm tauri build --ci --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}' "${signing[@]}"
+          pnpm tauri build --ci --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: Collect the installers
         run: |
           set -euo pipefail
@@ -258,6 +241,52 @@ jobs:
           [ -n "$runtime" ] || { echo "::error::No runtime in the AppImage"; exit 1; }
           "$runtime" --help > "$RUNNER_TEMP/runtime-help.txt"
           head -3 "$RUNNER_TEMP/runtime-help.txt"
+      - name: Stage NSIS inputs for isolated Windows signing
+        if: runner.os == 'Windows' && needs.plan.outputs.sign_windows == 'true' && needs.plan.outputs.tag != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'nsis-stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $dirs = @(
+            'src-tauri\target\release\nsis',
+            'src-tauri\target\local-runtime',
+            'src-tauri\binaries',
+            'src-tauri\icons',
+            'src-tauri\windows',
+            'native\computer-use-windows',
+            'resources\windows',
+            'schemas'
+          )
+          foreach ($rel in $dirs) {
+            if (Test-Path $rel) {
+              $dest = Join-Path $stage $rel
+              New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
+              Copy-Item -Recurse -Force $rel $dest
+            }
+          }
+          $exeDest = Join-Path $stage 'src-tauri\target\release'
+          New-Item -ItemType Directory -Force -Path $exeDest | Out-Null
+          Get-ChildItem 'src-tauri\target\release\*.exe' | ForEach-Object {
+            Copy-Item -Force $_.FullName $exeDest
+          }
+          $nsisTools = Join-Path $env:LOCALAPPDATA 'tauri\NSIS'
+          if (-not (Test-Path (Join-Path $nsisTools 'makensis.exe'))) {
+            throw "Tauri NSIS tools not found at $nsisTools"
+          }
+          Copy-Item -Recurse -Force $nsisTools (Join-Path $stage 'nsis-tools')
+          $installer = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          if (-not $installer) { throw 'No Windows setup installer found in dist/' }
+          [IO.File]::WriteAllText((Join-Path $stage 'build-workspace.txt'), $env:GITHUB_WORKSPACE)
+          [IO.File]::WriteAllText((Join-Path $stage 'build-local-appdata.txt'), $env:LOCALAPPDATA)
+          [IO.File]::WriteAllText((Join-Path $stage 'installer-name.txt'), $installer.Name)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Windows' && needs.plan.outputs.sign_windows == 'true' && needs.plan.outputs.tag != ''
+        with:
+          name: desktop-windows-nsis-stage
+          path: ${{ runner.temp }}/nsis-stage/
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-${{ matrix.system }}
@@ -265,11 +294,154 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Windows Authenticode signing runs in its own isolated post-build job gated
+  # strictly on release tags. Zero npm/Vite/Cargo build scripts execute here,
+  # and the certificate is always purged from Cert:\CurrentUser\My afterwards.
+  # Every inner executable (TerminalX.exe, agent-browser.exe, terminalx-serve.exe)
+  # is signed before repackaging the NSIS setup installer, which is then signed too.
+  sign-windows:
+    needs: [plan, build]
+    if: needs.plan.outputs.sign_windows == 'true' && needs.plan.outputs.tag != ''
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: desktop-windows-nsis-stage
+          path: .
+      - name: Prepare NSIS stage and verify script safety
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsisDest = Join-Path $env:LOCALAPPDATA 'tauri\NSIS'
+          New-Item -ItemType Directory -Force -Path (Split-Path $nsisDest -Parent) | Out-Null
+          if (Test-Path $nsisDest) { Remove-Item -Recurse -Force $nsisDest }
+          Copy-Item -Recurse -Force 'nsis-tools' $nsisDest
+          $buildWorkspace = (Get-Content -Raw 'build-workspace.txt').Trim()
+          $buildLocalAppData = (Get-Content -Raw 'build-local-appdata.txt').Trim()
+          Get-ChildItem 'src-tauri\target\release\nsis' -Recurse -Include '*.nsi','*.nsh' | ForEach-Object {
+            $text = [IO.File]::ReadAllText($_.FullName)
+            if ($text -match '(?im)^\s*!(?:system|execute|delfile)\b') {
+              throw "Refusing NSIS script with unsafe build-time directive: $($_.FullName)"
+            }
+            $updated = $text
+            if ($buildWorkspace -and $buildWorkspace -ne $env:GITHUB_WORKSPACE) {
+              $updated = $updated.Replace($buildWorkspace, $env:GITHUB_WORKSPACE)
+            }
+            if ($buildLocalAppData -and $buildLocalAppData -ne $env:LOCALAPPDATA) {
+              $updated = $updated.Replace($buildLocalAppData, $env:LOCALAPPDATA)
+            }
+            if ($updated -ne $text) {
+              [IO.File]::WriteAllText($_.FullName, $updated)
+            }
+          }
+          New-Item -ItemType Directory -Force -Path 'src-tauri\target\release\bundle\nsis' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+      - id: import-cert
+        name: Import Windows signing certificate
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            "thumbprint=$($certificate.Thumbprint)" >> $env:GITHUB_OUTPUT
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: Sign inner binaries, rebuild NSIS installer, and sign setup.exe
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ steps.import-cert.outputs.thumbprint }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe not found in Windows Kits' }
+          function Sign-AndVerify([string]$Path) {
+            & $signtool.FullName sign /sha1 $env:WINDOWS_CERTIFICATE_THUMBPRINT /fd sha256 /tr $env:WINDOWS_TIMESTAMP_URL /td sha256 $Path
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $Path ($LASTEXITCODE)" }
+            & $signtool.FullName verify /pa $Path
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $Path ($LASTEXITCODE)" }
+          }
+          $innerBinaries = @()
+          $innerBinaries += Get-ChildItem 'src-tauri\target\release\*.exe' -ErrorAction SilentlyContinue
+          $innerBinaries += Get-ChildItem 'src-tauri\target\local-runtime\*.exe' -ErrorAction SilentlyContinue
+          $innerBinaries += Get-ChildItem 'src-tauri\binaries\*.exe' -ErrorAction SilentlyContinue
+          if (-not $innerBinaries) { throw 'No inner Windows binaries found to sign' }
+          foreach ($bin in $innerBinaries) {
+            "Signing inner binary: $($bin.FullName)"
+            Sign-AndVerify $bin.FullName
+          }
+          $makensis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'
+          $nsisScript = Get-ChildItem 'src-tauri\target\release\nsis' -Recurse -Filter 'installer.nsi' | Select-Object -First 1
+          if (-not $nsisScript) { throw 'Tauri installer.nsi not found in stage' }
+          Push-Location $nsisScript.DirectoryName
+          try {
+            & $makensis /V2 $nsisScript.Name
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+          $expectedName = (Get-Content -Raw 'installer-name.txt').Trim()
+          $built = Get-ChildItem 'src-tauri\target\release\bundle\nsis\*-setup.exe' | Select-Object -First 1
+          if (-not $built) { throw 'Rebuilt Windows setup installer not found' }
+          $targetInstaller = Join-Path 'dist' $expectedName
+          Copy-Item -Force $built.FullName $targetInstaller
+          Sign-AndVerify $targetInstaller
+      - name: Purge Windows signing certificate
+        if: always()
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ steps.import-cert.outputs.thumbprint }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          if ($env:WINDOWS_CERTIFICATE_THUMBPRINT) {
+            Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Thumbprint -eq $env:WINDOWS_CERTIFICATE_THUMBPRINT } | Remove-Item -Force -ErrorAction SilentlyContinue
+          }
+      - name: Verify signed installed binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe not found in Windows Kits' }
+          $installer = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'TerminalX'
+          $app = @('TerminalX.exe', 'raccoon.exe') | Where-Object { Test-Path (Join-Path $dir $_) } | Select-Object -First 1
+          if (-not $app) { throw "No installed app executable in $dir" }
+          try {
+            foreach ($file in @($app, 'agent-browser.exe', 'local-runtime\terminalx-serve.exe')) {
+              $full = Join-Path $dir $file
+              if (-not (Test-Path $full)) { throw "Missing signed binary after install: $file" }
+              & $signtool.FullName verify /pa $full
+              if ($LASTEXITCODE -ne 0) { throw "Installed binary failed Authenticode verification: $file ($LASTEXITCODE)" }
+            }
+          } finally {
+            $uninstaller = Join-Path $dir 'uninstall.exe'
+            if (Test-Path $uninstaller) {
+              Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait
+              foreach ($i in 1..60) { if (-not (Test-Path (Join-Path $dir $app))) { break }; Start-Sleep 1 }
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-windows-signed
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   # The updater key signs the installers in one step of its own job, which runs
   # no build scripts. Each signature is checked against the committed public key.
   sign-updater:
-    needs: [plan, build]
-    if: needs.plan.outputs.sign_updater == 'true' && needs.plan.outputs.tag != ''
+    needs: [plan, build, sign-windows]
+    if: always() && needs.plan.result == 'success' && needs.build.result == 'success' && (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped') && needs.plan.outputs.sign_updater == 'true' && needs.plan.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -285,9 +457,18 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: desktop-*
+          name: desktop-linux
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.sign-windows.result == 'success'
+        with:
+          name: desktop-windows-signed
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.sign-windows.result == 'skipped'
+        with:
+          name: desktop-windows
+          path: dist
       - name: Sign for the updater
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -340,7 +521,20 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          files=$(ls | grep -v '^latest-.*\.json$')
-          gh release upload "$TAG" $files --clobber
-          gh release upload "$TAG" latest-*.json --clobber
+          shopt -s nullglob
+          files=()
+          for f in *; do
+            [[ "$f" == latest-*.json ]] && continue
+            [[ -f "$f" ]] || continue
+            files+=("$f")
+          done
+          if (( ${#files[@]} == 0 )); then
+            echo "No release assets found in dist" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" --clobber -- "${files[@]}"
+          feeds=(latest-*.json)
+          if (( ${#feeds[@]} > 0 )); then
+            gh release upload "$TAG" --clobber -- "${feeds[@]}"
+          fi
           echo "Attached to $TAG:"; ls

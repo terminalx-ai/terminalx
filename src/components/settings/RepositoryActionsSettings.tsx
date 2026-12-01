@@ -16,7 +16,7 @@ import { moveRepositoryEntry, validateAction, visibleActions, type RepositoryAct
 import { RepositoryFieldError, repositoryInputClass, useRepositoryMutation } from "./repositoryEditor";
 import { ScriptEditor } from "./ScriptEditor";
 
-const chipClass = "inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] leading-none [&_svg]:size-3";
+const chipClass = "inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-2xs leading-none [&_svg]:size-3";
 
 /** Controlled editor: its parent owns persistence and publishes a successful save through `actions`. */
 export function RepositoryActionsSettings({ actions, onChange, onReset, sourceFile }: {
@@ -47,15 +47,15 @@ export function RepositoryActionsSettings({ actions, onChange, onReset, sourceFi
     <section aria-labelledby={`${errorId}-title`} className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h4 id={`${errorId}-title`} className="text-[15px] font-semibold">Run actions</h4>
-          <p className="mt-1 text-[13px] text-muted-foreground">Shortcuts for quick commands such as the dev server or the test suite. The first visible one runs with {joinKeycaps(runKeys) || "the Run shortcut"}; with several, it opens the Run menu.</p>
+          <h4 id={`${errorId}-title`} className="text-sm font-semibold">Run actions</h4>
+          <p className="mt-1 text-xs text-muted-foreground">Shortcuts for quick commands such as the dev server or the test suite. The first visible one runs with {joinKeycaps(runKeys) || "the Run shortcut"}; with several, it opens the Run menu.</p>
         </div>
         <Button variant="outline" size="sm" className="shrink-0" aria-label="Add action" disabled={mutation.busy} onClick={() => {
           mutation.clearError();
           setEditing({ isNew: true, action: { id: crypto.randomUUID(), name: "", icon: "terminal", command: "", runAfterSetup: false, concurrent: false, hidden: false } });
         }}><Plus />Add</Button>
       </div>
-      {!actions.length ? <p className="rounded-lg border border-hairline-strong px-4 py-3 text-[13px] text-muted-foreground">Add commands for this project, such as a dev server, tests or lint.</p> : (
+      {!actions.length ? <p className="rounded-lg border border-hairline-strong px-4 py-3 text-xs text-muted-foreground">Add commands for this project, such as a dev server, tests or lint.</p> : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
           <SortableContext items={actions.map((action) => action.id)} strategy={verticalListSortingStrategy}>
             <ol aria-label="Saved actions" className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline-strong">
@@ -135,7 +135,7 @@ function ActionRow({ action, keys, sourceFile, disabled, onMove, onEdit }: {
       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-veil-strong text-muted-foreground"><RepositoryIcon value={action.icon} className="size-3.5" /></span>
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className={cn("truncate text-[13px] font-medium", action.hidden && "text-muted-foreground")}>{action.name}</span>
+          <span className={cn("truncate text-xs font-medium", action.hidden && "text-muted-foreground")}>{action.name}</span>
           {notes}
         </span>
         <span className="block truncate font-mono text-xs text-faint">{action.command}</span>
@@ -208,7 +208,7 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
                   </PopoverPrimitive.Portal>
                 </PopoverPrimitive.Root>
                 <label htmlFor={`${id}-name`} className="sr-only">Name</label>
-                <input id={`${id}-name`} autoFocus placeholder="Name" value={draft.name} aria-invalid={!!errors.name} aria-describedby={errors.name ? `${id}-name-error` : undefined} onChange={(event) => setDraft({ ...draft, name: event.target.value })} className={cn(repositoryInputClass, "h-8 py-0 text-[13px]")} />
+                <input id={`${id}-name`} autoFocus placeholder="Name" value={draft.name} aria-invalid={!!errors.name} aria-describedby={errors.name ? `${id}-name-error` : undefined} onChange={(event) => setDraft({ ...draft, name: event.target.value })} className={cn(repositoryInputClass, "h-8 py-0 text-xs")} />
               </div>
               <RepositoryFieldError id={`${id}-name-error`} error={errors.name} />
             </div>
@@ -232,7 +232,7 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
             </div>}
             <div className="ml-auto flex items-center gap-2">
               <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
-              <Button type="submit" size="sm" disabled={busy} aria-label={busy ? "Saving…" : "Save action"}>{busy ? "Saving…" : <>Save <kbd className="font-sans text-[11px] opacity-60">{bindingText("mod+enter")}</kbd></>}</Button>
+              <Button type="submit" size="sm" disabled={busy} aria-label={busy ? "Saving…" : "Save action"}>{busy ? "Saving…" : <>Save <kbd className="font-sans text-2xs opacity-60">{bindingText("mod+enter")}</kbd></>}</Button>
             </div>
           </DialogFooter>
         </form>
@@ -247,7 +247,7 @@ function ActionSwitch({ id, label, description, checked, onCheckedChange }: { id
   return (
     <div className="flex items-center justify-between gap-4">
       <div className="min-w-0">
-        <label htmlFor={id} className="block text-[13px] font-medium">{label}</label>
+        <label htmlFor={id} className="block text-xs font-medium">{label}</label>
         <p id={`${id}-description`} className="mt-0.5 text-xs text-muted-foreground">{description}</p>
       </div>
       <Switch id={id} aria-describedby={`${id}-description`} checked={checked} onCheckedChange={onCheckedChange} />

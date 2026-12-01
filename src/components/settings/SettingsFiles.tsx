@@ -64,7 +64,7 @@ export function SettingsFiles({ files, error, heading = true, expandable = false
 }) {
   return <section aria-labelledby={heading ? "settings-files-title" : undefined} aria-label={heading ? undefined : "Settings files"} className="flex flex-col gap-2">
     {heading && <div>
-      <h4 id="settings-files-title" className="text-[13px] font-medium">Settings files</h4>
+      <h4 id="settings-files-title" className="text-xs font-medium">Settings files</h4>
       <p className="text-xs text-muted-foreground">Where these values come from, highest first. Edits made in an editor show up here within a second.</p>
     </div>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
@@ -81,7 +81,7 @@ function SettingsFileRow({ file, index, expandable }: { file: SettingsFileLayer;
   const summary = <>
     <span className="w-3 shrink-0 text-xs text-faint tabular-nums">{index + 1}</span>
     <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    <span className="shrink-0 text-[13px] font-medium">{LAYER_TITLES[file.layer]}</span>
+    <span className="shrink-0 text-xs font-medium">{LAYER_TITLES[file.layer]}</span>
     {file.displayPath
       ? <span className="min-w-0 truncate font-mono text-xs text-faint" title={file.displayPath}>{file.displayPath}</span>
       : <span className="min-w-0 truncate text-xs text-faint">built into TerminalX</span>}
@@ -126,13 +126,13 @@ function SettingsFileView({ file }: { file: SettingsFileLayer }) {
   const meta = [file.git && GIT_STATE[file.git], `${file.keys} ${file.keys === 1 ? "key" : "keys"}`].filter(Boolean).join(" · ");
   const rows = text?.replace(/\n$/, "").split("\n") ?? [];
   return <div aria-label={`Contents of ${file.displayPath}`} className="overflow-hidden rounded-lg bg-raised hairline">
-    <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-[11.5px] text-muted-foreground">
+    <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
       <span className="truncate font-mono">{shortFileName(file.displayPath ?? file.path!)}</span>
       <span className="ml-auto shrink-0 text-faint">{meta}</span>
     </div>
     {error ? <p role="alert" className="px-3 py-2 text-xs text-destructive">{error}</p>
       : text === null ? <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Reading…</p>
-      : <pre className="max-h-96 overflow-auto py-2 font-mono text-[12px] leading-[19px] scrollbar-thin">
+      : <pre className="max-h-96 overflow-auto py-2 font-mono text-xs leading-[19px] scrollbar-thin">
           {rows.map((line, index) => <div key={index} className="flex">
             <span aria-hidden className="w-9 shrink-0 select-none pr-3 text-right text-faint">{index + 1}</span>
             <code className="whitespace-pre pr-3">{highlightJson(line)}</code>

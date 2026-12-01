@@ -25,6 +25,46 @@ pub enum ForkInto {
     Session,
 }
 
+/// Error shown when the source checkout's HEAD is detached (PRO-236, screen 03.16).
+pub(crate) const DETACHED_HEAD_ERROR: &str = "Can't fork: HEAD is detached. Check out a branch in this worktree, then try again.";
+
+/// Refuse to fork from a Git checkout whose HEAD is detached so the user gets a clear
+/// recovery instruction rather than an unnamed commit fork.
+pub(crate) fn ensure_not_detached_head(cwd: &Path) -> Result<(), String> {
+    if !cwd.is_dir() || git::common_dir(cwd).is_none() {
+        return Ok(());
+    }
+    if git::current_branch(cwd).is_none() && git::run(cwd, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+        return Err(DETACHED_HEAD_ERROR.into());
+    }
+    Ok(())
+}
+
+/// Record where a forked tab came from so the transcript can render its notice
+/// (`Forked from "…", turn N`, PRO-236 screen 03.16).
+fn record_fork_provenance(src: &SessionEntry, tab: &TabEntry, new_tab: &mut TabEntry, turn: Option<usize>) {
+    let title = tab
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            let session_title = src.title.trim();
+            (!session_title.is_empty()).then_some(session_title)
+        });
+    if let Some(title) = title {
+        new_tab.unknown.insert("forkedFromTitle".into(), serde_json::Value::String(title.to_string()));
+    } else {
+        new_tab.unknown.remove("forkedFromTitle");
+    }
+    new_tab.unknown.insert("forkedFromTabId".into(), serde_json::Value::String(tab.id.clone()));
+    if let Some(turn) = turn {
+        new_tab.unknown.insert("forkedFromTurn".into(), serde_json::json!(turn));
+    } else {
+        new_tab.unknown.remove("forkedFromTurn");
+    }
+}
+
 /// A tab's new copy for a fork: idle, not yet run, on the account the source ran on.
 pub(crate) fn forked_tab(tab: &TabEntry, now: &str) -> TabEntry {
     let mut new_tab = tab.clone();
@@ -35,7 +75,9 @@ pub(crate) fn forked_tab(tab: &TabEntry, now: &str) -> TabEntry {
     // Claude can fork a conversation; Codex starts a new thread over the copied log.
     new_tab.fork_from = if tab.harness == "claude" { tab.provider_session_id.clone() } else { None };
     new_tab.provider_session_id = None;
-    for key in ["resetLogId", "resetBackupId", "resetSeq", "resetTurn", "resetFilesRestored"] { new_tab.unknown.remove(key); }
+    for key in ["resetLogId", "resetBackupId", "resetSeq", "resetTurn", "resetFilesRestored", "forkedFromTitle", "forkedFromTurn", "forkedFromTabId"] {
+        new_tab.unknown.remove(key);
+    }
     // On the agent account the source tab ran on (#980), asked for, so
     // the fork goes on as the conversation did; it has not run yet.
     let account = crate::session_ops::tab_running_account(tab).map(str::to_owned);
@@ -60,18 +102,24 @@ pub(crate) fn write_forked_log(session_id: &str, tab_id: &str, lines: impl Itera
 /// The conversation up to `end_seq` under a new provider id (see
 /// [`crate::session::fork_conversation`]), with the new tab pointed at it.
 /// Read-only until [`ForkedConversation::write`].
-pub(crate) struct ForkedConversation { harness: String, provider: String, native: String, events: Vec<crate::events::AgentEvent> }
+pub(crate) struct ForkedConversation { harness: String, provider: String, native: String, events: Vec<crate::events::AgentEvent>, turn: usize }
 
 impl ForkedConversation {
     fn prepare(src: &SessionEntry, tab: &TabEntry, new_tab: &mut TabEntry, end_seq: u64) -> Result<Self, String> {
         let provider = uuid::Uuid::new_v4().to_string();
         let (native, events) = crate::session::fork_conversation(src, tab, end_seq, &provider).map_err(err)?;
+        let turn = events
+            .iter()
+            .filter(|event| event.subagent.is_none() && matches!(event.payload, crate::events::Payload::TurnCompleted { .. }))
+            .count()
+            .max(1);
         new_tab.provider_session_id = Some(provider.clone());
         new_tab.fork_from = None;
         new_tab.continuation = None;
         new_tab.context_used = None;
         new_tab.context_max = None;
-        Ok(Self { harness: tab.harness.clone(), provider, native, events })
+        record_fork_provenance(src, tab, new_tab, Some(turn));
+        Ok(Self { harness: tab.harness.clone(), provider, native, events, turn })
     }
 
     /// The agent's transcript where it looks from `cwd`, and the app log for the new tab.
@@ -82,15 +130,67 @@ impl ForkedConversation {
     }
 }
 
+/// Fork a tab into a new tab in the same workspace from its latest state, even
+/// mid-turn (PRO-236, Cmd+Opt+Enter). For Claude Code, the new tab launches with
+/// `--resume <parent> --fork-session --session-id <new>` while the original tab
+/// keeps running untouched.
+pub(crate) fn fork_into_tab_latest_contents(session_id: &str, tab_id: &str) -> Result<(SessionEntry, String), String> {
+    let src = index::get(session_id).map_err(err)?;
+    if src.worktree_removed { return Err("This workspace was removed.".into()); }
+    ensure_not_detached_head(Path::new(&src.cwd))?;
+    let tab = src.tab(tab_id).cloned().ok_or("no such tab")?;
+    let mut new_tab = forked_tab(&tab, &index::now());
+    record_fork_provenance(&src, &tab, &mut new_tab, None);
+    // For Codex, duplicate the latest rollout under a new UUID when present so the new tab resumes full context.
+    if tab.harness == "codex" {
+        if let Some(parent) = tab.provider_session_id.as_deref() {
+            let rollout = [
+                crate::agent_data::codex_account_home_of(&tab),
+                crate::harness::codex::home::managed_root().ok(),
+                crate::harness::codex::home::native_root_if_made(),
+                crate::harness::codex::home::user_root(),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|home| crate::harness::codex::home::find_rollout(&home, parent));
+            if let Some(path) = rollout {
+                if let Ok(source) = std::fs::read_to_string(&path) {
+                    let provider = uuid::Uuid::new_v4().to_string();
+                    if let Ok(native) = crate::harness::reset::duplicate("codex", &source, parent, &provider, None) {
+                        crate::session::write_forked_conversation("codex", &src.cwd, &provider, &native).map_err(err)?;
+                        new_tab.provider_session_id = Some(provider);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(from) = store::log_path(&src.id, &tab.id) {
+        if let Ok(text) = std::fs::read_to_string(&from) {
+            let values: Vec<serde_json::Value> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+            write_forked_log(session_id, &new_tab.id, values.into_iter())?;
+        }
+    }
+    let session = index::update_session(session_id, |session| {
+        let at = session.tabs.iter().position(|t| t.id == tab_id).map_or(session.tabs.len(), |i| i + 1);
+        session.tabs.insert(at, new_tab.clone());
+        session.active_tab = Some(new_tab.id.clone());
+        Ok(session.clone())
+    }).map_err(err)?;
+    Ok((session, new_tab.id))
+}
+
 /// Fork a tab's conversation at the end of the turn `end_seq` into a new tab
-/// beside it, in the same checkout (PRO-379). Persisted; announcing it is the
+/// beside it, in the same checkout (PRO-236, PRO-379). Persisted; announcing it is the
 /// caller's: the desktop's window events, or a runtime's `session.sessions`.
 pub(crate) fn fork_into_tab_contents(session_id: &str, tab_id: &str, end_seq: u64) -> Result<(SessionEntry, String), String> {
     let src = index::get(session_id).map_err(err)?;
     if src.worktree_removed { return Err("This workspace was removed.".into()); }
+    ensure_not_detached_head(Path::new(&src.cwd))?;
     let tab = src.tab(tab_id).cloned().ok_or("no such tab")?;
     let mut new_tab = forked_tab(&tab, &index::now());
-    ForkedConversation::prepare(&src, &tab, &mut new_tab, end_seq)?.write(&src.cwd, session_id, &new_tab.id)?;
+    let prepared = ForkedConversation::prepare(&src, &tab, &mut new_tab, end_seq)?;
+    let _ = prepared.turn;
+    prepared.write(&src.cwd, session_id, &new_tab.id)?;
     let session = index::update_session(session_id, |session| {
         let at = session.tabs.iter().position(|t| t.id == tab_id).map_or(session.tabs.len(), |i| i + 1);
         session.tabs.insert(at, new_tab.clone());
@@ -153,6 +253,7 @@ pub(crate) fn fork_workspace(src: &SessionEntry, tab: &TabEntry, entry: &mut Ses
         } else { None };
         if !missing {
             let source_cwd = crate::paths::canonicalize(source_cwd).map_err(err)?;
+            ensure_not_detached_head(&source_cwd)?;
             if project_repo.is_none() || git::common_dir(&source_cwd) != project_repo {
                 return Err("The source worktree belongs to a different repository.".into());
             }
@@ -233,6 +334,9 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
         let mut new_tab = forked_tab(&tab, &now);
         // Read and checked before anything is made for the fork.
         let conversation = at.map(|end_seq| ForkedConversation::prepare(&src, &tab, &mut new_tab, end_seq)).transpose()?;
+        if conversation.is_none() {
+            record_fork_provenance(&src, &tab, &mut new_tab, None);
+        }
         // A quick chat's fork is a quick chat with a scratch directory of its
         // own: sharing the parent's would have either one's deletion take the
         // other's files. What the parent had there is copied, since the
@@ -427,5 +531,137 @@ mod fork_notice_tests {
         let note = non_worktree_fork_note(Some(&failed));
         assert!(note.contains("copying the current files failed") && note.contains("may be incomplete"));
         assert!(note.contains("not restored to this turn"));
+    }
+
+    #[test]
+    fn claude_and_codex_turn_forks_truncate_and_record_provenance_while_source_keeps_running() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let claude_provider = "32610000-0000-4000-8000-000000000001";
+        let codex_provider = "01a1b5a6-efed-7c52-a67d-a4c5c6f0466d";
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": "fork-pair", "kind": "project", "projectPath": cwd, "cwd": cwd, "title": "Fix duplicate permission cards",
+            "created": "now", "modified": "now",
+            "tabs": [
+                {"id": "t-claude", "harness": "claude", "title": "Fix duplicate permission cards", "status": "in_progress", "providerSessionId": claude_provider, "created": "now"},
+                {"id": "t-codex", "harness": "codex", "title": "Codex chat", "status": "in_progress", "providerSessionId": codex_provider, "created": "now"}
+            ]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+
+        let claude_native = crate::session::fork_conversation_destination("claude", cwd.to_str().unwrap(), claude_provider).unwrap();
+        std::fs::create_dir_all(claude_native.parent().unwrap()).unwrap();
+        std::fs::write(&claude_native, include_str!("harness/fixtures/claude-reset.jsonl")).unwrap();
+
+        let codex_native = crate::session::fork_conversation_destination("codex", cwd.to_str().unwrap(), codex_provider).unwrap();
+        std::fs::create_dir_all(codex_native.parent().unwrap()).unwrap();
+        std::fs::write(&codex_native, include_str!("harness/fixtures/codex-reset.jsonl")).unwrap();
+
+        let claude_log = store::log_path("fork-pair", "t-claude").unwrap();
+        for (seq, payload) in [
+            (1, json!({"type":"turn_started"})),
+            (2, json!({"type":"assistant_text","text":"FIRST_RESET_MARKER"})),
+            (3, json!({"type":"turn_completed","status":"ok"})),
+            (4, json!({"type":"user_message","text":"LATER_RESET_SECRET","images":[],"queued":false})),
+            (5, json!({"type":"turn_completed","status":"ok"})),
+        ] {
+            store::append_line(&claude_log, &json!({"id":format!("c{seq}"),"sessionId":"fork-pair","tabId":"t-claude","harness":"claude","seq":seq,"ts":"2026-11-07T10:56:21.941Z","payload":payload}).to_string()).unwrap();
+        }
+        let codex_log = store::log_path("fork-pair", "t-codex").unwrap();
+        for (seq, payload) in [
+            (1, json!({"type":"turn_started"})),
+            (2, json!({"type":"assistant_text","text":"FIRST_RESET_MARKER","block":{"messageId":"msg_012842287db3b21e016aef03d890b887d28ca6c6bcf431f896","index":0}})),
+            (3, json!({"type":"turn_completed","status":"ok"})),
+            (4, json!({"type":"user_message","text":"LATER_RESET_SECRET","images":[],"queued":false})),
+            (5, json!({"type":"turn_completed","status":"ok"})),
+        ] {
+            store::append_line(&codex_log, &json!({"id":format!("x{seq}"),"sessionId":"fork-pair","tabId":"t-codex","harness":"codex","seq":seq,"ts":"2026-11-07T10:56:25Z","payload":payload}).to_string()).unwrap();
+        }
+
+        // Per-turn fork for Claude keeps turn 1 only, records provenance, and leaves source running.
+        let (session, claude_fork_id) = fork_into_tab_contents("fork-pair", "t-claude", 3).unwrap();
+        let claude_fork = session.tab(&claude_fork_id).unwrap();
+        assert_eq!(claude_fork.unknown.get("forkedFromTitle"), Some(&json!("Fix duplicate permission cards")));
+        assert_eq!(claude_fork.unknown.get("forkedFromTurn"), Some(&json!(1)));
+        assert_eq!(session.tab("t-claude").unwrap().status, TabStatus::InProgress);
+        let fork_log = std::fs::read_to_string(store::log_path("fork-pair", &claude_fork_id).unwrap()).unwrap();
+        assert!(fork_log.contains("FIRST_RESET_MARKER") && !fork_log.contains("LATER_RESET_SECRET"));
+
+        // Per-turn fork for Codex keeps turn 1 only, records provenance, and leaves source running.
+        let (session, codex_fork_id) = fork_into_tab_contents("fork-pair", "t-codex", 3).unwrap();
+        let codex_fork = session.tab(&codex_fork_id).unwrap();
+        assert_eq!(codex_fork.unknown.get("forkedFromTitle"), Some(&json!("Codex chat")));
+        assert_eq!(codex_fork.unknown.get("forkedFromTurn"), Some(&json!(1)));
+        assert_eq!(session.tab("t-codex").unwrap().status, TabStatus::InProgress);
+        let codex_fork_log = std::fs::read_to_string(store::log_path("fork-pair", &codex_fork_id).unwrap()).unwrap();
+        assert!(codex_fork_log.contains("FIRST_RESET_MARKER") && !codex_fork_log.contains("LATER_RESET_SECRET"));
+
+        // Mid-turn latest fork for Claude sets fork_from to the parent provider id and keeps original running.
+        let (session, latest_id) = fork_into_tab_latest_contents("fork-pair", "t-claude").unwrap();
+        let latest = session.tab(&latest_id).unwrap();
+        assert_eq!(latest.fork_from.as_deref(), Some(claude_provider));
+        assert!(latest.provider_session_id.is_none());
+        assert_eq!(latest.unknown.get("forkedFromTitle"), Some(&json!("Fix duplicate permission cards")));
+        assert!(!latest.unknown.contains_key("forkedFromTurn"));
+        assert_eq!(session.tab("t-claude").unwrap().status, TabStatus::InProgress);
+    }
+
+    #[test]
+    fn fork_to_new_workspace_restores_turn_end_checkpoint_and_refuses_detached_head() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("repo");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = crate::paths::canonicalize(&cwd).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "test@example.com"], &["config", "user.name", "Test"]] {
+            git::run(&cwd, args).unwrap();
+        }
+        std::fs::write(cwd.join("app.txt"), "initial\n").unwrap();
+        git::run(&cwd, &["add", "."]).unwrap();
+        git::run(&cwd, &["commit", "-qm", "Initial"]).unwrap();
+
+        let provider = "32610000-0000-4000-8000-000000000001";
+        let (s, t) = ("fork-wt-s", "fork-wt-t");
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": s, "kind": "project", "projectPath": cwd, "cwd": cwd, "title": "Workspace Fork",
+            "created": "now", "modified": "now",
+            "tabs": [{"id": t, "harness": "claude", "title": "Workspace Fork", "providerSessionId": provider, "created": "now"}]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        let native = crate::session::fork_conversation_destination("claude", cwd.to_str().unwrap(), provider).unwrap();
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, include_str!("harness/fixtures/claude-reset.jsonl")).unwrap();
+
+        let log = store::log_path(s, t).unwrap();
+        for (seq, payload, write) in [
+            (1, json!({"type":"turn_started"}), None),
+            (2, json!({"type":"assistant_text","text":"FIRST_RESET_MARKER"}), Some("turn-1-content\n")),
+            (3, json!({"type":"turn_completed","status":"ok"}), None),
+            (4, json!({"type":"user_message","text":"LATER","images":[],"queued":false}), Some("turn-2-content\n")),
+            (5, json!({"type":"turn_completed","status":"ok"}), None),
+        ] {
+            let mut event: crate::events::Payload = serde_json::from_value(payload.clone()).unwrap();
+            crate::checkpoints::observe(s, t, seq, &mut event).unwrap();
+            if let Some(content) = write { std::fs::write(cwd.join("app.txt"), content).unwrap(); }
+            store::append_line(&log, &json!({"id":format!("e{seq}"),"sessionId":s,"tabId":t,"harness":"claude","seq":seq,"ts":"2026-11-07T10:56:21.941Z","payload":payload}).to_string()).unwrap();
+        }
+
+        // Forking turn 1 into a new workspace restores turn 1's files while keeping source at turn 2.
+        let (forked, note) = fork_session_contents(s, t, Some(3)).unwrap();
+        assert!(note.is_none(), "unexpected note: {note:?}");
+        assert_ne!(forked.cwd, cwd.to_str().unwrap());
+        assert_eq!(std::fs::read_to_string(Path::new(&forked.cwd).join("app.txt")).unwrap(), "turn-1-content\n");
+        assert_eq!(std::fs::read_to_string(cwd.join("app.txt")).unwrap(), "turn-2-content\n");
+        assert_eq!(forked.tabs[0].unknown.get("forkedFromTurn"), Some(&json!(1)));
+
+        // Detaching HEAD causes fork to fail with a clear detached-HEAD error.
+        let head = git::run(&cwd, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        git::run(&cwd, &["checkout", "-q", "--detach", &head]).unwrap();
+        let err_latest = fork_into_tab_latest_contents(s, t).unwrap_err();
+        assert!(err_latest.contains("HEAD is detached"), "{err_latest}");
+        let err_turn = fork_into_tab_contents(s, t, 3).unwrap_err();
+        assert!(err_turn.contains("HEAD is detached"), "{err_turn}");
+        let err_ws = fork_session_contents(s, t, Some(3)).unwrap_err();
+        assert!(err_ws.contains("HEAD is detached"), "{err_ws}");
     }
 }

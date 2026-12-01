@@ -156,7 +156,7 @@ export function RemoteHandoffDialog({ handoff, source, agent, modelClient, purpo
         <HandoffScene className="mb-8 mt-6" />
         <DialogHeader>
           <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
-          <DialogDescription className="text-[13px] text-muted-foreground">{description}</DialogDescription>
+          <DialogDescription className="text-xs text-muted-foreground">{description}</DialogDescription>
         </DialogHeader>
         {prompted ? (
           <>

@@ -24,11 +24,12 @@ vi.mock("react-native", () => {
   // The top bar (#984) fades in and out; here it only needs to exist.
   const Animated = { View: Box, Value: class { constructor(public value: number) {} }, timing: () => ({ start: () => undefined, stop: () => undefined }) };
   return {
+    useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
     Animated,
     AppState: { currentState: "active" },
     // No launch arguments: the Cloud tab reads `-openWorkspace` from them on iOS.
     Settings: { get: () => undefined },
-    View: Box, Text: Box, ScrollView: Box, Platform: { get OS() { return mocks.os; }, select: ({ default: fallback }: any) => fallback },
+    View: Box, Text: Box, ScrollView: Box, KeyboardAvoidingView: Box, Platform: { get OS() { return mocks.os; }, select: ({ default: fallback }: any) => fallback },
     // The spinner of the connection line, drawn so a test can see it.
     ActivityIndicator: () => <i data-spinner />,
     // The pull to refresh, drawn as a button: clicking it is the person pulling.
@@ -62,7 +63,7 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.app = {
     ready: true, session: { user: { userId: "u", email: "a@b.c" } }, hosts: [host], availableHosts: [], installationState: "ready", activeHost: host,
-    connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, online: true, updating: false,
+    connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, online: true, loadingSessions: false,
     sessions: [], logs: [], loadingMachines: false, error: null,
     connection: { restart: vi.fn() }, retryConnection: vi.fn(), clearError: vi.fn(), refreshMachines: vi.fn(async () => undefined), refreshSessions: vi.fn(async () => undefined),
     connectHost: vi.fn(async () => true), renameHost: vi.fn(), reconnectHost: vi.fn(), forgetHost: vi.fn(),
@@ -77,7 +78,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 
 describe("a list's spinner is the person's pull alone (#983)", () => {
   const lists: [string, () => ReactNode, (busy: boolean) => void, () => { mockImplementationOnce(run: () => Promise<void>): unknown }][] = [
-    ["Sessions", () => <SessionsScreen />, (busy) => { mocks.app.updating = busy; }, () => mocks.app.refreshSessions],
+    ["Sessions", () => <SessionsScreen />, (busy) => { mocks.app.loadingSessions = busy; }, () => mocks.app.refreshSessions],
     ["Machines", () => <MachinesScreen />, (busy) => { mocks.app.loadingMachines = busy; }, () => mocks.app.refreshMachines],
     ["Cloud", () => <CloudScreen />, (busy) => { mocks.catalog.getSnapshot = () => ({ organizations: [], loading: busy, error: null, refreshedAt: 1 }); }, () => mocks.catalog.refresh],
   ];
@@ -114,9 +115,9 @@ describe("the Sessions header and the machine's row say the same (#983)", () => 
   const states: [string, object, string, boolean][] = [
     ["connecting", { connectionStage: "connecting" }, "Connecting…", true],
     ["reconnecting", { connectionStage: "cant-connect", connectionAttempt: 7 }, "Connecting…", true],
-    ["updating", { connectionStage: "connected", updating: true }, "Updating…", true],
+    ["reading sessions", { connectionStage: "connected", loadingSessions: true }, "Connected", false],
     ["connected", { connectionStage: "connected" }, "Connected", false],
-    ["waiting", { connectionStage: "unreachable", connectionWaiting: true }, "Waiting for Mac…", false],
+    ["waiting", { connectionStage: "unreachable", connectionWaiting: true }, "Waiting for your computer…", false],
     ["offline", { connectionStage: "reconnecting", online: false }, "No internet", false],
   ];
   it.each(states)("%s", async (_name, facts, words, spinner) => {

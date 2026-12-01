@@ -15,7 +15,7 @@ import { isLocalKey } from "@/types/target";
 
 const inputClass = "w-full rounded-md border border-hairline bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/40";
 /** Faint uppercase column and field labels (design 10.06). */
-const kicker = "text-[10.5px] font-medium uppercase tracking-[.08em] text-faint";
+const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
 const checkboxClass = "size-3.5 shrink-0 accent-accent disabled:opacity-50";
 
 /** Local projects whose variables can be set: Git repositories on this Mac. */
@@ -49,7 +49,7 @@ export function EnvironmentSettings() {
 
 /** What TerminalX itself sets, so nobody tries to set (or wonders about) these. A quiet disclosure row, not a box. */
 export function TerminalXVariables() {
-  return <details className="group text-[13px]">
+  return <details className="group text-xs">
     <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
       <ChevronRight aria-hidden className="size-[13px] shrink-0 transition-transform group-open:rotate-90" />
       <span>Variables TerminalX sets itself <span className="text-faint">({TERMINALX_VARIABLES.length})</span></span>
@@ -143,7 +143,7 @@ export function EnvironmentTable({ project, projects = [], emptyText = "No varia
     {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
     {/* Narrow columns (a 720 px window) show Applies to under the name instead of in its own column. */}
     {shown === null || rows === null ? <p className="text-sm text-muted-foreground">Loading variables…</p> : <div className="@container overflow-x-auto rounded-lg border border-hairline">
-      <table className="w-full table-fixed text-left text-[12.5px]" aria-label="Environment variables">
+      <table className="w-full table-fixed text-left text-xs" aria-label="Environment variables">
         <colgroup><col className="w-[40%] @xl:w-[30%]" /><col /><col className="hidden w-[26%] @xl:table-column" /><col className="w-[7.25rem]" /></colgroup>
         <thead className="border-b border-hairline"><tr><th className={`h-8 px-3 ${kicker}`}>Name</th><th className={`h-8 px-3 ${kicker}`}>Value</th><th className={`hidden h-8 px-3 @xl:table-cell ${kicker}`}>Applies to</th><th className="h-8 px-3"><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{shown.map((row) => <VariableRow key={`${row.scope}:${row.name}`} row={row} label={appliesTo(row, rows, page, projects)} reset={rows} project={project} disabled={busy} editable={row.scope === ownScope} run={action}
@@ -193,25 +193,25 @@ function PasteSheet({ paste, setPaste, existing, project, projects, busy, error,
     <DialogHeader className="mb-0 border-b border-hairline px-5 py-4"><DialogTitle>Add variables</DialogTitle><DialogDescription className="sr-only">Paste NAME=value lines. Quotes and export prefixes are accepted. Values are literal, including backslash escapes; nothing is expanded or executed.</DialogDescription></DialogHeader>
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 scrollbar-thin">
       <div className="flex flex-col gap-2">
-        <label htmlFor={textId} className="text-[12px] font-medium text-muted-foreground">Variables</label>
-        <textarea id={textId} autoFocus autoComplete="off" spellCheck={false} placeholder="NAME=value" className={`${inputClass} h-28 resize-y font-mono text-[12px] leading-5`} value={paste.text} onChange={(e) => setPaste({ ...paste, text: e.target.value })} />
+        <label htmlFor={textId} className="text-xs font-medium text-muted-foreground">Variables</label>
+        <textarea id={textId} autoFocus autoComplete="off" spellCheck={false} placeholder="NAME=value" className={`${inputClass} h-28 resize-y font-mono text-xs leading-5`} value={paste.text} onChange={(e) => setPaste({ ...paste, text: e.target.value })} />
         <p className="text-xs text-muted-foreground">{lines.length ? `Detected ${parsed.inputs.length} ${parsed.inputs.length === 1 ? "variable" : "variables"} from the pasted text.` : "Paste NAME=value lines. Quotes and export prefixes are accepted; values are literal, and nothing is expanded or run."}</p>
       </div>
       {lines.length > 0 && <ul aria-label="Detected variables" className="flex flex-col rounded-lg border border-hairline py-1">
         {lines.map((line) => line.reason === undefined
           ? <li key={`ok:${line.name}`}><label className="flex h-8 cursor-pointer items-center gap-2.5 px-3">
             <input type="checkbox" aria-label={line.name} className={checkboxClass} disabled={busy} checked={!paste.unticked.includes(line.name)} onChange={(e) => setPaste({ ...paste, unticked: e.target.checked ? paste.unticked.filter((n) => n !== line.name) : [...paste.unticked, line.name] })} />
-            <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{line.name}</span>
-            {secret.has(line.name) && <span className="shrink-0 text-[11px] text-faint">secret</span>}
+            <span className="min-w-0 flex-1 truncate font-mono text-xs">{line.name}</span>
+            {secret.has(line.name) && <span className="shrink-0 text-2xs text-faint">secret</span>}
           </label></li>
           : <li key={`skip:${line.line}`} className="flex h-8 items-center gap-2.5 px-3 text-destructive">
             <input type="checkbox" className={checkboxClass} disabled checked={false} aria-label={`Line ${line.line} skipped`} />
-            <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{line.name}</span>
-            <span className="shrink-0 text-[11px]">line {line.line}: {line.reason}</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-xs">{line.name}</span>
+            <span className="shrink-0 text-2xs">line {line.line}: {line.reason}</span>
           </li>)}
       </ul>}
       <div className="flex flex-col gap-2">
-        <label htmlFor={scopeId} className="text-[12px] font-medium text-muted-foreground">Applies to</label>
+        <label htmlFor={scopeId} className="text-xs font-medium text-muted-foreground">Applies to</label>
         <select id={scopeId} className={inputClass} value={paste.scope ?? ""} disabled={busy} onChange={(e) => setPaste({ ...paste, scope: e.target.value || null })}>
           <option value="">All projects</option>
           {scopes.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
@@ -234,7 +234,7 @@ function KeychainCheckbox({ checked, disabled, onChange, className = "mt-3" }: {
   const id = useId();
   return <div className={`flex items-start gap-2.5 ${className}`}>
     <input type="checkbox" id={id} aria-describedby={`${id}-hint`} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} className={`${checkboxClass} mt-[3px]`} />
-    <div className="min-w-0 text-[13px]"><label htmlFor={id}>Keep values that look like secrets in {secretStoreShort}</label>
+    <div className="min-w-0 text-xs"><label htmlFor={id}>Keep values that look like secrets in {secretStoreShort}</label>
       <p id={`${id}-hint`} className="mt-0.5 text-xs text-muted-foreground">Names with KEY, TOKEN, SECRET or PASSWORD, credential shapes and long random strings. {checked ? "Other values are stored plainly in TerminalX's settings." : "Unticked: every value is stored plainly in TerminalX's settings."}</p>
     </div>
   </div>;
@@ -248,13 +248,13 @@ function KeychainCheckbox({ checked, disabled, onChange, className = "mt-3" }: {
 function AppliesTo({ row, label }: { row: EnvironmentRow; label: string }): ReactNode {
   const source = <Source row={row} label={label} />;
   if (!row.overridden) return source;
-  return <span className="flex min-w-0 items-center gap-1.5">{source}<span title="Another source sets this name, so this value is not used." className="shrink-0 rounded-md bg-warning/12 px-1.5 py-0.5 text-[11px] text-warning">Overridden</span></span>;
+  return <span className="flex min-w-0 items-center gap-1.5">{source}<span title="Another source sets this name, so this value is not used." className="shrink-0 rounded-md bg-warning/12 px-1.5 py-0.5 text-2xs text-warning">Overridden</span></span>;
 }
 
 /** A chip for an override or a repository file, plain text otherwise. */
 function Source({ row, label }: { row: EnvironmentRow; label: string }): ReactNode {
-  if (row.scope === "repositoryShared" || row.scope === "repositoryLocal") return <span title={label} className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/12 px-1.5 py-0.5 text-[11px] text-info"><FileText aria-hidden className="size-3 shrink-0" /><span className="truncate">{label}</span></span>;
-  if (/overrid/.test(label)) return <span title={label} className="inline-flex max-w-full rounded-md border border-hairline-strong px-1.5 py-0.5 text-[11px] text-muted-foreground"><span className="truncate">{label}</span></span>;
+  if (row.scope === "repositoryShared" || row.scope === "repositoryLocal") return <span title={label} className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/12 px-1.5 py-0.5 text-2xs text-info"><FileText aria-hidden className="size-3 shrink-0" /><span className="truncate">{label}</span></span>;
+  if (/overrid/.test(label)) return <span title={label} className="inline-flex max-w-full rounded-md border border-hairline-strong px-1.5 py-0.5 text-2xs text-muted-foreground"><span className="truncate">{label}</span></span>;
   return <span title={label} className="block truncate">{label}</span>;
 }
 
@@ -273,7 +273,7 @@ function VariableRow({ row, label, project, editable, disabled, reset, run, edit
   return <tr className="h-10 border-b border-hairline last:border-0">
     <td className="px-3 py-1.5 align-middle">
       <span className="flex min-w-0 items-center gap-1.5"><span className="truncate font-mono" title={row.name}>{row.name}</span>{own && secret && <Lock role="img" aria-label={`Kept in ${secretStoreShort}`} className="size-3 shrink-0 text-faint" />}</span>
-      <span aria-hidden className="block truncate text-[11px] text-muted-foreground @xl:hidden">{label}{row.overridden && " · Overridden"}</span>
+      <span aria-hidden className="block truncate text-2xs text-muted-foreground @xl:hidden">{label}{row.overridden && " · Overridden"}</span>
     </td>
     <td className={`truncate px-3 py-1.5 align-middle ${own ? "font-mono" : "text-muted-foreground"}`} title={own && !secret ? row.value : undefined}>{shown}</td>
     <td className="hidden px-3 py-1.5 align-middle text-muted-foreground @xl:table-cell"><AppliesTo row={row} label={label} /></td>

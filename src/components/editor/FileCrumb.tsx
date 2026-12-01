@@ -13,7 +13,7 @@ export function FileCrumb({ path, relativePath, className }: { path: string; rel
   const parts = relativePath.split("/").filter(Boolean);
   const name = parts.pop() ?? relativePath;
   return (
-    <span className={cn("flex min-w-0 items-center gap-1 font-mono text-[12px]", className)} title={path} aria-label={relativePath} data-testid="file-crumb">
+    <span className={cn("flex min-w-0 items-center gap-1 font-mono text-xs", className)} title={path} aria-label={relativePath} data-testid="file-crumb">
       {parts.length > 0 && (
         <span className="flex min-w-0 shrink items-center gap-1 overflow-hidden text-muted-foreground" data-testid="file-crumb-folders">
           {parts.map((part, index) => (
@@ -76,7 +76,7 @@ export function FileStatusBadge({ change }: { change: FileChange | null }) {
   const said = [status.word, change.additions > 0 && `${change.additions} added`, change.deletions > 0 && `${change.deletions} removed`].filter(Boolean).join(", ");
   return (
     // In a toolbar too narrow for it, the badge goes before the controls are crushed.
-    <span className={cn("hidden h-5 shrink-0 items-center gap-1 rounded px-1.5 font-mono text-[11px] tabular-nums @min-[360px]/editor-toolbar:flex", status.tone)} title={said} aria-label={said} data-testid="file-status" data-status={change.status}>
+    <span className={cn("hidden h-5 shrink-0 items-center gap-1 rounded px-1.5 font-mono text-2xs tabular-nums @min-[360px]/editor-toolbar:flex", status.tone)} title={said} aria-label={said} data-testid="file-status" data-status={change.status}>
       <span>{status.letter}</span>
       {counts.map((count) => <span key={count}>{count}</span>)}
     </span>

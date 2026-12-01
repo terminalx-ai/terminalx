@@ -956,6 +956,10 @@ async fn window_paired_phone_reconnects_after_detach_with_computer_operation_off
     let lease = rig.lifetime.hold().unwrap();
     let epoch = rig.lifetime.epoch();
     assert_eq!(rig.host.status().host_key, HostKeyState::Needed);
+    // PRO-303: phone pairing requires remote control enabled in settings when no phones are paired yet.
+    let mut settings = crate::store::settings::load();
+    settings.pairing.remote_control = Some(true);
+    crate::store::settings::save(&settings).unwrap();
     let created = window.generate_pairing(PairingConnectionMode::LocalOnly).await.unwrap();
     let offer = decode_offer(&created.active_pairing.unwrap().pairing_url);
     let mut phone = direct_phone(window_port, &offer).await;

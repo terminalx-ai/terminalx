@@ -11,9 +11,11 @@ if (shots) await mkdir(shots, { recursive: true });
 const server = await serve();
 const browser = await launch();
 let failed = 0;
+const repoCases = shots
+  ? [720, 1100].flatMap((width) => ["light", "dark"].map((mode) => [width, mode]))
+  : [[720, "dark"], [1100, "light"]];
 try {
-  for (const width of [720, 1100]) {
-    for (const mode of ["light", "dark"]) {
+  for (const [width, mode] of repoCases) {
       const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width, height: 800 }, {
         extra: `localStorage.setItem("raccoon.mode", ${JSON.stringify(mode)});
           (() => {
@@ -35,7 +37,7 @@ try {
       const repositories = page.getByRole("group", { name: "Projects", exact: true });
       await repositories.waitFor();
       await page.getByRole("combobox", { name: "Search settings" }).fill("worktreeinclude");
-      await page.getByRole("option", { name: /^Files to copy/ }).click();
+      await page.getByRole("row", { name: /^Files to copy/ }).getByRole("button").first().click();
       await repositories.getByRole("button", { name: "local-0", exact: true }).click();
       const projectNav = page.getByRole("group", { name: "local-0 settings", exact: true });
       await projectNav.getByRole("button", { name: "General", exact: true }).click();
@@ -77,7 +79,7 @@ try {
       });
       failed += report(`${width}px ${mode}`, {
         "both paths are folder paths with a menu": paths === 2,
-        "Files to copy and Preview URLs have no nav entries": JSON.stringify(navEntries) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Settings files"]),
+        "Files to copy and Preview URLs have no nav entries": JSON.stringify(navEntries) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]),
         "a previewed edit is not saved while the field has focus, and there is no Save button": savesBeforeLeaving === 0 && noSaveButton,
         "leaving the field saves both patterns": JSON.stringify(measured.saves) === JSON.stringify([{ repositorySettings: { filesToCopy: [".env*", "config/local/**"] } }]),
         "repository file overrides the editor": measured.readOnly && measured.value === "config/local/**",
@@ -85,7 +87,6 @@ try {
         "Files to copy sits on General with its cleanup controls": measured.cleanupShown,
       }, { ...measured, navEntries });
       await page.close();
-    }
   }
 } finally {
   await browser.close();

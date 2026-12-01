@@ -83,17 +83,17 @@ export function FirstBot() {
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
         <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-6 px-6 py-8">
           <div>
-            <h2 className="text-[22px] font-semibold text-foreground">Hire your first bot</h2>
-            <p className="mt-1.5 max-w-[720px] text-[13.5px] leading-[1.6] text-muted-foreground">
+            <h2 className="text-xl font-semibold text-foreground">Hire your first bot</h2>
+            <p className="mt-1.5 max-w-[720px] text-sm leading-[1.6] text-muted-foreground">
               A bot is an agent with a standing job. It keeps a role, a memory and a list of work, and comes to you only when it needs a decision. Duties that wake it without being asked come in a later build.
             </p>
           </div>
 
-          {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">{error}</p>}
+          {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
 
           <div className="grid grid-cols-1 gap-4 @3xl/editor-host:grid-cols-3" data-testid="bots-first-roles">
             {!templates && !error && (
-              <p className="flex items-center gap-2 text-[12.5px] text-faint" role="status"><Loader2 className="size-3.5 animate-spin" /> Reading the roles…</p>
+              <p className="flex items-center gap-2 text-xs text-faint" role="status"><Loader2 className="size-3.5 animate-spin" /> Reading the roles…</p>
             )}
             {offered.map((template, index) => (
               <RoleCard key={template.id} template={template} lead={index === 0} hiring={hiring === template.id} disabled={!!hiring} onHire={() => hire(template)} />
@@ -113,7 +113,7 @@ export function FirstBot() {
           </ul>
 
           <section aria-labelledby="bots-difference">
-            <h2 id="bots-difference" className="mb-2 text-[11px] font-medium uppercase tracking-[.08em] text-faint">What is different about a bot</h2>
+            <h2 id="bots-difference" className="mb-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">What is different about a bot</h2>
             <div className="divide-y divide-hairline rounded-lg border border-hairline bg-card px-4" data-testid="bots-difference">
               <Difference icon={SquareTerminal} name="A session">Does one task you gave it, then stops. Remembers nothing next time.</Difference>
               <Difference icon={CalendarClock} name="An automation">Runs one prompt on a schedule. Does not follow up or hold a list of work.</Difference>
@@ -134,20 +134,20 @@ function RoleCard({ template, lead, hiring, disabled, onHire }: { template: BotR
       <div className="flex min-w-0 items-start gap-3">
         <BotAvatar roleTemplateId={template.id} size="md" />
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[14px] font-medium text-foreground">{template.title}</h3>
-          <p className="truncate text-[12px] text-faint">named {template.title} · rename any time</p>
+          <h3 className="truncate text-sm font-medium text-foreground">{template.title}</h3>
+          <p className="truncate text-xs text-faint">named {template.title} · rename any time</p>
         </div>
-        {lead && <span className="shrink-0 text-[11px] text-accent">start here</span>}
+        {lead && <span className="shrink-0 text-2xs text-accent">start here</span>}
       </div>
-      <p className="mt-3 text-[12.5px] leading-[1.55] text-muted-foreground">{template.description}</p>
+      <p className="mt-3 text-xs leading-[1.55] text-muted-foreground">{template.description}</p>
       {template.duties.length > 0 && (
         <>
-          <p className="mt-3 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Comes with</p>
+          <p className="mt-3 text-2xs font-medium uppercase tracking-[.08em] text-faint">Comes with</p>
           <ul className="mt-1.5 flex flex-col gap-1.5">
             {template.duties.slice(0, 3).map((duty) => {
               const Icon = wakeIcon(duty.wake);
               return (
-                <li key={duty.id} className="flex min-w-0 items-center gap-2 text-[12.5px] text-muted-foreground">
+                <li key={duty.id} className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                   <Icon className="size-3.5 shrink-0 text-faint" />
                   <span className="truncate">{duty.title}</span>
                 </li>
@@ -170,8 +170,8 @@ function Point({ icon: Icon, title, children }: { icon: ComponentType<{ classNam
     <li className="flex min-w-0 gap-2.5">
       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0">
-        <p className="text-[13px] font-medium text-foreground">{title}</p>
-        <p className="mt-0.5 text-[12.5px] leading-[1.5] text-faint">{children}</p>
+        <p className="text-xs font-medium text-foreground">{title}</p>
+        <p className="mt-0.5 text-xs leading-[1.5] text-faint">{children}</p>
       </div>
     </li>
   );
@@ -180,11 +180,11 @@ function Point({ icon: Icon, title, children }: { icon: ComponentType<{ classNam
 function Difference({ icon: Icon, name, strong = false, children }: { icon: ComponentType<{ className?: string }>; name: string; strong?: boolean; children: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 py-2.5 @2xl/editor-host:flex-row @2xl/editor-host:items-center @2xl/editor-host:gap-4">
-      <span className={strongClass(strong, "flex w-36 shrink-0 items-center gap-2 text-[13px]")}>
+      <span className={strongClass(strong, "flex w-36 shrink-0 items-center gap-2 text-xs")}>
         <Icon className={strong ? "size-3.5 text-accent" : "size-3.5 text-faint"} />
         {name}
       </span>
-      <span className={strongClass(strong, "min-w-0 text-[12.5px]")}>{children}</span>
+      <span className={strongClass(strong, "min-w-0 text-xs")}>{children}</span>
     </div>
   );
 }

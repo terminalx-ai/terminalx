@@ -109,8 +109,8 @@ function AreaRow({ title, area }: { title: string; area: Area | null }) {
         )}
       </span>
       <div className="min-w-0">
-        <div className="text-[13px] font-medium">{title}</div>
-        <div className={cn("truncate text-[12px] leading-[18px]", mark === "unknown" ? "text-faint" : "text-muted-foreground")}>{area ? area.detail : "Checking…"}</div>
+        <div className="text-xs font-medium">{title}</div>
+        <div className={cn("truncate text-xs leading-[18px]", mark === "unknown" ? "text-faint" : "text-muted-foreground")}>{area ? area.detail : "Checking…"}</div>
       </div>
     </li>
   );
@@ -266,10 +266,10 @@ function AlmostSet({
 
   return (
     <div className="rounded-xl border border-hairline bg-card p-4" data-testid="cloud-setup-almost-set">
-      <div className="flex items-center gap-2 text-[13px] font-medium">
+      <div className="flex items-center gap-2 text-xs font-medium">
         <PartyPopper className="size-4 text-warning" aria-hidden /> You're almost set
       </div>
-      <p className="mt-1 border-b border-hairline pb-3 text-[12px] leading-[18px] text-muted-foreground">
+      <p className="mt-1 border-b border-hairline pb-3 text-xs leading-[18px] text-muted-foreground">
         Finish opens a setup check: an agent builds and tests every repository on the new computer, so the first member's session just works.
       </p>
       <ul className="mt-1">
@@ -532,12 +532,12 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
     >
       {!roster ? (
         rosterState.loading ? (
-          <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin" /> Loading members…
           </p>
         ) : (
           <div className="flex items-center gap-2">
-            <p className="text-[13px] text-destructive">{rosterState.error}</p>
+            <p className="text-xs text-destructive">{rosterState.error}</p>
             <Button size="sm" variant="outline" onClick={() => void load()}>
               Try again
             </Button>
@@ -546,9 +546,9 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
       ) : (
         <>
           {!manage ? (
-            <p className="text-[13px] text-muted-foreground">Only owners and admins can invite people to {organization.name}.</p>
+            <p className="text-xs text-muted-foreground">Only owners and admins can invite people to {organization.name}.</p>
           ) : !canInvite ? (
-            <p className="text-[13px] text-muted-foreground">{organization.name} cannot invite members.</p>
+            <p className="text-xs text-muted-foreground">{organization.name} cannot invite members.</p>
           ) : (
             <>
               <FieldLabel htmlFor="cloud-setup-invite-email">Invite by email</FieldLabel>
@@ -564,12 +564,12 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                         key={chip.email}
                         title={problem ?? undefined}
                         className={cn(
-                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border pr-1 pl-1.5 text-[12.5px]",
+                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border pr-1 pl-1.5 text-xs",
                           problem ? "border-destructive/50 bg-destructive/10 text-destructive" : "border-hairline bg-raised",
                         )}
                       >
                         <span
-                          className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-[12px] leading-none font-semibold tracking-[-0.04em]", problem && "bg-destructive/15")}
+                          className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-xs leading-none font-semibold tracking-[-0.04em]", problem && "bg-destructive/15")}
                           style={problem ? undefined : tint(personColor(chip.email))}
                         >
                           {initials(chip.email)}
@@ -598,7 +598,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                     autoComplete="off"
                     autoFocus
                     placeholder={chips.length ? "" : "name@company.com"}
-                    className="h-7 min-w-[160px] flex-1 bg-transparent px-1 text-[13px] outline-none placeholder:text-faint"
+                    className="h-7 min-w-[160px] flex-1 bg-transparent px-1 text-xs outline-none placeholder:text-faint"
                     value={text}
                     maxLength={320}
                     disabled={busy === "send"}
@@ -622,7 +622,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                 </div>
                 <select
                   aria-label="Role for these invites"
-                  className="h-9 w-[150px] shrink-0 rounded-md border border-hairline bg-card px-2 text-[12.5px] disabled:opacity-60"
+                  className="h-9 w-[150px] shrink-0 rounded-md border border-hairline bg-card px-2 text-xs disabled:opacity-60"
                   value={role}
                   disabled={busy === "send"}
                   onChange={(event) => setRole(event.target.value === "admin" ? "admin" : "member")}
@@ -630,35 +630,35 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                   <option value="member">Member</option>
                   <option value="admin">Admin</option>
                 </select>
-                <Button className="h-9 px-3 text-[12.5px]" disabled={Boolean(busy) || (!sendable.length && !text.trim())} onClick={() => void send()}>
+                <Button className="h-9 px-3 text-xs" disabled={Boolean(busy) || (!sendable.length && !text.trim())} onClick={() => void send()}>
                   {busy === "send" && <Loader2 className="animate-spin" />}
                   Send invites
                 </Button>
               </div>
               {chips.some((chip) => problemOf(chip)) && (
-                <ul className="mt-2 grid gap-0.5 text-[12px] text-destructive" aria-label="Addresses not sent">
+                <ul className="mt-2 grid gap-0.5 text-xs text-destructive" aria-label="Addresses not sent">
                   {chips.flatMap((chip) => {
                     const problem = problemOf(chip);
                     return problem ? [<li key={chip.email}>{`${chip.email}: ${problem}`}</li>] : [];
                   })}
                 </ul>
               )}
-              <p className="mt-2 text-[12px] text-faint">Press Enter, a comma or a space after each address. Invitees get no access until they accept.</p>
+              <p className="mt-2 text-xs text-faint">Press Enter, a comma or a space after each address. Invitees get no access until they accept.</p>
               {/* #1114: no domain-join policy exists in the accepted member contract.
                   Keep this unavailable until the dependency in docs/ACCOUNTS.md ships. */}
-              <p className="mt-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">
+              <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Link className="size-3.5 shrink-0" aria-hidden />
                 Shared invite link unavailable. Invite each person by email.
               </p>
               {outcome && (
-                <p role="status" className="mt-2 text-[12px] text-muted-foreground">
+                <p role="status" className="mt-2 text-xs text-muted-foreground">
                   {outcome}
                 </p>
               )}
             </>
           )}
 
-          <div className="mt-7 mb-2 flex items-baseline gap-2 text-[12.5px]">
+          <div className="mt-7 mb-2 flex items-baseline gap-2 text-xs">
             <span className="font-medium">Pending invitations</span>
             <span className="text-faint">{pending.length}</span>
           </div>
@@ -671,25 +671,25 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                 const copyable = canInvite && own?.inviteUrl && own.role === invite.role && !expired;
                 return (
                   <li key={invite.email} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5" aria-label={invite.email}>
-                    <span className="grid size-7 shrink-0 place-items-center rounded-full text-[12px] font-semibold" style={tint(personColor(invite.email))} aria-hidden>
+                    <span className="grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold" style={tint(personColor(invite.email))} aria-hidden>
                       {initials(invite.email)}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px]">{inviteeName(invite.email)}</div>
-                      <div className="truncate text-[12px] text-muted-foreground">{invite.email}</div>
-                      {copyable && <div className="text-[12px] text-muted-foreground">Only {invite.email} can accept this link, joining as {roleLabel(invite.role)}.</div>}
-                      {copyable && !own.emailSent && <div className="text-[12px] text-warning">The email could not be sent. Copy the link and share it with them.</div>}
+                      <div className="truncate text-xs">{inviteeName(invite.email)}</div>
+                      <div className="truncate text-xs text-muted-foreground">{invite.email}</div>
+                      {copyable && <div className="text-xs text-muted-foreground">Only {invite.email} can accept this link, joining as {roleLabel(invite.role)}.</div>}
+                      {copyable && !own.emailSent && <div className="text-xs text-warning">The email could not be sent. Copy the link and share it with them.</div>}
                     </div>
-                    <span className="text-[12.5px] text-muted-foreground">{roleLabel(invite.role)}</span>
-                    <span className={cn("text-[12px]", expired ? "text-warning" : "text-faint")}>{expired ? "Expired" : sentLabel(invite.createdAt, now)}</span>
+                    <span className="text-xs text-muted-foreground">{roleLabel(invite.role)}</span>
+                    <span className={cn("text-xs", expired ? "text-warning" : "text-faint")}>{expired ? "Expired" : sentLabel(invite.createdAt, now)}</span>
                     {copyable && (
-                      <Button size="xs" variant="ghost" className="text-[12px]" disabled={Boolean(busy) || rosterState.loading} aria-label={`Copy invitation link for ${invite.email}`} onClick={() => void copyLink(key, own.inviteUrl!)}>
+                      <Button size="xs" variant="ghost" className="text-xs" disabled={Boolean(busy) || rosterState.loading} aria-label={`Copy invitation link for ${invite.email}`} onClick={() => void copyLink(key, own.inviteUrl!)}>
                         {copied === key ? <Check /> : <Link />}
                         {copied === key ? "Copied" : "Copy link"}
                       </Button>
                     )}
                     {manage && (
-                      <Button size="xs" variant="ghost" className="text-[12px]" disabled={Boolean(busy)} aria-label={`Revoke invite to ${invite.email}`} onClick={() => void revoke(invite.email)}>
+                      <Button size="xs" variant="ghost" className="text-xs" disabled={Boolean(busy)} aria-label={`Revoke invite to ${invite.email}`} onClick={() => void revoke(invite.email)}>
                         {busy === `revoke:${invite.email}` ? <Loader2 className="animate-spin" /> : "Revoke"}
                       </Button>
                     )}
@@ -698,7 +698,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
               })}
             </ul>
           ) : (
-            <p className="text-[12.5px] text-muted-foreground">No invitations are pending. Inviting can wait: you can finish now and invite people later from Settings.</p>
+            <p className="text-xs text-muted-foreground">No invitations are pending. Inviting can wait: you can finish now and invite people later from Settings.</p>
           )}
         </>
       )}

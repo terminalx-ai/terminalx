@@ -133,7 +133,7 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
       case "cloudCompute":
         return <OrganizationCloudCompute key={organization.id} organizationName={name} panels={{
           providers: <RegisteredSetting setting="organizations.providers" instance={organization.id}><div className="contents"><ProviderControls contextRevision={contextRevision} /></div></RegisteredSetting>,
-          limits: <RegisteredSetting setting="organizations.compute" instance={organization.id}><div className="contents"><OrganizationCompute contextRevision={contextRevision} /></div></RegisteredSetting>,
+          limits: <RegisteredSetting setting="organizations.compute" instance={organization.id}><div className="contents"><OrganizationCompute contextRevision={contextRevision} organizationId={organization.id} /></div></RegisteredSetting>,
         }} />;
       case "billing":
         return <RegisteredSetting setting="organizations.billing" instance={organization.id}><div className="contents"><OrganizationBilling key={organization.id} organization={organization} contextRevision={contextRevision} /></div></RegisteredSetting>;
@@ -166,7 +166,7 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
           <RegisteredSetting setting="organizations.workStatus" instance={organization.id}><div className="contents"><OrganizationWorkStatusSettings key={organization.id} organization={organization} /></div></RegisteredSetting>
           {!active && <RegisteredSetting setting="organizations.activate"><div className="rounded-lg border border-hairline p-3" data-testid="organization-settings-inactive">
             <div className="text-sm font-medium">Other settings of {name}</div>
-            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+            <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
               {member ? "Diagnostics" : "Members, compute, GitHub, workspace settings, environment, diagnostics and teardown"} of {name} are changed while it is your {activeLabel}.
               Its agent logins{managesWorkStatus(organization) ? " and work status" : ""} are changed as it is. So is your own model access in it.
             </p>

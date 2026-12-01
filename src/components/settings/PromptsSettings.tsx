@@ -57,9 +57,9 @@ function PromptRow({ title, description, saved, held, open, onToggle, chips, foo
     <li className="border-b border-hairline py-3.5">
       <button type="button" className="flex w-full items-center gap-3 text-left" aria-expanded={open} onClick={onToggle}>
         <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+          <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
             {title}
-            {saved.trim() && <span className="rounded bg-accent/15 px-1.5 text-[10px] font-normal text-accent">Edited</span>}
+            {saved.trim() && <span className="rounded bg-accent/15 px-1.5 text-2xs font-normal text-accent">Edited</span>}
             {chips}
           </span>
           <span className="block text-xs text-muted-foreground">{description}</span>
@@ -76,7 +76,7 @@ function PromptRow({ title, description, saved, held, open, onToggle, chips, foo
         )}
         <div className="mt-3 overflow-hidden rounded-lg border border-hairline-strong focus-within:border-accent/60">
           <textarea {...textProps} aria-label={title} readOnly={readOnly} maxLength={8000} rows={4}
-            className="block w-full resize-y bg-transparent px-3 py-2.5 text-[13px] leading-relaxed outline-none"
+            className="block w-full resize-y bg-transparent px-3 py-2.5 text-xs leading-relaxed outline-none"
             value={draft} onChange={(event) => setDraft(event.target.value)} />
           <div className="flex items-center gap-3 border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{footer(draft)}</span>
@@ -150,7 +150,7 @@ export function PromptsSettings() {
         <div role="tablist" aria-label="Prompt layers" className="flex gap-5 border-b border-hairline">
           {tabs.map((tab) => (
             <button key={tab.value} type="button" role="tab" aria-selected={layer === tab.value} onClick={() => setLayer(tab.value)}
-              title={tab.label} className={cn("-mb-px max-w-[16rem] truncate border-b-2 px-0.5 pb-2 text-[13px]", layer === tab.value ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
+              title={tab.label} className={cn("-mb-px max-w-[16rem] truncate border-b-2 px-0.5 pb-2 text-xs", layer === tab.value ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
               {tab.label}
             </button>
           ))}
@@ -168,7 +168,7 @@ export function PromptsSettings() {
               return (
                 <PromptRow key={`shared-${action.key}`} title={action.title} description={action.shared} saved={entry?.body ?? ""} held={held[action.key] ?? null}
                   open={open === action.key} onToggle={toggle} readOnly={!shared?.canEdit} saveLabel="Save for everyone"
-                  chips={!!entry?.body.trim() && <span className="flex items-center gap-1 rounded bg-veil-strong px-1.5 text-[10px] font-normal text-muted-foreground"><Building2 className="size-3" />Set by {orgLabel(org.name)}</span>}
+                  chips={!!entry?.body.trim() && <span className="flex items-center gap-1 rounded bg-veil-strong px-1.5 text-2xs font-normal text-muted-foreground"><Building2 className="size-3" />Set by {orgLabel(org.name)}</span>}
                   footer={() => entry?.updatedAt ? `Last edited${entry.updatedBy ? ` by ${personName(entry.updatedBy)}` : ""} · ${ago(entry.updatedAt)}` : ""}
                   onSave={(text) => saveShared(action.key, text)} />
               );

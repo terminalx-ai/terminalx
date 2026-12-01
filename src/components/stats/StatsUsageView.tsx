@@ -126,7 +126,7 @@ function AccountCard({ account, now }: { account: AccountUsage; now: number }) {
             <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-veil-raised">
               <div className="h-full rounded-full bg-foreground/75" style={{ width: `${Math.min(100, Math.max(0, window.usedPercent))}%` }} />
             </div>
-            {window.resetsAt != null && <p className="mt-0.5 text-[11px] text-faint">{window.resetsAt <= now ? "Window expired; awaiting update" : `Resets ${formatResetCountdown(window.resetsAt, now, "")}`}</p>}
+            {window.resetsAt != null && <p className="mt-0.5 text-2xs text-faint">{window.resetsAt <= now ? "Window expired; awaiting update" : `Resets ${formatResetCountdown(window.resetsAt, now, "")}`}</p>}
           </div>
         );
       })}
@@ -160,7 +160,7 @@ function ActivityContents({ activity }: { activity: AppStats }) {
         <p className="mt-2 px-1 text-xs leading-relaxed text-muted-foreground">
           Lifetime activity on this installation. Agents spawned counts each live start of work, including another turn or resuming after a wait in the same conversation. Working time excludes waits and idle time. PRs include those discovered on tracked workspace branches, including merged and closed PRs.
         </p>
-        <p className="mt-2 px-1 text-[11px] leading-relaxed text-faint">
+        <p className="mt-2 px-1 text-2xs leading-relaxed text-faint">
           Earlier activity is recovered from surviving local history. Deleted history and unrecorded work cannot be fully reconstructed.
         </p>
     </>
@@ -229,7 +229,7 @@ function StatsContents({ snapshot }: { snapshot: StatsUsageSnapshot }) {
               <ProviderCard key={provider.id} provider={provider} allTokens={snapshot.totalTokens} incompleteScope={incompleteScope} />
             ))}
           </div>
-          <p className="mt-4 text-[11px] leading-relaxed text-faint">
+          <p className="mt-4 text-2xs leading-relaxed text-faint">
             Costs use the included standard API price table, not provider bills. Subscription billing, discounts, taxes, and unrecorded pricing modifiers are not included. Legacy Claude cache writes without duration detail assume five minutes.
           </p>
         </section>
@@ -257,7 +257,7 @@ function DailyIntensity({ days, bestDay }: { days: ReturnType<typeof heatmapDays
           <h4 className="text-sm font-semibold">Daily intensity</h4>
           <p className="mt-0.5 text-xs text-muted-foreground">Recent combined Claude and Codex token activity.</p>
         </div>
-        {bestDay && <span className="ml-auto shrink-0 rounded-full bg-well px-2 py-0.5 text-[11px] hairline">Best: {shortDate(bestDay)}</span>}
+        {bestDay && <span className="ml-auto shrink-0 rounded-full bg-well px-2 py-0.5 text-2xs hairline">Best: {shortDate(bestDay)}</span>}
       </div>
       <div className="mt-4 grid grid-flow-col grid-rows-2 gap-1.5" aria-label="Token activity over the 30-day reporting range">
         {days.map((day) => (
@@ -268,7 +268,7 @@ function DailyIntensity({ days, bestDay }: { days: ReturnType<typeof heatmapDays
           />
         ))}
       </div>
-      <div className="mt-3 flex items-center text-[11px] text-faint">
+      <div className="mt-3 flex items-center text-2xs text-faint">
         <span>{shortDate(days[0]?.day)}</span>
         <span className="ml-auto mr-2">Less</span>
         <span className="flex gap-1" aria-hidden>{LEVELS.map((level) => <i key={level} className={cn("size-2.5 rounded-[2px]", level)} />)}</span>
@@ -293,7 +293,7 @@ function TokenMix({ snapshot }: { snapshot: StatsUsageSnapshot }) {
           <h4 className="text-sm font-semibold">Token mix</h4>
           <p className="mt-0.5 text-xs text-muted-foreground">Combined input, output, and cache tokens.</p>
         </div>
-        <span className="ml-auto shrink-0 rounded-full bg-well px-2 py-0.5 text-[11px] tabular-nums hairline">
+        <span className="ml-auto shrink-0 rounded-full bg-well px-2 py-0.5 text-2xs tabular-nums hairline">
           {formatTokens(snapshot.reasoningTokens)} reasoning
         </span>
       </div>
@@ -302,7 +302,7 @@ function TokenMix({ snapshot }: { snapshot: StatsUsageSnapshot }) {
           <span key={part.label} className={part.className} style={{ width: `${total ? part.value / total * 100 : 0}%` }} />
         ))}
       </div>
-      <div className="mt-4 grid gap-2 text-[11px] @min-[1000px]:grid-cols-3">
+      <div className="mt-4 grid gap-2 text-2xs @min-[1000px]:grid-cols-3">
         {parts.map((part) => (
           <span key={part.label} className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
             <i className={cn("size-2 shrink-0 rounded-full", part.className)} />
@@ -321,10 +321,16 @@ function ProviderCard({ provider, allTokens, incompleteScope }: { provider: Prov
       <div className="flex items-center gap-2">
         <AgentMark id={provider.id} className="size-4" decorative />
         <h4 className="text-sm font-semibold">{provider.label}</h4>
-        <span className="rounded-full bg-veil-raised px-2 py-0.5 text-[10px] text-muted-foreground">
+        <span className="rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground">
           {provider.enabled ? "Enabled" : "Off"}
         </span>
-        {!provider.enabled && <Button variant="outline" size="xs" className="ml-auto" disabled title="Provider support is not available yet">Enable</Button>}
+        {!provider.enabled && (
+          <WithTooltip label="Provider support is not available yet">
+            <span className="ml-auto inline-flex">
+              <Button variant="outline" size="xs" disabled title="Provider support is not available yet">Enable</Button>
+            </span>
+          </WithTooltip>
+        )}
       </div>
       <p className="mt-2 min-h-4 truncate text-xs text-muted-foreground" title={[provider.lastModel, provider.lastProject].filter(Boolean).join(" · ")}>
         {provider.lastModel ? `${provider.lastModel}${provider.lastProject ? ` · ${provider.lastProject}` : ""}` : "No model yet"}
@@ -346,7 +352,7 @@ function Detail({ value, label }: { value: string; label: string }) {
   return (
     <span className="min-w-0">
       <strong className="block truncate font-medium tabular-nums">{value}</strong>
-      <span className="mt-0.5 block truncate text-[11px] text-faint" title={label}>{label}</span>
+      <span className="mt-0.5 block truncate text-2xs text-faint" title={label}>{label}</span>
     </span>
   );
 }

@@ -1,0 +1,52 @@
+/*
+ * Shared typography scale tokens from 3xs to 5xl with line-height, tracking
+ * and a 450 "book" weight token (PRO-176).
+ */
+
+:root {
+  --font-weight-book: 450;
+
+  --type-3xs: 0.5625rem;      /* 9px */
+  --type-3xs-leading: 1.33;
+  --type-3xs-tracking: 0.02em;
+
+  --type-2xs: 0.65625rem;     /* 10.5px */
+  --type-2xs-leading: 1.35;
+  --type-2xs-tracking: 0.015em;
+
+  --type-xs: 0.75rem;         /* 12px */
+  --type-xs-leading: 1.4;
+  --type-xs-tracking: 0.005em;
+
+  --type-sm: 0.875rem;        /* 14px */
+  --type-sm-leading: 1.45;
+  --type-sm-tracking: 0em;
+
+  --type-base: 1rem;          /* 16px */
+  --type-base-leading: 1.5;
+  --type-base-tracking: -0.005em;
+
+  --type-lg: 1.125rem;        /* 18px */
+  --type-lg-leading: 1.45;
+  --type-lg-tracking: -0.01em;
+
+  --type-xl: 1.25rem;         /* 20px */
+  --type-xl-leading: 1.35;
+  --type-xl-tracking: -0.015em;
+
+  --type-2xl: 1.5rem;         /* 24px */
+  --type-2xl-leading: 1.25;
+  --type-2xl-tracking: -0.02em;
+
+  --type-3xl: 1.875rem;       /* 30px */
+  --type-3xl-leading: 1.2;
+  --type-3xl-tracking: -0.025em;
+
+  --type-4xl: 2.25rem;        /* 36px */
+  --type-4xl-leading: 1.15;
+  --type-4xl-tracking: -0.03em;
+
+  --type-5xl: 3rem;           /* 48px */
+  --type-5xl-leading: 1.1;
+  --type-5xl-tracking: -0.035em;
+}

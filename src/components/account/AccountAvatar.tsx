@@ -19,7 +19,7 @@ export function AccountAvatar({ identity, className }: { identity: AccountIdenti
   return (
     <span
       aria-hidden
-      className={cn("flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-accent/15 text-[10px] font-semibold text-accent", className)}
+      className={cn("flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-accent/15 text-2xs font-semibold text-accent", className)}
     >
       {picture ? (
         <PrivacyImage src={picture} alt="" referrerPolicy="no-referrer" className="size-full object-cover" onError={() => setFailed((previous) => new Set([...previous, picture]))} data-testid="account-picture" />

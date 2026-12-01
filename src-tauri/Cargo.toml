@@ -1,6 +1,6 @@
 [package]
 name = "raccoon"
-version = "0.2.41"
+version = "0.2.45"
 description = "TerminalX — a desktop workbench for coding agents"
 authors = ["Paresh Dudhat"]
 edition = "2021"
@@ -26,7 +26,6 @@ desktop = [
     # A start that fails says why before any window exists (`startup_error`).
     "dep:rfd",
     "dep:tauri-plugin-process",
-    "dep:tauri-plugin-shell",
     "dep:tauri-plugin-window-state",
     "dep:tauri-plugin-global-shortcut",
     "dep:tauri-plugin-notification",
@@ -76,7 +75,6 @@ tauri-plugin-dialog = { version = "2", optional = true }
 # The version tauri-plugin-dialog uses, with its features: no new crates.
 rfd = { version = "0.16", optional = true, default-features = false }
 tauri-plugin-process = { version = "2", optional = true }
-tauri-plugin-shell = { version = "2", optional = true }
 tauri-plugin-window-state = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -219,7 +217,7 @@ opt-level = 0
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = 3
 panic = "abort"
 strip = true
 

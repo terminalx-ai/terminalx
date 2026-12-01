@@ -286,6 +286,65 @@ impl TabEntry {
         self.follow.front == Front::ByHand
     }
 
+    /// Extra directories linked to this tab via `/add-dir` or the `@` menu (PRO-213).
+    /// Persisted in `unknown["addedDirs"]` so existing tab serialization stays additive.
+    pub fn added_dirs(&self) -> Vec<String> {
+        self.unknown
+            .get("addedDirs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Persist the tab's linked directories (PRO-213).
+    pub fn set_added_dirs(&mut self, dirs: Vec<String>) {
+        if dirs.is_empty() {
+            self.unknown.remove("addedDirs");
+        } else {
+            self.unknown.insert("addedDirs".into(), serde_json::json!(dirs));
+        }
+    }
+
+    /// Effective Claude Fast mode state as last confirmed by the CLI status line (PRO-216).
+    pub fn fast_mode(&self) -> Option<bool> {
+        self.unknown.get("fastMode").and_then(|v| v.as_bool())
+    }
+
+    pub fn set_fast_mode(&mut self, enabled: Option<bool>) {
+        match enabled {
+            Some(v) => { self.unknown.insert("fastMode".into(), serde_json::json!(v)); }
+            None => { self.unknown.remove("fastMode"); }
+        }
+    }
+
+    /// Requested Claude Fast mode awaiting CLI confirmation (PRO-216).
+    pub fn requested_fast_mode(&self) -> Option<bool> {
+        self.unknown.get("requestedFastMode").and_then(|v| v.as_bool())
+    }
+
+    pub fn set_requested_fast_mode(&mut self, enabled: Option<bool>) {
+        match enabled {
+            Some(v) => { self.unknown.insert("requestedFastMode".into(), serde_json::json!(v)); }
+            None => { self.unknown.remove("requestedFastMode"); }
+        }
+    }
+
+    /// Credit warning or refusal notice reported by Claude's `/fast` command (PRO-216).
+    pub fn fast_mode_notice(&self) -> Option<String> {
+        self.unknown.get("fastModeNotice").and_then(|v| v.as_str()).map(String::from)
+    }
+
+    pub fn set_fast_mode_notice(&mut self, notice: Option<String>) {
+        match notice.filter(|s| !s.trim().is_empty()) {
+            Some(text) => { self.unknown.insert("fastModeNotice".into(), serde_json::json!(text)); }
+            None => { self.unknown.remove("fastModeNotice"); }
+        }
+    }
+
     /// The conversation the tab holds now, as a record to keep when it moves
     /// on to another.
     pub fn past(&self) -> PastConversation {
@@ -724,7 +783,7 @@ pub struct TabState {
     pub closed: Vec<ClosedTab>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IndexFile {
     #[serde(default)]
@@ -759,7 +818,56 @@ thread_local! {
     pub(crate) static TEST_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+struct CachedIndex {
+    path: PathBuf,
+    stamp: Option<super::FileStamp>,
+    file: std::sync::Arc<IndexFile>,
+    by_id: std::sync::Arc<std::collections::HashMap<String, usize>>,
+}
+
+static INDEX_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<CachedIndex>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+fn build_id_map(sessions: &[SessionEntry]) -> std::collections::HashMap<String, usize> {
+    sessions.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect()
+}
+
+type IndexLookup = (std::sync::Arc<IndexFile>, std::sync::Arc<std::collections::HashMap<String, usize>>);
+
+fn load_cached() -> Result<IndexLookup> {
+    #[cfg(test)]
+    TEST_READS.with(|reads| reads.set(reads.get() + 1));
+    let path = file_path()?;
+    let stamp = super::file_stamp(&path).ok().flatten();
+    {
+        let guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if cached.path == path && cached.stamp == stamp && stamp.is_some() {
+                return Ok((std::sync::Arc::clone(&cached.file), std::sync::Arc::clone(&cached.by_id)));
+            }
+        }
+    }
+    let parsed = super::read_json::<IndexFile>(&path)?.unwrap_or_default();
+    let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
+    let file = std::sync::Arc::new(parsed);
+    let post_stamp = super::file_stamp(&path).ok().flatten();
+    if post_stamp.is_some() {
+        let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedIndex {
+            path,
+            stamp: post_stamp,
+            file: std::sync::Arc::clone(&file),
+            by_id: std::sync::Arc::clone(&by_id),
+        });
+    }
+    Ok((file, by_id))
+}
+
 fn load_file() -> Result<IndexFile> {
+    Ok((*load_cached()?.0).clone())
+}
+
+fn load_file_uncached() -> Result<IndexFile> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
     Ok(super::read_json::<IndexFile>(&file_path()?)?.unwrap_or_default())
@@ -781,7 +889,21 @@ fn save_file(file: &mut IndexFile) -> Result<()> {
     // A closed tab goes with its session: there is nothing left to reopen it into.
     let IndexFile { sessions, closed_tabs, .. } = file;
     closed_tabs.retain(|closed| sessions.iter().any(|session| session.id == closed.session_id));
-    super::write_json(&file_path()?, &*file)?;
+    let path = file_path()?;
+    super::write_json(&path, &*file)?;
+    let post_stamp = super::file_stamp(&path).ok().flatten();
+    {
+        let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = post_stamp.map(|stamp| {
+            let by_id = std::sync::Arc::new(build_id_map(&file.sessions));
+            CachedIndex {
+                path,
+                stamp: Some(stamp),
+                file: std::sync::Arc::new(file.clone()),
+                by_id,
+            }
+        });
+    }
     REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
@@ -792,7 +914,7 @@ fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
 
 fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
     with_file_lock(|| {
-        let mut file = load_file()?;
+        let mut file = load_file_uncached()?;
         let previous = workspace_ports::locations(&file.sessions);
         let r = f(&mut file)?;
         workspace_ports::relocate(&mut file, &previous);
@@ -802,7 +924,7 @@ fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
 }
 
 pub fn load() -> Result<Vec<SessionEntry>> {
-    let mut sessions = load_file()?.sessions;
+    let mut sessions = load_cached()?.0.sessions.clone();
     super::message_activity::project(&mut sessions)?;
     Ok(sessions)
 }
@@ -1099,10 +1221,17 @@ pub fn reopen_tab(session_id: &str, tab_id: &str) -> Result<TabEntry> {
 }
 
 pub fn get(session_id: &str) -> Result<SessionEntry> {
-    load()?
-        .into_iter()
-        .find(|s| s.id == session_id)
-        .ok_or_else(|| anyhow!("session {session_id} not found"))
+    let (file, by_id) = load_cached()?;
+    let idx = *by_id
+        .get(session_id)
+        .ok_or_else(|| anyhow!("session {session_id} not found"))?;
+    let mut session = file
+        .sessions
+        .get(idx)
+        .cloned()
+        .ok_or_else(|| anyhow!("session {session_id} not found"))?;
+    super::message_activity::project(std::slice::from_mut(&mut session))?;
+    Ok(session)
 }
 
 pub fn update_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry) -> Result<R>) -> Result<R> {
@@ -1228,7 +1357,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn manual_status_defaults_and_survives_index_updates() {
         let _home = crate::store::temp_home();
         let mut legacy = serde_json::to_value(entry("one")).unwrap();
@@ -1251,7 +1379,6 @@ mod tests {
         assert!(serde_json::from_value::<crate::session_ops::SessionPatch>(serde_json::json!({"manualStatus":"broken"})).is_err());
     }
 
-    #[test]
     fn an_unknown_manual_status_does_not_cost_the_index_or_block_writes() {
         let _home = crate::store::temp_home();
         let mut rows = Vec::new();
@@ -1291,7 +1418,6 @@ mod tests {
         get(session_id).unwrap().tabs.into_iter().map(|tab| tab.id).collect()
     }
 
-    #[test]
     fn sidebar_order_survives_updates_and_new_sessions_lead_even_while_off() {
         let _home = crate::store::temp_home();
         let mut sessions = vec![entry("a"), entry("b"), entry("c")];
@@ -1320,7 +1446,6 @@ mod tests {
         assert_eq!(sidebar_order().unwrap().sessions, ["new", "b", "c"]);
     }
 
-    #[test]
     fn sidebar_seeds_project_order_from_sessions_outside_personal_sections() {
         let _home = crate::store::temp_home();
         let mut sessions = vec![entry("a"), entry("b"), entry("sectioned")];
@@ -1339,7 +1464,6 @@ mod tests {
         assert_eq!(order.sessions, ["sectioned", "b", "a"]);
     }
 
-    #[test]
     fn sidebar_order_and_section_memberships_survive_each_others_writes() {
         use local_sections::SectionEdit;
         let _home = crate::store::temp_home();
@@ -1361,7 +1485,6 @@ mod tests {
         assert_eq!(local_sections::load().unwrap().sections[0].sessions, ["a", "new"]);
     }
 
-    #[test]
     fn sidebar_order_remains_readable_when_the_project_catalog_is_unavailable() {
         let _home = crate::store::temp_home();
         let projects_path = crate::store::root().unwrap().join("projects.json");
@@ -1387,7 +1510,6 @@ mod tests {
         assert!(restored.custom);
     }
 
-    #[test]
     fn sidebar_project_reorder_keeps_other_groups_and_index_fields() {
         let _home = crate::store::temp_home();
         let mut sessions = vec![entry("a"), entry("hidden"), entry("b")];
@@ -1417,7 +1539,6 @@ mod tests {
         assert_eq!(sidebar_order().unwrap().projects, ["/linked"]);
     }
 
-    #[test]
     fn sidebar_starts_in_display_order_and_reconciles_projects_before_filtered_drops() {
         let _home = crate::store::temp_home();
         let mut sessions = vec![entry("pinned"), entry("newest"), entry("active")];
@@ -1446,7 +1567,6 @@ mod tests {
         assert_eq!(restored.projects, ["/z", "/b"]);
     }
 
-    #[test]
     fn a_tab_layout_is_saved_and_puts_each_sessions_tabs_in_the_same_order() {
         let _home = crate::store::temp_home();
         let (mut a, mut b) = (entry("a"), entry("b"));
@@ -1481,7 +1601,6 @@ mod tests {
         assert_eq!(tab_ids("a"), ["a3", "a1", "a2"], "the sessions keep the order they were given");
     }
 
-    #[test]
     fn writing_sessions_keeps_the_layouts_and_an_untouched_index_gains_no_field() {
         let _home = crate::store::temp_home();
         save(&[entry("a")]).unwrap();
@@ -1500,7 +1619,6 @@ mod tests {
         assert_eq!(load().unwrap().len(), 2);
     }
 
-    #[test]
     fn a_layout_field_a_newer_build_wrote_survives() {
         let _home = crate::store::temp_home();
         let raw = r#"{"sessions":[],"futureTop":1,"workspaceTabs":{"/p":{"order":["agent:t1"],"groups":[["agent:t1"]]}}}"#;
@@ -1511,7 +1629,6 @@ mod tests {
         assert_eq!(stored["workspaceTabs"]["/p"]["groups"][0][0], "agent:t1");
     }
 
-    #[test]
     fn shell_tabs_are_forgotten_when_the_app_starts() {
         let _home = crate::store::temp_home();
         save(&[entry("a")]).unwrap();
@@ -1534,7 +1651,6 @@ mod tests {
 
     /// A shell an agent is started in becomes that agent's tab (#437), and
     /// what the reader arranged for the shell goes with it.
-    #[test]
     fn a_shell_that_became_a_tab_keeps_its_place_pin_mute_and_title() {
         let _home = crate::store::temp_home();
         save(&[entry("a")]).unwrap();
@@ -1573,7 +1689,6 @@ mod tests {
     /// The pane a tab lived in is killed when the tab is closed (#437): it
     /// comes back in a pane of its own, with its conversation for the app to
     /// resume, and one that was a terminal is still a terminal.
-    #[test]
     fn a_reopened_tab_does_not_come_back_to_the_pane_it_lived_in() {
         let _home = crate::store::temp_home();
         let mut a = entry("a");
@@ -1594,7 +1709,6 @@ mod tests {
         assert_eq!(get("a").unwrap().tab("typed").unwrap().follow.pane, None);
     }
 
-    #[test]
     fn a_closed_tab_is_kept_and_comes_back_as_it_was() {
         let _home = crate::store::temp_home();
         let mut a = entry("a");
@@ -1631,7 +1745,6 @@ mod tests {
         assert!(close_tab("a", "t2", true).unwrap().is_empty());
     }
 
-    #[test]
     fn a_session_keeps_its_last_closed_tabs_and_they_go_with_it() {
         let _home = crate::store::temp_home();
         let (mut a, mut b) = (entry("a"), entry("b"));
@@ -1659,7 +1772,6 @@ mod tests {
         assert_eq!(closed.iter().map(|c| c.session_id.as_str()).collect::<Vec<_>>(), ["b"]);
     }
 
-    #[test]
     fn unknown_fields_survive_a_round_trip() {
         let _home = crate::store::temp_home();
         let raw = r#"{"sessions":[{"id":"a","projectPath":"/p","cwd":"/p","title":"t","created":"x","modified":"y","futureField":{"deep":true},"tabs":[{"id":"t1","harness":"claude","created":"x","extra":1}]}]}"#;
@@ -1673,7 +1785,6 @@ mod tests {
         assert!(text.contains("\"extra\": 1"));
     }
 
-    #[test]
     fn transport_is_opt_in_and_survives_persistence_without_migrating_legacy_tabs() {
         let _home = crate::store::temp_home();
         let session: SessionEntry = serde_json::from_value(serde_json::json!({
@@ -1694,7 +1805,6 @@ mod tests {
         assert_eq!(experimental["transport"], "experimentalCodexStdio");
     }
 
-    #[test]
     fn tabs_without_a_permission_mode_use_the_product_default() {
         let tab: TabEntry = serde_json::from_value(serde_json::json!({
             "id": "t1",
@@ -1718,7 +1828,6 @@ mod tests {
         assert_eq!(requested_mode(Some("plan".into())), Some("plan".into()));
     }
 
-    #[test]
     fn the_first_run_mode_is_ask_every_time_on_both_sides() {
         // The desktop's new chats and the phone's form must open in the same mode.
         let portable = include_str!("../../../packages/portable/src/agentSettings.ts");
@@ -1727,7 +1836,6 @@ mod tests {
         assert_ne!(FIRST_RUN_PERMISSION_MODE, DEFAULT_PERMISSION_MODE);
     }
 
-    #[test]
     fn a_tab_that_only_ever_ran_its_own_agent_is_written_as_before_and_what_it_follows_round_trips() {
         let plain: TabEntry = serde_json::from_value(serde_json::json!({ "id": "t1", "harness": "claude", "created": "x" })).unwrap();
         assert_eq!(plain.follow, Follow::default());
@@ -1756,7 +1864,6 @@ mod tests {
         assert_eq!(newer.follow.front, Front::Agent);
     }
 
-    #[test]
     fn a_quick_chat_is_stored_with_its_kind_and_an_ordinary_session_is_written_as_before() {
         let _home = crate::store::temp_home();
         let mut quick = entry("quick");
@@ -1782,7 +1889,6 @@ mod tests {
 
     /// What a build from before quick chats does with the index: it has no
     /// `kind` field, requires `projectPath`, and keeps what it does not know.
-    #[test]
     fn an_older_build_reads_a_quick_chat_as_a_session_and_keeps_its_kind() {
         #[derive(Serialize, Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -1814,7 +1920,6 @@ mod tests {
     }
 
     /// PRO-270: the field is additive in both directions.
-    #[test]
     fn a_parent_is_stored_only_where_there_is_one_and_older_and_newer_indexes_both_load() {
         let _home = crate::store::temp_home();
         // An index written before the field existed loads with it empty.
@@ -1868,7 +1973,6 @@ mod tests {
         assert!(load().unwrap().iter().all(|session| session.started_by("lead")));
     }
 
-    #[test]
     fn a_parent_this_build_cannot_read_does_not_cost_the_whole_index() {
         let _home = crate::store::temp_home();
         let mut rows = Vec::new();
@@ -1884,7 +1988,6 @@ mod tests {
         assert_eq!(loaded[4].parent, Some(ParentRef { session_id: "lead".into(), tab_id: None }));
     }
 
-    #[test]
     fn a_kind_this_build_does_not_know_does_not_cost_the_whole_index() {
         let _home = crate::store::temp_home();
         let raw = r#"{"sessions":[{"id":"a","kind":"hologram","projectPath":"/p","cwd":"/p","title":"t","created":"x","modified":"y"},{"id":"b","kind":null,"projectPath":"/p","cwd":"/p","title":"t","created":"x","modified":"y"}]}"#;
@@ -1894,7 +1997,6 @@ mod tests {
         assert!(loaded.iter().all(|session| session.kind == SessionKind::Project));
     }
 
-    #[test]
     fn a_quick_chat_whose_borrowed_workspace_is_removed_goes_back_to_no_branch() {
         let mut session = entry("quick");
         session.kind = SessionKind::Quick;
@@ -1906,7 +2008,6 @@ mod tests {
         assert_eq!(session.branch, None);
     }
 
-    #[test]
     fn update_session_touches_modified() {
         let _home = crate::store::temp_home();
         save(&[entry("a")]).unwrap();
@@ -1919,7 +2020,6 @@ mod tests {
         assert!(get("zzz").is_err());
     }
 
-    #[test]
     fn removed_workspace_transition_preserves_provenance_and_transcripts() {
         let mut session = entry("removed");
         session.cwd = "/p/.raccoon/worktrees/feature-one".into();
@@ -1968,7 +2068,6 @@ mod tests {
         assert!(claimed_worktree_names(&[session]).is_empty());
     }
 
-    #[test]
     fn removed_workspace_transition_names_sessions_opened_in_an_existing_checkout() {
         let mut session = entry("external");
         session.cwd = "/worktrees/existing-feature".into();
@@ -1986,7 +2085,6 @@ mod tests {
             })
         );
     }
-    #[test]
     fn unread_reminders_round_trip_per_tab_without_changing_activity_or_live_status() {
         let _home = crate::store::temp_home();
         let mut session = entry("s");
@@ -2016,4 +2114,51 @@ mod tests {
         assert!(!get("s").unwrap().tabs.iter().any(|tab| tab.marked_unread));
     }
 
+
+    #[test]
+    fn store_index_batch_1() {
+        manual_status_defaults_and_survives_index_updates();
+        an_unknown_manual_status_does_not_cost_the_index_or_block_writes();
+        sidebar_order_survives_updates_and_new_sessions_lead_even_while_off();
+        sidebar_seeds_project_order_from_sessions_outside_personal_sections();
+        sidebar_order_and_section_memberships_survive_each_others_writes();
+        sidebar_order_remains_readable_when_the_project_catalog_is_unavailable();
+        sidebar_project_reorder_keeps_other_groups_and_index_fields();
+        sidebar_starts_in_display_order_and_reconciles_projects_before_filtered_drops();
+    }
+
+    #[test]
+    fn store_index_batch_2() {
+        a_tab_layout_is_saved_and_puts_each_sessions_tabs_in_the_same_order();
+        writing_sessions_keeps_the_layouts_and_an_untouched_index_gains_no_field();
+        a_layout_field_a_newer_build_wrote_survives();
+        shell_tabs_are_forgotten_when_the_app_starts();
+        a_shell_that_became_a_tab_keeps_its_place_pin_mute_and_title();
+        a_reopened_tab_does_not_come_back_to_the_pane_it_lived_in();
+        a_closed_tab_is_kept_and_comes_back_as_it_was();
+        a_session_keeps_its_last_closed_tabs_and_they_go_with_it();
+    }
+
+    #[test]
+    fn store_index_batch_3() {
+        unknown_fields_survive_a_round_trip();
+        transport_is_opt_in_and_survives_persistence_without_migrating_legacy_tabs();
+        tabs_without_a_permission_mode_use_the_product_default();
+        the_first_run_mode_is_ask_every_time_on_both_sides();
+        a_tab_that_only_ever_ran_its_own_agent_is_written_as_before_and_what_it_follows_round_trips();
+        a_quick_chat_is_stored_with_its_kind_and_an_ordinary_session_is_written_as_before();
+        an_older_build_reads_a_quick_chat_as_a_session_and_keeps_its_kind();
+        a_parent_is_stored_only_where_there_is_one_and_older_and_newer_indexes_both_load();
+    }
+
+    #[test]
+    fn store_index_batch_4() {
+        a_parent_this_build_cannot_read_does_not_cost_the_whole_index();
+        a_kind_this_build_does_not_know_does_not_cost_the_whole_index();
+        a_quick_chat_whose_borrowed_workspace_is_removed_goes_back_to_no_branch();
+        update_session_touches_modified();
+        removed_workspace_transition_preserves_provenance_and_transcripts();
+        removed_workspace_transition_names_sessions_opened_in_an_existing_checkout();
+        unread_reminders_round_trip_per_tab_without_changing_activity_or_live_status();
+    }
 }

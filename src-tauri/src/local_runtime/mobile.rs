@@ -87,6 +87,8 @@ impl WritePermit {
     }
 }
 
+const MAX_LEGACY_RETIRED: usize = 4096;
+
 #[derive(Default)]
 struct State {
     owners: HashMap<String, Owner>,
@@ -96,6 +98,7 @@ struct State {
     drivers: HashMap<String, Arc<Driver>>,
     forwarded: HashMap<String, ForwardedPhone>,
     legacy_retired: HashSet<String>,
+    legacy_retired_order: VecDeque<String>,
 }
 
 struct ForwardedPhone {
@@ -147,7 +150,11 @@ impl Driver {
     }
 }
 
+pub(crate) const QUEUE_CHANGED: &str = "mobile_queue_changed";
+
 struct Pending {
+    /// Assigned once when the runtime admits this follow-up to the queue.
+    queue_id: Option<uuid::Uuid>,
     session: String,
     tab: String,
     agent: String,
@@ -191,9 +198,11 @@ const DELIVERED_COUNT: usize = 1_000;
 
 #[derive(Default)]
 struct Queue {
-    items: VecDeque<Pending>,
+    items: VecDeque<Arc<Pending>>,
     in_flight: usize,
     in_flight_bytes: usize,
+    // A delivery attempt is still waiting until the writer accepts or drops it.
+    preview_in_flight: Option<Arc<Pending>>,
     /// Phone messages `drain` is delivering right now (#675).
     delivering: HashSet<MessageKey>,
     /// Phone messages the agent has, oldest first (#675).
@@ -202,7 +211,7 @@ struct Queue {
 impl Queue {
     fn accepts(&self, bytes: usize) -> bool {
         self.items.len() + self.in_flight < 64
-            && self.items.iter().map(Pending::bytes).sum::<usize>() + self.in_flight_bytes + bytes <= 16 * 1024 * 1024
+            && self.items.iter().map(|item| item.bytes()).sum::<usize>() + self.in_flight_bytes + bytes <= 16 * 1024 * 1024
     }
 
     fn earlier(&mut self, key: &MessageKey, now: std::time::Instant) -> Option<Earlier> {
@@ -221,12 +230,27 @@ struct InFlight<'a> { queue: &'a Mutex<Queue>, bytes: usize, key: Option<Message
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         let mut queue = self.queue.lock().unwrap();
+        queue.preview_in_flight = None;
         queue.in_flight -= 1;
         queue.in_flight_bytes -= self.bytes;
         if let Some(key) = &self.key { queue.delivering.remove(key); }
     }
 }
+#[derive(Clone, Serialize)]
+struct QueuePreview {
+    id: uuid::Uuid,
+    text: String,
+}
+
 impl Pending {
+    fn preview(&self) -> Option<QueuePreview> {
+        let id = self.queue_id?;
+        let text = if !self.display.is_empty() { self.display.clone() }
+            else if self.images.is_empty() { "Attachment".into() }
+            else { self.images.iter().map(|image| image.name.as_deref().unwrap_or("Image")).collect::<Vec<_>>().join(", ") };
+        Some(QueuePreview { id, text })
+    }
+
     fn bytes(&self) -> usize { self.agent.len() + self.display.len() + self.images.iter().map(|image| image.data.len()).sum::<usize>() }
     fn key(&self) -> Option<MessageKey> {
         self.message.as_ref().map(|id| MessageKey { session: self.session.clone(), tab: self.tab.clone(), id: id.clone() })
@@ -235,7 +259,7 @@ impl Pending {
         self.message.as_deref() == Some(key.id.as_str()) && self.session == key.session && self.tab == key.tab
     }
     fn send(&self, manager: &crate::session::SessionManager) -> Result<crate::session::SendOutcome> {
-        manager.send_mobile(&self.session, &self.tab, self.agent.clone(), self.display.clone(), self.images.clone(), self.permit.clone())
+        manager.send_mobile((&self.session, &self.tab), self.agent.clone(), self.display.clone(), self.images.clone(), self.permit.clone(), self.queue_id)
     }
 }
 
@@ -388,10 +412,23 @@ impl Registry {
         !queue.items.is_empty() || queue.in_flight != 0
     }
 
+    fn waiting(&self, session: &str, tab: &str) -> Vec<QueuePreview> {
+        let queue = self.1.lock().unwrap();
+        let mut items: Vec<_> = queue.items.iter().chain(&queue.preview_in_flight)
+            .filter(|item| item.session == session && item.tab == tab).filter_map(|item| item.preview()).collect();
+        // drain rotates the queue while checking permits and retrying busy tabs.
+        items.sort_by_key(|item| item.id);
+        items.dedup_by_key(|item| item.id);
+        items
+    }
+
     fn send(&self, manager: &crate::session::SessionManager, pending: Pending) -> Result<Sent> {
         if pending.bytes() > MAX_PROMPT_BYTES { bail!("The mobile prompt is too large."); }
         let pending = match self.repeat(pending)? {
-            Ok(repeat) => return Ok(Sent::Repeat(repeat)),
+            Ok(repeat) => {
+                if repeat == Repeat::Requeued { manager.sink().emit(QUEUE_CHANGED, &()); }
+                return Ok(Sent::Repeat(repeat));
+            }
             Err(pending) => pending,
         };
         match pending.send(manager) {
@@ -401,6 +438,7 @@ impl Registry {
             }
             Err(error) if error.is::<Busy>() => {
                 self.enqueue(pending)?;
+                manager.sink().emit(QUEUE_CHANGED, &());
                 Ok(Sent::Outcome(crate::session::SendOutcome { queued:true, events:Vec::new(), in_input:false }))
             }
             Err(error) => Err(error),
@@ -411,7 +449,7 @@ impl Registry {
     /// or the message back when there is none and it is sent as new. A copy
     /// still queued takes this send's permit: the first one's connection is
     /// the one that dropped.
-    fn repeat(&self, pending: Pending) -> Result<std::result::Result<Repeat, Pending>> {
+    fn repeat(&self, mut pending: Pending) -> Result<std::result::Result<Repeat, Pending>> {
         let Some(key) = pending.key() else { return Ok(Err(pending)) };
         let mut queue = self.1.lock().unwrap();
         match queue.earlier(&key, std::time::Instant::now()) {
@@ -420,13 +458,14 @@ impl Registry {
             Some(Earlier::Delivering) => Ok(Ok(Repeat::Delivering)),
             Some(Earlier::Queued(index)) => {
                 if !pending.permit.valid() { bail!("The mobile grant changed before queueing."); }
-                queue.items[index] = pending;
+                pending.queue_id = queue.items[index].queue_id;
+                queue.items[index] = Arc::new(pending);
                 Ok(Ok(Repeat::Requeued))
             }
         }
     }
 
-    fn enqueue(&self, pending: Pending) -> Result<()> {
+    fn enqueue(&self, mut pending: Pending) -> Result<()> {
         let mut queue = self.1.lock().unwrap();
         if !queue.accepts(pending.bytes()) {
             bail!("The mobile follow-up queue is full.");
@@ -434,7 +473,8 @@ impl Registry {
         // A stop or revocation between the attempted write and this
         // insertion still cannot make the permit current again.
         if !pending.permit.valid() { bail!("The mobile grant changed before queueing."); }
-        queue.items.push_back(pending);
+        pending.queue_id = Some(uuid::Uuid::now_v7());
+        queue.items.push_back(Arc::new(pending));
         Ok(())
     }
 
@@ -447,10 +487,11 @@ impl Registry {
         self.publish_drivers(manager);
         let count = self.1.lock().unwrap().items.len();
         for _ in 0..count {
-            let (pending,_flight) = {
+            let (pending, flight) = {
                 let mut queue = self.1.lock().unwrap();
                 let Some(pending) = queue.items.pop_front() else { break };
                 let bytes = pending.bytes();
+                queue.preview_in_flight = Some(pending.clone());
                 queue.in_flight += 1;
                 queue.in_flight_bytes += bytes;
                 // Marked as it leaves the queue, under the same lock: a repeat
@@ -459,14 +500,19 @@ impl Registry {
                 if let Some(key) = &key { queue.delivering.insert(key.clone()); }
                 (pending,InFlight { queue:&self.1,bytes,key })
             };
-            if !pending.permit.valid() || pending.permit.check_mode(&pending.session, &pending.tab).is_err() { continue; }
-            match pending.send(manager) {
-                Ok(_) => if let Some(key) = pending.key() { self.1.lock().unwrap().record_delivered(key, std::time::Instant::now()); },
-                // Only this pre-effect refusal is retryable. Never resend a
-                // prompt after an uncertain transport/provider write.
-                Err(error) if error.is::<Busy>() => self.1.lock().unwrap().items.push_back(pending),
-                Err(error) => log::warn!("mobile follow-up delivery refused: {error:#}"),
+            if pending.permit.valid() && pending.permit.check_mode(&pending.session, &pending.tab).is_ok() {
+                match pending.send(manager) {
+                    Ok(_) => if let Some(key) = pending.key() { self.1.lock().unwrap().record_delivered(key, std::time::Instant::now()); },
+                    // Only this pre-effect refusal is retryable. Its queue preview stays in place.
+                    Err(error) if error.is::<Busy>() => {
+                        self.1.lock().unwrap().items.push_back(pending);
+                        continue;
+                    }
+                    Err(error) => log::warn!("mobile follow-up delivery refused: {error:#}"),
+                }
             }
+            drop(flight);
+            manager.sink().emit(QUEUE_CHANGED, &());
         }
     }
 
@@ -580,7 +626,14 @@ impl Registry {
         grant.driver()?;
         let entry = crate::store::index::get(session)?;
         let mode = entry.tab(tab).context("The tab does not belong to this session.")?.permission_mode.clone();
-        let revision = self.0.lock().unwrap().revisions.entry(format!("{session}/{tab}")).or_default().clone();
+        let revision = {
+            let mut state = self.0.lock().unwrap();
+            let key = format!("{session}/{tab}");
+            if state.revisions.len() >= 256 && !state.revisions.contains_key(&key) {
+                state.revisions.retain(|_, rev| Arc::strong_count(rev) > 1);
+            }
+            state.revisions.entry(key).or_default().clone()
+        };
         let epoch = *revision.lock().unwrap();
         Ok(WritePermit { grant,revision,epoch,mode })
     }
@@ -588,7 +641,18 @@ impl Registry {
     /// Invoke before acquiring a tab's runtime lock. A writer holds its epoch
     /// through actual input; stop/mode changes cannot acknowledge past that write.
     pub fn invalidate_tab(&self, session: &str, tab: &str) {
-        let revision = self.0.lock().unwrap().revisions.get(&format!("{session}/{tab}")).cloned();
+        let key = format!("{session}/{tab}");
+        let revision = {
+            let mut state = self.0.lock().unwrap();
+            match state.revisions.get(&key) {
+                Some(rev) if Arc::strong_count(rev) == 1 => {
+                    state.revisions.remove(&key);
+                    None
+                }
+                Some(rev) => Some(rev.clone()),
+                None => None,
+            }
+        };
         if let Some(revision) = revision { *revision.lock().unwrap() += 1; }
     }
 
@@ -635,6 +699,16 @@ impl Registry {
             // opaque output on the first retirement, including on an ACK retry
             // after a credential was already persisted as revoked.
             let retire_legacy = state.legacy_retired.insert(device.into());
+            if retire_legacy {
+                state.legacy_retired_order.push_back(device.into());
+                while state.legacy_retired.len() > MAX_LEGACY_RETIRED {
+                    if let Some(oldest) = state.legacy_retired_order.pop_front() {
+                        state.legacy_retired.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+            }
             for route in state.forwarded.values().filter(|route|
                 route.device.as_deref() == Some(device) || (route.legacy && retire_legacy)) {
                 route.output.send_modify(|generation| *generation = generation.wrapping_add(1));
@@ -759,10 +833,11 @@ impl ApprovalPhone {
 ///   resolves setup and archive scripts and the archive timeout from them.
 /// - `bots`: `bots`, the reads and the owner's acts a phone makes on the bots
 ///   (`bots::phone`, PRO-479). The desktop names it only while Bots is on.
+/// - `messageQueue`: the held desktop follow-ups and waiting paired-device sends for a tab.
 /// - `pin`: `pin` and `cloudPin`, pinning a session or a cloud project as the
 ///   sidebar does (#1403).
 pub fn features() -> Value {
-    serde_json::json!({ "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1, "sessionAccounts": 1, "bots": 1, "pin": 1 })
+    serde_json::json!({ "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1, "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1 })
 }
 
 /// What a runtime too old to name its features serves, by its version
@@ -999,7 +1074,7 @@ fn attributed(actor: &Actor, grant: &Grant, prompt: &str) -> Result<String> {
 #[allow(clippy::too_many_arguments)]
 fn phone_send(manager: &crate::session::SessionManager, actor: &Actor, grant: &Grant, (session, tab): (&str, &str), permit: WritePermit,
     display: String, prompt: &str, images: Vec<crate::session::ImageInput>, message: Option<String>) -> Result<Value> {
-    let pending = Pending { session:session.into(), tab:tab.into(), agent:attributed(actor, grant, prompt)?, display, images, permit, message };
+    let pending = Pending { queue_id: None, session:session.into(), tab:tab.into(), agent:attributed(actor, grant, prompt)?, display, images, permit, message };
     Ok(match manager.mobile.send(manager,pending)? {
         Sent::Outcome(outcome) => serde_json::to_value(outcome)?,
         // Shaped as an outcome: `queued` reads as it always has.
@@ -1016,7 +1091,7 @@ fn phone_send(manager: &crate::session::SessionManager, actor: &Actor, grant: &G
 /// method.
 fn controls(manager: &crate::session::SessionManager, actor: &Actor, grant: &Grant, method: &str, params: &Value) -> Option<Result<Value>> {
     const CHANGES: &[&str] = &["stop", "interrupt", "setModel", "setEffort", "setMode", "resendUnsent", "continue", "closeTab"];
-    const READS: &[&str] = &["tab", "models", "prepareContinuation", "markRead"];
+    const READS: &[&str] = &["tab", "models", "prepareContinuation", "markRead", "messageQueue"];
     if !CHANGES.contains(&method) && !READS.contains(&method) { return None; }
     Some((|| {
         let string = |key: &str| -> Result<&str> { params[key].as_str().with_context(|| format!("{key} must be a string")) };
@@ -1036,6 +1111,10 @@ fn controls(manager: &crate::session::SessionManager, actor: &Actor, grant: &Gra
                 "requestedPermissionMode": current.requested_permission_mode, "status": manager.status_of(session, tab),
                 "transport": current.transport,
             }),
+            "messageQueue" => {
+                let (seq, held) = manager.held_queue_snapshot(session, tab)?;
+                serde_json::json!({"seq": seq, "held": held, "phone": manager.mobile.waiting(session, tab)})
+            }
             "markRead" => { manager.mark_read(session, tab)?; Value::Null }
             "stop" => { manager.stop(session, tab)?; Value::Null }
             // Closing a tab as the desktop's tab strip does: its agent stops, its history stays.
@@ -1277,7 +1356,7 @@ mod repeat_tests {
         }
         let registry = &manager.mobile;
         let pending = |connection: &str, id: Option<&str>| Pending {
-            session:"repeat".into(),tab:"tab".into(),agent:"Ship it".into(),display:"Ship it".into(),images:Vec::new(),
+            queue_id: None, session:"repeat".into(),tab:"tab".into(),agent:"Ship it".into(),display:"Ship it".into(),images:Vec::new(),
             permit:registry.permit(&actor,connection,"repeat","tab").unwrap(),message:id.map(str::to_owned),
         };
         let queued = || registry.1.lock().unwrap().items.iter()
@@ -1290,12 +1369,23 @@ mod repeat_tests {
         registry.close(&actor,"earlier").unwrap();
         registry.drain(&manager);
         assert!(queued().is_empty());
+        assert!(registry.waiting("repeat", "tab").is_empty());
         assert_eq!(repeat(pending("replacement",Some("draft-0"))),None);
 
         // The agent's turn is open: the first copy waits in line, under the
         // connection that then drops before the phone hears it was queued.
         registry.enqueue(pending("dropped",Some("draft-1"))).unwrap();
         registry.enqueue(pending("dropped",Some("draft-2"))).unwrap();
+        let ids = || registry.waiting("repeat", "tab").iter().map(|item| item.id).collect::<Vec<_>>();
+        let waiting = ids();
+        let snapshot = execute(&manager, &lifetime, "messageQueue", json!({
+            "actor": actor, "connection": "replacement", "sessionId": "repeat", "tabId": "tab"
+        })).unwrap();
+        assert_eq!(snapshot["phone"], json!([
+            {"id": waiting[0], "text": "Ship it"}, {"id": waiting[1], "text": "Ship it"}
+        ]));
+        assert!(registry.waiting("other", "tab").is_empty());
+        assert!(registry.waiting("repeat", "other").is_empty());
         registry.close(&actor,"dropped").unwrap();
         assert_eq!(queued(),vec![("draft-1".into(),false),("draft-2".into(),false)]);
         // Sent again over the connection that replaced it: that same copy,
@@ -1304,6 +1394,7 @@ mod repeat_tests {
         assert_eq!(queued(),vec![("draft-1".into(),true),("draft-2".into(),false)]);
         assert_eq!(repeat(pending("replacement",Some("draft-1"))),Some(Repeat::Requeued));
         assert_eq!(queued().len(),2);
+        assert_eq!(ids(), waiting);
 
         // Without an id, or with one never sent, a message is another message.
         assert_eq!(repeat(pending("replacement",None)),None);

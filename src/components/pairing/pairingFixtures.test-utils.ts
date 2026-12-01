@@ -7,7 +7,9 @@ export const emptyStatus: PairingStatus = {
   devices: [],
   activePairing: null,
   pendingApproval: null,
+  remoteControl: true,
   keepAwake: true,
+  guestsMayApprovePermissions: false,
   lastError: null,
   accountListing: { state: "off" },
 };

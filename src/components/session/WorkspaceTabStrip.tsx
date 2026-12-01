@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ChevronDown, FileDiff, GitPullRequest, Globe, Lock, ScrollText, TerminalSquare, TriangleAlert, X } from "@/icons";
+import { ChevronDown, FileCode2, FileDiff, GitPullRequest, Globe, Lock, ScrollText, TerminalSquare, TriangleAlert, X } from "@/icons";
 import { isFailingCheck } from "@/lib/checks";
 import { AgentMark } from "@/components/AgentMark";
 import { fileChipIcon } from "@/components/chat/FileChip";
@@ -13,16 +13,17 @@ import { cn } from "@/lib/cn";
 import { registerHotkey } from "@/lib/hotkeys";
 import { useMobileDrivenTabs } from "@/lib/mobileDriver";
 import { recoveryFromEvents } from "@/lib/recovery";
-import { useSessionStore } from "@/lib/sessions";
+import { useSessionSelector } from "@/lib/sessions";
 import { useErrorToasts } from "@/lib/errorToasts";
 import { closeRowTabTelling, RemoteTabMenuItems } from "@/components/session/TabMenu";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
-import { isShellPeer, openRowTab, peerAgent, peerKind, peerLabel, peerShell, peerStateWords, peerStatus, tabNodeId, tabPanelId, useTabRow, type PeerTab, type TabRow } from "@/lib/sessionTabs";
+import { generatedPeerLabel, hasOwnTitle, isShellPeer, openRowTab, peerAgent, peerKind, peerLabel, peerShell, peerStateWords, peerStatus, tabNodeId, tabPanelId, useTabRow, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { tabViewIn } from "@/lib/tabFront";
-import { landingIndex, moveTab } from "@/lib/tabActions";
+import { landingIndex, moveTab, renamePeer } from "@/lib/tabActions";
 import { useTabViews } from "@/lib/tabViews";
 import type { SelectedSessionTab } from "@/lib/terminal";
 import { TAB_STATUS_LABEL, type SessionEntry, type TabStatus } from "@/types/session";
+import { InlineTabRenameHint, InlineTabTitleInput } from "./InlineTabRename";
 import { TabMenuItems } from "./TabMenu";
 import { TabAccountMark } from "./TabStrip";
 
@@ -50,7 +51,8 @@ export function TabIcon({ tab, className = "size-3.5 shrink-0" }: { tab: PeerTab
   if (tab.kind === "review" && tab.editor.kind === "attachment") { const Icon = fileChipIcon(tab.editor.name); return <Icon className={className} />; }
   if (tab.kind === "review") return tab.editor.kind === "diff" ? <FileDiff className={className} />
     : tab.editor.kind === "conflict" ? <TriangleAlert className={cn(className, "text-warning")} aria-label="Merge conflict" />
-    : tab.editor.kind === "checkLog" ? <ScrollText className={cn(className, isFailingCheck(tab.editor.check) && "text-destructive")} aria-label="Check log" /> : <GitPullRequest className={className} />;
+    : tab.editor.kind === "checkLog" ? <ScrollText className={cn(className, isFailingCheck(tab.editor.check) && "text-destructive")} aria-label="Check log" />
+    : tab.editor.kind === "artifact" ? <FileCode2 className={className} aria-label="Artifact" /> : <GitPullRequest className={className} />;
   const agent = peerAgent(tab);
   if (agent) return <AgentMark id={agent} className={className} decorative />;
   return tab.kind === "browser" ? <Globe className={className} /> : <TerminalSquare className={className} />;
@@ -123,7 +125,7 @@ export function WorkspaceTabStrip({
 }) {
   const wholeRow = useTabRow(session);
   const row = paneRow ?? wholeRow;
-  const store = useSessionStore();
+  const harnesses = useSessionSelector((s) => s.harnesses);
   const tabViews = useTabViews();
   const mobileDriven = useMobileDrivenTabs();
   // A tab whose close was refused (PRO-291) keeps its × in red while the toast that says so is up (03.29).
@@ -133,6 +135,9 @@ export function WorkspaceTabStrip({
   /** Which ends of the row have tabs scrolled out of view: those ends fade, so a cut-off tab reads as "more this way". */
   const [more, setMore] = useState({ before: false, after: false });
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const editingKeyRef = useRef<string | null>(null);
+  editingKeyRef.current = editingKey;
   /** A drag ends in a click on the tab under the pointer; that one is not a request to open it. */
   const dragged = useRef(false);
   /** Puts a tab in the hand back; set while one is held. */
@@ -143,11 +148,15 @@ export function WorkspaceTabStrip({
   useEffect(() => () => dropHeld.current?.(), []);
 
   // A remote session's agents are its runtime's, named as the runtime names them when this computer has none by that id.
-  const harnessName = (id: string) => store.harnesses.find((harness) => harness.id === id)?.name ?? (row.remote ? cloudAgentLabel(id) : undefined);
+  const harnessName = (id: string) => harnesses.find((harness) => harness.id === id)?.name ?? (row.remote ? cloudAgentLabel(id) : undefined);
   const { tabs } = row;
   const active = tabs.find((tab) => tab.kind === selected?.kind && tab.id === selected.id) ?? null;
   const activeKey = active?.key ?? null;
   const keys = tabs.map((tab) => tab.key).join("\n");
+  const editingTab = editingKey && !readOnlyReason && !row.remote ? tabs.find((candidate) => candidate.key === editingKey && !candidate.pinned) ?? null : null;
+  useEffect(() => {
+    if (editingKey && !editingTab) setEditingKey(null);
+  }, [editingKey, editingTab]);
 
   // The row scrolls once its tabs are at their narrowest and still do not fit.
   useLayoutEffect(() => {
@@ -182,7 +191,7 @@ export function WorkspaceTabStrip({
   const tabElements = () => [...(scroller.current?.querySelectorAll<HTMLElement>("[data-tab-key]") ?? [])];
 
   const beginDrag = (event: ReactPointerEvent<HTMLElement>, tab: PeerTab) => {
-    if (event.button !== 0 || readOnlyReason || (event.target as Element).closest("[data-tab-close]")) return;
+    if (event.button !== 0 || readOnlyReason || editingKeyRef.current === tab.key || (event.target as Element).closest("[data-tab-close], input")) return;
     const startX = event.clientX;
     const startY = event.clientY;
     let moving = false;
@@ -272,7 +281,27 @@ export function WorkspaceTabStrip({
   };
   const fade = more.before || more.after ? `linear-gradient(to right, ${more.before ? "transparent, black 1.25rem" : "black"}, ${more.after ? "black calc(100% - 1.25rem), transparent" : "black"})` : null;
 
+  const startRename = (key: string) => {
+    editingKeyRef.current = key;
+    setEditingKey(key);
+  };
+  const cancelRename = () => {
+    editingKeyRef.current = null;
+    setEditingKey(null);
+  };
+  const commitRename = (tab: PeerTab, currentLabel: string, raw: string) => {
+    cancelRename();
+    const wanted = raw.trim();
+    if (!wanted) {
+      if (hasOwnTitle(tab, row.layout)) void renamePeer(row, tab, null).catch((error) => console.error("resetting the title failed", error));
+      return;
+    }
+    if (wanted === currentLabel) return;
+    void renamePeer(row, tab, wanted).catch((error) => console.error("renaming the tab failed", error));
+  };
+
   return (
+    <>
     <div className={cn("@container/strip flex w-full shrink-0 items-stretch gap-1 border-b border-hairline px-2", className)} data-testid="workspace-tab-strip">
       <div
         ref={scroller}
@@ -291,6 +320,7 @@ export function WorkspaceTabStrip({
         {tabs.map((tab, index) => {
           const { label, state, kind, owner } = describe(tab);
           const isActive = tab.key === activeKey;
+          const isEditing = editingTab?.key === tab.key;
           const status = peerStatus(tab);
           const exited = !!peerShell(tab)?.exited;
           const failedClose = closeFailed.has(tab.key);
@@ -301,6 +331,7 @@ export function WorkspaceTabStrip({
                   data-tab-key={tab.key}
                   data-pinned={tab.pinned || undefined}
                   data-dragging={drag?.key === tab.key || undefined}
+                  data-editing={isEditing || undefined}
                   onPointerDown={(event) => beginDrag(event, tab)}
                   onAuxClick={(event) => {
                     if (event.button !== 1 || readOnlyReason) return;
@@ -319,6 +350,24 @@ export function WorkspaceTabStrip({
                   // The open tab keeps room for its close button, shown on hover, so it allows that much more.
                   style={tab.pinned ? undefined : { width: `${TAB_MAX_REM}rem`, minWidth: `${TAB_MIN_REM + (isActive ? 1 : 0)}rem` }}
                 >
+                  {isEditing ? (
+                    <div
+                      role="tab"
+                      id={stripTabId(tab)}
+                      aria-selected={isActive}
+                      aria-controls={tabPanelId(tab)}
+                      aria-label={label}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-3 pr-1 text-xs outline-none"
+                    >
+                      {status ? <StatusStripe status={status} size="tab" /> : null}
+                      <TabIcon tab={tab} />
+                      <InlineTabTitleInput
+                        initialValue={label}
+                        onSave={(value) => commitRename(tab, label, value)}
+                        onCancel={cancelRename}
+                      />
+                    </div>
+                  ) : (
                   <Tooltip delayDuration={400}>
                     <TooltipTrigger asChild>
                       <button
@@ -334,8 +383,14 @@ export function WorkspaceTabStrip({
                           if (dragged.current) return;
                           openRowTab(row, tab);
                         }}
+                        onDoubleClick={(event) => {
+                          if (readOnlyReason || row.remote || tab.pinned) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          startRename(tab.key);
+                        }}
                         className={cn(
-                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           tab.pinned ? "justify-center px-0" : "pl-3 pr-1",
                         )}
                       >
@@ -345,7 +400,7 @@ export function WorkspaceTabStrip({
                         {tab.pinned ? null : <span className={cn("min-w-0 flex-1 truncate text-left", exited && "text-faint line-through")}>{label}</span>}
                         {accounts && !tab.pinned && tab.kind === "agent" && !isShellPeer(tab) ? <TabAccountMark tab={tab.tab} /> : null}
                         {!tab.pinned && tab.kind === "agent" && mobileDriven.has(tab.id) ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
-                        {!tab.pinned && tab.kind === "agent" && !isShellPeer(tab) && tabViewIn(tabViews.views, tab.tab) === "terminal" ? <span className="shrink-0 rounded bg-info/15 px-1.5 text-[12px] leading-4 text-info" aria-label="In terminal view">terminal view</span> : null}
+                        {!tab.pinned && tab.kind === "agent" && !isShellPeer(tab) && tabViewIn(tabViews.views, tab.tab) === "terminal" ? <span className="shrink-0 rounded bg-info/15 px-1.5 text-xs leading-4 text-info" aria-label="In terminal view">terminal view</span> : null}
                         {!tab.pinned && tab.kind === "browser" && tab.page.active ? <span className="size-1.5 shrink-0 rounded-full bg-info" aria-label="Active page for agents" /> : null}
                       </button>
                     </TooltipTrigger>
@@ -356,6 +411,7 @@ export function WorkspaceTabStrip({
                       {owner ? <span className="text-faint">Session: {owner}</span> : null}
                     </TooltipContent>
                   </Tooltip>
+                  )}
                   {!tab.pinned && !readOnlyReason ? (
                     <button
                       type="button"
@@ -377,10 +433,15 @@ export function WorkspaceTabStrip({
                   ) : null}
                 </div>
               </ContextMenuTrigger>
-              <ContextMenuContent className="max-h-(--radix-context-menu-content-available-height) w-[286px] max-w-[calc(100vw-1rem)] overflow-y-auto">
+              <ContextMenuContent
+                onCloseAutoFocus={(event) => {
+                  if (editingKeyRef.current) event.preventDefault();
+                }}
+                className="max-h-(--radix-context-menu-content-available-height) w-[286px] max-w-[calc(100vw-1rem)] overflow-y-auto"
+              >
                 {row.remote
                   ? <RemoteTabMenuItems row={row} tab={tab} selected={selected} readOnlyReason={readOnlyReason} />
-                  : <TabMenuItems row={row} tab={tab} selected={selected} readOnlyReason={readOnlyReason} />}
+                  : <TabMenuItems row={row} tab={tab} selected={selected} readOnlyReason={readOnlyReason} onRename={!tab.pinned && !readOnlyReason ? () => startRename(tab.key) : undefined} />}
               </ContextMenuContent>
             </ContextMenu>
           );
@@ -395,6 +456,8 @@ export function WorkspaceTabStrip({
       ) : null}
       {end ? <div className="ml-auto flex shrink-0 items-center pl-2">{end}</div> : null}
     </div>
+    {editingTab ? <InlineTabRenameHint generatedTitle={generatedPeerLabel(editingTab, harnessName)} /> : null}
+    </>
   );
 }
 
@@ -421,7 +484,7 @@ function AllTabsMenu({ row, active, describe }: { row: TabRow; active: string | 
               <TabIcon tab={tab} className="mt-0.5 size-4 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block break-words">{label}</span>
-                <span className="block text-[11px] text-faint">{state ? `${kind} · ${state}` : kind}</span>
+                <span className="block text-2xs text-faint">{state ? `${kind} · ${state}` : kind}</span>
               </span>
               {status && STATUS_DOT[status] ? <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", STATUS_DOT[status])} aria-label={TAB_STATUS_LABEL[status]} /> : null}
             </DropdownMenuItem>

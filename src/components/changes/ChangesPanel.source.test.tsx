@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 import { dropEditors, getEditors } from "@/lib/editors";
 import { dismissError, getErrorToasts } from "@/lib/errorToasts";
 import type { GitSource } from "@/lib/gitSource";
@@ -281,6 +282,27 @@ it("refreshes while idle without requiring a new agent turn", async () => {
   } finally { vi.useRealTimers(); }
 });
 
+it("keeps the empty state on screen while a background refresh reads (#1662)", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const source = fakeSource("idle-empty");
+    source.changesBetween.mockResolvedValue([]);
+    const view = render(<ChangesPanel source={source} events={[]} version={0} active live={false} />);
+    await screen.findByText("No file changes yet");
+    let finish!: (files: never[]) => void;
+    source.changesBetween.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const reads = source.changesBetween.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    await waitFor(() => expect(source.changesBetween.mock.calls.length).toBeGreaterThan(reads));
+    expect(screen.queryByText("Loading changes…")).toBeNull();
+    expect(screen.getByText("No file changes yet")).toBeTruthy();
+    await act(async () => { finish([]); });
+    expect(screen.queryByText("Loading changes…")).toBeNull();
+    expect(screen.getByText("No file changes yet")).toBeTruthy();
+    view.unmount();
+  } finally { vi.useRealTimers(); }
+});
+
 // ---- a merge left in progress (#736, PRO-293) --------------------------------
 
 const HEAD = "1111111111111111111111111111111111111111";
@@ -489,9 +511,9 @@ it("discards from the list against the displayed base and opens the row's diff i
   render(<ChangesPanel source={source} sessionId="discard" events={events} version={2} active live={false} />);
   fireEvent.click(await screen.findByRole("button", { name: "Discard changes to src/turn.ts" }));
   expect(source.discard).not.toHaveBeenCalled();
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
   fireEvent.click(screen.getByRole("button", { name: "Discard changes to src/turn.ts" }));
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard" }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await waitFor(() => expect(source.discard).toHaveBeenCalledWith("src/turn.ts", "merge-base", undefined));
   expect(document.querySelector("button button")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Modified.*turn.ts/ }));
@@ -638,7 +660,7 @@ it("keeps the current discard dialog and Viewed controls together in All changes
   expect(screen.getByText("1 of 1 viewed")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Discard changes to edited.ts" }));
   expect(source.discard).not.toHaveBeenCalled();
-  const dialog = await screen.findByRole("dialog");
+  const dialog = await screen.findByRole("alertdialog");
   source.changesBetween.mockResolvedValue([]);
   fireEvent.click(within(dialog).getByRole("button", { name: /^Discard$/ }));
   await waitFor(() => expect(source.discard).toHaveBeenCalledWith("edited.ts", "merge-base", undefined));
@@ -683,4 +705,40 @@ it("says a scope's changes could not be read, and reads them again on Retry (3.6
   await waitFor(() => expect(source.changesBetween.mock.calls.length).toBeGreaterThan(before));
   expect(await screen.findByRole("button", { name: /turn.ts/ })).toBeTruthy();
   expect(screen.queryByText(/diff timed out/)).toBeNull();
+});
+
+it("shows the Pull latest banner when behind base, fast-forwards when possible, and falls back to an agent prompt honoring pull.rebase (PRO-253)", async () => {
+  const source = fakeSource("pull-latest-banner");
+  source.canWrite = true;
+  source.workStatus = vi.fn(async () => ({
+    isRepo: true,
+    dirty: false,
+    branch: "feat/demo",
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    defaultBranch: "main",
+    aheadOfBase: 0,
+    behindBase: 3,
+    head: "abc123",
+  }));
+  source.pull = vi.fn(async () => null);
+  source.pullRebase = vi.fn(async () => true);
+  sessions.value = [{ id: "s1", activeTab: "t1", tabs: [{ id: "t1", front: "agent" }] }];
+
+  render(<ChangesPanel source={source} sessionId="s1" events={[]} version={0} active live={false} />);
+  const banner = await screen.findByTestId("pull-latest-banner");
+  expect(banner.textContent).toContain("Pull latest from main (3 commits)");
+  fireEvent.click(within(banner).getByRole("button", { name: "Pull" }));
+  await waitFor(() => expect(source.pull).toHaveBeenCalledTimes(1));
+  expect((await screen.findByRole("status")).textContent).toContain("Pulled latest from main");
+
+  // When fast-forward fails and an agent tab is available, sends a rebase prompt honoring pull.rebase.
+  vi.mocked(source.pull).mockRejectedValueOnce(new Error("fatal: Not possible to fast-forward, aborting."));
+  fireEvent.click(within(screen.getByTestId("pull-latest-banner")).getByRole("button", { name: "Pull" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({
+    sessionId: "s1",
+    tabId: "t1",
+    text: expect.stringContaining("Rebase `feat/demo` onto `origin/main`"),
+  })));
 });

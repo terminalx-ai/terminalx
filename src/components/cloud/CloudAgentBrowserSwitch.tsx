@@ -82,7 +82,7 @@ export function CloudAgentBrowserSwitch({ item }: { item: CloudWorkspaceListItem
         : state.enabled ? enabledLine(state, viewerUserId) : "Off · agents here can’t use the desktop’s browser";
 
   return <section aria-label="Agent tools" className="space-y-2 border-t border-hairline pt-3" data-testid="agent-tools">
-    <h4 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Agent tools</h4>
+    <h4 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Agent tools</h4>
     <div className="flex items-start gap-2">
       <Globe className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1">

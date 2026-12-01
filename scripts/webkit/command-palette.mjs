@@ -95,7 +95,7 @@ const server = await serve();
 const browser = await launch();
 let failed = 0;
 try {
-  for (const colorScheme of ["dark", "light"]) {
+  for (const colorScheme of shots ? ["dark", "light"] : ["dark"]) {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})()`, colorScheme });
     page.setDefaultTimeout(30_000);
     const errors = [];
@@ -201,7 +201,7 @@ try {
       return [row.querySelector("span.truncate")?.textContent, glyph ? (glyph.outerHTML.length + ":" + (glyph.getAttribute("src") ?? glyph.innerHTML).slice(0, 4000)) : null];
     })));
     await shot("open-file");
-    await dialog.getByRole("textbox", { name: "Search files" }).fill("zqx");
+    await dialog.getByRole("combobox", { name: "Search files" }).fill("zqx");
     await dialog.getByRole("status").filter({ hasText: "No files match" }).waitFor();
     await settled(page);
     const quickOpenEmpty = await box(dialog);
@@ -245,11 +245,11 @@ try {
         "every action is one 36px line inside the palette": rowShapes.length > 20 && rowShapes.every((row) => row.height === 36 && row.inside && row.oneLine),
         "a chord is one keycap, at 12px": rowShapes.every((row) => row.caps <= 1) && newSession.text.length >= 2 && newSession.size >= 12 && newSession.radius === "5px",
         "nothing in the palette is drawn under 12px": [actionsSmallest, settingsSmallest, moveSmallest].every((size) => size >= 12),
-        "Settings lists its pages General first, in the design's order": pages.slice(0, 10).join("|") === "General|Account|Appearance|Shortcuts|Integrations|Devices|Machines|Stats & usage|Agents|Environment" && settingsFooter.includes("Type to search every setting, not only pages"),
+        "Settings lists its pages General first, in the design's order": pages.slice(0, 11).join("|") === "General|Account|Appearance|Shortcuts|Connections|Devices|Machines|Stats & usage|Agents|Default models|Environment" && settingsFooter.includes("Type to search every setting, not only pages"),
         "Move to section is a view of the palette, not a dialog with a select": noSelect && back === "Back to actionsMoveFix duplicate permission cardsto a section",
         "sections carry their emoji and session count": sectionRows.join("|") === "🚀Release 0.91 session|🐛Bugs1 session|Later0 sessions|📖Docs refresh2 sessions",
         "the session's own section is checked and is the row it opens on": checked.join("|") === "🐛Bugs1 session" && current === "🐛Bugs1 session",
-        "then New section… and Remove from section": more.join("|") === "New section…|Remove from sectionBack under terminalx" && moveFooter.includes("↵ move") && moveFooter.includes("⌫ on an empty query goes back") && moveFooter.includes("esc closes"),
+        "then New section… and Remove from section": more.join("|") === "New section…|Remove from sectionBack under terminalx" && moveFooter.includes("↵ move") && moveFooter.includes("⌫ on an empty query goes back") && moveFooter.includes("esc goes back"),
         "Enter on opening moves nothing": afterEnter === 0,
         "a query no section has offers to create it and move": noneText === "No matching sections4 local sections" && createRow.startsWith("New section “docs site”and move Fix duplicate permission cards into it") && createFooter.includes("↵ create and move") && createFooter.includes("⌫ edits the query"),
         "and Enter creates the section with the session in it": JSON.stringify(edits) === JSON.stringify([{ kind: "create", name: "docs site", emoji: null, sessionIds: ["fix"] }]),

@@ -1,5 +1,5 @@
 import type { Turn } from "@terminalx/portable/transcript";
-import type { ChatNote } from "@mobile/data/host-api";
+import type { ChatNote, QueuedMessage } from "@mobile/data/host-api";
 import { textChunks } from "./markdown-blocks";
 import { turnRows, type TurnRow } from "./transcript-rows";
 
@@ -28,6 +28,17 @@ export function conversationItems(turns: Turn[], notes: ChatNote[], tabId: strin
   return groups.flatMap<ConversationItem>((group) => group.kind === "turn"
     ? turnRows(group.turn).map((row) => ({ key: row.key, kind: "turn" as const, row }))
     : textChunks(group.note.body).map((body, index) => ({ key: `note-${group.note.id}:${index}`, kind: "note" as const, note: { ...group.note, body }, first: index === 0 })));
+}
+
+/** Held messages stay at the latest edge even as the active turn streams more work. */
+export function queuedRows(messages: readonly QueuedMessage[]): ConversationItem[] {
+  return messages.flatMap(({ id, text }) => {
+    const chunks = textChunks(text || "Attachment");
+    return chunks.map((chunk, index) => {
+      const key = `held:${id}:${index}`;
+      return { key, kind: "turn", row: { key, kind: "prompt", text: chunk, startsTurn: index === 0, delivery: index === chunks.length - 1 ? "queued" : undefined } };
+    });
+  });
 }
 
 function sentToAgent(note: ChatNote, tabId: string, prompts: SentPrompt[]): boolean {

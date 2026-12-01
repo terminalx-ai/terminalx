@@ -1,19 +1,14 @@
 name: Workspace OpenSSH payload
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/workspace-openssh.yml'
-      - 'scripts/release/*workspace-openssh*'
-      - 'scripts/release/test_workspace_openssh.py'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: workspace-openssh-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: workspace-openssh-${{ github.event_name }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   linux-amd64:
@@ -35,9 +30,9 @@ jobs:
           test "$(uname -m)" = x86_64
           scratch=$(mktemp -d)
           trap 'find "$scratch" -depth -delete' EXIT
-          version=9.6p1
+          version=10.2p1
           source_file="$scratch/openssh-$version.tar.gz"
-          sha256=910211c07255a8c5ad654391b40ee59800710dd8119dd5362de09385aa7a777c
+          sha256=ccc42c0419937959263fa1dbd16dafc18c56b984c03562d2937ce56a60f798b2
           curl --fail --silent --show-error --proto '=https' \
             "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$version.tar.gz" \
             --output "$source_file"

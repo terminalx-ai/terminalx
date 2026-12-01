@@ -69,7 +69,7 @@ export function PairingScanner({ enabled, onScan }: { enabled: boolean; onScan(e
   if (guided) {
     return (
       <View style={styles.guide}>
-        <Text style={[styles.title, { color: palette.ink }]}>Scan your Mac’s QR code</Text>
+        <Text style={[styles.title, { color: palette.ink }]}>Scan your computer’s QR code</Text>
         <Text style={[styles.detail, { color: palette.muted }]}>Keep the entire code in view. The scanner highlights a detected code; pinch to zoom if needed.</Text>
         <Button label={launching ? "Opening camera…" : "Open QR scanner"} disabled={!enabled || launching} onPress={() => void open()} />
         {cameraError ? <Text style={[styles.detail, { color: palette.danger }]}>Close the camera and try again, or choose Type code.</Text> : null}

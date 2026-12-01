@@ -20,6 +20,7 @@ import {
 } from "@terminalx/portable/workspace";
 import type {
   BranchInfo,
+  DetectedFavicon,
   IssueRef,
   ChangedFile,
   CommitInfo,
@@ -414,13 +415,25 @@ export const api = {
    */
   accountRefreshRoles: (force: boolean) => invoke<{ status: AccountStatus; fresh: boolean }>("account_refresh_roles", { force }),
   accountSignIn: () => invoke<AccountStatus>("account_sign_in"),
+  accountSignInSso: (organizationId: string, connectionId?: string | null) =>
+    invoke<AccountStatus>("account_sign_in_sso", { organizationId, connectionId: connectionId ?? null }),
+  accountCancelSignIn: () => invoke<AccountStatus>("account_cancel_sign_in"),
   accountPasteCallback: (link: string) => invoke<void>("account_paste_callback", { link }),
   /** Opens the organization's page in the web console, in the system browser. */
   organizationConsoleOpen: (organizationId: string) => invoke<void>("organization_console_open", { organizationId }),
   accountSignOut: () => invoke<AccountStatus>("account_sign_out"),
   /** `selected: false`: created, but selecting it failed. Select it by id; never create again. */
-  organizationCreate: (name: string, idempotencyKey: string) =>
-    invoke<OrganizationSummary & { selected?: boolean }>("organization_create", { name, idempotencyKey }),
+  organizationCreate: (name: string, idempotencyKey: string, slug?: string) =>
+    invoke<OrganizationSummary & { selected?: boolean }>("organization_create", {
+      name,
+      idempotencyKey,
+      ...(slug ? { slug } : {}),
+    }),
+  organizationSlugAvailability: (slug: string, organizationId?: string) =>
+    invoke<OrganizationSlugAvailability>("organization_slug_availability", {
+      slug,
+      organizationId: organizationId ?? null,
+    }),
   organizationSelect: (organizationId: string, contextRevision: string) =>
     invoke<AccountStatus>("organization_select", { organizationId, contextRevision }),
   organizationDelete: (organizationId: string, contextRevision: string, confirmationName: string) =>
@@ -626,6 +639,15 @@ export const api = {
   /** Revoke a member's share; their connections to the workspace close. */
   cloudWorkspaceShareRevoke: (workspaceId: string, userId: string, orgId?: string | null) =>
     invoke<{ share: CloudWorkspaceShare }>("cloud_workspace_share_revoke", { workspaceId, userId, orgId: orgId ?? null }),
+  /** Active signed-in preview links for a cloud workspace (PRO-135). */
+  cloudWorkspacePreviewLinks: (workspaceId: string, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLinks>("cloud_workspace_preview_links", { workspaceId, orgId: orgId ?? null }),
+  /** Create or enable a signed-in preview link for a workspace port (PRO-135). */
+  cloudWorkspacePreviewLinkCreate: (workspaceId: string, port: number, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLink>("cloud_workspace_preview_link_create", { workspaceId, port, orgId: orgId ?? null }),
+  /** Turn off / revoke a signed-in preview link for a workspace port (PRO-135). */
+  cloudWorkspacePreviewLinkRevoke: (workspaceId: string, port: number, orgId?: string | null) =>
+    invoke<CloudWorkspacePreviewLinkRevoked>("cloud_workspace_preview_link_revoke", { workspaceId, port, orgId: orgId ?? null }),
   /**
    * Who may see the workspace: `organization` so it can be shared, `private` to
    * hide it from everyone but its creator (the server revokes every share with
@@ -670,10 +692,21 @@ export const api = {
    * refuses instead (`cloud_port_in_use`). The forward closes when the workspace
    * stops, access goes or the active organization changes.
    */
-  cloudPortForward: (connectionId: string, port: number, options: { localPort?: number; exact?: boolean } = {}) =>
-    invoke<CloudPortForward>("cloud_port_forward", { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false }),
+  cloudPortForward: (connectionId: string, port: number, options: { localPort?: number; exact?: boolean; replaceOtherWorkspaces?: boolean } = {}) =>
+    invoke<CloudPortForward>(
+      "cloud_port_forward",
+      options.replaceOtherWorkspaces
+        ? { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false, replaceOtherWorkspaces: true }
+        : { connectionId, port, localPort: options.localPort ?? null, exact: options.exact ?? false },
+    ),
   cloudPortUnforward: (connectionId: string, port: number) => invoke<boolean>("cloud_port_unforward", { connectionId, port }),
   cloudPortForwards: (connectionId: string) => invoke<CloudPortForward[]>("cloud_port_forwards", { connectionId }),
+  cloudPortActiveWorkspaces: (excludeConnectionId?: string | null) =>
+    invoke<ActiveForwardWorkspace[]>("cloud_port_active_workspaces", { excludeConnectionId: excludeConnectionId ?? null }),
+  cloudPortStopWorkspace: (connectionId: string) => invoke<void>("cloud_port_stop_workspace", { connectionId }),
+  portForwardingSettingsGet: () => invoke<PortForwardingSettings>("port_forwarding_settings_get"),
+  portForwardingSettingsSet: (settings: PortForwardingSettings) => invoke<PortForwardingSettings>("port_forwarding_settings_set", { settings }),
+  portForwardingCheckLocalPort: (port: number) => invoke<boolean>("port_forwarding_check_local_port", { port }),
   /** The connection's forwarding switches (PRO-355). */
   cloudPortSettings: (connectionId: string) => invoke<CloudPortSettings>("cloud_port_settings", { connectionId }),
   /** Change either switch; answers the switches as they now are. */
@@ -703,8 +736,12 @@ export const api = {
   pairingDecline: (requestId: string) => invoke<PairingStatus>("pairing_decline", { requestId }),
   /** End a device's live connections and keep its pairing; the phone stops reconnecting. */
   pairingDisconnect: (deviceId: string) => invoke<PairingStatus>("pairing_disconnect", { deviceId }),
+  /** Allow paired phones to control this Mac (PRO-303). */
+  pairingSetRemoteControl: (enabled: boolean) => invoke<PairingStatus>("pairing_set_remote_control", { enabled }),
   /** Keep this Mac awake while a phone is connected. */
   pairingSetKeepAwake: (enabled: boolean) => invoke<PairingStatus>("pairing_set_keep_awake", { enabled }),
+  /** Default for "Guests may approve permissions" when sharing a session (PRO-303). */
+  pairingSetGuestsMayApprove: (enabled: boolean) => invoke<PairingStatus>("pairing_set_guests_may_approve", { enabled }),
   /** This Mac's name as the user's other devices show it (#686). */
   machineName: () => invoke<MachineName>("machine_name"),
   /** Name this Mac; null lets it follow the computer's own name again. */
@@ -721,6 +758,7 @@ export const api = {
   selectProject: (path: string) => invoke<void>("select_project", { path }),
   updateProject: (path: string, patch: ProjectPatch) => invoke<Project>("update_project", { path, patch }),
   setProjectLogo: (path: string, source: string | null) => invoke<Project>("set_project_logo", { path, source }),
+  detectProjectFavicons: (path: string) => invoke<DetectedFavicon[]>("detect_project_favicons", { path }),
   listWorkspaces: (projectPath: string) => invoke<Workspace[]>("list_workspaces", { projectPath }),
   repoMirrorStatus: (sessionId: string) => invoke<RepoMirrorStatus>("repo_mirror_status", { sessionId }),
   repoMirrorStart: (sessionId: string, confirmed: boolean) => invoke<RepoMirrorStatus>("repo_mirror_start", { sessionId, confirmed }),
@@ -831,9 +869,12 @@ export const api = {
   /** Keep the worktree on disk but run the session in the project itself from now on. */
   relocateSession: (sessionId: string) => invoke<SessionEntry>("relocate_session", { sessionId }),
   forkSession: (sessionId: string, tabId: string) => invoke<SessionEntry>("fork_session", { sessionId, tabId }),
-  /** Fork the conversation as it stood at the end of the turn `endSeq` (PRO-379), into a tab beside it or a session of its own. */
+  /** Fork a tab into a new tab in the same workspace from its latest state, even mid-turn (PRO-236). */
+  forkTab: (sessionId: string, tabId: string) =>
+    invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_tab", { sessionId, tabId }),
+  /** Fork the conversation as it stood at the end of the turn `endSeq` (PRO-236, PRO-379), into a tab beside it or a session of its own. */
   forkTurn: (sessionId: string, tabId: string, endSeq: number, into: "tab" | "session") =>
-    invoke<{ session: SessionEntry; tabId: string; note: string | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
+    invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
 
   // harnesses
   listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
@@ -889,9 +930,87 @@ export const api = {
     invoke<CloudMirrorPublished>("cloud_mirror_publish", { organizationId, workspaceId, manifest, etags }),
   cloudMirrorResolve: (organizationId: string, workspaceId: string, manifest: CloudMirrorManifestInput, resolution: "discard" | "export") =>
     invoke<{ paths: number; exportedTo: string | null }>("cloud_mirror_resolve", { organizationId, workspaceId, manifest, resolution }),
+  // Two-way sync local watcher & persistent upload queue (PRO-139).
+  cloudSyncWatchStart: (organizationId: string, workspaceId: string) =>
+    invoke<void>("cloud_sync_watch_start", { organizationId, workspaceId }),
+  cloudSyncWatchStop: (organizationId: string, workspaceId: string) =>
+    invoke<void>("cloud_sync_watch_stop", { organizationId, workspaceId }),
+  cloudSyncScan: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncOp[]>("cloud_sync_scan", { organizationId, workspaceId }),
+  cloudSyncQueue: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncOp[]>("cloud_sync_queue", { organizationId, workspaceId }),
+  cloudSyncReadUpload: (organizationId: string, workspaceId: string, relative: string) =>
+    invoke<CloudSyncUploadPayload>("cloud_sync_read_upload", { organizationId, workspaceId, relative }),
+  cloudSyncAck: (
+    organizationId: string,
+    workspaceId: string,
+    op: CloudSyncOp,
+    result?: { etag?: string | null; version?: string | null; size?: number | null },
+  ) =>
+    invoke<number>("cloud_sync_ack", {
+      organizationId,
+      workspaceId,
+      op,
+      etag: result?.etag ?? null,
+      version: result?.version ?? null,
+      size: result?.size ?? null,
+    }),
+  cloudMirrorSetWritable: (organizationId: string, workspaceId: string, writable: boolean) =>
+    invoke<CloudMirrorStatus>("cloud_mirror_set_writable", { organizationId, workspaceId, writable }),
+  cloudSyncConflicts: (organizationId: string, workspaceId: string) =>
+    invoke<CloudSyncConflict[]>("cloud_sync_conflicts", { organizationId, workspaceId }),
+  cloudSyncRecordConflict: (
+    organizationId: string,
+    workspaceId: string,
+    relative: string,
+    kind: CloudSyncConflictKind,
+    cloudEtag: string | null,
+    cloudVersion: string | null,
+  ) =>
+    invoke<CloudSyncConflict[]>("cloud_sync_record_conflict", {
+      organizationId,
+      workspaceId,
+      relative,
+      kind,
+      cloudEtag,
+      cloudVersion,
+    }),
+  cloudSyncReadConflictLocal: (organizationId: string, workspaceId: string, relative: string) =>
+    invoke<CloudSyncLocalConflictFile>("cloud_sync_read_conflict_local", { organizationId, workspaceId, relative }),
+  cloudSyncResolveConflict: (
+    organizationId: string,
+    workspaceId: string,
+    relative: string,
+    choice: CloudSyncConflictChoice,
+    options: {
+      cloudDataB64?: string | null;
+      cloudEtag?: string | null;
+      cloudVersion?: string | null;
+      uploadedEtag?: string | null;
+      uploadedVersion?: string | null;
+      size?: number | null;
+      deleted?: boolean;
+      executable?: boolean;
+    } = {},
+  ) =>
+    invoke<CloudSyncConflictResolved>("cloud_sync_resolve_conflict", {
+      organizationId,
+      workspaceId,
+      relative,
+      choice,
+      cloudDataB64: options.cloudDataB64 ?? null,
+      cloudEtag: options.cloudEtag ?? null,
+      cloudVersion: options.cloudVersion ?? null,
+      uploadedEtag: options.uploadedEtag ?? null,
+      uploadedVersion: options.uploadedVersion ?? null,
+      size: options.size ?? null,
+      deleted: options.deleted === true,
+      executable: options.executable === true,
+    }),
   /** The person's global Git identity; it authors their commits in cloud workspaces. */
   gitIdentity: () => invoke<{ name: string; email: string } | null>("git_identity"),
   listBranches: (cwd: string) => invoke<BranchInfo[]>("list_branches", { cwd }),
+  listRemotes: (cwd: string) => invoke<string[]>("list_remotes", { cwd }),
   turnCheckpoint: (sessionId: string, tabId: string, seq: number) => invoke<TurnCheckpoint | null>("turn_checkpoint", { sessionId, tabId, seq }),
   keepTurn: (sessionId: string, tabId: string, seq: number) => invoke<void>("keep_turn", { sessionId, tabId, seq }),
   restoreUndo: (sessionId: string, tabId: string, seq: number, confirmed: string | null = null) => invoke<TurnUndoResult>("restore_undo", { sessionId, tabId, seq, confirmed }),
@@ -929,6 +1048,24 @@ export interface OrganizationPlan {
 }
 
 /** The desktop Organization > Billing page (PRO-596); every value comes from the server. */
+export interface ManagedComputeUsageSummary {
+  provider: "terminalx_managed";
+  plan: "free" | "pro" | "teams";
+  seats: number;
+  periodStart: number;
+  periodEnd: number;
+  runningHoursUsed: number;
+  runningHoursIncluded: number;
+  runningHoursRemaining: number;
+  stoppedDiskGiBHoursUsed: number;
+  stoppedDiskGiBHoursIncluded: number;
+  stoppedDiskGiBHoursRemaining: number;
+  activeWorkspaces: number;
+  concurrentLimit: number;
+  quotaExceeded: boolean;
+  computeSuspendedReason: string | null;
+}
+
 export interface OrganizationBilling {
   plan: "free" | "pro" | "teams";
   /** "organization" for a paid Teams plan, or a lapsed one its owner still manages; otherwise the person pays for themselves. */
@@ -939,12 +1076,24 @@ export interface OrganizationBilling {
   /** Shown to the paying owner only. */
   payer: string | null;
   canManageBilling: boolean;
+  managedCompute?: ManagedComputeUsageSummary | null;
+}
+
+export interface OrganizationSso {
+  enabled: boolean;
+  required: boolean;
+  providerName: string;
+  connectionId: string;
+  protocol: "saml" | "oidc" | string;
+  canBypass?: boolean;
 }
 
 export interface OrganizationSummary {
   id: string;
   name: string;
   role: string;
+  slug?: string;
+  avatarUrl?: string | null;
   /** The user's personal organization (PRO-69); absent from older servers. */
   isPersonal?: boolean;
   /** What the cloud offers in this organization (PRO-69); absent from older servers. */
@@ -953,6 +1102,13 @@ export interface OrganizationSummary {
   computerName?: string | null;
   computerColor?: string | null;
   plan?: OrganizationPlan;
+  sso?: OrganizationSso | null;
+}
+
+export interface OrganizationSlugAvailability {
+  slug: string;
+  available: boolean;
+  reason: "available" | "invalid" | "taken" | "current";
 }
 
 export interface AccountIdentity {
@@ -963,6 +1119,8 @@ export interface AccountIdentity {
   organizationId?: string | null;
   /** The person's picture from the sign-in service, an https: URL; absent when it sends none. */
   picture?: string | null;
+  /** Authentication method used for the active session ("sso" or "firebase"). */
+  authMethod?: string | null;
 }
 
 /** PRO-241: the sidebar card's announcement. `link` is https or absent. */
@@ -980,6 +1138,8 @@ export interface AccountStatus {
   identity: AccountIdentity | null;
   expiresAt: number | null;
   lastError: string | null;
+  /** Set when the server revoked the session after organization access ended (PRO-126 / PRO-129). */
+  accessRevokedOrg?: string | null;
   /** The saved session could not be read: signed-out because nothing loaded, not because anyone signed out. */
   sessionUnreadable?: boolean;
   /**
@@ -1045,15 +1205,45 @@ export interface CloudMirrorRevision {
 
 export interface CloudMirrorStatus {
   enabled: boolean;
+  writable?: boolean;
   /** Where the mirrored files are on this computer. For display and "show in folder" only. */
   root: string;
   revision: CloudMirrorRevision | null;
   files: number;
+  conflicts?: CloudSyncConflict[];
 }
 
 export interface CloudMirrorDivergence {
   path: string;
   reason: "modified" | "deleted" | "replaced" | "in-the-way";
+}
+
+export type CloudSyncConflictKind = "modified-both" | "deleted-in-cloud-edited-here" | "edited-in-cloud-deleted-here" | "in-the-way";
+
+export type CloudSyncConflictChoice = "keep-local" | "keep-cloud" | "keep-both";
+
+export interface CloudSyncConflict {
+  path: string;
+  kind: CloudSyncConflictKind;
+  baseEtag: string | null;
+  localEtag: string | null;
+  cloudEtag: string | null;
+  cloudVersion: string | null;
+  detectedAtMs: number;
+}
+
+export interface CloudSyncLocalConflictFile {
+  path: string;
+  exists: boolean;
+  binary: boolean;
+  text: string | null;
+  size: number;
+  etag: string | null;
+}
+
+export interface CloudSyncConflictResolved {
+  conflicts: CloudSyncConflict[];
+  cloudCopyPath: string | null;
 }
 
 export interface CloudMirrorManifestInput {
@@ -1070,6 +1260,7 @@ export interface CloudMirrorPlan {
   unchanged: number;
   diverged: CloudMirrorDivergence[];
   divergedTotal: number;
+  conflicts?: CloudSyncConflict[];
   /** Listed by the workspace and left out on this computer, by reason. */
   refused: { secret: number; toolConfig: number; gitDirectory: number; collision: number; tooLong: number; invalid: number; onDisk: number };
   upToDate: boolean;
@@ -1079,10 +1270,31 @@ export interface CloudMirrorPublished {
   status: CloudMirrorStatus;
   diverged: CloudMirrorDivergence[];
   divergedTotal: number;
+  conflicts?: CloudSyncConflict[];
   written: number;
   removed: number;
   /** Written, then removed again: on the disk they turned out to be something a mirror never holds. */
   takenBack: number;
+}
+
+export type CloudSyncOp =
+  | { kind: "write"; path: string; expectedEtag: string | null; localEtag: string; size: number; queuedAtMs: number }
+  | { kind: "rename"; from: string; to: string; expectedEtag: string | null; queuedAtMs: number }
+  | { kind: "delete"; path: string; expectedEtag: string | null; queuedAtMs: number }
+  | { kind: "mkdir"; path: string; queuedAtMs: number };
+
+export interface CloudSyncUploadPayload {
+  path: string;
+  dataB64: string;
+  size: number;
+  etag: string;
+  expectedEtag: string | null;
+}
+
+export interface CloudSyncQueueChangedEvent {
+  organizationId: string;
+  workspaceId: string;
+  pending: number;
 }
 
 /**
@@ -1519,6 +1731,9 @@ export interface CloudWorkspaceQuote {
 }
 
 export interface CloudWorkspace {
+  number?: number;
+  ownerName?: string | null;
+  webUrl?: string;
   id: string;
   orgId: string;
   name: string;
@@ -2904,8 +3119,10 @@ export const agent = {
   changeHeldQueue: (sessionId: string, tabId: string, change: import("@/lib/heldQueue").HeldQueueChange) =>
     invoke<SendOutcome>("change_held_queue", { sessionId, tabId, change }),
   listQueued: (sessionId: string, tabId: string) => invoke<QueuedMessage[]>("list_queued", { sessionId, tabId }),
-  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string) =>
-    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId }),
+  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string, message?: string) =>
+    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId, ...(message !== undefined ? { message } : {}) }),
+  subagentTranscript: (sessionId: string, tabId: string, callId: string, promptHint?: string) =>
+    invoke<SidechainTranscript>("read_subagent_transcript", { sessionId, tabId, callId, promptHint: promptHint ?? null }),
   answerQuestions: (sessionId: string, tabId: string, requestId: string, answers: Record<string, string>) =>
     invoke<void>("answer_questions", { sessionId, tabId, requestId, answers }),
   /** A question the agent's CLI drew in its own terminal (PRO-460): an option's index, or null for its Escape. */
@@ -2914,8 +3131,14 @@ export const agent = {
   setModel: (sessionId: string, tabId: string, model: string) => invoke<void>("set_tab_model", { sessionId, tabId, model }),
   setPermissionMode: (sessionId: string, tabId: string, mode: string) =>
     invoke<void>("set_tab_permission_mode", { sessionId, tabId, mode }),
+  cyclePermissionMode: (sessionId: string, tabId: string) =>
+    invoke<void>("cycle_tab_permission_mode", { sessionId, tabId }),
   setEffort: (sessionId: string, tabId: string, effort: string | null) =>
     invoke<void>("set_tab_effort", { sessionId, tabId, effort }),
+  setFastMode: (sessionId: string, tabId: string, enabled: boolean) =>
+    invoke<void>("set_tab_fast_mode", { sessionId, tabId, enabled }),
+  dismissFastModeNotice: (sessionId: string, tabId: string) =>
+    invoke<void>("dismiss_tab_fast_mode_notice", { sessionId, tabId }),
   setUnread: (sessionId: string, tabId: string, unread: boolean) => invoke<void>("set_tab_unread", { sessionId, tabId, unread }),
   markRead: (sessionId: string, tabId: string) => invoke<void>("mark_tab_read", { sessionId, tabId }),
   listModels: (refresh?: boolean) => invoke<ModelInfo[]>("list_models", { refresh: refresh ?? false }),
@@ -2932,7 +3155,20 @@ export interface SlashCommand {
   name: string;
   description: string;
   argumentHint?: string;
-  source: "builtin" | "plugin" | "user";
+  source: "builtin" | "plugin" | "user" | "skill";
+}
+
+export interface ClaudeSubagent {
+  name: string;
+  description: string;
+  source: "project" | "user";
+  path: string;
+}
+
+export interface TerminalOutputDump {
+  path: string | null;
+  lineCount: number;
+  empty: boolean;
 }
 
 /** Every file the All files tree shows (hidden ones too, `.gitignore`d ones not), cut at `limit`. */
@@ -2960,7 +3196,68 @@ export const files = {
   /** How a path dropped on a terminal is quoted: as the shell its terminals run reads it. */
   terminalQuoteStyle: () => invoke<"posix" | "powershell" | "cmd">("terminal_quote_style"),
   slashCommands: (cwd: string, harness: string) => invoke<SlashCommand[]>("list_slash_commands", { cwd, harness }),
+  claudeSubagents: (cwd: string) => invoke<ClaudeSubagent[]>("list_claude_subagents", { cwd }),
+  dumpTerminalOutput: (sessionId: string, tabId: string, paneId: string, maxLines = 400) =>
+    invoke<TerminalOutputDump>("dump_terminal_output", { sessionId, tabId, paneId, maxLines }),
+  addTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("add_tab_directory", { sessionId, tabId, path }),
+  removeTabDirectory: (sessionId: string, tabId: string, path: string) =>
+    invoke<string[]>("remove_tab_directory", { sessionId, tabId, path }),
 };
+
+export type McpServerState = "connected" | "error" | "needs_auth" | "pending" | "disabled";
+
+export interface McpServerInfo {
+  name: string;
+  state: McpServerState;
+  toolCount?: number;
+  target?: string;
+  transport?: string;
+  error?: string;
+  builtIn?: boolean;
+}
+
+export interface McpStatusSnapshot {
+  harness: string;
+  cwd: string;
+  servers: McpServerInfo[];
+  checkedAt: string;
+  source: string;
+  probeError?: string;
+}
+
+export const mcp = {
+  status: (cwd: string, harness: string, refresh = false) =>
+    invoke<McpStatusSnapshot>("mcp_status", { cwd, harness, refresh }),
+};
+
+export type SidechainStep =
+  | {
+      kind: "tool_call";
+      callId: string;
+      name: string;
+      toolType: string;
+      title: string;
+      input: unknown;
+      output?: string;
+      isError: boolean;
+      ts?: string;
+    }
+  | { kind: "text"; text: string; ts?: string }
+  | { kind: "reasoning"; text: string; ts?: string };
+
+export interface SidechainTranscript {
+  available: boolean;
+  callId: string;
+  agentId?: string;
+  model?: string;
+  durationMs?: number;
+  toolCount: number;
+  steps: SidechainStep[];
+  finalAnswer?: string;
+  rawLines: string[];
+  unavailableReason?: string;
+}
 
 export const skills = {
   list: (projectPath?: string | null, refresh = false) =>
@@ -3063,6 +3360,8 @@ export interface PullRequest {
   author: string;
   /** `owner/name` of the fork its head is on; only a pull request search reads it. */
   headRepository?: string | null;
+  /** The repository's allowed merge methods and default (PRO-255). */
+  mergeMethods?: import("@terminalx/portable/workspaceGit").PrMergeMethods | null;
 }
 
 export const git = {
@@ -3071,6 +3370,8 @@ export const git = {
   commit: (cwd: string, message: string, paths?: string[]) => invoke<string>("git_commit", { cwd, message, paths: paths ?? null }),
   push: (cwd: string) => invoke<string>("git_push", { cwd }),
   pull: (cwd: string) => invoke<string>("git_pull", { cwd }),
+  remoteUrl: (cwd: string) => invoke<string | null>("git_remote_url", { cwd }),
+  pullRebase: (cwd: string) => invoke<boolean>("git_pull_rebase", { cwd }),
   discard: (cwd: string, path: string, base: string | null = null, oldPath: string | null = null) => invoke<void>("git_discard", { cwd, path, base, oldPath }),
   checkout: (cwd: string, name: string, create: boolean) => invoke<void>("git_checkout", { cwd, name, create }),
   /** On a detached HEAD, make a branch at the commit it is on, named from `name`, and check it out (PRO-295); returns the branch. */
@@ -3139,11 +3440,55 @@ export interface GitHubConnectionStatus {
   hostname?: string;
 }
 
+export interface AccountGithubIdentity {
+  login?: string | null;
+  source?: "pat" | "gh" | string | null;
+  scopes: string[];
+  patConfigured: boolean;
+  patKind?: string | null;
+  ghInstalled: boolean;
+  ghLogin?: string | null;
+  hostname: string;
+}
+
+export interface GitHubPatStatus {
+  configured: boolean;
+  login?: string | null;
+  scopes: string[];
+  tokenKind?: string | null;
+}
+
+export interface FixedPortMapping {
+  remotePort: number;
+  localPort: number;
+  note?: string;
+}
+
+export type PortForwardingStrategy = "same" | "range";
+
+export interface PortForwardingSettings {
+  strategy: PortForwardingStrategy;
+  rangeFrom: number;
+  rangeTo: number;
+  oneWorkspaceAtATime: boolean;
+  fixedMappings: FixedPortMapping[];
+}
+
+export interface ActiveForwardWorkspace {
+  connectionId: string;
+  workspaceId?: string | null;
+  forwardCount: number;
+}
+
 export const gh = {
   checkAuthority: () => invoke<CheckAuthority>("pr_check_authority"),
   search: (cwd: string, query: string) => invoke<PullRequest[]>("pr_search", { cwd, query }),
   attach: (cwd: string, number: number) => invoke<string>("pr_attach", { cwd, number }),
   connectionStatus: (cwd?: string) => invoke<GitHubConnectionStatus>("gh_connection_status", { cwd: cwd ?? null }),
+  accountIdentity: (refresh = false) => invoke<AccountGithubIdentity>("github_account_identity", { refresh }),
+  patStatus: () => invoke<GitHubPatStatus>("github_pat_status"),
+  patSet: (token: string) => invoke<GitHubPatStatus>("github_pat_set", { token }),
+  patRemove: () => invoke<GitHubPatStatus>("github_pat_remove"),
   loginStart: (id: string, hostname: string) => invoke<void>("gh_login_start", { id, hostname }),
   createRepository: (cwd: string, name: string, privateRepo: boolean) => invoke<void>("gh_create_repository", { cwd, name, private: privateRepo }),
   conversation: (url: string): PrConversationAccess => ({
@@ -3169,10 +3514,90 @@ export const gh = {
   details: (cwd: string, number: number, url?: string, authority?: CheckAuthority) => invoke<PullRequest>("pr_details", { cwd, number, ...(url ? { url } : {}), ...(authority ? { authority } : {}) }),
   create: (cwd: string, title: string, body: string, base: string | null, draft: boolean, sessionId?: string) =>
     invoke<string>("pr_create", { cwd, title, body, base, draft, ...(sessionId ? { sessionId } : {}) }),
-  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string) => invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}) }),
+  merge: (cwd: string, number: number, method: "merge" | "squash" | "rebase" | "queue", url?: string, headSha?: string) =>
+    invoke<void>("pr_merge", { cwd, number, method, ...(url ? { url } : {}), ...(headSha ? { headSha } : {}) }),
+  setAutoMerge: (cwd: string, number: number, enable: boolean, method?: "merge" | "squash" | "rebase", url?: string) =>
+    invoke<void>("pr_set_auto_merge", { cwd, number, enable, ...(method ? { method } : {}), ...(url ? { url } : {}) }),
+  stack: (cwd: string, number: number) => invoke<PrStack | null>("pr_stack", { cwd, number }),
+  mergeStack: (cwd: string, entries: StackMergeEntry[], rootBase: string, method: "merge" | "squash" | "rebase") =>
+    invoke<MergeStackResult>("pr_merge_stack", { cwd, entries, rootBase, method }),
   /** After a merge: the head branch on GitHub, only when merged, in this repository and still at the merged head. */
   deleteBranch: (cwd: string, number: number, url?: string) => invoke<void>("pr_delete_branch", { cwd, number, ...(url ? { url } : {}) }),
   ready: (cwd: string, number: number, url?: string) => invoke<void>("pr_ready", { cwd, number, ...(url ? { url } : {}) }),
+};
+
+export interface StackItem {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  isDraft: boolean;
+  base: string;
+  head: string;
+  headSha: string;
+  isCurrent: boolean;
+  blockedBy?: number | null;
+  needsRebase: boolean;
+  retargetedTo?: string | null;
+  position: number;
+}
+
+export interface PrStack {
+  rootBase: string;
+  items: StackItem[];
+  openCount: number;
+  currentNumber: number;
+  nextOpenNumber?: number | null;
+  source: "github" | "graphite";
+  stackUrl?: string | null;
+}
+
+export interface StackMergeEntry {
+  number: number;
+  headSha: string;
+}
+
+export interface StackMergeFailure {
+  number: number;
+  reason: string;
+}
+
+export interface MergeStackResult {
+  merged: number[];
+  retargeted: number[];
+  failed?: StackMergeFailure | null;
+}
+
+export interface GraphiteBranch {
+  name: string;
+  parent: string;
+  needsRestack: boolean;
+  isCurrent: boolean;
+  prNumber?: number | null;
+}
+
+export interface GraphiteStackInfo {
+  rootBase: string;
+  currentBranch: string;
+  currentParent: string;
+  branches: GraphiteBranch[];
+  stackUrl?: string | null;
+}
+
+export type GraphiteState =
+  | { status: "disabled" }
+  | { status: "missing_cli"; installCommand: string; instructions: string }
+  | { status: "not_stacked" }
+  | { status: "ready"; stack: GraphiteStackInfo };
+
+export interface GraphiteSyncResult {
+  ok: boolean;
+  output: string;
+}
+
+export const graphite = {
+  state: (cwd: string) => invoke<GraphiteState>("graphite_state", { cwd }),
+  sync: (cwd: string) => invoke<GraphiteSyncResult>("graphite_sync", { cwd }),
 };
 
 // ---- built-in browser pages
@@ -3478,15 +3903,28 @@ export interface IssueFilter {
   /** `updated` (the default), `created` (newest), `created_asc` (oldest), `priority` (Linear). */
   sort?: string | null;
 }
+export const LINEAR_STATUS_EVENT = "linear_status";
+
 export interface LinearStatus {
   connected: boolean;
+  method?: "oauth" | "api_key" | string | null;
   viewer?: string | null;
+  workspace?: string | null;
+  scopes?: string[];
+  hasApiKey?: boolean;
+  connecting?: boolean;
+  lastError?: string | null;
 }
 export const issues = {
   list: (projectPath: string, provider: string, filter: IssueFilter) => invoke<Issue[]>("issues_list", { projectPath, provider, filter }),
   details: (projectPath: string, provider: string, id: string) => invoke<Issue>("issue_details", { projectPath, provider, id }),
   linearStatus: () => invoke<LinearStatus>("linear_status"),
   linearSetApiKey: (key: string) => invoke<LinearStatus>("linear_set_api_key", { key }),
+  linearOAuthStart: () => invoke<LinearStatus>("linear_oauth_start"),
+  linearOAuthPasteCallback: (link: string) => invoke<LinearStatus>("linear_oauth_paste_callback", { link }),
+  linearOAuthDisconnect: (clearApiKey = true) => invoke<LinearStatus>("linear_oauth_disconnect", { clearApiKey }),
+  linearOAuthRefresh: () => invoke<LinearStatus>("linear_oauth_refresh"),
+  linearOAuthCancel: () => invoke<LinearStatus>("linear_oauth_cancel"),
   linearTeams: () => invoke<IssueTeam[]>("linear_teams"),
   githubRepo: (projectPath: string) => invoke<string | null>("github_repo", { projectPath }),
   /** The GitHub account a project is connected to: the one its pushes land as, else the CLI's. */
@@ -3542,11 +3980,15 @@ export interface WorkCloudSession {
   modified: string;
 }
 
-/** When an agent nobody is using is stopped (#696). */
+/** When an agent nobody is using is stopped (#696) and default model styles (PRO-219). */
 export interface AgentSettings {
   readOnlyCommands: boolean;
   /** Minutes an agent may sit idle before it is stopped; 0 is never. */
   idleStopMinutes: number;
+  /** Output style passed to new Claude Code chats via `--settings` `outputStyle` (PRO-219). */
+  claudeOutputStyle?: string;
+  /** Personality passed to Codex chats via `-c personality=...` (PRO-219). */
+  codexPersonality?: string;
 }
 
 /** The idle limits Settings → Agents offers, as the Rust side accepts them; 0 is never. */
@@ -3556,6 +3998,8 @@ export const agentSettings = {
   get: () => invoke<AgentSettings>("agent_settings"),
   setReadOnlyCommands: (enabled: boolean) => invoke<AgentSettings>("set_read_only_commands", { enabled }),
   setIdleStopMinutes: (minutes: number) => invoke<AgentSettings>("set_agent_idle_stop_minutes", { minutes }),
+  setClaudeOutputStyle: (style: string) => invoke<AgentSettings>("set_claude_output_style", { style }),
+  setCodexPersonality: (personality: string) => invoke<AgentSettings>("set_codex_personality", { personality }),
 };
 
 /** The program an agent runs as (PRO-157): the one chosen in Settings, else the PATH's. */
@@ -3695,6 +4139,12 @@ export interface ExperimentalSettings {
   opencode?: boolean;
   /** Bots, AI employees with standing roles (PRO-459). Off, the app shows nothing of them and `terminalx bots` says so. */
   bots?: boolean;
+  /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
+  matrixWorkingIndicator?: boolean;
+  /** Expose TerminalX's built-in workspace tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
+  agentToolsMcp?: boolean;
+  /** Detect gt stacks in the active local workspace and run gt stack sync (PRO-259). */
+  graphiteStacks?: boolean;
 }
 
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
@@ -3708,6 +4158,9 @@ export const experimental = {
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
+  setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
+  setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
+  setGraphiteStacks: (graphiteStacks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { graphiteStacks }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
@@ -3968,11 +4421,59 @@ type RemoteEvent =
   | { kind: "message"; connectionId: string; message: unknown }
   | { kind: "identityChanged"; connectionIds: string[] };
 
+/** Single multiplexed Tauri event listener dispatching `cloud_remote_event` in O(1) by connectionId. */
+const remoteTransportsById = new Map<string, NativeWorkspaceTransport>();
+const remoteUnboundTransports = new Set<NativeWorkspaceTransport>();
+let remoteEventUnlisten: (() => void) | null = null;
+let remoteEventPromise: Promise<void> | null = null;
+
+function dispatchRemoteEvent(payload: RemoteEvent): void {
+  if (payload.kind === "identityChanged") {
+    for (const id of payload.connectionIds) {
+      remoteTransportsById.get(id)?.deliver(payload);
+    }
+    return;
+  }
+  const target = remoteTransportsById.get(payload.connectionId);
+  if (target) {
+    target.deliver(payload);
+    return;
+  }
+  for (const transport of remoteUnboundTransports) {
+    transport.deliver(payload);
+  }
+}
+
+async function ensureRemoteEventListener(): Promise<void> {
+  if (remoteEventUnlisten) return;
+  if (!remoteEventPromise) {
+    remoteEventPromise = listen<RemoteEvent>("cloud_remote_event", ({ payload }) => dispatchRemoteEvent(payload))
+      .then((unlisten) => {
+        if (remoteTransportsById.size === 0 && remoteUnboundTransports.size === 0) {
+          unlisten();
+        } else {
+          remoteEventUnlisten = unlisten;
+        }
+      })
+      .finally(() => {
+        remoteEventPromise = null;
+      });
+  }
+  await remoteEventPromise;
+}
+
+function releaseRemoteEventListenerIfIdle(): void {
+  if (remoteTransportsById.size === 0 && remoteUnboundTransports.size === 0 && remoteEventUnlisten) {
+    const unlisten = remoteEventUnlisten;
+    remoteEventUnlisten = null;
+    unlisten();
+  }
+}
+
 /** One supervised native connection, as the portable client's transport. */
 class NativeWorkspaceTransport implements WorkspaceTransport {
   private readonly messages = new Set<(message: unknown) => void>();
   private readonly states = new Set<(state: WorkspaceConnectionState) => void>();
-  private unlisten: (() => void) | null = null;
   private closed = false;
   private connectionId: string | null = null;
   /** Events that arrive before the attach call returns our id. */
@@ -3983,9 +4484,12 @@ class NativeWorkspaceTransport implements WorkspaceTransport {
 
   /** Listen first, so nothing the native side emits right after attaching is missed. */
   async listen(): Promise<void> {
-    const unlisten = await listen<RemoteEvent>("cloud_remote_event", ({ payload }) => this.route(payload));
-    if (this.closed) unlisten();
-    else this.unlisten = unlisten;
+    remoteUnboundTransports.add(this);
+    await ensureRemoteEventListener();
+    if (this.closed) {
+      remoteUnboundTransports.delete(this);
+      releaseRemoteEventListenerIfIdle();
+    }
   }
 
   get id(): string | null {
@@ -3993,10 +4497,13 @@ class NativeWorkspaceTransport implements WorkspaceTransport {
   }
 
   bind(connectionId: string): void {
+    if (this.closed) return;
+    remoteUnboundTransports.delete(this);
     this.connectionId = connectionId;
+    remoteTransportsById.set(connectionId, this);
     const early = this.early;
     this.early = [];
-    for (const event of early) this.route(event);
+    for (const event of early) this.deliver(event);
   }
 
   send(frame: { id: string; method: string; params?: unknown }): boolean {
@@ -4026,11 +4533,17 @@ class NativeWorkspaceTransport implements WorkspaceTransport {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.unlisten?.();
-    if (this.connectionId) void api.cloudRemoteDetach(this.connectionId).catch(() => undefined);
+    remoteUnboundTransports.delete(this);
+    if (this.connectionId) {
+      if (remoteTransportsById.get(this.connectionId) === this) {
+        remoteTransportsById.delete(this.connectionId);
+      }
+      void api.cloudRemoteDetach(this.connectionId).catch(() => undefined);
+    }
+    releaseRemoteEventListenerIfIdle();
   }
 
-  private route(payload: RemoteEvent): void {
+  deliver(payload: RemoteEvent): void {
     if (payload.kind === "identityChanged") {
       if (this.connectionId && payload.connectionIds.includes(this.connectionId)) this.emitState({ state: "stopped" });
       return;
@@ -4204,3 +4717,25 @@ export const actions = {
   /** The session's runs, oldest first: one per action tab still open, running or exited. */
   states: (sessionId: string) => invoke<ActionRun[]>("action_states", { sessionId }),
 };
+
+/** One signed-in hosted preview link for a workspace port (PRO-135). */
+export interface CloudWorkspacePreviewLink {
+  id: string;
+  workspaceId: string;
+  organizationId: string;
+  port: number;
+  hostname: string;
+  url: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface CloudWorkspacePreviewLinks {
+  links: CloudWorkspacePreviewLink[];
+  canManage: boolean;
+}
+
+export interface CloudWorkspacePreviewLinkRevoked {
+  revoked: boolean;
+  port: number;
+}

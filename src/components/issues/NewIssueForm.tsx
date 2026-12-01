@@ -19,6 +19,7 @@ import { AvatarStack, PeoplePicker, PeoplePickerAction } from "@/components/issu
 import { LabelChooser, LabelDot, PRIORITY_NAMES, PriorityIcon, useEscapeCancels } from "@/components/issues/IssueFields";
 import { groupWorkflowStates } from "@/components/issues/IssueStatusPicker";
 import { errorMessage, issues, type IssueTeam } from "@/lib/api";
+import { confirmInApp } from "@/lib/confirm";
 import { clearIssueDraft, draftHasContent, emptyIssueDraft, getIssueDraft, issueDraftRevision, setIssueDraft, type IssueDraft } from "@/lib/newIssueDrafts";
 import { isIssueOpError, issueOps, type IssueCreate, type IssueDetails, type IssueOptions, type IssueProvider, type IssueTemplate, type IssueUser } from "@/lib/issueOps";
 import { issueViewer } from "@/lib/issueViewer";
@@ -344,7 +345,7 @@ export function NewIssueForm({
 
   const header = (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-5 pb-3 pt-4">
-      <h2 className="mr-auto text-[15px] font-semibold leading-snug">New issue</h2>
+      <h2 className="mr-auto text-sm font-semibold leading-snug">New issue</h2>
       <Segmented<IssueProvider>
         aria-label="Create on"
         value={provider}
@@ -371,14 +372,14 @@ export function NewIssueForm({
     );
   }
 
-  const chip = "flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-veil-raised hover:text-foreground data-[state=open]:bg-veil-raised data-[state=open]:text-foreground";
+  const chip = "flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-2xs text-muted-foreground hover:bg-veil-raised hover:text-foreground data-[state=open]:bg-veil-raised data-[state=open]:text-foreground";
 
   return (
     <div ref={box} className="flex min-h-0 flex-1 flex-col" data-testid="new-issue">
       {header}
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
         <div className="flex flex-col gap-3 px-5 py-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] text-muted-foreground">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-2xs text-muted-foreground">
             {provider === "github" ? (
               <span className="min-w-0 truncate">
                 In <span className="font-mono text-foreground">{repo ?? "this project's repository"}</span>
@@ -413,7 +414,7 @@ export function NewIssueForm({
                         update((now) => ({ ...now, teamId: each.id, stateId: null, labels: [], assignees: [] }))
                       }
                     >
-                      <span className="font-mono text-[11px] text-faint">{each.key}</span>
+                      <span className="font-mono text-2xs text-faint">{each.key}</span>
                       <span className="truncate">{each.name}</span>
                     </DropdownMenuItem>
                   ))}
@@ -434,7 +435,7 @@ export function NewIssueForm({
                   {templates.map((each) => (
                     <DropdownMenuItem key={each.file} onSelect={() => chooseTemplate(each)} className="flex-col items-start gap-0">
                       <span>{each.name}</span>
-                      {each.about && <span className="text-[11px] text-faint">{each.about}</span>}
+                      {each.about && <span className="text-2xs text-faint">{each.about}</span>}
                     </DropdownMenuItem>
                   ))}
                   {template && (
@@ -485,7 +486,7 @@ export function NewIssueForm({
                 if (e.metaKey || e.ctrlKey) submit();
               }
             }}
-            className="w-full min-w-0 rounded-md bg-well px-2.5 py-1.5 text-[15px] font-semibold leading-snug outline-none placeholder:font-normal placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
+            className="w-full min-w-0 rounded-md bg-well px-2.5 py-1.5 text-sm font-semibold leading-snug outline-none placeholder:font-normal placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
           />
 
           <MarkdownEditor
@@ -661,14 +662,21 @@ export function NewIssueForm({
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
-            <span className="mr-auto min-w-0 text-[11px] text-faint">{bindingText("mod+enter")} to create · Esc to close, keeping the draft</span>
+            <span className="mr-auto min-w-0 text-2xs text-faint">{bindingText("mod+enter")} to create · Esc to close, keeping the draft</span>
             {draftHasContent(draft) && (
               <Button
                 variant="ghost"
                 size="sm"
                 aria-disabled={busy}
-                onClick={() => {
+                onClick={async () => {
                   if (busy) return;
+                  const yes = await confirmInApp({
+                    title: "Discard issue draft?",
+                    body: "The title, description, and fields you entered will be cleared.",
+                    action: "Discard draft",
+                    destructive: true,
+                  });
+                  if (!yes) return;
                   setReplacing(null);
                   update(() => emptyIssueDraft(draft.teamId));
                 }}

@@ -26,7 +26,7 @@ export function OrganizationConsoleLink({ organizationId, organizationName, memb
     <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-hairline p-3" data-testid="organization-console-link">
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium">API keys and webhooks</div>
-        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
           Integration keys for the public API and webhook endpoints of {organizationName} are managed in the web console.
         </p>
         {error && (

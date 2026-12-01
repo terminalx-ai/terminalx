@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { beginComposerSend, clearComposerSendError, composerSendScope, finishComposerSend, useComposerSend } from "./composerSends";
+import { beginComposerSend, clearComposerSendError, composerSendScope, finishComposerSend, noteLocalComposerProgress, useComposerSend } from "./composerSends";
 
 afterEach(cleanup);
 
@@ -33,6 +33,26 @@ it("keeps failure for remount and clears it on explicit recovery", () => {
   expect(second.result.current.error).toBeInstanceOf(Error);
   act(() => clearComposerSendError("recovery-owner"));
   expect(second.result.current.error).toBeNull();
+});
+
+it("does not restore a generic send error when progress beats its rejection", () => {
+  const backend = { kind: "local", key: "local-session", logSessionId: "local-session" };
+  const key = composerSendScope(backend, "tab");
+  const message = { text: "follow up", images: [], pressedAt: 1, afterSeq: 5 };
+  const operation = beginComposerSend(key, message)!;
+  noteLocalComposerProgress(backend.logSessionId, "tab", 6);
+  finishComposerSend(key, operation, new Error("disconnected"));
+  const view = renderHook(() => useComposerSend(key));
+  expect(view.result.current.error).toBeNull();
+  expect(view.result.current.pending).toBeNull();
+
+  act(() => {
+    const next = beginComposerSend(key, { ...message, afterSeq: 7 })!;
+    noteLocalComposerProgress(backend.logSessionId, "tab", 6);
+    finishComposerSend(key, next, new Error("new failure"));
+  });
+  expect(view.result.current.error).toEqual(new Error("new failure"));
+  act(() => clearComposerSendError(key));
 });
 
 it("keeps the same mailbox owner through generations while fencing distinct destinations", () => {

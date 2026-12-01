@@ -178,7 +178,7 @@ export function OrchestratorTab() {
   const ready = settings !== null;
   return (
     <div className="flex flex-col gap-5 @container/orchestrator" data-testid="orchestrator-settings">
-      <p className="text-[13px] text-muted-foreground">How a lead session splits work across worker sessions: whether it asks first, how far it may split, the permissions its workers run with, which model each kind of piece starts on, and the limits a run stays inside. A repository can answer for itself in its own settings.</p>
+      <p className="text-xs text-muted-foreground">How a lead session splits work across worker sessions: whether it asks first, how far it may split, the permissions its workers run with, which model each kind of piece starts on, and the limits a run stays inside. A repository can answer for itself in its own settings.</p>
       <div className="grid items-start gap-5 @[38rem]/orchestrator:grid-cols-2">
         <Card title="Runs">
           <CardRow><RegisteredSetting setting="orchestrator.requireApproval"
@@ -268,7 +268,7 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Orchestrator</div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium">Ask before a run starts</div>
+            <div className="text-xs font-medium">Ask before a run starts</div>
             <div className="text-xs leading-relaxed text-muted-foreground">Off: a lead in this repository starts its workers without showing you the plan.</div>
           </div>
           <Segmented<Approval>
@@ -285,14 +285,14 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium">Pieces per run, at most</div>
+            <div className="text-xs font-medium">Pieces per run, at most</div>
             <div className="text-xs leading-relaxed text-muted-foreground">Leave empty to follow the default.</div>
           </div>
           <NumberField label={`Pieces per run in ${project.name}, at most`} value={own.pieceLimit} placeholder={settings ? String(settings.pieceLimit) : ""} min={1} max={MAX_PIECES} disabled={!ready} onSave={(limit) => void save({ project: projectPath, pieceLimit: limit })} />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium">Workers run in</div>
+            <div className="text-xs font-medium">Workers run in</div>
             <div className="text-xs leading-relaxed text-muted-foreground">Push, merge and deploy stay blocked by deny rules in every mode.</div>
           </div>
           <select aria-label={`Workers of ${project.name} run in`} className={selectClass} value={own.workerMode ?? ""} disabled={!ready} onChange={(event) => void save({ project: projectPath, workerMode: event.target.value || null })}>
@@ -302,7 +302,7 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium">Tries per piece</div>
+            <div className="text-xs font-medium">Tries per piece</div>
             <div className="text-xs leading-relaxed text-muted-foreground">Retry, raise effort, then move up a model. Leave empty to follow the default.</div>
           </div>
           <NumberField label={`Tries per piece in ${project.name}`} value={own.triesPerPiece} placeholder={settings ? String(settings.triesPerPiece) : ""} min={1} max={MAX_TRIES} disabled={!ready} onSave={(tries) => void save({ project: projectPath, triesPerPiece: tries })} />
@@ -314,7 +314,7 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         ] as const).map(([key, title, hint, offLabel, offText, bounds]) => (
           <div key={key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium">{title}</div>
+              <div className="text-xs font-medium">{title}</div>
               <div className="text-xs leading-relaxed text-muted-foreground">{hint} Leave empty to follow the default.</div>
             </div>
             <CapField label={`${title} in ${project.name}`} offLabel={offLabel} offText={offText} value={own[key]} placeholder={capPlaceholder(settings?.[key])} disabled={!ready} {...bounds} onSave={(value) => void save({ project: projectPath, [key]: value })} />
@@ -322,7 +322,7 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         ))}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium">Raise effort no higher than</div>
+            <div className="text-xs font-medium">Raise effort no higher than</div>
             <div className="text-xs leading-relaxed text-muted-foreground">Past this, the next model up is tried.</div>
           </div>
           <select aria-label={`Raise effort in ${project.name} no higher than`} className={selectClass} value={own.effortCeiling ?? ""} disabled={!ready} onChange={(event) => void save({ project: projectPath, effortCeiling: event.target.value || null })}>
@@ -332,7 +332,7 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium">A verifier reads a diff over</div>
+            <div className="text-xs font-medium">A verifier reads a diff over</div>
             <div className="text-xs leading-relaxed text-muted-foreground">Changed lines. A smaller result whose commands pass is accepted without a model. Leave empty to follow the default.</div>
           </div>
           <NumberField wide min={1} max={MAX_DIFF_LINES} label={`Changed lines a result in ${project.name} is accepted at without a verifier, at most`} value={own.reviewDiffLines} placeholder={settings ? String(settings.reviewDiffLines) : ""} disabled={!ready} onSave={(lines) => void save({ project: projectPath, reviewDiffLines: lines })} />

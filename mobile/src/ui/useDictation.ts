@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Platform } from "react-native";
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from "expo-speech-recognition";
 
 /** How many of the last loudness readings the waveform draws, newest last. */
@@ -9,11 +10,21 @@ const quiet = () => Array<number>(WAVE_LENGTH).fill(0);
 const QUIET = new Set(["aborted", "no-speech", "speech-timeout"]);
 
 /**
+ * Whether the phone can dictate. An Android phone may have no speech recognition service at all (none
+ * installed, or turned off), where the Mic would only ever fail: it is not offered there. iOS always has one.
+ */
+export function recognitionAvailable(os: string = Platform.OS): boolean {
+  if (os !== "android") return true;
+  try { return ExpoSpeechRecognitionModule.isRecognitionAvailable(); } catch { return false; }
+}
+
+/**
  * Speaking into the composer: the system's own speech recognition, in the
  * phone's language, with words arriving as they are said. `onText` is given
  * all that was said since `start`, to set after what was already typed.
  */
 export function useDictation(onText: (said: string) => void) {
+  const [available] = useState(() => recognitionAvailable());
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // How loud the voice has been, 0 to 1, a reading every 80 ms: what the waveform draws.
@@ -57,5 +68,5 @@ export function useDictation(onText: (said: string) => void) {
   const stop = () => { ExpoSpeechRecognitionModule.stop(); setListening(false); };
   /** Stops listening and hears nothing more: for a cancel (the caller puts back what was typed before) or a send. */
   const cancel = () => { heard.current = false; ExpoSpeechRecognitionModule.abort(); setListening(false); setLevels(quiet()); };
-  return { listening, levels, error, start, stop, cancel, clearError: () => setError(null) };
+  return { available, listening, levels, error, start, stop, cancel, clearError: () => setError(null) };
 }

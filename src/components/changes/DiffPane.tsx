@@ -9,11 +9,14 @@ import type { ReviewAnchor, ReviewComment } from "@/lib/reviewComments";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { MergeView, unifiedMergeView } from "@codemirror/merge";
 import { whitespaceDiff } from "@/lib/diffOptions";
-import { diffPhrases, languageFor, raccoonHighlight, raccoonTheme } from "@/lib/codemirror";
+import { diffPhrases, languageFor, loadLanguageFor, raccoonTheme } from "@/lib/codemirror";
+import { codeMirrorThemeExtension } from "@/lib/codeThemesEditor";
+import { usePrefs } from "@/lib/prefs";
+import { useTheme } from "@/lib/theme";
 
 /**
  * A whole-file diff. Unified draws one column with deletions inline; split
@@ -61,6 +64,12 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
     target.focus({ preventScroll: true });
     clearThreadFocus(focus.nonce);
   }, [focus, mounts, unplaced]);
+  const { codeTheme } = usePrefs();
+  const { resolvedMode } = useTheme();
+  const codeThemeRef = useRef({ codeTheme, resolvedMode });
+  codeThemeRef.current = { codeTheme, resolvedMode };
+  const codeThemeSlotRef = useRef<Compartment | null>(null);
+  const viewsRef = useRef<EditorView[]>([]);
   const commentsKey = JSON.stringify(attached);
   const host = useRef<HTMLDivElement>(null);
   const scroll = useRef({ top: 0, left: 0, outerTop: 0, outerLeft: 0 });
@@ -79,9 +88,16 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
       }),
     });
     controller.current = comments;
-    const common = [raccoonTheme, diffPhrases, raccoonHighlight, languageFor(path), EditorView.editable.of(false), EditorState.readOnly.of(true), lineNumbers(), ...(wrap ? [EditorView.lineWrapping] : [])];
+    const langSlot = new Compartment();
+    const codeThemeSlot = new Compartment();
+    codeThemeSlotRef.current = codeThemeSlot;
+    const initialLang = languageFor(path);
+    const initialHighlight = codeMirrorThemeExtension(codeThemeRef.current.codeTheme, codeThemeRef.current.resolvedMode);
+    const common = [raccoonTheme, diffPhrases, codeThemeSlot.of(initialHighlight), langSlot.of(initialLang), EditorView.editable.of(false), EditorState.readOnly.of(true), lineNumbers(), ...(wrap ? [EditorView.lineWrapping] : [])];
     let dispose: () => void;
     let scroller: HTMLElement;
+    const views: EditorView[] = [];
+    viewsRef.current = views;
     if (mode === "split") {
       const a = comments?.extensions("before"), b = comments?.extensions("after");
       const mv = new MergeView({
@@ -94,6 +110,7 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
         gutter: true,
       });
       a?.attach(mv.a); b?.attach(mv.b);
+      views.push(mv.a, mv.b);
       scroller = mv.b.scrollDOM;
       dispose = () => mv.destroy();
     } else {
@@ -109,8 +126,15 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
         }),
       });
       b?.attach(view);
+      views.push(view);
       scroller = view.scrollDOM;
       dispose = () => view.destroy();
+    }
+    if (Array.isArray(initialLang) && initialLang.length === 0) {
+      void loadLanguageFor(path).then((ext) => {
+        if (!alive || (Array.isArray(ext) && ext.length === 0)) return;
+        for (const v of views) v.dispatch({ effects: langSlot.reconfigure(ext) });
+      }).catch(() => {});
     }
     comments?.update(); setSelection(null);
     const frame = requestAnimationFrame(() => {
@@ -120,18 +144,26 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
     });
     return () => {
       alive = false; comments?.destroy(); controller.current = null; setMounts(new Map());
+      viewsRef.current = [];
+      codeThemeSlotRef.current = null;
       cancelAnimationFrame(frame);
       scroll.current = { top: scroller.scrollTop, left: scroller.scrollLeft, outerTop: el.scrollTop, outerLeft: el.scrollLeft };
       dispose();
     };
   }, [path, before, after, mode, wrap, hideWhitespace, enabled, commentable, base, originalPath]);
+  useEffect(() => {
+    const slot = codeThemeSlotRef.current;
+    if (!slot || viewsRef.current.length === 0) return;
+    const ext = codeMirrorThemeExtension(codeTheme, resolvedMode);
+    for (const v of viewsRef.current) v.dispatch({ effects: slot.reconfigure(ext) });
+  }, [codeTheme, resolvedMode]);
   useEffect(() => { controller.current?.update(); }, [commentsKey]);
   const draftHere = attached.some((c) => c.id === REVIEW_DRAFT_ID) && mounts.has(REVIEW_DRAFT_ID);
   const placeDraft = review?.placeDraft;
   // Before paint: a slow diff may already show the draft above it, and the two cards must never both be on screen.
   useLayoutEffect(() => draftHere && placeDraft ? placeDraft() : undefined, [draftHere, placeDraft]);
   return <div className={cn("flex flex-col", !stacked && "h-full min-h-0")}>
-    {selection && commentable && <div className="flex shrink-0 items-center gap-2 px-2 py-1 text-[11px] text-muted-foreground">
+    {selection && commentable && <div className="flex shrink-0 items-center gap-2 px-2 py-1 text-2xs text-muted-foreground">
       <Button size="xs" variant="secondary" disabled={review?.busy} onClick={() => review?.start(selection)} title={`${bindingText("mod+shift+m")} on a line also adds a comment; Shift-click + for a range`}>Comment on selection</Button>
     </div>}
     <div ref={host} className={cn("diff-pane select-text", !stacked && "min-h-0 flex-1 overflow-auto scrollbar-thin")} />

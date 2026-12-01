@@ -123,7 +123,7 @@ export function ComputerUseRows() {
           return (
             <div key={permission.id} className="ml-3 flex items-center justify-between gap-4 border-l border-hairline py-1.5 pl-3">
               <div className="min-w-0">
-                <div className="text-[13px]">{permission.label}</div>
+                <div className="text-xs">{permission.label}</div>
                 <div className="text-xs leading-relaxed text-muted-foreground">{permission.description}</div>
               </div>
               <Button

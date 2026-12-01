@@ -99,19 +99,234 @@ fn emit_event(app: &AppHandle, event: DictationEvent) {
     let _ = app.emit("dictation", event);
 }
 
-/// System output volume, read and written through AppleScript. Best effort:
-/// a failure here must never stop a dictation.
+/// System output muting via native CoreAudio (`kAudioDevicePropertyMute`),
+/// avoiding blocking `osascript` subprocesses on the macOS main thread (P-35).
+/// Falls back to an off-main-thread serialized `osascript` worker only when
+/// the active output device does not expose a settable CoreAudio mute property.
 #[cfg(target_os = "macos")]
 mod volume {
+    use std::ffi::c_void;
     use std::process::Command;
+    use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
-    pub fn get() -> Option<u8> {
-        let out = Command::new("osascript").args(["-e", "output volume of (get volume settings)"]).output().ok()?;
-        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    #[repr(C)]
+    struct AudioObjectPropertyAddress {
+        m_selector: u32,
+        m_scope: u32,
+        m_element: u32,
     }
 
-    pub fn set(level: u8) {
-        let _ = Command::new("osascript").args(["-e", &format!("set volume output volume {level}")]).output();
+    const AUDIO_OBJECT_SYSTEM: u32 = 1;
+    const PROP_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
+    const PROP_MUTE: u32 = u32::from_be_bytes(*b"mute");
+    const SCOPE_GLOBAL: u32 = u32::from_be_bytes(*b"glob");
+    const SCOPE_OUTPUT: u32 = u32::from_be_bytes(*b"outp");
+    const ELEMENT_MAIN: u32 = 0;
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectHasProperty(
+            in_object_id: u32,
+            in_address: *const AudioObjectPropertyAddress,
+        ) -> u8;
+        fn AudioObjectIsPropertySettable(
+            in_object_id: u32,
+            in_address: *const AudioObjectPropertyAddress,
+            out_is_settable: *mut u8,
+        ) -> i32;
+        fn AudioObjectGetPropertyData(
+            in_object_id: u32,
+            in_address: *const AudioObjectPropertyAddress,
+            in_qualifier_data_size: u32,
+            in_qualifier_data: *const c_void,
+            io_data_size: *mut u32,
+            out_data: *mut c_void,
+        ) -> i32;
+        fn AudioObjectSetPropertyData(
+            in_object_id: u32,
+            in_address: *const AudioObjectPropertyAddress,
+            in_qualifier_data_size: u32,
+            in_qualifier_data: *const c_void,
+            in_data_size: u32,
+            in_data: *const c_void,
+        ) -> i32;
+    }
+
+    pub enum Restore {
+        CoreAudio { device: u32, element: u32, was_muted: u32 },
+        Osascript(Arc<Mutex<Option<u8>>>),
+    }
+
+    enum WorkerOp {
+        Mute(Arc<Mutex<Option<u8>>>),
+        Restore(Arc<Mutex<Option<u8>>>),
+    }
+
+    fn worker() -> &'static Mutex<mpsc::Sender<WorkerOp>> {
+        static WORKER: OnceLock<Mutex<mpsc::Sender<WorkerOp>>> = OnceLock::new();
+        WORKER.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<WorkerOp>();
+            let _ = std::thread::Builder::new()
+                .name("dictation-volume".into())
+                .spawn(move || {
+                    for op in rx {
+                        match op {
+                            WorkerOp::Mute(slot) => {
+                                let level = Command::new("osascript")
+                                    .args(["-e", "output volume of (get volume settings)"])
+                                    .output()
+                                    .ok()
+                                    .and_then(|out| {
+                                        String::from_utf8_lossy(&out.stdout).trim().parse::<u8>().ok()
+                                    });
+                                if let Some(l) = level {
+                                    let _ = Command::new("osascript")
+                                        .args(["-e", "set volume output volume 0"])
+                                        .output();
+                                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
+                                }
+                            }
+                            WorkerOp::Restore(slot) => {
+                                let level = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                                if let Some(l) = level {
+                                    let _ = Command::new("osascript")
+                                        .args(["-e", &format!("set volume output volume {l}")])
+                                        .output();
+                                }
+                            }
+                        }
+                    }
+                });
+            Mutex::new(tx)
+        })
+    }
+
+    fn default_output_device() -> Option<u32> {
+        let addr = AudioObjectPropertyAddress {
+            m_selector: PROP_DEFAULT_OUTPUT_DEVICE,
+            m_scope: SCOPE_GLOBAL,
+            m_element: ELEMENT_MAIN,
+        };
+        let mut device: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: `addr`, `size`, and `device` point to valid aligned stack memory.
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                AUDIO_OBJECT_SYSTEM,
+                &addr,
+                0,
+                std::ptr::null(),
+                &mut size,
+                (&mut device as *mut u32).cast(),
+            )
+        };
+        (status == 0 && device != 0).then_some(device)
+    }
+
+    fn try_coreaudio_mute() -> Option<Option<Restore>> {
+        let device = default_output_device()?;
+        for element in [ELEMENT_MAIN, 1] {
+            let addr = AudioObjectPropertyAddress {
+                m_selector: PROP_MUTE,
+                m_scope: SCOPE_OUTPUT,
+                m_element: element,
+            };
+            // SAFETY: Valid address struct and device ID returned by CoreAudio.
+            if unsafe { AudioObjectHasProperty(device, &addr) } == 0 {
+                continue;
+            }
+            let mut settable: u8 = 0;
+            // SAFETY: Valid pointers for out_is_settable.
+            if unsafe { AudioObjectIsPropertySettable(device, &addr, &mut settable) } != 0
+                || settable == 0
+            {
+                continue;
+            }
+            let mut muted: u32 = 0;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            // SAFETY: Valid pointers for reading u32 mute state.
+            if unsafe {
+                AudioObjectGetPropertyData(
+                    device,
+                    &addr,
+                    0,
+                    std::ptr::null(),
+                    &mut size,
+                    (&mut muted as *mut u32).cast(),
+                )
+            } != 0
+            {
+                continue;
+            }
+            if muted != 0 {
+                // Already muted: nothing to change or restore.
+                return Some(None);
+            }
+            let one: u32 = 1;
+            // SAFETY: Valid pointers for writing u32 mute state.
+            if unsafe {
+                AudioObjectSetPropertyData(
+                    device,
+                    &addr,
+                    0,
+                    std::ptr::null(),
+                    std::mem::size_of::<u32>() as u32,
+                    (&one as *const u32).cast(),
+                )
+            } == 0
+            {
+                return Some(Some(Restore::CoreAudio {
+                    device,
+                    element,
+                    was_muted: muted,
+                }));
+            }
+        }
+        None
+    }
+
+    pub fn mute() -> Option<Restore> {
+        if let Some(handled) = try_coreaudio_mute() {
+            return handled;
+        }
+        // Fallback: dispatch off the main thread so UI/IPC never blocks on osascript.
+        let slot = Arc::new(Mutex::new(None));
+        if let Ok(tx) = worker().lock() {
+            let _ = tx.send(WorkerOp::Mute(Arc::clone(&slot)));
+        }
+        Some(Restore::Osascript(slot))
+    }
+
+    pub fn restore(target: Restore) {
+        match target {
+            Restore::CoreAudio {
+                device,
+                element,
+                was_muted,
+            } => {
+                let addr = AudioObjectPropertyAddress {
+                    m_selector: PROP_MUTE,
+                    m_scope: SCOPE_OUTPUT,
+                    m_element: element,
+                };
+                // SAFETY: Valid pointers for restoring u32 mute state on the same device.
+                let _ = unsafe {
+                    AudioObjectSetPropertyData(
+                        device,
+                        &addr,
+                        0,
+                        std::ptr::null(),
+                        std::mem::size_of::<u32>() as u32,
+                        (&was_muted as *const u32).cast(),
+                    )
+                };
+            }
+            Restore::Osascript(slot) => {
+                if let Ok(tx) = worker().lock() {
+                    let _ = tx.send(WorkerOp::Restore(slot));
+                }
+            }
+        }
     }
 }
 
@@ -507,13 +722,13 @@ mod mac {
         capture: audio::Capture,
         frames: Receiver<Vec<f32>>,
         opening: audio::Opening,
-        restore_volume: Option<u8>,
+        restore_volume: Option<volume::Restore>,
     }
 
     pub struct Active {
         capture: Option<audio::Capture>,
         route: Route,
-        restore_volume: Option<u8>,
+        restore_volume: Option<volume::Restore>,
     }
     // Apple's handles are only touched on the main thread; the mutex in
     // `Dictation` just moves the bundle between commands.
@@ -655,9 +870,7 @@ mod mac {
         fn open_capture(&self) -> Result<Opened, String> {
             let settings = crate::store::settings::load();
             let restore = if settings.transcription_mute {
-                let level = volume::get();
-                volume::set(0);
-                level
+                volume::mute()
             } else {
                 None
             };
@@ -665,8 +878,8 @@ mod mac {
             match audio::Capture::start(settings.transcription_input_device.clone(), tx) {
                 Ok((capture, opening)) => Ok(Opened { capture, frames: rx, opening, restore_volume: restore }),
                 Err(e) => {
-                    if let Some(l) = restore {
-                        volume::set(l);
+                    if let Some(target) = restore {
+                        volume::restore(target);
                     }
                     Err(format!("{e:#}"))
                 }
@@ -698,6 +911,13 @@ mod mac {
             if *closing { return Err("Dictation is shutting down.".into()); }
             let spec = crate::transcription::catalog::find(id).ok_or_else(|| format!("unknown model {id}"))?;
             let path = crate::transcription::download::model_path(spec).map_err(|e| e.to_string())?;
+            // Reject symlinks or non-regular files early before opening the mic;
+            // full O_NOFOLLOW + pinned SHA-256 verification runs on the worker thread (S-34).
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && meta.len() == spec.size_bytes => {}
+                Ok(_) => return Err("The speech model file is invalid. Re-download it under Settings → Transcription.".into()),
+                Err(err) => return Err(format!("The speech model could not be read: {err}")),
+            }
             // Open first: what is said while the model loads is kept in the
             // frame channel and fed to it as soon as it is ready.
             let Opened { capture, frames, opening, restore_volume } = self.open_capture()?;
@@ -1059,8 +1279,8 @@ mod mac {
                         task.cancel();
                     }
                 }
-                if let Some(level) = active.restore_volume.take() {
-                    volume::set(level);
+                if let Some(target) = active.restore_volume.take() {
+                    volume::restore(target);
                 }
                 drop(active);
             }
@@ -1127,8 +1347,8 @@ mod mac {
             };
             if let Some(mut a) = taken {
                 self.clear_personalization();
-                if let Some(level) = a.restore_volume.take() {
-                    volume::set(level);
+                if let Some(target) = a.restore_volume.take() {
+                    volume::restore(target);
                 }
                 // A recogniser that finishes a stopped dictation with no words,
                 // over audio that never held a single non-zero sample, was
@@ -1292,62 +1512,46 @@ mod mac {
         }
 
         #[test]
-        fn creating_dictation_does_not_consult_the_permission_gateway() {
+        fn permission_gateway_flows_and_denied_messages() {
+            // Creating dictation does not consult the permission gateway.
             let gateway = Arc::new(PermissionGateway::asking());
-
             let _dictation = Dictation::with_permissions(gateway.clone());
-
             assert!(gateway.calls.lock().unwrap().is_empty());
-        }
 
-        #[test]
-        fn an_apple_dictation_start_requests_both_undecided_permissions() {
+            // Apple dictation requests both undecided permissions.
             let gateway = Arc::new(PermissionGateway::asking());
             let result = Arc::new(Mutex::new(None));
             let reported = result.clone();
-
             let start = permission::begin(gateway.clone(), true, move |outcome| {
                 *reported.lock().unwrap() = Some(outcome);
             });
-
             assert!(matches!(start, permission::Start::Pending));
             assert_eq!(
                 gateway.calls.lock().unwrap().as_slice(),
                 ["microphone_status", "speech_status", "request_microphone", "request_speech"]
             );
             assert_eq!(*result.lock().unwrap(), Some(Ok(())));
-        }
 
-        #[test]
-        fn a_local_dictation_start_never_consults_speech_permission() {
+            // Local dictation never consults speech permission.
             let gateway = Arc::new(PermissionGateway::asking());
-
             let start = permission::begin(gateway.clone(), false, |_| {});
-
             assert!(matches!(start, permission::Start::Pending));
             assert_eq!(gateway.calls.lock().unwrap().as_slice(), ["microphone_status", "request_microphone"]);
-        }
 
-        #[test]
-        fn denied_microphone_message_names_the_pane_and_leaves_the_key_to_the_frontend() {
             // The frontend titles the row and puts the reader's own shortcut in place of this phrase.
             assert_eq!(
                 MIC_DENIED,
                 "Dictation needs it. Turn TerminalX on in System Settings › Privacy & Security › Microphone, then press the dictation shortcut again."
             );
             assert!(MIC_DENIED.contains("the dictation shortcut"));
-        }
 
-        #[test]
-        fn either_denied_permission_stops_apple_dictation_before_a_request() {
+            // Either denied permission stops Apple dictation before a request.
             for (microphone, speech, expected) in [
                 (permission::Status::Denied, permission::Status::Ask, permission::Kind::Microphone),
                 (permission::Status::Granted, permission::Status::Denied, permission::Kind::SpeechRecognition),
             ] {
                 let gateway = Arc::new(PermissionGateway::with_statuses(microphone, speech));
-
                 let start = permission::begin(gateway.clone(), true, |_| panic!("a denied permission cannot complete successfully"));
-
                 match start {
                     permission::Start::Denied(kind) => assert_eq!(kind, expected),
                     _ => panic!("a denied permission must stop before prompting"),
@@ -1363,34 +1567,22 @@ mod mac {
         }
 
         #[test]
-        fn a_local_final_names_the_segment_its_partials_did_and_carries_the_raw_words() {
+        fn local_settlement_formats_output_noise_and_empty_speech() {
             assert_eq!(
                 settled("fix the build", NoiseStatus::Disabled, |raw| format!("{raw}.")),
                 serde_json::json!({ "kind": "final", "text": "fix the build.", "raw": "fix the build", "segment": 0 })
             );
-        }
-
-        #[test]
-        fn speech_the_noise_guard_rejects_settles_as_no_text_with_the_words_it_takes_back() {
             let noise = NoiseResult::new(NoiseStatus::NoSpeech);
             assert_eq!(
                 settled("Thank you.", NoiseStatus::NoSpeech, |raw| noise.apply(raw.to_string())),
                 serde_json::json!({ "kind": "final", "text": "", "raw": "Thank you.", "segment": 0 })
             );
-        }
-
-        #[test]
-        fn sound_with_no_words_in_it_says_nothing_was_recognised() {
             for noise in [NoiseStatus::Disabled, NoiseStatus::Speech, NoiseStatus::Unavailable] {
                 assert_eq!(
                     settled(" ", noise, |raw| raw.to_string()),
                     serde_json::json!({ "kind": "error", "message": NOT_RECOGNISED })
                 );
             }
-        }
-
-        #[test]
-        fn no_words_and_no_speech_settle_quietly() {
             assert_eq!(
                 settled("", NoiseStatus::NoSpeech, |_| String::new()),
                 serde_json::json!({ "kind": "final", "text": "", "raw": "", "segment": 0 })
@@ -1398,29 +1590,13 @@ mod mac {
         }
 
         #[test]
-        fn a_buffer_of_zeroes_is_silence() {
+        fn silence_detection_thresholds() {
             assert!(is_silent(&vec![0.0; SECOND]));
-        }
-
-        #[test]
-        fn nothing_at_all_is_silence() {
             assert!(is_silent(&[]));
-        }
-
-        #[test]
-        fn a_buffer_under_a_quarter_second_is_silence_however_loud() {
             assert!(is_silent(&vec![0.8; SECOND / 4 - 1]));
-        }
-
-        #[test]
-        fn one_faint_sample_in_a_long_buffer_is_not_silence() {
             let mut samples = vec![0.0f32; SECOND];
             samples[SECOND / 2] = -0.0001;
             assert!(!is_silent(&samples));
-        }
-
-        #[test]
-        fn a_quarter_second_of_speech_is_not_silence() {
             assert!(!is_silent(&vec![0.2; SECOND / 4]));
         }
 
@@ -1430,147 +1606,82 @@ mod mac {
         const PLACEHOLDER: Option<(f64, f64)> = Some((0.0, 0.0));
 
         #[test]
-        fn placeholder_partials_share_one_utterance() {
+        fn apple_segment_tracker_utterance_and_restart_boundaries() {
+            // Placeholder partials share one utterance; a settled result closes it.
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
-            assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
-        }
-
-        #[test]
-        fn a_settled_result_closes_the_open_utterance_and_keeps_its_identity() {
-            let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(Some((0.0, 1.26)), false), Some(0));
-        }
-
-        #[test]
-        fn speech_after_a_settled_utterance_starts_a_new_one() {
-            // one.aiff: "Fix the build, please" [1.5 s] "Then run the test for it".
-            let mut segments = AppleSegmentTracker::default();
-            assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
-            assert_eq!(segments.observe(Some((0.0, 1.26)), false), Some(0));
+            // Speech after a settled utterance starts a new one.
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
             assert_eq!(segments.observe(Some((3.12, 4.23)), false), Some(1));
-        }
 
-        #[test]
-        fn a_burst_of_utterances_is_told_apart_without_timing() {
-            // two.aiff: three results in one tick after a cold start.
+            // Burst of utterances told apart without timing.
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(Some((0.0, 6.72)), false), Some(0));
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
             assert_eq!(segments.observe(Some((7.14, 8.25)), false), Some(1));
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(2));
-        }
 
-        #[test]
-        fn a_settled_utterance_corrected_again_keeps_its_identity() {
+            // Settled utterance corrected again keeps its identity, even while the next is open.
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(Some((0.20, 1.40)), false), Some(0));
             assert_eq!(segments.observe(Some((0.18, 1.45)), false), Some(0));
-        }
 
-        #[test]
-        fn a_settled_utterance_corrected_again_keeps_its_identity_while_the_next_is_open() {
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(Some((0.0, 1.26)), false), Some(0));
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
             assert_eq!(segments.observe(Some((0.0, 1.30)), false), Some(0));
-            // The open utterance is still open, and still the same one.
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
             assert_eq!(segments.observe(Some((3.12, 4.23)), false), Some(1));
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(2));
-        }
 
-        #[test]
-        fn a_settled_result_after_the_previous_range_is_a_new_utterance() {
+            // Settled result after the previous range is a new utterance.
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(Some((0.20, 1.40)), false), Some(0));
             assert_eq!(segments.observe(Some((2.95, 3.60)), false), Some(1));
-        }
 
-        #[test]
-        fn a_final_result_closes_its_utterance() {
+            // Final and empty-final results close the open utterance.
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(PLACEHOLDER, true), Some(0));
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
-        }
 
-        #[test]
-        fn an_empty_final_closes_the_open_utterance() {
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(None, true), None);
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
-        }
 
-        #[test]
-        fn a_restarted_request_continues_segment_numbering() {
+            // Restarted request continues segment numbering across reset timestamps.
             let mut segments = AppleSegmentTracker::default();
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(0));
             assert_eq!(segments.observe(Some((4.20, 5.10)), false), Some(0));
-
             segments.restart_request();
-
-            // Timestamps start over, so a range inside the old one is still new.
             assert_eq!(segments.observe(PLACEHOLDER, false), Some(1));
             assert_eq!(segments.observe(Some((0.10, 0.80)), false), Some(1));
         }
 
         #[test]
-        fn an_early_final_restarts_recognition() {
+        fn restart_decision_and_no_speech_rules() {
             assert_eq!(restart_decision(true, false, true, true, 0, RESTART_INTERVAL), RestartDecision::Restart);
-        }
-
-        #[test]
-        fn a_partial_result_does_not_restart() {
             assert_eq!(restart_decision(false, false, true, true, 0, RESTART_INTERVAL), RestartDecision::Ignore);
-        }
-
-        #[test]
-        fn a_final_requested_by_stop_finishes() {
             assert_eq!(restart_decision(true, true, true, true, 0, RESTART_INTERVAL), RestartDecision::Finish);
-        }
-
-        #[test]
-        fn an_old_generation_cannot_restart() {
             assert_eq!(restart_decision(true, false, false, true, 0, RESTART_INTERVAL), RestartDecision::Ignore);
-        }
-
-        #[test]
-        fn a_closed_capture_cannot_restart() {
             assert_eq!(restart_decision(true, false, true, false, 0, RESTART_INTERVAL), RestartDecision::Ignore);
-        }
-
-        #[test]
-        fn a_restart_inside_the_rate_limit_fails_visible() {
             assert_eq!(
                 restart_decision(true, false, true, true, 1, RESTART_INTERVAL - Duration::from_millis(1)),
                 RestartDecision::Fail
             );
-        }
-
-        #[test]
-        fn a_session_at_the_restart_limit_fails_visible() {
-            assert_eq!(restart_decision(true, false, true, true, MAX_RESTARTS, RESTART_INTERVAL), RestartDecision::Fail);
-        }
-
-        #[test]
-        fn thirty_spaced_restarts_are_bounded_by_the_session_cap() {
             for completed in 0..MAX_RESTARTS {
                 assert_eq!(restart_decision(true, false, true, true, completed, RESTART_INTERVAL), RestartDecision::Restart);
             }
             assert_eq!(restart_decision(true, false, true, true, MAX_RESTARTS, RESTART_INTERVAL), RestartDecision::Fail);
-        }
 
-        #[test]
-        fn the_no_speech_error_is_restartable() {
             assert!(is_no_speech_error(NO_SPEECH_DOMAIN, NO_SPEECH_CODE));
             assert!(!is_no_speech_error("NSURLErrorDomain", NO_SPEECH_CODE));
             assert!(!is_no_speech_error(NO_SPEECH_DOMAIN, 1));

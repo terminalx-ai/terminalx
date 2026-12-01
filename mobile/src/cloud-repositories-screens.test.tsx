@@ -31,7 +31,7 @@ vi.mock("react-native", async () => {
 });
 vi.mock("@mobile/ui/theme", async (actual) => (await import("@mobile/ui/testing/kit")).boardTheme(await actual()));
 vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit")).namedIcons());
-vi.mock("expo-router", () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => mocks.params, useRouter: () => mocks.router, useFocusEffect: (run: () => void) => { mocks.focus.push(run); } }));
+vi.mock("expo-router", () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => mocks.params, useRouter: () => mocks.router, useFocusEffect: (run: () => void) => { mocks.focus.push(run); }, usePreventRemove: () => undefined }));
 vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => ({}) }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => globalThis.crypto.randomUUID() }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "", hasStringAsync: async () => false }));
@@ -343,7 +343,8 @@ describe("connecting", () => {
     const service = await repositories("admin");
     await press("connect-github");
     await endSheet({ type: "dismiss" });
-    await pass(15 * 60_000 + ATTEMPT_POLL_MS);
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    await pass(ATTEMPT_POLL_MS);
     expect(text("github-outcome")).toBe("The connection attempt expired before it was confirmed. Connect again, then finish on GitHub and confirm on the TerminalX page within 15 minutes.");
     const asked = service.sent("GET", "/github-app/connect-attempts/ghattempt_1").length;
     await pass(ATTEMPT_POLL_MS * 2);

@@ -90,7 +90,7 @@ export function IntroScreen() {
 
   const slide = SLIDES[Math.min(step, SLIDES.length - 1)];
   return (
-    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full text-[13px] leading-5">
+    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full text-xs leading-5">
       <div data-tauri-drag-region="deep" className="absolute inset-x-0 top-0 h-(--titlebar-h)" />
       <section aria-label="Intro" className="flex min-w-0 flex-1 flex-col overflow-y-auto px-[72px] pb-10 pt-[88px]">
         <div className="w-full max-w-[600px]">
@@ -99,8 +99,8 @@ export function IntroScreen() {
             <span className="text-foreground/80">TerminalX</span>
             <span aria-live="polite">· {ready ? "ready" : `${step + 1} of ${SLIDES.length}`}</span>
           </p>
-          <h1 className="mt-5 text-[30px] font-semibold leading-9 tracking-tight">{ready ? "Ready when you are" : slide.title}</h1>
-          <p className="mt-2 max-w-[500px] text-[14px] leading-[22px] text-muted-foreground">
+          <h1 className="mt-5 text-3xl font-semibold leading-9 tracking-tight">{ready ? "Ready when you are" : slide.title}</h1>
+          <p className="mt-2 max-w-[500px] text-sm leading-[22px] text-muted-foreground">
             {ready ? "That's the tour. An account is optional: local projects and agents work without one." : slide.body}
           </p>
           <div className="mt-8 max-w-[560px]">
@@ -161,7 +161,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
       <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-10">
         <div className="mx-auto w-full max-w-[380px]">
           <PrivacyImage src={appMark} alt="" className="size-10 rounded-lg" />
-          <h2 className="mt-5 text-[22px] font-semibold leading-7">Sign in to TerminalX</h2>
+          <h2 className="mt-5 text-xl font-semibold leading-7">Sign in to TerminalX</h2>
           {identity ? (
             <>
               <p className="mt-1 text-muted-foreground">Signed in as {identity.name || identity.email}.</p>
@@ -217,7 +217,7 @@ function ReadyStep() {
           </li>
         ))}
       </ul>
-      <p className="mt-4 flex gap-3 text-[12.5px] text-muted-foreground">
+      <p className="mt-4 flex gap-3 text-xs text-muted-foreground">
         <ArrowRight aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />
         Sign in on the right, or continue without an account. You can see this intro again from Help › Show intro.
       </p>
@@ -232,7 +232,7 @@ function Window({ children }: { children: ReactNode }) {
 
 function WindowBar({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-center gap-3 border-b border-hairline px-3 py-2 text-[11.5px] text-muted-foreground">
+    <div className="flex items-center gap-3 border-b border-hairline px-3 py-2 text-xs text-muted-foreground">
       <span className="flex gap-1">{[0, 1, 2].map((dot) => <span key={dot} className="size-2 rounded-full bg-muted-foreground/40" />)}</span>
       {children}
     </div>
@@ -252,16 +252,16 @@ function SessionsPicture() {
         <div key={row.title} className="flex items-center gap-3 border-b border-hairline px-3.5 py-2.5">
           {row.icon}
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12.5px] text-foreground">{row.title}</span>
-            <span className="flex items-center gap-1 font-mono text-[11px] text-muted-foreground"><GitBranch className="size-3" />{row.branch}</span>
+            <span className="block truncate text-xs text-foreground">{row.title}</span>
+            <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground"><GitBranch className="size-3" />{row.branch}</span>
           </span>
-          <span className="text-right text-[11px] text-muted-foreground">
+          <span className="text-right text-2xs text-muted-foreground">
             <span className="flex items-center justify-end gap-1 text-foreground/80"><Sparkles className="size-3" />{row.agent}</span>
             {row.state}
           </span>
         </div>
       ))}
-      <pre className="bg-terminal px-3.5 py-3 font-mono text-[11px] leading-[17px] text-muted-foreground">
+      <pre className="bg-terminal px-3.5 py-3 font-mono text-2xs leading-[17px] text-muted-foreground">
         <span className="text-add">you@mac</span> acme % git worktree list{"\n"}
         ~/src/acme            a7d93c2 [main]{"\n"}
         …/worktrees/dedupe-permission-cards 9c1e2aa [dedupe-permission-cards]{"\n"}
@@ -279,26 +279,26 @@ function NeedsYouPicture() {
       <div className="flex items-center gap-3 border-b border-hairline bg-veil-raised px-3.5 py-2.5">
         <ShieldAlert className="size-4 text-destructive" />
         <span className="flex-1">
-          <span className="block text-[12.5px] text-foreground">Show the diff inside edit approvals</span>
-          <span className="text-[11px] text-muted-foreground">Codex wants to edit AskCards.tsx</span>
+          <span className="block text-xs text-foreground">Show the diff inside edit approvals</span>
+          <span className="text-2xs text-muted-foreground">Codex wants to edit AskCards.tsx</span>
         </span>
-        <span className="flex items-center gap-1 text-[11px] text-muted-foreground"><Keycap><CornerDownLeft /></Keycap> allow</span>
+        <span className="flex items-center gap-1 text-2xs text-muted-foreground"><Keycap><CornerDownLeft /></Keycap> allow</span>
       </div>
       <div className="flex items-center gap-3 border-b border-hairline px-3.5 py-2.5">
         <CircleHelp className="size-4 text-warning" />
         <span className="flex-1">
-          <span className="block text-[12.5px] text-foreground">Notarize release builds</span>
-          <span className="text-[11px] text-muted-foreground">Claude Code asks: keep the old signing identity?</span>
+          <span className="block text-xs text-foreground">Notarize release builds</span>
+          <span className="text-2xs text-muted-foreground">Claude Code asks: keep the old signing identity?</span>
         </span>
-        <span className="text-[11px] text-muted-foreground">answer</span>
+        <span className="text-2xs text-muted-foreground">answer</span>
       </div>
       <div className="m-3.5 rounded-lg border border-destructive/50">
         <div className="flex items-center gap-2 border-b border-hairline px-3 py-2">
           <ShieldAlert className="size-3.5 text-destructive" />
-          <span className="text-[10.5px] font-semibold tracking-wide text-destructive">APPROVAL</span>
+          <span className="text-2xs font-semibold tracking-wide text-destructive">APPROVAL</span>
           <span className="text-foreground">Edit AskCards.tsx?</span>
         </div>
-        <pre className="px-3 py-2 font-mono text-[11px] leading-[17px]">
+        <pre className="px-3 py-2 font-mono text-2xs leading-[17px]">
           <span className="text-destructive">- return events.map(toCard);</span>{"\n"}
           <span className="text-add">+ return dedupeByToolUse(events).map(toCard);</span>
         </pre>
@@ -307,7 +307,7 @@ function NeedsYouPicture() {
           <span className="flex items-center gap-1.5 rounded-md bg-accent px-2 py-0.5 font-medium text-accent-foreground">Allow <CornerDownLeft className="size-3" /></span>
         </div>
       </div>
-      <p className="flex items-center gap-2 px-3.5 pb-3 text-[11px] text-muted-foreground">
+      <p className="flex items-center gap-2 px-3.5 pb-3 text-2xs text-muted-foreground">
         <Bell className="size-3" /> A sound and a notification when an agent waits, and the same card on your phone.
       </p>
     </>
@@ -327,7 +327,7 @@ function ReviewPicture() {
       <div className="grid grid-cols-2">
         <ul className="border-r border-hairline py-1">
           {files.map((file, index) => (
-            <li key={file.name} className={cn("flex items-center gap-3 px-3.5 py-2 font-mono text-[11.5px]", index === 0 && "bg-veil-raised")}>
+            <li key={file.name} className={cn("flex items-center gap-3 px-3.5 py-2 font-mono text-xs", index === 0 && "bg-veil-raised")}>
               <span className="text-warning">{file.mark}</span>
               <span className="flex-1 text-foreground">{file.name}</span>
               <span className="text-add">{file.lines}</span>
@@ -343,7 +343,7 @@ function ReviewPicture() {
           <span className="mt-1 flex w-fit items-center gap-1.5 rounded-md bg-merge px-2.5 py-1 font-medium text-merge-foreground"><GitMerge className="size-3.5" /> Merge</span>
         </div>
       </div>
-      <p className="flex items-center gap-2 border-t border-hairline px-3.5 py-2.5 text-[11px] text-muted-foreground">
+      <p className="flex items-center gap-2 border-t border-hairline px-3.5 py-2.5 text-2xs text-muted-foreground">
         <MessageSquare className="size-3" /> Comment on a line and the agent fixes it in the same branch.
       </p>
     </>

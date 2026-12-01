@@ -370,7 +370,7 @@ fn a_message_from_a_phone_brings_an_archived_session_back() {
     let permit = rig.manager.mobile.permit(&actor, "connection", FROM_PHONE, TAB).unwrap();
     assert!(index::get(FROM_PHONE).unwrap().archived);
 
-    rig.manager.send_mobile(FROM_PHONE, TAB, "from the phone".into(), "from the phone".into(), Vec::new(), permit).unwrap();
+    rig.manager.send_mobile((FROM_PHONE, TAB), "from the phone".into(), "from the phone".into(), Vec::new(), permit, None).unwrap();
     let entry = index::get(FROM_PHONE).unwrap();
     assert!(!entry.archived && !entry.archive.auto_archived, "a phone's message brings it back");
     assert!(entry.archive.unarchived_at.is_some());

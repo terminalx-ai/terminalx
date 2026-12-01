@@ -211,8 +211,8 @@ export function AssigneePicker({
                 }
                 footer={
                   <>
-                    {multiple && assignees.length >= max && <div className="border-t border-hairline px-3 py-1.5 text-[11px] text-faint">An issue can have up to {max} assignees.</div>}
-                    {error && <div role="alert" className="border-t border-hairline px-3 py-1.5 text-[11px] text-destructive">{error}</div>}
+                    {multiple && assignees.length >= max && <div className="border-t border-hairline px-3 py-1.5 text-2xs text-faint">An issue can have up to {max} assignees.</div>}
+                    {error && <div role="alert" className="border-t border-hairline px-3 py-1.5 text-2xs text-destructive">{error}</div>}
                   </>
                 }
               />

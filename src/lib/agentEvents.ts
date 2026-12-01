@@ -1,10 +1,12 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { agent, api } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
+import { noteLocalComposerProgress } from "./composerSends";
 import { onAppResume } from "@/lib/appResume";
-import type { AgentEvent, BlockRef } from "@/types/events";
+import { contextMaxForUsage, type AgentEvent, type BlockRef } from "@/types/events";
+import { replaceUsageEventInPlace } from "@terminalx/portable/transcript";
 import type { SessionEntry, TabStatus } from "@/types/session";
 
 /**
@@ -46,6 +48,8 @@ export interface TabLog {
   compactionContinuityKnown?: boolean;
   events: AgentEvent[];
   stream: StreamBlock[];
+  /** The newest observed work, successful ending or recovery clear, including reconciled history. */
+  lastProgressSeq?: number;
   status: TabStatus;
   version: number;
   /** Shared by every card for this tab; confirmed local answers outlive the answering component. */
@@ -53,13 +57,20 @@ export interface TabLog {
 }
 
 const EMPTY: TabLog = { loaded: false, events: [], stream: [], status: "idle", version: 0 };
+const EMPTY_EVENTS: { events: AgentEvent[]; version: number } = { events: EMPTY.events, version: 0 };
 // Kept across flush's shallow object replacement, retired on drop/recreation.
 // A read must match both the cache incarnation and its invalidation generation.
 interface StoredLog extends TabLog {
   readonly admission: { generation: number };
   /** A cloud tab's live feed, not a history read, says whether continuity is known. */
   fed?: boolean;
+  /** Committed-events-only version & snapshot, unchanged during 60fps streaming deltas. */
+  eventsDirty?: boolean;
+  eventsVersion: number;
+  eventsSnapshot: { events: AgentEvent[]; version: number };
 }
+/** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
+export const MAX_INACTIVE_TAB_LOGS = 20;
 const logs = new Map<string, StoredLog>();
 const historyGenerations = new Map<string, string | undefined>();
 const listeners = new Map<string, Set<() => void>>();
@@ -70,13 +81,58 @@ function key(sessionId: string, tabId: string) {
   return `${sessionId}/${tabId}`;
 }
 
+function isEvictable(k: string, log: StoredLog): boolean {
+  return !listeners.get(k)?.size && log.stream.length === 0 && log.status !== "in_progress" && !log.firstMessage;
+}
+
+function evictInactiveLogs(keepKey?: string) {
+  let inactive = 0;
+  for (const [k, log] of logs) {
+    if (isEvictable(k, log)) inactive++;
+  }
+  if (inactive <= MAX_INACTIVE_TAB_LOGS) return;
+  for (const [k, log] of [...logs]) {
+    if (inactive <= MAX_INACTIVE_TAB_LOGS) break;
+    if (k === keepKey || !isEvictable(k, log)) continue;
+    logs.delete(k);
+    dirty.delete(k);
+    inactive--;
+  }
+}
+
+function subscribeTabKey(k: string, cb: () => void): () => void {
+  let set = listeners.get(k);
+  if (!set) listeners.set(k, (set = new Set()));
+  set.add(cb);
+  const existing = logs.get(k);
+  if (existing) {
+    logs.delete(k);
+    logs.set(k, existing);
+  }
+  return () => {
+    set!.delete(cb);
+    if (!set!.size) {
+      listeners.delete(k);
+      evictInactiveLogs();
+    }
+  };
+}
+
 function flush() {
   frame = null;
   const keys = [...dirty];
   dirty.clear();
   for (const k of keys) {
     const log = logs.get(k);
-    if (log) logs.set(k, { ...log, version: log.version + 1 });
+    if (log) {
+      let eventsVersion = log.eventsVersion;
+      let eventsSnapshot = log.eventsSnapshot;
+      if (log.eventsDirty) {
+        eventsVersion += 1;
+        eventsSnapshot = { events: log.events, version: eventsVersion };
+      }
+      logs.set(k, { ...log, version: log.version + 1, eventsDirty: false, eventsVersion, eventsSnapshot });
+    }
     for (const l of listeners.get(k) ?? []) l();
   }
 }
@@ -93,10 +149,15 @@ function touch(k: string, immediate = false) {
 
 function getLog(k: string): StoredLog {
   let l = logs.get(k);
-  if (!l) {
-    l = { ...EMPTY, events: [], stream: [], admission: { generation: 0 } };
+  if (l) {
+    logs.delete(k);
     logs.set(k, l);
+    return l;
   }
+  const events: AgentEvent[] = [];
+  l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: { events, version: 0 } };
+  logs.set(k, l);
+  evictInactiveLogs(k);
   return l;
 }
 
@@ -157,10 +218,31 @@ function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
   }
 }
 
+/** Keep window-only failures in step with the runtime's progress signals. */
+function resumesWork(ev: AgentEvent): boolean {
+  const p = ev.payload;
+  switch (p.type) {
+    case "recovery": return !ev.subagent && p.kind === null;
+    case "turn_completed": return !ev.subagent && p.status === "ok";
+    case "context_compaction_lifecycle": return p.evidence.type === "item_started" || p.evidence.type === "item_completed";
+    case "turn_started": case "model_request_started": case "assistant_text": case "reasoning": case "delta":
+    case "tool_call_started": case "tool_call_completed": case "file_edits": case "subagent_started": case "subagent_completed":
+    case "context_compaction_started": case "context_compacted": return true;
+    default: return false;
+  }
+}
+
+function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: AgentEvent) {
+  if (ev.seq <= (log.lastProgressSeq ?? 0) || !resumesWork(ev)) return;
+  log.lastProgressSeq = ev.seq;
+  noteLocalComposerProgress(sessionId, tabId, ev.seq);
+}
+
 export function applyEvent(ev: AgentEvent) {
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
   const p = ev.payload;
+  noteProgress(log, ev.sessionId, ev.tabId, ev);
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const b = log.stream.find((s) => sameBlock(s.ref, p.block));
@@ -216,19 +298,53 @@ export function applyEvent(ev: AgentEvent) {
     while (at > 0 && events[at - 1].seq > ev.seq) at--;
     events.splice(at, 0, ev);
     log.events = events;
+    log.eventsDirty = true;
     retirePreviews(log, p, true);
     if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
-    if (p.type === "recovery" && p.kind) setTabStatus(ev.sessionId, ev.tabId, "waiting");
+    // A late recovery belongs in history. The runtime may already have cleared it and resumed work.
     touch(k, true);
     return;
   }
-  if (p.type === "usage_update" || p.type === "model_request_started") {
+  if (p.type === "usage_update") {
+    // Coalesce transient usage_update events within the same turn/subagent scope
+    // so long streaming turns don't accumulate unbounded transient entries.
+    let priorIndex = -1;
+    for (let i = log.events.length - 1; i >= 0; i--) {
+      const prev = log.events[i];
+      const prevType = prev.payload.type;
+      if (prevType === "turn_completed" || prevType === "turn_started" || prevType === "context_window_changed" || (prevType === "user_message" && !prev.payload.queued)) {
+        break;
+      }
+      if (prevType === "usage_update" && prev.subagent === ev.subagent) {
+        priorIndex = i;
+        break;
+      }
+    }
+    if (priorIndex >= 0) {
+      const prevPayload = log.events[priorIndex].payload as Extract<AgentEvent["payload"], { type: "usage_update" }>;
+      const merged: Extract<AgentEvent["payload"], { type: "usage_update" }> = {
+        ...prevPayload,
+        ...p,
+        contextMax: contextMaxForUsage(ev.harness, p, prevPayload.contextMax),
+        model: p.model ?? prevPayload.model,
+      };
+      replaceUsageEventInPlace(log.events, priorIndex, { ...ev, payload: merged });
+    } else {
+      log.events.push(ev);
+    }
+    log.eventsDirty = true;
+    touch(k);
+    return;
+  }
+  if (p.type === "model_request_started") {
     log.events.push(ev);
+    log.eventsDirty = true;
     touch(k);
     return;
   }
   retirePreviews(log, p);
   log.events.push(ev);
+  log.eventsDirty = true;
   if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
   if (p.type === "recovery" && p.kind) setTabStatus(ev.sessionId, ev.tabId, "waiting");
   // A reader's message is drawn in the frame it arrives in: the composer's own
@@ -351,6 +467,14 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
     log.events = [...byId.values()]
       .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
       .sort((a, b) => a.seq - b.seq);
+    // Only admitted events can retire a send. A replay can include a transient
+    // indicator whose sequence was reused by a saved event after a restart.
+    for (let i = log.events.length - 1; i >= 0; i--) {
+      const ev = log.events[i];
+      if (ev.seq <= (log.lastProgressSeq ?? 0)) break;
+      noteProgress(log, sessionId, tabId, ev);
+    }
+    log.eventsDirty = true;
     const last = log.events[log.events.length - 1]?.payload;
     if (last?.type === "turn_completed" || (last?.type === "user_message" && !last.queued)) log.stream = [];
   }
@@ -365,25 +489,31 @@ export function lastSeq(sessionId: string, tabId: string): number {
   return 0;
 }
 
+function clearTabLog(k: string) {
+  logs.delete(k);
+  dirty.delete(k);
+  touch(k, true);
+}
+
 function syncHistoryGeneration(sessionId: string, tabId: string, generation: string | undefined) {
   const k = key(sessionId, tabId);
   const changed = historyGenerations.get(k) !== generation;
   historyGenerations.set(k, generation);
-  if (changed) dropTabLog(sessionId, tabId);
+  if (changed) clearTabLog(k);
   return changed;
 }
 
 /** Replace, rather than merge, after a reset; invalidate outstanding reads. */
 export async function reloadTabHistory(sessionId: string, tabId: string, resetGeneration?: string) {
-  dropTabLog(sessionId, tabId);
+  clearTabLog(key(sessionId, tabId));
   await loadTab(sessionId, tabId, resetGeneration);
 }
 
 /** Forget a tab's log, e.g. a cloud tab that was closed. */
 export function dropTabLog(sessionId: string, tabId: string) {
   const k = key(sessionId, tabId);
-  logs.delete(k);
-  touch(k, true);
+  historyGenerations.delete(k);
+  clearTabLog(k);
 }
 
 export function setTabStatus(sessionId: string, tabId: string, status: TabStatus) {
@@ -419,10 +549,25 @@ export function subscribeTabLog(sessionId: string, tabId: string, cb: () => void
 
 export function useTabLog(sessionId: string, tabId: string): TabLog {
   const k = key(sessionId, tabId);
+  const subscribe = useCallback((cb: () => void) => subscribeTabKey(k, cb), [k]);
   return useSyncExternalStore(
-    (cb) => subscribeTabLog(sessionId, tabId, cb),
+    subscribe,
     () => logs.get(k) ?? EMPTY,
     () => EMPTY,
+  );
+}
+
+/**
+ * Subscribe only to committed tab events (ignoring 60fps streaming delta ticks),
+ * so side panels like RightPanel/ChangesPanel/BranchPanel don't re-render per frame.
+ */
+export function useTabLogEvents(sessionId: string, tabId: string): { events: AgentEvent[]; version: number } {
+  const k = key(sessionId, tabId);
+  const subscribe = useCallback((cb: () => void) => subscribeTabKey(k, cb), [k]);
+  return useSyncExternalStore(
+    subscribe,
+    () => logs.get(k)?.eventsSnapshot ?? EMPTY_EVENTS,
+    () => EMPTY_EVENTS,
   );
 }
 
@@ -461,20 +606,25 @@ export async function reconcileAgentEvents() {
         }
       }
     } catch { /* Keep the last verified state when the backend is unavailable. */ }
+    const reloads: { sessionId: string; tabId: string; token: ReturnType<typeof historyReadToken> }[] = [];
     for (const session of getSessions().sessions) {
       for (const tab of session.tabs) {
         const k = key(session.id, tab.id);
         const log = logs.get(k);
         if (!log?.loaded || !listeners.get(k)?.size) continue;
-        const token = historyReadToken(log);
+        reloads.push({ sessionId: session.id, tabId: tab.id, token: historyReadToken(log) });
+      }
+    }
+    await Promise.all(
+      reloads.map(async ({ sessionId, tabId, token }) => {
         try {
-          const events = await agent.loadEvents(session.id, tab.id);
-          admitHistoryRead(session.id, tab.id, token, events);
+          const events = await agent.loadEvents(sessionId, tabId);
+          admitHistoryRead(sessionId, tabId, token, events);
         } catch {
           // Keep the existing conversation; a later resume retries the read.
         }
-      }
-    }
+      }),
+    );
   } finally {
     reconciling = false;
   }

@@ -25,7 +25,7 @@ pub struct AgentEvent {
     /// may be an import time, so consumers must not use it as a message time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_ts: Option<String>,
-    /// Request identity for a desktop Create prompt, persisted for history reconciliation.
+    /// Links a recorded prompt to its pending desktop or paired-phone preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_request_id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,6 +383,8 @@ pub struct Question {
     pub options: Vec<QuestionOption>,
     #[serde(default)]
     pub free_text: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -639,6 +641,12 @@ pub enum Payload {
         /// Ask every time, by the app.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The sub-agent id reported by the hook (`agent_id`), when a sub-agent triggered this approval.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        /// The sub-agent type/name reported by the hook (`agent_type`), e.g. `code-reviewer`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
         options: Vec<PermissionOption>,
     },
     QuestionsAsked {
@@ -689,6 +697,8 @@ pub enum Payload {
     // ---- indicators
     ModelRequestStarted,
     UsageUpdate(Usage),
+    /// The reported capacity changed, possibly between turns. Replay needs this even without a new token reading.
+    ContextWindowChanged { context_max: u64 },
     ContextCompactionStarted,
     /// Additive lifecycle channel. No current provider emits confirmed starts.
     ContextCompactionLifecycle {

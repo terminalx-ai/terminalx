@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { GitPullRequest, Link, LoaderCircle, Search, TriangleAlert } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -41,6 +41,8 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
   const [picked, setPicked] = useState<number | null>(null);
   const [linking, setLinking] = useState(false);
   const list = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const optionId = (number: number) => `${listId}-pr-${number}`;
 
   useEffect(() => {
     let live = true;
@@ -99,8 +101,8 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             <Link className="size-4 text-muted-foreground" />
           </span>
           <div className="min-w-0 flex-1">
-            <DialogTitle className="text-[15px] font-semibold leading-6">Link a pull request</DialogTitle>
-            <DialogDescription className="mt-1 text-[13px] text-muted-foreground">
+            <DialogTitle className="text-sm font-semibold leading-6">Link a pull request</DialogTitle>
+            <DialogDescription className="mt-1 text-xs text-muted-foreground">
               Show an open PR’s checks and review in this session.
               {found && <> {found.total} open PR{found.total === 1 ? "" : "s"} in <span className="whitespace-nowrap">{found.repository}</span>.{shown}</>}
             </DialogDescription>
@@ -113,10 +115,15 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             void link();
           }}
         >
-          <label className="mt-3 flex h-9 items-center gap-2 rounded-md border border-border bg-raised px-3 text-[13px] focus-within:border-accent/60">
+          <label className="mt-3 flex h-9 items-center gap-2 rounded-md border border-border bg-raised px-3 text-xs focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-ring/40">
             <Search className="size-3.5 shrink-0 text-faint" />
             <input
               autoFocus
+              role="combobox"
+              aria-expanded={rows.length > 0}
+              aria-controls={listId}
+              aria-autocomplete="list"
+              aria-activedescendant={selected ? optionId(selected.number) : undefined}
               aria-label="Search open PRs"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -132,25 +139,26 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             {!found && !error && <LoaderCircle className="size-3.5 shrink-0 animate-spin text-faint" aria-label="Loading open pull requests" />}
           </label>
           {error ? (
-            <div role="alert" className="mt-2 rounded-md bg-well px-3 py-3 text-[12.5px]" data-testid="link-pr-unreachable">
+            <div role="alert" className="mt-2 rounded-md bg-well px-3 py-3 text-xs" data-testid="link-pr-unreachable">
               <div className="font-medium text-foreground">Can’t reach GitHub</div>
               <div className="mt-0.5 text-muted-foreground">Open pull requests could not be listed. Check this repository’s GitHub connection and try again.</div>
-              <div className="mt-1 break-words font-mono text-[11.5px] text-faint">{error}</div>
+              <div className="mt-1 break-words font-mono text-xs text-faint">{error}</div>
             </div>
           ) : found && found.prs.length === 0 ? (
-            <p className="mt-2 rounded-md bg-well px-3 py-3 text-[12.5px] text-muted-foreground" data-testid="link-pr-none">
+            <p className="mt-2 rounded-md bg-well px-3 py-3 text-xs text-muted-foreground" data-testid="link-pr-none">
               {found.repository} has no open pull requests.
             </p>
           ) : found && rows.length === 0 ? (
-            <p className="mt-2 px-1 py-3 text-[12.5px] text-muted-foreground">No open PRs match “{query.trim()}”.</p>
+            <p className="mt-2 px-1 py-3 text-xs text-muted-foreground">No open PRs match “{query.trim()}”.</p>
           ) : (
-            <div ref={list} role="listbox" aria-label="Open pull requests" className="-mx-1 mt-2 grid max-h-80 gap-0.5 overflow-y-auto scrollbar-thin">
+            <div ref={list} id={listId} role="listbox" aria-label="Open pull requests" className="-mx-1 mt-2 grid max-h-80 gap-0.5 overflow-y-auto scrollbar-thin">
               {rows.map((pr) => {
                 const badge = checkBadge(pr);
                 const isSelected = pr === selected;
                 return (
                   <div
                     key={pr.url}
+                    id={optionId(pr.number)}
                     data-pr={pr.number}
                     role="option"
                     aria-selected={isSelected}
@@ -165,20 +173,20 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
                   >
                     <GitPullRequest className="size-3.5 shrink-0 text-info" />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-[12.5px]">
+                      <div className="flex items-center gap-1.5 text-xs">
                         <span className="font-mono text-faint">#{pr.number}</span>
                         <span className="truncate text-foreground">{pr.title}</span>
                         {pr.taken && (
-                          <span className="whitespace-nowrap rounded bg-muted px-1.5 text-[10.5px] text-muted-foreground">
+                          <span className="whitespace-nowrap rounded bg-muted px-1.5 text-2xs text-muted-foreground">
                             {pr.taken === "here" ? "Shown in this session" : "Linked to another session"}
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[11.5px] text-faint">{pr.headLabel} → {pr.base}</div>
+                      <div className="truncate font-mono text-xs text-faint">{pr.headLabel} → {pr.base}</div>
                     </div>
-                    <span className={cn("whitespace-nowrap text-[11.5px]", BADGE[badge.tone])}>{badge.text}</span>
+                    <span className={cn("whitespace-nowrap text-xs", BADGE[badge.tone])}>{badge.text}</span>
                     {pr.author && (
-                      <span title={pr.author} className={cn("grid size-5 shrink-0 place-items-center rounded-full text-[9px] font-semibold", TINT[authorTint(pr.author)])}>
+                      <span title={pr.author} className={cn("grid size-5 shrink-0 place-items-center rounded-full text-3xs font-semibold", TINT[authorTint(pr.author)])}>
                         {authorInitials(pr.author)}
                       </span>
                     )}
@@ -188,13 +196,13 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             </div>
           )}
           {selected && onAnotherBranch(selected, session.branch) && (
-            <div role="note" className="mt-3 flex gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5 text-[12.5px]" data-testid="link-pr-different-branch">
+            <div role="note" className="mt-3 flex gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5 text-xs" data-testid="link-pr-different-branch">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <div>
                 <div className="font-medium text-foreground">Different branch</div>
                 <div className="text-muted-foreground">
-                  #{selected.number} is on <span className="font-mono text-[12px]">{selected.headLabel}</span>;{" "}
-                  {session.branch ? <>this session is on <span className="font-mono text-[12px]">{session.branch}</span>.</> : "this session is not on a branch."}{" "}
+                  #{selected.number} is on <span className="font-mono text-xs">{selected.headLabel}</span>;{" "}
+                  {session.branch ? <>this session is on <span className="font-mono text-xs">{session.branch}</span>.</> : "this session is not on a branch."}{" "}
                   Checks and review will come from #{selected.number}, and Push still goes to this session’s branch.
                 </div>
               </div>
@@ -203,14 +211,14 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
           {linkError && <p role="alert" className="mt-2 text-xs text-destructive">{linkError}</p>}
           <div className="flex items-center justify-end gap-2 pb-4 pt-4">
             {/* Where this dialog lives, for next time (design 05.19). */}
-            <span className="mr-auto truncate text-[11.5px] text-faint" data-testid="link-pr-where">Session more › Issue and pull request › Link pull request…</span>
-            <Button type="button" variant="outline" className="h-8 rounded-md px-3 text-[12.5px] text-muted-foreground" onClick={onClose} disabled={linking}>
+            <span className="mr-auto truncate text-xs text-faint" data-testid="link-pr-where">Session more › Issue and pull request › Link pull request…</span>
+            <Button type="button" variant="outline" className="h-8 rounded-md px-3 text-xs text-muted-foreground" onClick={onClose} disabled={linking}>
               Cancel
             </Button>
-            <Button type="submit" variant="accent" className="h-8 rounded-md px-3 text-[12.5px] font-semibold" disabled={!selected || linking}>
+            <Button type="submit" variant="accent" className="h-8 rounded-md px-3 text-xs font-semibold" disabled={!selected || linking}>
               {linking && <LoaderCircle className="animate-spin" />}
               {selected ? `Link #${selected.number}` : "Link"}
-              <kbd className="ml-1.5 rounded-[5px] border border-accent-foreground/30 px-1 py-0.5 font-mono text-[10.5px] leading-none text-accent-foreground">↵</kbd>
+              <kbd className="ml-1.5 rounded-[5px] border border-accent-foreground/30 px-1 py-0.5 font-mono text-2xs leading-none text-accent-foreground">↵</kbd>
             </Button>
           </div>
         </form>

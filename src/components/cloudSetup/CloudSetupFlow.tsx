@@ -144,15 +144,15 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
           <WindowControls />
         </div>
         {/* Left of the window’s own buttons where the app draws them (Windows, Linux). */}
-        <Button variant="ghost" size="sm" className={cn("absolute top-1.5 z-10 text-[12.5px]", isMac ? "right-3" : "right-[144px]")} onClick={finishLater}>
+        <Button variant="ghost" size="sm" className={cn("absolute top-1.5 z-10 text-xs", isMac ? "right-3" : "right-[144px]")} onClick={finishLater}>
           Finish later
         </Button>
-        <nav aria-label="Setup steps" className="mt-[72px] ml-7 w-[220px] shrink-0">
+        <nav aria-label="Setup steps" className="mt-14 ml-4 w-[180px] shrink-0 lg:mt-[72px] lg:ml-7 lg:w-[220px]">
           <div className="mb-4 flex items-center gap-2 px-3">
-            <span className="grid size-6 shrink-0 place-items-center rounded-[6px] bg-foreground font-mono text-[9px] font-bold text-background" aria-hidden>
+            <span className="grid size-6 shrink-0 place-items-center rounded-[6px] bg-foreground font-mono text-3xs font-bold text-background" aria-hidden>
               {">_"}
             </span>
-            <span className="text-[12.5px] text-muted-foreground">Cloud setup</span>
+            <span className="text-xs text-muted-foreground">Cloud setup</span>
           </div>
           <ol className="grid gap-0.5">
             {FLOW_STEPS.map((name, index) => {
@@ -167,13 +167,13 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
                     aria-current={current ? "step" : undefined}
                     onClick={() => go(name)}
                     className={cn(
-                      "flex h-8 w-full items-center gap-3 rounded-md px-3 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      "flex h-8 w-full items-center gap-3 rounded-md px-3 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                       current ? "bg-selected font-medium text-foreground" : "text-muted-foreground",
                       reachable && !current && "hover:bg-veil-raised hover:text-foreground",
                     )}
                   >
                     <span className="grid w-3.5 place-items-center">
-                      {done ? <Check className="size-3.5 text-add" aria-label="done" /> : <span className={cn("text-[12px]", current ? "font-medium" : "text-faint")}>{index + 1}</span>}
+                      {done ? <Check className="size-3.5 text-add" aria-label="done" /> : <span className={cn("text-xs", current ? "font-medium" : "text-faint")}>{index + 1}</span>}
                     </span>
                     {FLOW_LABELS[name]}
                   </button>
@@ -181,9 +181,9 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
               );
             })}
           </ol>
-          <p className="mt-6 px-3 text-[11.5px] leading-[17px] text-faint">Progress is saved as you go. Esc returns to Settings.</p>
+          <p className="mt-6 px-3 text-xs leading-[17px] text-faint">Progress is saved as you go. Esc returns to Settings.</p>
         </nav>
-        <div className="min-h-0 min-w-0 flex-1 overflow-auto pt-[72px] pr-10 pb-16 pl-[132px] max-xl:pl-16">
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto px-6 pt-14 pb-16 md:pt-[72px] md:pr-10 md:pl-12 xl:pl-[132px]">
           {gone ? (
             <div role="status" className="max-w-[660px] text-sm text-muted-foreground">
               You are no longer a member of this organization, so its setup cannot go on here.

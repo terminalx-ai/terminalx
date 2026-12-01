@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { confirmInApp } from "@/lib/confirm";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import {
   ArrowLeft,
   CalendarClock,
@@ -232,7 +232,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                   <h1 className="truncate text-base font-semibold">{selected.name}</h1>
                   <Switch size="sm" checked={selected.enabled} onCheckedChange={(value) => void toggleEnabled(value)} aria-label={selected.enabled ? "Disable automation" : "Enable automation"} />
                 </div>
-                <div className="truncate text-[11px] text-muted-foreground">
+                <div className="truncate text-2xs text-muted-foreground">
                   {sessionStore.projects.find((project) => project.path === selected.projectPath)?.name ?? selected.projectPath}
                 </div>
               </div>
@@ -245,8 +245,8 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           {error && <div className="mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
           <div className="mt-3 grid min-w-0 gap-3 automation-summary-grid">
             <details open className="min-w-0 rounded-lg bg-well px-3 py-2">
-              <summary className="cursor-default text-[10px] font-medium uppercase tracking-wide text-faint">Prompt</summary>
-              <p className="mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap pr-2 text-[13px] leading-relaxed text-foreground scrollbar-thin">{selected.prompt}</p>
+              <summary className="cursor-default text-2xs font-medium uppercase tracking-wide text-faint">Prompt</summary>
+              <p className="mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap pr-2 text-xs leading-relaxed text-foreground scrollbar-thin">{selected.prompt}</p>
             </details>
             <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-hairline px-3 py-2 text-xs">
               <SummaryItem label="Agent" value={sessionStore.harnesses.find((harness) => harness.id === selected.harness)?.name ?? selected.harness} />
@@ -259,15 +259,15 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                       ? issueTriggerSentence(selected)
                       : `${describeSchedule(selected.schedule)}, next ${nextWallTime(selected.nextRunAt, selected.schedule.timezone)} (${relativeNext(selected.nextRunAt)})`}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-faint">{selected.issueTrigger || selected.eventTrigger ? `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs per tick` : selected.schedule.timezone}</div>
+                  <div className="mt-0.5 truncate text-2xs text-faint">{selected.issueTrigger || selected.eventTrigger ? `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs per tick` : selected.schedule.timezone}</div>
                   {(selected.issueTrigger || selected.eventTrigger) && automationStore.issueStates[selected.id]?.lastPollError && (
-                    <div className="mt-1 line-clamp-2 text-[11px] text-destructive">{automationStore.issueStates[selected.id].lastPollError}</div>
+                    <div className="mt-1 line-clamp-2 text-2xs text-destructive">{automationStore.issueStates[selected.id].lastPollError}</div>
                   )}
                   {(selected.issueTrigger || selected.eventTrigger) && automationStore.issueStates[selected.id]?.notice && (
-                    <div className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">{automationStore.issueStates[selected.id].notice}</div>
+                    <div className="mt-1 line-clamp-2 text-2xs text-muted-foreground">{automationStore.issueStates[selected.id].notice}</div>
                   )}
                   {!selected.issueTrigger && !selected.eventTrigger && selected.schedule.kind === "cron" && (
-                    <code className="mt-1 block truncate font-mono text-[11px] text-faint">{selected.schedule.cron}</code>
+                    <code className="mt-1 block truncate font-mono text-2xs text-faint">{selected.schedule.cron}</code>
                   )}
                 </div>
               </div>
@@ -278,7 +278,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
         <section className="flex min-h-0 flex-1 flex-col px-4 pb-4 pt-3">
           <div className="mb-2 flex shrink-0 items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Run history</h2>
-            <span className="text-[11px] tabular-nums text-faint">{runs.length} run{runs.length === 1 ? "" : "s"}</span>
+            <span className="text-2xs tabular-nums text-faint">{runs.length} run{runs.length === 1 ? "" : "s"}</span>
           </div>
           <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-hairline scrollbar-thin">
             <RunTable runs={runs} loading={!!automationStore.loadingRuns[selected.id]} expandedRun={expandedRun} onExpandedRunChange={setExpandedRun} />
@@ -327,7 +327,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           </div>
         ) : groups.map((group) => (
           <section key={group.path} className="mb-5">
-            <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">
+            <div className="flex items-center gap-1.5 px-2 py-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
               <FolderGit2 className="size-3" /> {group.name}
               <span className="font-normal normal-case tabular-nums">· {group.automations.length}</span>
             </div>
@@ -350,12 +350,12 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                   <AgentMark id={automation.harness} className="size-4 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="truncate text-[13px] font-medium text-foreground">{automation.name}</span>
-                      {!automation.enabled && <span className="rounded bg-veil-raised px-1.5 py-0.5 text-[10px] text-faint">Paused</span>}
+                      <span className="truncate text-xs font-medium text-foreground">{automation.name}</span>
+                      {!automation.enabled && <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">Paused</span>}
                     </div>
-                    <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{issueTriggerSentence(automation) ?? describeSchedule(automation.schedule)}</div>
+                    <div className="mt-0.5 truncate text-2xs text-muted-foreground">{issueTriggerSentence(automation) ?? describeSchedule(automation.schedule)}</div>
                   </div>
-                  <div className="hidden shrink-0 text-right text-[11px] text-faint sm:block">
+                  <div className="hidden shrink-0 text-right text-2xs text-faint sm:block">
                     <div>{automation.issueTrigger || automation.eventTrigger ? (automationStore.issueStates[automation.id]?.lastPolledAt ? `Checked ${relativeTime(automationStore.issueStates[automation.id].lastPolledAt!)}` : "Waiting for check") : `Next ${relativeNext(automation.nextRunAt)}`}</div>
                     {automation.lastOutcome && <div>{STATUS_LABEL[automation.lastOutcome]}</div>}
                   </div>
@@ -373,8 +373,8 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
 function SummaryItem({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <div className="text-[10px] font-medium uppercase tracking-wide text-faint">{label}</div>
-      <div className="truncate text-[12px] text-foreground">{value}</div>
+      <div className="text-2xs font-medium uppercase tracking-wide text-faint">{label}</div>
+      <div className="truncate text-xs text-foreground">{value}</div>
     </div>
   );
 }
@@ -392,7 +392,7 @@ function RunTable({ runs, loading, expandedRun, onExpandedRunChange }: { runs: A
         <col className="automation-column-result w-[15%]" />
       </colgroup>
       <thead className="sticky top-0 z-10 bg-background">
-        <tr className="border-b border-hairline text-[10px] font-medium uppercase tracking-wide text-faint">
+        <tr className="border-b border-hairline text-2xs font-medium uppercase tracking-wide text-faint">
           <th scope="col" className="px-3 py-2">Run</th>
           <th scope="col" className="px-3 py-2">Trigger or issue</th>
           <th scope="col" className="px-3 py-2">Status</th>
@@ -433,17 +433,17 @@ function RunTableRows({ run, waiting, expanded, duration, sessionTitle, sessionA
             {expanded ? <ChevronDown className="size-3.5 text-faint" /> : <ChevronRight className="size-3.5 text-faint" />}
             <span className="tabular-nums">#{run.runNumber}</span>
           </button>
-          {repeated && <div className="mt-0.5 pl-5 text-[10px] text-faint">{repeated}</div>}
+          {repeated && <div className="mt-0.5 pl-5 text-2xs text-faint">{repeated}</div>}
         </td>
         <td className="px-3 py-2.5">
           {run.issue ? (
-            <button type="button" onClick={() => void openUrl(run.issue!.url)} className="flex max-w-full items-start gap-1 text-left text-info hover:underline">
+            <button type="button" onClick={() => void openExternalWebUrl(run.issue!.url)} className="flex max-w-full items-start gap-1 text-left text-info hover:underline">
               <span className="shrink-0 font-mono">{run.issue.identifier}</span>
               <span className="truncate text-muted-foreground">{run.issue.title}</span>
               <ExternalLink className="mt-0.5 size-3 shrink-0" />
             </button>
           ) : run.pullRequest ? (
-            <button type="button" onClick={() => void openUrl(run.pullRequest!.url)} className="flex max-w-full items-start gap-1 text-left text-info hover:underline">
+            <button type="button" onClick={() => void openExternalWebUrl(run.pullRequest!.url)} className="flex max-w-full items-start gap-1 text-left text-info hover:underline">
               <span className="shrink-0 font-mono">#{run.pullRequest.number}</span>
               <span className="truncate text-muted-foreground">{PR_EVENT_LABEL[run.pullRequest.event]} · {run.pullRequest.title}</span>
               <ExternalLink className="mt-0.5 size-3 shrink-0" />
@@ -451,14 +451,14 @@ function RunTableRows({ run, waiting, expanded, duration, sessionTitle, sessionA
           ) : <span className="capitalize text-muted-foreground">{TRIGGER_LABEL[run.trigger] ?? run.trigger}</span>}
         </td>
         <td className="px-3 py-2.5"><span className="inline-flex items-center gap-1.5 whitespace-nowrap"><span aria-hidden className={cn("size-1.5 rounded-full", waiting ? "bg-warning" : statusColor(run.status))} />{waiting ? "Waiting" : STATUS_LABEL[run.status]}</span></td>
-        <td className="automation-column-timing px-3 py-2.5 text-muted-foreground"><div>{relativeTime(run.startedAt ?? run.endedAt ?? "")}</div><div className="text-[10px] text-faint">{duration ?? "—"}</div></td>
+        <td className="automation-column-timing px-3 py-2.5 text-muted-foreground"><div>{relativeTime(run.startedAt ?? run.endedAt ?? "")}</div><div className="text-2xs text-faint">{duration ?? "—"}</div></td>
         <td className="automation-column-workspace px-3 py-2.5">
-          {sessionArchived && <div className="mb-0.5 text-[10px] text-faint">Archived</div>}
-          {run.worktreeName ? <span className="flex min-w-0 items-center gap-1.5"><GitBranch className="size-3 shrink-0 text-faint" /><span className="truncate font-mono text-[11px]">{run.worktreeName}</span></span> : run.sessionId ? <span className="block truncate text-muted-foreground">{sessionTitle ?? "Session"}</span> : <span className="text-faint">—</span>}
+          {sessionArchived && <div className="mb-0.5 text-2xs text-faint">Archived</div>}
+          {run.worktreeName ? <span className="flex min-w-0 items-center gap-1.5"><GitBranch className="size-3 shrink-0 text-faint" /><span className="truncate font-mono text-2xs">{run.worktreeName}</span></span> : run.sessionId ? <span className="block truncate text-muted-foreground">{sessionTitle ?? "Session"}</span> : <span className="text-faint">—</span>}
         </td>
         <td className="automation-column-result px-3 py-2.5">
-          {run.reported?.prUrl ? <button type="button" onClick={() => void openUrl(run.reported!.prUrl!)} className="inline-flex items-center gap-1 text-info hover:underline">Open PR <ExternalLink className="size-3" /></button> : run.error ? <span className="text-destructive">Error</span> : run.status === "skippedPrecheck" && run.precheck ? <button type="button" aria-expanded={expanded} onClick={onToggle} className="text-muted-foreground hover:text-foreground hover:underline">Check output</button> : run.finalMessage ? <span className="text-muted-foreground">Output</span> : <span className="text-faint">—</span>}
-          {run.changedFiles != null && <div className="text-[10px] text-faint">{run.changedFiles} file{run.changedFiles === 1 ? "" : "s"} changed</div>}
+          {run.reported?.prUrl ? <button type="button" onClick={() => void openExternalWebUrl(run.reported!.prUrl!)} className="inline-flex items-center gap-1 text-info hover:underline">Open PR <ExternalLink className="size-3" /></button> : run.error ? <span className="text-destructive">Error</span> : run.status === "skippedPrecheck" && run.precheck ? <button type="button" aria-expanded={expanded} onClick={onToggle} className="text-muted-foreground hover:text-foreground hover:underline">Check output</button> : run.finalMessage ? <span className="text-muted-foreground">Output</span> : <span className="text-faint">—</span>}
+          {run.changedFiles != null && <div className="text-2xs text-faint">{run.changedFiles} file{run.changedFiles === 1 ? "" : "s"} changed</div>}
         </td>
       </tr>
       {expanded && <tr className="border-b border-hairline bg-well/60"><td colSpan={6} className="px-4 py-3"><RunDetails run={run} /></td></tr>}
@@ -471,13 +471,13 @@ function RunDetails({ run }: { run: AutomationRun }) {
     <div className="min-w-0">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {run.sessionId && <Button variant="secondary" size="xs" onClick={() => selectSession(run.sessionId!)}>Open run session</Button>}
-        {run.reported?.comment && <button type="button" onClick={() => void openUrl(run.reported!.comment!)} className="text-[11px] text-info hover:underline">View comment</button>}
-        {run.reported?.prUrl && <button type="button" onClick={() => void openUrl(run.reported!.prUrl!)} className="text-[11px] text-info hover:underline">Open pull request</button>}
-        {(run.reported?.labels?.length ?? 0) > 0 && <span className="text-[11px] text-faint">Labels: {run.reported!.labels!.join(", ")}</span>}
+        {run.reported?.comment && <button type="button" onClick={() => void openExternalWebUrl(run.reported!.comment!)} className="text-2xs text-info hover:underline">View comment</button>}
+        {run.reported?.prUrl && <button type="button" onClick={() => void openExternalWebUrl(run.reported!.prUrl!)} className="text-2xs text-info hover:underline">Open pull request</button>}
+        {(run.reported?.labels?.length ?? 0) > 0 && <span className="text-2xs text-faint">Labels: {run.reported!.labels!.join(", ")}</span>}
       </div>
-      {run.status === "skippedPrecheck" ? <div className="text-xs text-muted-foreground">Nothing new: the first check printed nothing, so no session started and no model was called.</div> : run.finalMessage ? <div><div className="mb-1.5 text-[10px] font-medium uppercase tracking-wide text-faint">Output snapshot</div><Markdown text={run.finalMessage} /></div> : run.error ? <div className="text-xs leading-relaxed text-destructive">{run.error}</div> : <div className="text-xs text-muted-foreground">{run.status === "running" || run.status === "pending" ? "The agent is still working." : "This run did not produce an assistant message."}</div>}
+      {run.status === "skippedPrecheck" ? <div className="text-xs text-muted-foreground">Nothing new: the first check printed nothing, so no session started and no model was called.</div> : run.finalMessage ? <div><div className="mb-1.5 text-2xs font-medium uppercase tracking-wide text-faint">Output snapshot</div><Markdown text={run.finalMessage} webLinksOnly remoteImages={false} /></div> : run.error ? <div className="text-xs leading-relaxed text-destructive">{run.error}</div> : <div className="text-xs text-muted-foreground">{run.status === "running" || run.status === "pending" ? "The agent is still working." : "This run did not produce an assistant message."}</div>}
       {run.precheck && <PrecheckDetails run={run} />}
-      {run.finalMessage && run.error && <div className="mt-2 text-[11px] text-destructive">{run.error}</div>}
+      {run.finalMessage && run.error && <div className="mt-2 text-2xs text-destructive">{run.error}</div>}
     </div>
   );
 }
@@ -491,9 +491,9 @@ function PrecheckDetails({ run }: { run: AutomationRun }) {
   ].filter(Boolean).join(" · ");
   return (
     <div className="mt-3 border-t border-hairline pt-3">
-      <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-faint">First check · {facts}</div>
-      {precheck.stdoutTail.trim() ? <pre className="overflow-x-auto whitespace-pre-wrap text-[11px] text-foreground">{precheck.stdoutTail}</pre> : <div className="text-[11px] text-faint">It printed nothing.</div>}
-      {precheck.stderrTail && <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-[11px] text-muted-foreground">{precheck.stderrTail}</pre>}
+      <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-faint">First check · {facts}</div>
+      {precheck.stdoutTail.trim() ? <pre className="overflow-x-auto whitespace-pre-wrap text-2xs text-foreground">{precheck.stdoutTail}</pre> : <div className="text-2xs text-faint">It printed nothing.</div>}
+      {precheck.stderrTail && <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-2xs text-muted-foreground">{precheck.stderrTail}</pre>}
     </div>
   );
 }

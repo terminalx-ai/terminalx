@@ -2,57 +2,52 @@ import { CloudWorkspaceTransfer } from "@/components/cloud/CloudWorkspaceTransfe
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 import { RunStrip } from "@/components/orchestration/RunStrip";
 import { RunPill, RunViewHint } from "@/components/orchestration/RunPill";
-import { RunView } from "@/components/orchestration/RunView";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRun, useRunViewShown } from "@/lib/orchestration";
 import { openWorkspaceRestore } from "@/lib/dialogs";
 import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { LocalShareButton } from "./ShareSessionDialog";
 import { PanelPresence } from "@/components/layout/PanelPresence";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, Server, SessionContinue, SquareTerminal } from "@/icons";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
 import { followedSelection, isTerminalTab, tabViewIn } from "@/lib/tabFront";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { SessionIssueWork } from "@/components/issues/IssueWork";
 import { linkText } from "@/lib/issueWork";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { useShortcut } from "@/lib/hotkeys";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { checkoutLabel, rootCheckout, worktreeCheckout } from "@/lib/checkout";
 import { openAutomations, openHome, renameWorkspace, selectSession, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
 import type { SessionEntry } from "@/types/session";
-import { ContinuationDialog } from "./ContinuationDialog";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
 import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
-import { WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
+import { LazyTabBody, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
 import { EmptySession } from "./EmptySession";
 import { TabAccountLabel, TabActions } from "./TabStrip";
 import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
 import { activateLatestTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { TerminalChatProvider } from "@/components/terminal/TerminalChat";
 import { TerminalView } from "@/components/terminal/TerminalView";
-import { BrowserView } from "@/components/browser/BrowserView";
 import { bootBrowser, pagesFor, useBrowser } from "@/lib/browser";
 import { isFileTab, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
-import { EditorSplit, useFileTabShortcuts } from "@/components/editor/EditorSplit";
-import { QuickOpen } from "@/components/editor/QuickOpen";
-import { ProjectSearch } from "@/components/editor/ProjectSearch";
+import { useFileTabShortcuts } from "@/components/editor/useFileTabShortcuts";
 import { RightPanel } from "@/components/layout/RightPanel";
-import { useTabLog } from "@/lib/agentEvents";
+import { useTabLogEvents } from "@/lib/agentEvents";
 import type { TabEntry } from "@/types/session";
 import { WorkspaceNameEditor } from "./WorkspaceNameEditor";
 import { workspaceName } from "@/lib/dashboard";
 import { localSessionBackend, terminalViewOf } from "@/lib/sessionBackend";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { cloudAgentLabel } from "@/lib/cloudRowState";
-import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { AccessChip, NotSharedNotice, PresenceAvatars } from "@/components/cloud/CloudCollab";
 import { CloudResourceNotice } from "@/components/cloud/CloudResourceNotice";
 import { CloudHeaderActions } from "./CloudHeaderActions";
@@ -72,13 +67,11 @@ import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import { OPEN_CLOUD_DESKTOP_EVENT, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
-import { CloudPortsView } from "@/components/cloud/CloudPorts";
 import { PortForwardChip } from "@/components/cloud/PortForwardChip";
 import { PortToasts } from "@/components/cloud/PortToast";
 import { openForwardCount, usePortForwards } from "@/lib/portForwards";
 import { MachineSessionChip, MachineSessionStrips, MachineTerminalDock } from "@/components/machines/MachineSession";
 import { MachineRunMenu } from "@/components/machines/MachineRunPanes";
-import { MachineContinueDialog } from "@/components/machines/MachineContinueDialog";
 import { selectCloudTerminal } from "@/lib/cloudTerminals";
 import { showPanelTab } from "@/lib/panelTab";
 import { useAccount } from "@/lib/account";
@@ -90,11 +83,51 @@ import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
 import { useFixCheckErrors } from "@/lib/fixCheckErrors";
 import { SessionMenu, type SessionMenuTerminalView } from "./SessionMenu";
 import { BranchGitButton } from "./BranchGitButton";
+import { OpenInSplitButton } from "@/components/external/OpenInButton";
 import { MachineBranchButton, MachineDiffSize, useMachineBranch } from "./MachineBranchButton";
 import { SessionCost } from "./SessionCost";
 import { RunMenu, RunRestartOffer, offersRunMenu } from "./RunMenu";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { AppMenu } from "@/components/layout/AppMenu";
+import { NavigationButtons } from "@/components/layout/NavigationButtons";
+import { ZenModeBar } from "@/components/layout/ZenModeHint";
+import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
+import { registerProjectSearch } from "@/lib/projectSearch";
+import type { FileSource } from "@/lib/workspaceFiles";
+
+const RunView = lazy(() => import("@/components/orchestration/RunView").then((m) => ({ default: m.RunView })));
+const BrowserView = lazy(() => import("@/components/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
+const EditorSplit = lazy(() => import("@/components/editor/EditorSplit").then((m) => ({ default: m.EditorSplit })));
+const QuickOpen = lazy(() => import("@/components/editor/QuickOpen").then((m) => ({ default: m.QuickOpen })));
+const ProjectSearch = lazy(() => import("@/components/editor/ProjectSearch").then((m) => ({ default: m.ProjectSearch })));
+const CloudPortsView = lazy(() => import("@/components/cloud/CloudPorts").then((m) => ({ default: m.CloudPortsView })));
+const MachineContinueDialog = lazy(() => import("@/components/machines/MachineContinueDialog").then((m) => ({ default: m.MachineContinueDialog })));
+const ContinuationDialog = lazy(() => import("./ContinuationDialog").then((m) => ({ default: m.ContinuationDialog })));
+
+/**
+ * Registers ⌘P / ⇧⌘F / ⇧⌘H synchronously on session mount so first-press shortcuts
+ * are never dropped while lazy dialog chunks load, and fetches each chunk only on first use.
+ */
+function SessionFileDialogs({ sessionId, root, source, branch }: { sessionId: string; root: string; source?: FileSource; branch?: string | null }) {
+  const [quickOpenMounted, setQuickOpenMounted] = useState(false);
+  const [searchRequest, setSearchRequest] = useState<{ mode: "find" | "replace"; query?: string } | null>(null);
+  const canRewrite = !source || (!!source.replaceText && !source.readOnly);
+
+  useShortcut("files.quickOpen", () => setQuickOpenMounted(true), { enabled: !quickOpenMounted });
+  useShortcut("files.search", () => setSearchRequest({ mode: "find" }), { enabled: !searchRequest });
+  useShortcut("files.replace", () => { if (canRewrite) setSearchRequest({ mode: "replace" }); }, { enabled: !searchRequest });
+  useEffect(() => {
+    if (searchRequest) return;
+    return registerProjectSearch((query) => setSearchRequest({ mode: "find", query }));
+  }, [searchRequest]);
+
+  return (
+    <Suspense fallback={null}>
+      {quickOpenMounted && <QuickOpen sessionId={sessionId} root={root} source={source} branch={branch} initialOpen />}
+      {searchRequest && <ProjectSearch sessionId={sessionId} root={root} source={source} initialOpen={searchRequest} />}
+    </Suspense>
+  );
+}
 
 /** Why a quick chat's panel has no Changes, Repo or PR. */
 const NO_REPOSITORY = "No repository here: Changes, Repo and PR need one. Point this chat at a repository, or move it to a project, to use them.";
@@ -128,35 +161,37 @@ function managedWorkspaceFor(session: SessionEntry) {
   return { projectPath: session.projectPath, name: session.worktreeName };
 }
 
-/** The right panel reads the active tab's log for the changes range. */
+/** The right panel reads the active tab's committed events for the changes range (ignoring 60fps stream deltas). */
 function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: TabEntry; checkFix: ReturnType<typeof useFixCheckErrors> }) {
   const isGit = useSessionIsGit(session);
-  const log = useTabLog(session.id, tab.id);
+  const log = useTabLogEvents(session.id, tab.id);
   const live = tab.status === "in_progress" || tab.status === "waiting";
   const workspace = managedWorkspaceFor(session);
   return (
-    <RightPanel
-      cwd={session.cwd}
-      isGit={isGit}
-      gitNote={isQuickChat(session) && !isGit ? NO_REPOSITORY : undefined}
-      branch={session.branch ?? null}
-      baseRef={session.baseRef}
-      from={session.worktreeBase?.from}
-      events={log.events}
-      version={log.version}
-      live={live}
-      sessionId={session.id}
-      mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
-      computerTab={{ tabId: tab.id, conversation: tab.conversation ?? null }}
-      onFixErrors={!isTerminalTab(tab) ? checkFix.fix : undefined}
-      fixBusy={checkFix.busy}
-      statusKey={session.tabs.map((item) => item.status).join(",")}
-      settleSessionId={workspace ? session.id : undefined}
-      workspace={workspace}
-      terminals
-      computer
-      browser
-    />
+    <Suspense fallback={null}>
+      <RightPanel
+        cwd={session.cwd}
+        isGit={isGit}
+        gitNote={isQuickChat(session) && !isGit ? NO_REPOSITORY : undefined}
+        branch={session.branch ?? null}
+        baseRef={session.baseRef}
+        from={session.worktreeBase?.from}
+        events={log.events}
+        version={log.version}
+        live={live}
+        sessionId={session.id}
+        mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
+        computerTab={{ tabId: tab.id, conversation: tab.conversation ?? null }}
+        onFixErrors={!isTerminalTab(tab) ? checkFix.fix : undefined}
+        fixBusy={checkFix.busy}
+        statusKey={session.tabs.map((item) => item.status).join(",")}
+        settleSessionId={workspace ? session.id : undefined}
+        workspace={workspace}
+        terminals
+        computer
+        browser
+      />
+    </Suspense>
   );
 }
 
@@ -168,12 +203,14 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
  * and sent on the machine (PRO-408); a cloud workspace's PR panel offers none.
  */
 function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEntry; cloud: CloudSessionModel; tab?: TabEntry; checkFix?: ReturnType<typeof useFixCheckErrors> }) {
-  const log = useTabLog(cloud.backend.logSessionId, tab?.id ?? "");
+  const log = useTabLogEvents(cloud.backend.logSessionId, tab?.id ?? "");
   const live = tab?.status === "in_progress" || tab?.status === "waiting";
   // PRO-28: only for someone who may use previews; it never connects or wakes the workspace.
   const ports = cloud.ports.offered
     ? (active: boolean) => (
-        <CloudPortsView workspaceKey={cloud.workspaceKey} client={cloud.client} state={cloud.ports.state} connectionId={cloud.ports.connectionId} mayOpen active={active} />
+        <Suspense fallback={null}>
+          <CloudPortsView workspaceKey={cloud.workspaceKey} cloudTarget={cloud.machine ? null : { workspaceId: cloud.workspaceId, organizationId: cloud.orgId }} client={cloud.client} state={cloud.ports.state} connectionId={cloud.ports.connectionId} mayOpen active={active} />
+        </Suspense>
       )
     : null;
   // The tab says how many ports are forwarded here now ("Ports 3", 14.11; "Ports 1", 21.08).
@@ -209,7 +246,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
         {/* Where previews stand while there is no connection: restarting, stopped, or closed with it. */}
         {ports && !cloud.machine && (
           <section className="shrink-0 border-t border-hairline" aria-label="Ports" data-testid="cloud-panel-offline-ports">
-            <h2 className="flex items-center gap-1 px-3 pt-2 text-[11px] font-medium text-muted-foreground">
+            <h2 className="flex items-center gap-1 px-3 pt-2 text-2xs font-medium text-muted-foreground">
               <Globe className="size-3" /> Ports
             </h2>
             {ports(false)}
@@ -220,8 +257,9 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
     );
   }
   return (
-    <RightPanel
-      key={cloud.repository ?? "none"}
+    <Suspense fallback={null}>
+      <RightPanel
+        key={cloud.repository ?? "none"}
       cwd={cloud.root}
       isGit={!!cloud.gitSource}
       branch={undefined}
@@ -244,6 +282,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
       portsCount={portsCount}
       dock={dock}
     />
+    </Suspense>
   );
 }
 
@@ -427,7 +466,7 @@ function CloudLocation({
     : undefined;
   const [error, run] = useLifecycleRun();
   const title = `Runs in the cloud workspace ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
-  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
+  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
   const chip = (
     <>
       <Cloud className={HEADER_CHIP_ICON} />
@@ -490,7 +529,7 @@ function CloudLocation({
         </span>
       )}
       {error && (
-        <span className="ml-1 truncate text-[11px] text-destructive" role="alert">
+        <span className="ml-1 truncate text-2xs text-destructive" role="alert">
           {error}
         </span>
       )}
@@ -502,7 +541,7 @@ function CloudLocation({
       {!cloud.locked && (
         <span
           className={cn(
-            "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] hairline",
+            "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs hairline",
             connection.tone === "live" ? "text-foreground" : "text-muted-foreground",
           )}
           data-testid="session-connection"
@@ -525,7 +564,7 @@ function CloudLocation({
  * full-height body, and the right panel. A local session runs on this
  * computer; a cloud one (`cloud`) in a workspace VM, through its backend.
  */
-export function SessionView({
+export const SessionView = memo(function SessionView({
   session,
   sidebarOpen,
   onToggleSidebar,
@@ -585,6 +624,7 @@ export function SessionView({
   // The window's right column an open piece of the run is shown in, beside the title bar (PRO-383).
   const [pieceColumn, setPieceColumn] = useState<HTMLDivElement | null>(null);
   const prefs = usePrefs();
+  const zenMode = !compact && prefs.zenMode;
   const store = useSessionStore();
   // A cloud workspace session's tabs in the strip and panes (#1325): the runtime's agent tabs and shells, laid out per
   // viewer on this computer. A machine session keeps its own strip and terminal dock (21.08), the floating window its
@@ -592,8 +632,8 @@ export function SessionView({
   const remotePanes = !!cloud && !machine && !compact && !cloud.locked;
   const remoteTabRow = useRemoteTabRow(session, cloud, remotePanes);
   // The session's tabs as a row under the title bar: a local or cloud workspace session's, unless the reader turned
-  // the row off (the floating window says for itself whether it has one).
-  const stripRow = ((local && !cloud) || remotePanes) && (chrome ? !!chrome.tabStrip : prefs.tabStrip);
+  // the row off or entered Zen mode (the floating window says for itself whether it has one).
+  const stripRow = !zenMode && ((local && !cloud) || remotePanes) && (chrome ? !!chrome.tabStrip : prefs.tabStrip);
   // A tab's panel is named by the tab that shows it: the row's while there is one, else the sidebar's row.
   const labelledBy = stripRow ? stripTabId : tabNodeId;
   // What the chat's Delete workspace acts on; a cloud session's is its runtime's.
@@ -606,7 +646,7 @@ export function SessionView({
   const ed = useEditors();
   const terminals = useTerminals();
   // A shell an agent was started in is that agent's tab (#437), drawn by its tab view and not as a shell beside it.
-  const shellPanes = local ? terminals.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden && !session.tabs.some((tab) => tab.pane === pane.id)) : [];
+  const shellPanes = terminals.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden && !session.tabs.some((tab) => tab.pane === pane.id));
   const cloudTerminals = cloud?.terminals ?? [];
   const browserState = useBrowser();
   const browserPages = local ? pagesFor(browserState.pages, session.cwd) : [];
@@ -624,7 +664,11 @@ export function SessionView({
   const restored = !cloud && !compact ? savedPanes.flatMap((pane) => candidates.filter((tab) => tabKey(tab.kind, tab.id) === pane.active))[0] : undefined;
   const requested = followedSelection(session, terminals.selected[session.id] ?? restored);
   // A machine's terminals are in the side panel's dock, never a tab of the main area.
-  const terminalIds = local ? shellPanes.map((pane) => pane.id) : machine ? [] : cloudTerminals.map((terminal) => terminal.id);
+  const terminalIds = local
+    ? shellPanes.map((pane) => pane.id)
+    : machine
+      ? []
+      : [...cloudTerminals.map((terminal) => terminal.id), ...shellPanes.map((pane) => pane.id)];
   // A cloud session's active tab is the runtime's, shared by everyone in it: it moves to a new tab
   // when anyone adds one. It decides what this view opens on, once: from then the view stays on
   // the tab it shows until this person picks another (or that tab closes), so a tab someone else
@@ -808,10 +852,13 @@ export function SessionView({
       {/* "Port N forwarded to 127.0.0.1:N" for each forward that opened unasked (14.10). */}
       {cloud?.ports.offered && <PortToasts connectionId={cloud.ports.connectionId} where={machine ? `on ${machine.name}` : `in ${cloud.workspaceName}`} />}
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-conversation-column>
+        {zenMode ? (
+          <ZenModeBar />
+        ) : (
         <header
           data-tauri-drag-region="deep"
           className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline pl-2"
-          style={{ paddingLeft: sidebarOpen ? 8 : TITLEBAR_INSET }}
+          style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && !compact && <AppMenu />}
           {!sidebarOpen && !compact && (
@@ -821,6 +868,7 @@ export function SessionView({
               </Button>
             </WithTooltip>
           )}
+          {!compact && <NavigationButtons />}
           {compact ? (
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm" data-testid="session-compact-leading">{chrome?.leading}</div>
           ) : (
@@ -877,7 +925,7 @@ export function SessionView({
                 ) : (
                   <span className="truncate">{workspaceLabel}</span>
                 )}
-                {session.worktreeRemoved && <span className="shrink-0 text-[11px] text-faint">· workspace removed</span>}
+                {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
               </span>
               {costChip}
@@ -895,8 +943,8 @@ export function SessionView({
               <WithTooltip label={session.issue.title + (session.issueWork?.link ? ` · ${linkText(session.issueWork.link)}` : "")}>
                 <button
                   type="button"
-                  onClick={() => void openUrl(session.issue!.url)}
-                  className={cn("ml-1 flex shrink-0 items-center gap-1 rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground", HEADER_TIGHT)}
+                  onClick={() => void openExternalWebUrl(session.issue!.url)}
+                  className={cn("ml-1 flex shrink-0 items-center gap-1 rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_TIGHT)}
                 >
                   <CircleDot className="size-3" />
                   <span>{session.issue.identifier}</span>
@@ -904,7 +952,7 @@ export function SessionView({
               </WithTooltip>
             )}
             {/* The account the open tab's agent runs on, only when that agent has several (#980). */}
-            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 shrink-0 truncate text-[12px] text-muted-foreground", HEADER_TIGHT)} />}
+            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 shrink-0 truncate text-xs text-muted-foreground", HEADER_TIGHT)} />}
             {/* Who else works on the issue now (#441). It is the first to go when the header narrows. */}
             {session.issue && <SessionIssueWork session={session} sessions={store.sessions} className={cn("ml-1 max-w-48 shrink", HEADER_TIGHT)} />}
             {/* Autopilot is set up in the Branch tab; the header shows it only while it runs (docs/AUTOPILOT-PLACEMENT.md). */}
@@ -915,7 +963,7 @@ export function SessionView({
                   type="button"
                   onClick={() => showPanelTab("branch")}
                   // It gives way like the other chips, down to the dot that says where the pipeline stands (#584 left it rigid, and it ran under the actions).
-                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
+                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
                   data-testid="session-pipeline"
                 >
                   {/* The status laid out as the chip's own icon and label: the dot leads and stays, and the words are one label that is cut, then gone. */}
@@ -934,7 +982,7 @@ export function SessionView({
                 <button
                   type="button"
                   onClick={openAutomations}
-                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
+                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                   data-testid="session-automation"
                 >
                   <CalendarClock className={HEADER_CHIP_ICON} />
@@ -944,7 +992,7 @@ export function SessionView({
             )}
             {quick && (
               // Where a quick chat runs: it has no project to say so.
-              <span className="ml-1 flex min-w-0 max-w-[35%] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
+              <span className="ml-1 flex min-w-0 max-w-[35%] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
                 <FolderOpen className="size-3 shrink-0" />
                 <span className="truncate">{quickChatPlace(session)}</span>
               </span>
@@ -953,7 +1001,7 @@ export function SessionView({
             {!local && workspaceLabel && (
               <span
                 className={cn(
-                  "ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-[11px] text-muted-foreground",
+                  "ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground",
                   cloud ? cn(HEADER_CHIP_YIELDS, HEADER_TIGHT) : "min-w-0 gap-1",
                 )}
                 title={workspaceTitle}
@@ -986,7 +1034,7 @@ export function SessionView({
             {session.worktreeBase && (session.worktreeBase.warning || !local) && (
               <span
                 role={session.worktreeBase.warning ? "status" : undefined}
-                className={cn("truncate text-[11px]", session.worktreeBase.warning ? "text-warning" : "text-muted-foreground")}
+                className={cn("truncate text-2xs", session.worktreeBase.warning ? "text-warning" : "text-muted-foreground")}
                 title={session.worktreeBase.warning ?? `Base commit: ${session.worktreeBase.commit}`}
               >
                 {session.worktreeBase.warning
@@ -996,7 +1044,7 @@ export function SessionView({
             )}
             {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} onShowPorts={showPorts} startLabel={start?.label} />}
             {renameError && (
-              <span role="alert" className="ml-1 max-w-64 truncate text-[11px] text-destructive" title={renameError}>
+              <span role="alert" className="ml-1 max-w-64 truncate text-2xs text-destructive" title={renameError}>
                 {renameError}
               </span>
             )}
@@ -1012,6 +1060,7 @@ export function SessionView({
               <PortForwardChip
                 key={`ports:${cloud.workspaceKey}`}
                 workspaceKey={cloud.workspaceKey}
+                cloudTarget={cloud.machine ? null : { workspaceId: cloud.workspaceId, organizationId: cloud.orgId }}
                 client={cloud.client}
                 state={cloud.ports.state}
                 connectionId={cloud.ports.connectionId}
@@ -1023,6 +1072,10 @@ export function SessionView({
             {runOffered && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
+            {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal. */}
+            {local && !cloud && !compact && !session.worktreeRemoved && (
+              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant="header" enableMenuShortcut={!runOffered} className="@max-[600px]/session-header:hidden" />
+            )}
             {/* The project's saved actions and preview URLs (PRO-363); a cloud session's are its runtime's, so it has none here. */}
             {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}
             {/* A machine session's are the machine's, run there (PRO-403). */}
@@ -1091,9 +1144,14 @@ export function SessionView({
           </div>
           <WindowControls />
         </header>
+        )}
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
-        {runShown && <RunView session={session} pieceColumn={pieceColumn} onShowChat={() => showRunView(session.id, false)} />}
+        {runShown && (
+          <Suspense fallback={<div className="flex min-h-0 flex-1 items-center justify-center text-xs text-faint">Loading run view…</div>}>
+            <RunView session={session} pieceColumn={pieceColumn} onShowChat={() => showRunView(session.id, false)} />
+          </Suspense>
+        )}
         {machine && cloud && !compact && (
           <MachineSessionStrips
             session={session}
@@ -1121,9 +1179,13 @@ export function SessionView({
         {cloud && !cloud.locked && !machine && <CloudResourceNotice workspaceKey={cloud.workspaceKey} turn={session.tabs.some((t) => t.status === "in_progress")} manage={cloud.manage} />}
 
         {((local && !cloud) || (machine && cloud)) && <RunRestartOffer session={session} />}
-        {continuationSource && (machine && cloud
-          ? <MachineContinueDialog cloud={cloud} source={continuationSource} onClose={() => setContinuationSource(null)} />
-          : <ContinuationDialog session={session} source={continuationSource} onClose={() => setContinuationSource(null)} />)}
+        {continuationSource && (
+          <Suspense fallback={null}>
+            {machine && cloud
+              ? <MachineContinueDialog cloud={cloud} source={continuationSource} onClose={() => setContinuationSource(null)} />
+              : <ContinuationDialog session={session} source={continuationSource} onClose={() => setContinuationSource(null)} />}
+          </Suspense>
+        )}
         {/* Fix errors at work, or what it sent. A failure is a toast with Try again (PRO-394, design 05.17). */}
         {(checkFix.busy || checkFix.notice) && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-xs" role="status">
           <span className="min-w-0 flex-1 text-muted-foreground">{checkFix.busy ? "Collecting failed check logs…" : checkFix.notice}</span>
@@ -1185,27 +1247,32 @@ export function SessionView({
                   } : undefined}
                 />
               ) : <>
-              {session.tabs.map((t) => (
+              {session.tabs.map((t) => {
+                const isActive = selected?.kind === "agent" && t.id === selected.id;
+                return (
                 <div
                   key={t.id}
                   id={tabPanelId({ kind: "agent", id: t.id })}
                   role="tabpanel"
                   aria-labelledby={labelledBy({ kind: "agent", id: t.id })}
-                  aria-hidden={selected?.kind !== "agent" || t.id !== selected.id}
-                  className={cn("flex min-h-0 flex-1 flex-col", (selected?.kind !== "agent" || t.id !== selected.id) && "hidden")}
+                  aria-hidden={!isActive}
+                  className={cn("flex min-h-0 flex-1 flex-col", !isActive && "hidden")}
                 >
-                  {!cloud && <EnvironmentNotice id={t.pane ?? `tab:${t.id}`} active={selected?.kind === "agent" && t.id === selected.id && !activeInTerminal} />}
-                  <TabView
-                    session={session}
-                    tab={t}
-                    continuationOpen={!!continuationSource}
-                    active={selected?.kind === "agent" && t.id === selected.id}
-                    backend={cloud ? backend : undefined}
-                    gitSource={cloud?.gitSource}
-                    workspace={cloud ? cloud.removableWorkspace : localWorkspace}
-                  />
+                  <LazyTabBody active={isActive}>
+                    {!cloud && <EnvironmentNotice id={t.pane ?? `tab:${t.id}`} active={isActive && !activeInTerminal} />}
+                    <TabView
+                      session={session}
+                      tab={t}
+                      continuationOpen={!!continuationSource}
+                      active={isActive}
+                      backend={cloud ? backend : undefined}
+                      gitSource={cloud?.gitSource}
+                      workspace={cloud ? cloud.removableWorkspace : localWorkspace}
+                    />
+                  </LazyTabBody>
                 </div>
-              ))}
+                );
+              })}
               {shellPanes.map((pane) => (
                 <div
                   key={pane.id}
@@ -1217,7 +1284,7 @@ export function SessionView({
                 >
                   <TerminalView id={pane.id} visible={pane.id === activeShell?.id} moveToDock={!compact} shell />
                   {pane.exited && (
-                    <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-[11px] text-muted-foreground hairline">
+                    <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
                       Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                     </div>
                   )}
@@ -1246,18 +1313,21 @@ export function SessionView({
                   )}
                 </div>
               ))}
-              {browserPages.map((page) => (
+              {browserPages.map((page) => {
+                const isActive = selected?.kind === "browser" && page.id === selected.id;
+                return (
                 <div
                   key={page.id}
                   id={tabPanelId({ kind: "browser", id: page.id })}
                   role="tabpanel"
                   aria-labelledby={labelledBy({ kind: "browser", id: page.id })}
-                  aria-hidden={selected?.kind !== "browser" || page.id !== selected.id}
-                  className={cn("absolute inset-0", (selected?.kind !== "browser" || page.id !== selected.id) && "invisible")}
+                  aria-hidden={!isActive}
+                  className={cn("absolute inset-0", !isActive && "invisible")}
                 >
-                  <BrowserView session={session} page={page} active={selected?.kind === "browser" && page.id === selected.id} />
+                  {isActive && <Suspense fallback={null}><BrowserView session={session} page={page} active /></Suspense>}
                 </div>
-              ))}
+                );
+              })}
               {/* A local session with no tabs of its own on screen has a page of its own; a cloud one says what state its workspace is in.
                   A browser page belongs to the folder, so one another session there opened is listed in this row too, but it is
                   shown only when picked: until then this session's page is, with its closed tabs (#721). */}
@@ -1265,15 +1335,15 @@ export function SessionView({
               {!session.tabs.length && !cloudTerminals.length && cloud && <CloudSessionEmpty cloud={cloud} />}
               </>}
             </div>
-            {!start && hasEditors && <EditorSplit sessionId={session.id} active selectedTab={selected} />}
+            {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active selectedTab={selected} /></Suspense>}
           </div>
         </section>
       </div>
       {/* The Run view's open piece, full height beside the title bar (18.01–18.04); empty, it takes no room. */}
       {runShown && <div ref={setPieceColumn} data-testid="run-piece-column" className="flex h-full min-h-0 shrink-0 empty:hidden" />}
 
-      <PanelPresence side="right" open={!compact && prefs.panelOpen}>
-      {!compact && prefs.panelOpen && cloud && (start ? (
+      <PanelPresence side="right" open={!compact && !zenMode && prefs.panelOpen}>
+      {!compact && !zenMode && prefs.panelOpen && cloud && (start ? (
         <aside className="flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline" data-testid="cloud-start-panel">
           <div data-tauri-drag-region="deep" className="h-(--titlebar-h) shrink-0" />
           <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
@@ -1282,42 +1352,36 @@ export function SessionView({
           </div>
         </aside>
       ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} />)}
-      {!compact && prefs.panelOpen && !cloud &&
+      {!compact && !zenMode && prefs.panelOpen && !cloud &&
         (panelTab ? (
           <PanelHost session={session} tab={panelTab} checkFix={checkFix} />
         ) : (
-          <RightPanel
-            cwd={session.cwd}
-            isGit={isGit}
-            gitNote={quick && !isGit ? NO_REPOSITORY : undefined}
-            branch={session.branch ?? null}
-            from={session.worktreeBase?.from}
-            workingTree
-            sessionId={session.id}
-            statusKey={statusKey}
-            rootName={quick ? quickChatPlace(session) : (project?.name ?? "project")}
-            settleSessionId={workspace ? session.id : undefined}
-            workspace={workspace}
-            terminals
-            computer
-            browser
-          />
+          <Suspense fallback={null}>
+            <RightPanel
+              cwd={session.cwd}
+              isGit={isGit}
+              gitNote={quick && !isGit ? NO_REPOSITORY : undefined}
+              branch={session.branch ?? null}
+              from={session.worktreeBase?.from}
+              workingTree
+              sessionId={session.id}
+              statusKey={statusKey}
+              rootName={quick ? quickChatPlace(session) : (project?.name ?? "project")}
+              settleSessionId={workspace ? session.id : undefined}
+              workspace={workspace}
+              terminals
+              computer
+              browser
+            />
+          </Suspense>
         ))}
       </PanelPresence>
       {cloud ? (
-        cloud.fileSource && (
-          <>
-            <QuickOpen sessionId={session.id} root={session.cwd} source={cloud.fileSource} />
-            <ProjectSearch sessionId={session.id} root={session.cwd} source={cloud.fileSource} />
-          </>
-        )
+        cloud.fileSource && <SessionFileDialogs sessionId={session.id} root={session.cwd} source={cloud.fileSource} />
       ) : (
-        <>
-          <QuickOpen sessionId={session.id} root={session.cwd} branch={session.branch} />
-          <ProjectSearch sessionId={session.id} root={session.cwd} />
-        </>
+        <SessionFileDialogs sessionId={session.id} root={session.cwd} branch={session.branch} />
       )}
     </div>
     </TerminalChatProvider>
   );
-}
+});

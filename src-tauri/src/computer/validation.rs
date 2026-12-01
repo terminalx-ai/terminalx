@@ -28,6 +28,94 @@ const HOTKEY_MODIFIERS: &[&str] = &[
     "win",
 ];
 
+const ALLOWED_NAMED_KEYS: &[&str] = &[
+    "return",
+    "enter",
+    "tab",
+    "escape",
+    "esc",
+    "backspace",
+    "delete",
+    "forwarddelete",
+    "insert",
+    "space",
+    "left",
+    "right",
+    "up",
+    "down",
+    "home",
+    "end",
+    "pageup",
+    "page_up",
+    "pagedown",
+    "page_down",
+    "f1",
+    "f2",
+    "f3",
+    "f4",
+    "f5",
+    "f6",
+    "f7",
+    "f8",
+    "f9",
+    "f10",
+    "f11",
+    "f12",
+    "f13",
+    "f14",
+    "f15",
+    "f16",
+    "f17",
+    "f18",
+    "f19",
+    "f20",
+    "f21",
+    "f22",
+    "f23",
+    "f24",
+    "plus",
+    "minus",
+    "equal",
+    "comma",
+    "period",
+    "slash",
+    "backslash",
+    "bracketleft",
+    "bracketright",
+    "semicolon",
+    "apostrophe",
+    "grave",
+    "quoteleft",
+    "underscore",
+    "bar",
+    "colon",
+    "less",
+    "greater",
+    "question",
+    "exclam",
+    "at",
+    "numbersign",
+    "dollar",
+    "percent",
+    "asciicircum",
+    "ampersand",
+    "asterisk",
+    "parenleft",
+    "parenright",
+    "braceleft",
+    "braceright",
+    "asciitilde",
+    "quotedbl",
+    "kp_enter",
+    "iso_left_tab",
+    "print",
+    "pause",
+    "menu",
+    "caps_lock",
+    "num_lock",
+    "scroll_lock",
+];
+
 pub const HOTKEY_HINT: &str =
     "Hotkey requires a modifier and one key, e.g. CmdOrCtrl+A. Use press-key for a single key.";
 pub const PRESS_KEY_HINT: &str =
@@ -42,16 +130,58 @@ fn normalize_hotkey_part(part: &str) -> String {
         .collect()
 }
 
+fn is_hotkey_modifier(part: &str) -> bool {
+    // Leading hyphens must never be normalized away into a modifier name (e.g. `--ctrl`).
+    if part.starts_with('-') || part.starts_with('_') {
+        return false;
+    }
+    HOTKEY_MODIFIERS.contains(&normalize_hotkey_part(part).as_str())
+}
+
+fn is_valid_hotkey_key_token(token: &str) -> bool {
+    if token.is_empty() || is_hotkey_modifier(token) {
+        return false;
+    }
+    let mut chars = token.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return ch.is_ascii_alphanumeric()
+            || matches!(
+                ch,
+                '=' | '-' | '[' | ']' | '\'' | ';' | '\\' | ',' | '.' | '/' | '`'
+            );
+    }
+    if token.starts_with('-') {
+        return false;
+    }
+    ALLOWED_NAMED_KEYS.contains(&token.to_ascii_lowercase().as_str())
+}
+
+fn is_valid_press_key_token(token: &str) -> bool {
+    let mut chars = token.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return ch.is_ascii() && !ch.is_ascii_control();
+    }
+    is_valid_hotkey_key_token(token)
+}
+
 pub fn hotkey_validation_message(key: &str) -> Option<&'static str> {
     let parts: Vec<&str> = key.split('+').map(str::trim).collect();
     if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
         return Some(HOTKEY_HINT);
     }
-    let key_parts = parts
-        .iter()
-        .filter(|part| !HOTKEY_MODIFIERS.contains(&normalize_hotkey_part(part).as_str()))
-        .count();
-    (key_parts != 1).then_some(HOTKEY_HINT)
+    let (key_part, modifier_parts) = match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => (*last, rest),
+        _ => return Some(HOTKEY_HINT),
+    };
+    // Enforce modifier-first ordering and reject unknown/flag-like tokens
+    // so crafted inputs like `--window+ctrl` or `a+ctrl` never reach helpers.
+    if !modifier_parts.iter().all(|part| is_hotkey_modifier(part)) {
+        return Some(HOTKEY_HINT);
+    }
+    if !is_valid_hotkey_key_token(key_part) {
+        return Some(HOTKEY_HINT);
+    }
+    None
 }
 
 pub fn press_key_validation_message(key: &str) -> Option<&'static str> {
@@ -59,7 +189,13 @@ pub fn press_key_validation_message(key: &str) -> Option<&'static str> {
     if trimmed.is_empty() {
         return Some(PRESS_KEY_HINT);
     }
-    (trimmed != "+" && trimmed.contains('+')).then_some(PRESS_KEY_HINT)
+    if trimmed != "+" && trimmed.contains('+') {
+        return Some(PRESS_KEY_HINT);
+    }
+    if !is_valid_press_key_token(trimmed) {
+        return Some(PRESS_KEY_HINT);
+    }
+    None
 }
 
 pub fn click_modifiers_validation_message(modifiers: &str) -> Option<&'static str> {
@@ -132,6 +268,71 @@ pub fn validate_action_params(method: ActionMethod, params: &Value) -> Result<()
             require_string_allowing_empty(params, "value")?;
         }
     }
+    if let Some(bounds) = params.get("windowBounds").filter(|v| v.is_object()) {
+        validate_window_bounds_coordinates(method, params, bounds)?;
+    }
+    Ok(())
+}
+
+/// Enforce that window-local coordinates for click, scroll, and drag lie inside
+/// `[0, windowBounds.width] × [0, windowBounds.height]`.
+pub fn validate_window_bounds_coordinates(
+    method: ActionMethod,
+    params: &Value,
+    window_bounds: &Value,
+) -> Result<(), ComputerError> {
+    let Some(width) = window_bounds
+        .get("width")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n > 0.0)
+    else {
+        return Ok(());
+    };
+    let Some(height) = window_bounds
+        .get("height")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n > 0.0)
+    else {
+        return Ok(());
+    };
+    match method {
+        ActionMethod::Click | ActionMethod::Scroll => {
+            if let (Some(x), Some(y)) = (
+                require_non_negative_coordinate(params, "x")?,
+                require_non_negative_coordinate(params, "y")?,
+            ) {
+                check_point_in_bounds(x, y, width, height, "x", "y")?;
+            }
+        }
+        ActionMethod::Drag => {
+            if let (Some(fx), Some(fy), Some(tx), Some(ty)) = (
+                require_non_negative_coordinate(params, "fromX")?,
+                require_non_negative_coordinate(params, "fromY")?,
+                require_non_negative_coordinate(params, "toX")?,
+                require_non_negative_coordinate(params, "toY")?,
+            ) {
+                check_point_in_bounds(fx, fy, width, height, "fromX", "fromY")?;
+                check_point_in_bounds(tx, ty, width, height, "toX", "toY")?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn check_point_in_bounds(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    x_name: &str,
+    y_name: &str,
+) -> Result<(), ComputerError> {
+    if x < 0.0 || y < 0.0 || x > width || y > height {
+        return Err(ComputerError::invalid(format!(
+            "{x_name} and {y_name} ({x}, {y}) are out of window bounds [0, {width}] x [0, {height}]"
+        )));
+    }
     Ok(())
 }
 
@@ -176,8 +377,8 @@ fn validate_element_or_coordinates(action: &str, params: &Value) -> Result<(), C
     if has_element {
         require_non_negative_integer(params, "elementIndex")?;
     }
-    require_finite_number(params, "x")?;
-    require_finite_number(params, "y")?;
+    require_non_negative_coordinate(params, "x")?;
+    require_non_negative_coordinate(params, "y")?;
     Ok(())
 }
 
@@ -215,7 +416,7 @@ fn validate_drag_target(params: &Value) -> Result<(), ComputerError> {
     }
     if has_coordinate_pair {
         for key in coordinates {
-            require_finite_number(params, key)?;
+            require_non_negative_coordinate(params, key)?;
         }
     }
     Ok(())
@@ -254,14 +455,21 @@ fn require_non_negative_integer(params: &Value, key: &str) -> Result<u64, Comput
         .ok_or_else(|| ComputerError::invalid(format!("{key} must be a non-negative integer")))
 }
 
-fn require_finite_number(params: &Value, key: &str) -> Result<Option<f64>, ComputerError> {
+fn require_non_negative_coordinate(params: &Value, key: &str) -> Result<Option<f64>, ComputerError> {
     match params.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_f64()
-            .filter(|n| n.is_finite())
-            .map(Some)
-            .ok_or_else(|| ComputerError::invalid(format!("{key} must be a finite number"))),
+        Some(value) => {
+            let number = value
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| ComputerError::invalid(format!("{key} must be a finite number")))?;
+            if number < 0.0 {
+                return Err(ComputerError::invalid(format!(
+                    "{key} must be non-negative (within window bounds)"
+                )));
+            }
+            Ok(Some(number))
+        }
     }
 }
 
@@ -304,6 +512,51 @@ mod tests {
         assert_eq!(click_modifiers_validation_message("CmdOrCtrl+Shift"), None);
         assert_eq!(click_modifiers_validation_message("CmdOrCtrl+A"), Some(CLICK_MODIFIERS_HINT));
         assert_eq!(click_modifiers_validation_message(""), Some(CLICK_MODIFIERS_HINT));
+    }
+
+    #[test]
+    fn s49_hotkey_enforces_modifier_first_order_and_keysym_allowlist() {
+        // Valid hotkeys across letters, digits, function keys, navigation, and punctuation
+        for valid in [
+            "CmdOrCtrl+A",
+            "Cmd Or Ctrl+Shift+P",
+            "Ctrl+Alt+Delete",
+            "Alt+F4",
+            "Ctrl+-",
+            "Ctrl+=",
+            "Ctrl+plus",
+            "Super+Return",
+            "Shift+Page_Down",
+        ] {
+            assert_eq!(hotkey_validation_message(valid), None, "expected {valid} to be valid");
+        }
+
+        // Option-injection attempts, inverted modifier ordering, and unknown keysyms rejected
+        for invalid in [
+            "--window+ctrl",
+            "--repeat+ctrl",
+            "--clearmodifiers+ctrl",
+            "--ctrl+a",
+            "ctrl+--window",
+            "a+ctrl",
+            "ctrl+a+shift",
+            "ctrl+a+b",
+            "ctrl+unknown_key",
+            "ctrl+a;id",
+            "ctrl+foo bar",
+        ] {
+            assert_eq!(
+                hotkey_validation_message(invalid),
+                Some(HOTKEY_HINT),
+                "expected {invalid} to be rejected"
+            );
+        }
+
+        // Press-key also rejects option-injection flags and unknown multi-char tokens
+        assert_eq!(press_key_validation_message("F12"), None);
+        assert_eq!(press_key_validation_message("-"), None);
+        assert_eq!(press_key_validation_message("--window"), Some(PRESS_KEY_HINT));
+        assert_eq!(press_key_validation_message("not_a_real_keysym"), Some(PRESS_KEY_HINT));
     }
 
     #[test]
@@ -358,5 +611,58 @@ mod tests {
         let error = check(ActionMethod::PasteText, json!({"app": "a", "text": big})).unwrap_err();
         assert_eq!(error.message, PASTE_TEXT_TOO_LARGE);
         assert!(check(ActionMethod::PasteText, json!({"app": "a", "text": "ok"})).is_ok());
+    }
+
+    #[test]
+    fn negative_and_out_of_window_bounds_coordinates_are_rejected() {
+        // Negative coordinates rejected without needing windowBounds.
+        for (method, params) in [
+            (ActionMethod::Click, json!({"app": "a", "x": -1, "y": 5})),
+            (ActionMethod::Click, json!({"app": "a", "x": 5, "y": -0.1})),
+            (ActionMethod::Scroll, json!({"app": "a", "x": -10, "y": 2, "direction": "down"})),
+            (ActionMethod::Drag, json!({"app": "a", "fromX": -1, "fromY": 0, "toX": 5, "toY": 5})),
+            (ActionMethod::Drag, json!({"app": "a", "fromX": 0, "fromY": 0, "toX": 5, "toY": -5})),
+        ] {
+            assert_eq!(check(method, params).unwrap_err().code, "invalid_argument");
+        }
+
+        let bounds = json!({"x": 100, "y": 200, "width": 400, "height": 300});
+        // In-bounds edge coordinates accepted.
+        assert!(validate_window_bounds_coordinates(
+            ActionMethod::Click,
+            &json!({"app": "a", "x": 0, "y": 0}),
+            &bounds
+        ).is_ok());
+        assert!(validate_window_bounds_coordinates(
+            ActionMethod::Click,
+            &json!({"app": "a", "x": 400, "y": 300}),
+            &bounds
+        ).is_ok());
+        assert!(validate_window_bounds_coordinates(
+            ActionMethod::Drag,
+            &json!({"app": "a", "fromX": 10, "fromY": 20, "toX": 399, "toY": 299}),
+            &bounds
+        ).is_ok());
+
+        // Past-width / past-height rejected.
+        for (method, params) in [
+            (ActionMethod::Click, json!({"app": "a", "x": 401, "y": 10})),
+            (ActionMethod::Click, json!({"app": "a", "x": 10, "y": 300.5})),
+            (ActionMethod::Scroll, json!({"app": "a", "x": 500, "y": 10, "direction": "up"})),
+            (ActionMethod::Drag, json!({"app": "a", "fromX": 401, "fromY": 10, "toX": 10, "toY": 10})),
+            (ActionMethod::Drag, json!({"app": "a", "fromX": 10, "fromY": 10, "toX": 10, "toY": 301})),
+        ] {
+            let err = validate_window_bounds_coordinates(method, &params, &bounds).unwrap_err();
+            assert_eq!(err.code, "invalid_argument");
+            assert!(err.message.contains("out of window bounds"));
+        }
+
+        // Inline windowBounds in params is also validated by validate_action_params.
+        let inline_err = check(
+            ActionMethod::Click,
+            json!({"app": "a", "x": 450, "y": 10, "windowBounds": bounds}),
+        )
+        .unwrap_err();
+        assert_eq!(inline_err.code, "invalid_argument");
     }
 }

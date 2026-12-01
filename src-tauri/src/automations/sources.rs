@@ -597,7 +597,9 @@ pub(crate) fn gh_error(error: &anyhow::Error) -> SourceError {
 }
 
 fn linear_key() -> Result<String, SourceError> {
-    crate::store::settings::load().linear_api_key.filter(|key| !key.trim().is_empty()).ok_or_else(|| SourceError::plain(NO_LINEAR_KEY))
+    crate::linear_oauth::active_auth_header()
+        .map_err(|e| SourceError::plain(e.to_string()))?
+        .ok_or_else(|| SourceError::plain(NO_LINEAR_KEY))
 }
 
 /// The list filter a Linear source reads with: most recent activity first,

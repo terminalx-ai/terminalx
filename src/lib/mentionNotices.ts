@@ -38,9 +38,11 @@ function publishNotices(next: MentionNotice[]) {
   for (const listener of noticeListeners) listener();
 }
 
+const subscribeMentionNotices = (listener: () => void) => { noticeListeners.add(listener); return () => { noticeListeners.delete(listener); }; };
+
 export function getMentionNotices() { return notices; }
 export function useMentionNotices() {
-  return useSyncExternalStore((listener) => { noticeListeners.add(listener); return () => { noticeListeners.delete(listener); }; }, () => notices);
+  return useSyncExternalStore(subscribeMentionNotices, () => notices);
 }
 export function showMentionNotice(notice: MentionNotice) {
   publishNotices([...notices.filter((existing) => existing.id !== notice.id), notice].slice(-MAX_NOTICES));

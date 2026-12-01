@@ -82,8 +82,9 @@ MACOS = EVERYTHING + APPLE_ONLY + (
 MACOS_FILTERS = (
     "account::", "agent_accounts::", "agent_keys::", "agent_local_login::", "browser::", "chat_windows::", "cloud_agent_client::",
     "cloud_mirror", "cloud_resources::", "commands::", "computer::", "container_vm::", "control::", "data_privacy::",
-    "dictation::", "direct_endpoints::", "drag_text::", "editor_link::", "floating::", "github::", "github_process", "harness::codex::",
-    "harness::read_only", "host_command_policy::", "keychain::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
+    "dictation::", "direct_endpoints::", "drag_text::", "editor_link::", "external_apps::", "floating::", "full_disk_access::",
+    "github::", "github_process", "graphite::", "harness::codex::",
+    "harness::read_only", "hooks::", "host_command_policy::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
     "machine_name::", "machines::", "native_menu::", "notification_permission::", "orchestration_archive::",
     "pairing::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
     "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "skills::", "startup::", "status::",
@@ -101,13 +102,13 @@ RUST = EVERYTHING + (
     "packages/portable/src/",
     "src/lib/fixtures/", "src/lib/__fixtures__/", "src/lib/mediaTypes.json", "src/lib/repo.ts",
     "src/lib/reservedAttachmentNames.json", "src/lib/userPreferenceDefaults.json",
+    "resources/icon-source/",
     "docs/MACHINES.md", ".github/ISSUE_TEMPLATE/",
 )
 
 # The frontend: its sources and tooling, the phone app's sources (a desktop
-# test imports from them, and the root Vitest run includes their tests), and
-# every Rust or other file a frontend test reads by path. test_macos_rust.py fails
-# when a test names one that is not here.
+# test imports from them), and every Rust or other file a frontend test reads
+# by path. test_macos_rust.py fails when a test names one that is not here.
 FRONTEND = EVERYTHING + (
     "src/", "packages/", "scripts/", "public/", "patches/", "index.html",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "vite.config.ts", "tsconfig", ".nvmrc",

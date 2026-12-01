@@ -111,7 +111,7 @@ export function ReviewThreadCard({ thread, prUrl, tabId, disabled, onResolve, on
   const collapsed = thread.isResolved && !opened;
   const repliesLabel = `${replies.length} ${replies.length === 1 ? "reply" : "replies"}`;
   const comment = (c: ReviewThread["comments"][number]) => <div key={c.id} className="min-w-0">
-    {c !== first && <div className="mb-0.5 flex flex-wrap items-baseline gap-x-2 text-[11px]"><span className="font-medium text-foreground">{githubAuthorName(c)}</span><time className="text-faint" dateTime={c.createdAt}>{new Date(c.createdAt).toLocaleString()}</time></div>}
+    {c !== first && <div className="mb-0.5 flex flex-wrap items-baseline gap-x-2 text-2xs"><span className="font-medium text-foreground">{githubAuthorName(c)}</span><time className="text-faint" dateTime={c.createdAt}>{new Date(c.createdAt).toLocaleString()}</time></div>}
     {reviewBody(c.body, thread).map((part, index) => part.kind === "markdown"
       ? <Markdown key={index} text={part.text} className="review-prose" remoteImages={false} webLinksOnly />
       : <Suggestion key={index} before={part.before} text={part.text} />)}
@@ -119,29 +119,29 @@ export function ReviewThreadCard({ thread, prUrl, tabId, disabled, onResolve, on
   return <article tabIndex={-1} data-review-thread={thread.id} aria-label={`Review thread ${githubReviewLocation(thread)}`}
     className="min-w-0 rounded-lg border border-hairline bg-card text-xs font-sans whitespace-normal select-text [overflow-wrap:anywhere] outline-none focus-visible:ring-1 focus-visible:ring-ring">
     <div className="flex h-9 min-w-0 items-center gap-2 px-3">
-      <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-full bg-info/15 text-[9px] font-semibold text-info">{threadInitials(name)}</span>
+      <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-full bg-info/15 text-3xs font-semibold text-info">{threadInitials(name)}</span>
       <span className="min-w-0 shrink-0 font-medium text-foreground">{name}</span>
       <span className="min-w-0 truncate text-faint">on GitHub · {githubThreadLines(thread)}</span>
       <span className="ml-auto flex shrink-0 items-center gap-2">
-        {thread.isOutdated && <span className="rounded bg-warning/15 px-1.5 text-[11px] text-warning">Outdated</span>}
-        {thread.isResolved && <span className="flex h-5 items-center gap-1 rounded bg-add/15 px-1.5 text-[11px] text-add"><CircleCheck aria-hidden className="size-3" />Resolved</span>}
+        {thread.isOutdated && <span className="rounded bg-warning/15 px-1.5 text-2xs text-warning">Outdated</span>}
+        {thread.isResolved && <span className="flex h-5 items-center gap-1 rounded bg-add/15 px-1.5 text-2xs text-add"><CircleCheck aria-hidden className="size-3" />Resolved</span>}
         {thread.isResolved && canToggle && <button type="button" disabled={disabled} onClick={() => void submit(false)} className="flex items-center text-muted-foreground hover:text-foreground disabled:opacity-50">Unresolve<ChevronRight aria-hidden className="size-3 text-faint" /></button>}
       </span>
     </div>
-    {collapsed ? <button type="button" aria-expanded={false} aria-label={`Show resolved thread · ${repliesLabel}`} onClick={() => setOpened(true)} className="-mt-1 block w-full truncate px-3 pb-2.5 text-left text-[12.5px] text-faint hover:text-muted-foreground">
+    {collapsed ? <button type="button" aria-expanded={false} aria-label={`Show resolved thread · ${repliesLabel}`} onClick={() => setOpened(true)} className="-mt-1 block w-full truncate px-3 pb-2.5 text-left text-xs text-faint hover:text-muted-foreground">
       {plainText(first?.body ?? "")}{replies.length > 0 && ` · ${repliesLabel}`}
     </button> : <div className="px-3 pb-2.5">
       {first && comment(first)}
-      {replies.length > 0 && <button type="button" aria-expanded={repliesOpen} onClick={() => setRepliesOpen(!repliesOpen)} className="mt-1 text-[11px] text-muted-foreground hover:text-foreground">
+      {replies.length > 0 && <button type="button" aria-expanded={repliesOpen} onClick={() => setRepliesOpen(!repliesOpen)} className="mt-1 text-2xs text-muted-foreground hover:text-foreground">
         {repliesOpen ? "Hide replies" : repliesLabel}
       </button>}
       {repliesOpen && <div className="mt-1 space-y-2 border-l-2 border-hairline pl-2">{replies.map(comment)}</div>}
-      {thread.isResolved && <button type="button" onClick={() => setOpened(false)} className="mt-1 block text-[11px] text-faint hover:text-foreground">Collapse</button>}
+      {thread.isResolved && <button type="button" onClick={() => setOpened(false)} className="mt-1 block text-2xs text-faint hover:text-foreground">Collapse</button>}
       {!readOnly && <form className="mt-2 rounded-lg border border-hairline bg-background" onSubmit={(event) => { event.preventDefault(); void submit(true); }}>
         {thread.viewerCanReply && <textarea aria-label="Reply to review thread" value={body} onChange={(event) => setBody(event.target.value)} disabled={disabled} placeholder="Reply on GitHub…"
-          className="block min-h-[52px] w-full resize-y bg-transparent px-3 py-2.5 text-[13px] text-foreground outline-none placeholder:text-faint" />}
+          className="block min-h-[52px] w-full resize-y bg-transparent px-3 py-2.5 text-xs text-foreground outline-none placeholder:text-faint" />}
         <div className="flex flex-wrap items-center gap-2 px-2.5 pb-2.5 pt-1">
-          {tabId && <span className="min-w-0 flex-1 text-[11.5px] text-faint">Send to agent adds the comment, the code{replies.length ? ` and ${replies.length === 1 ? "the reply" : replies.length === 2 ? "both replies" : `all ${replies.length} replies`}` : ""} to the chat as one message.</span>}
+          {tabId && <span className="min-w-0 flex-1 text-xs text-faint">Send to agent adds the comment, the code{replies.length ? ` and ${replies.length === 1 ? "the reply" : replies.length === 2 ? "both replies" : `all ${replies.length} replies`}` : ""} to the chat as one message.</span>}
           {tabId && sentTo === tabId && <span role="status" className="text-muted-foreground">Added to chat draft</span>}
           <span className="ml-auto flex shrink-0 gap-1.5">
             {!thread.isResolved && canToggle && <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => void submit(false)}><Check />Resolve</Button>}
@@ -173,7 +173,7 @@ function Suggestion({ before, text }: { before: string | null; text: string }) {
       }}>Copy suggestion</Button>
       {notice && <span role="status">{notice}</span>}
     </div>
-    <pre aria-label="Suggestion diff" className="overflow-x-auto p-2 font-mono text-[11px]">
+    <pre aria-label="Suggestion diff" className="overflow-x-auto p-2 font-mono text-2xs">
       {before != null && before.split("\n").map((line, index) => <div key={`old-${index}`} className="bg-destructive/10 text-destructive">-{line}</div>)}
       {text !== "" && text.split("\n").map((line, index) => <div key={`new-${index}`} className="bg-add/10 text-add">+{line}</div>)}
     </pre>

@@ -186,12 +186,12 @@ export function IssueTitle({ edits, title }: { edits: IssueEdits; title: string 
 
   if (draft == null) {
     return (
-      <h2 className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-snug">
+      <h2 className="min-w-0 flex-1 break-words text-sm font-semibold leading-snug">
         {issue ? (
           <button
             ref={trigger}
             type="button"
-            aria-label="Edit title"
+            aria-label={`Edit title: ${title}`}
             title="Click to edit the title"
             onClick={() => setDraft(title)}
             className="-mx-1 w-[calc(100%+0.5rem)] cursor-text rounded px-1 text-left hover:bg-veil-raised"
@@ -205,7 +205,15 @@ export function IssueTitle({ edits, title }: { edits: IssueEdits; title: string 
     );
   }
   return (
-    <div ref={box} className="flex min-w-0 flex-1 items-center gap-1.5">
+    <div
+      ref={box}
+      className="flex min-w-0 flex-1 items-center gap-1.5"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          void save();
+        }
+      }}
+    >
       <input
         autoFocus
         aria-label="Title"
@@ -220,9 +228,15 @@ export function IssueTitle({ edits, title }: { edits: IssueEdits; title: string 
             void save();
           }
         }}
-        className="min-w-0 flex-1 rounded-md bg-well px-2 py-1 text-[15px] font-semibold leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
+        className="min-w-0 flex-1 rounded-md bg-well px-2 py-1 text-sm font-semibold leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
       />
       {saving && <Loader2 className="size-3.5 shrink-0 animate-spin text-faint" />}
+      <Button type="button" variant="accent" size="xs" disabled={saving || !draft.trim()} onClick={() => void save()}>
+        Save
+      </Button>
+      <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={close}>
+        Cancel
+      </Button>
     </div>
   );
 }
@@ -317,7 +331,7 @@ export function LabelChooser({ labels, error, chosen, onChange }: { labels: Labe
         onMouseEnter={() => setActive(index)}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => toggle(label)}
-        className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px]", index === active && "bg-veil-strong")}
+        className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs", index === active && "bg-veil-strong")}
       >
         <LabelDot color={label.color} />
         <span className="min-w-0 flex-1 truncate">{label.name}</span>
@@ -359,7 +373,7 @@ export function LabelChooser({ labels, error, chosen, onChange }: { labels: Labe
         {rows.loose.map(option)}
         {rows.grouped.map(({ group, labels: inGroup }) => (
           <div key={group} role="group" aria-label={group}>
-            <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">
+            <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
               <LabelDot color={groups.get(group)?.color} />
               {group}
             </div>
@@ -421,7 +435,7 @@ export function IssueLabels({
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="issue-labels">
       {labels.map((label) => (
-        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-[11px] text-muted-foreground">
+        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground">
           <LabelDot color={label.color} />
           <span className="truncate">{label.name}</span>
         </span>
@@ -653,7 +667,7 @@ export function IssueDescription({ edits, children }: { edits: IssueEdits; child
             </Button>
           </div>
           {showTheirs && (
-            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-well px-2 py-1.5 font-mono text-[11px] text-foreground" data-testid="their-description">
+            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-well px-2 py-1.5 font-mono text-2xs text-foreground" data-testid="their-description">
               {theirs.description || "(empty)"}
             </pre>
           )}
@@ -661,7 +675,7 @@ export function IssueDescription({ edits, children }: { edits: IssueEdits; child
       )}
       {error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
       <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <span className="mr-auto text-[11px] text-faint">Esc to cancel</span>
+        <span className="mr-auto text-2xs text-faint">Esc to cancel</span>
         {/* Never disabled: a disabled button drops the focus, and Escape with it. */}
         <Button variant="ghost" size="sm" aria-disabled={saving} onClick={() => !saving && cancel()}>
           Cancel

@@ -52,15 +52,15 @@ export function SharedSlotsSection({ userId, name }: { userId: string; name: str
               <Icon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate font-medium">{model}</span>
               <span className="truncate text-muted-foreground">{[effort, slot.mode ? modeLabel(slot.mode) : null].filter(Boolean).join(" · ")}</span>
-              {index === 0 && <span className="shrink-0 rounded bg-accent/15 px-1 text-[10px] text-accent">Default</span>}
-              {inUse(slot) && <span className="ml-auto flex shrink-0 items-center gap-0.5 text-[10px] text-add"><Check className="size-3" />In your slots</span>}
+              {index === 0 && <span className="shrink-0 rounded bg-accent/15 px-1 text-2xs text-accent">Default</span>}
+              {inUse(slot) && <span className="ml-auto flex shrink-0 items-center gap-0.5 text-2xs text-add"><Check className="size-3" />In your slots</span>}
             </li>
           );
         })}
       </ul>
       <div className="mt-2.5 flex justify-end">
         {allInUse
-          ? <span className="flex items-center gap-1 text-[11px] text-add"><Check className="size-3" />You use these now</span>
+          ? <span className="flex items-center gap-1 text-2xs text-add"><Check className="size-3" />You use these now</span>
           : <Button size="xs" variant="outline" onClick={() => offerSlots({ name, slots: set.slots, organization: org.name })}>Equip</Button>}
       </div>
     </section>

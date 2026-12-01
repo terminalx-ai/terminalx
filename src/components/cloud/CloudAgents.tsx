@@ -446,9 +446,9 @@ function NewAgentForm({
         Cancel
       </Button>
       {signInReason && machine && (
-        <p className="flex w-full flex-wrap items-center gap-x-2 text-[12px] text-warning" role="status" data-testid="agent-sign-in-reason">
+        <p className="flex w-full flex-wrap items-center gap-x-2 text-xs text-warning" role="status" data-testid="agent-sign-in-reason">
           <span>{signInReason}</span>
-          <Button size="xs" type="button" variant="link" className="h-auto px-0 text-[12px]" onClick={machine.openPage}>
+          <Button size="xs" type="button" variant="link" className="h-auto px-0 text-xs" onClick={machine.openPage}>
             Open machine page
           </Button>
         </p>

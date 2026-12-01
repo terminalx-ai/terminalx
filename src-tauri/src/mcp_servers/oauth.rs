@@ -65,11 +65,30 @@ pub(crate) struct Endpoints {
     pub scope: Option<String>,
 }
 
-fn secure(url: &str) -> Result<Url> {
+fn is_loopback(url: &Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
+fn secure_for(url: &str, allow_loopback: bool) -> Result<Url> {
     let parsed = Url::parse(url).context("The server gave an endpoint that is not a URL.")?;
-    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    ensure!(parsed.scheme() == "https" || parsed.scheme() == "http" && loopback, "The server gave an endpoint that is not https.");
+    let loopback = is_loopback(&parsed);
+    if loopback {
+        ensure!(allow_loopback, "A remote MCP server cannot redirect OAuth to a loopback address.");
+        ensure!(parsed.scheme() == "https" || parsed.scheme() == "http", "The server gave an endpoint that is not https.");
+        return Ok(parsed);
+    }
+    ensure!(parsed.scheme() == "https", "The server gave an endpoint that is not https.");
+    if !allow_loopback {
+        ensure!(
+            parsed.host().is_some_and(|host| super::public_host(&host)),
+            "The server gave an OAuth endpoint on a private or local network address."
+        );
+    }
     Ok(parsed)
+}
+
+fn secure(url: &str) -> Result<Url> {
+    secure_for(url, true)
 }
 
 fn get_json(http: &dyn Http, url: &str) -> Option<Value> {
@@ -96,6 +115,7 @@ fn well_known(base: &Url, name: &str) -> Vec<String> {
 /// Where to sign in for the server at `resource`.
 pub(crate) fn discover(http: &dyn Http, resource: &str) -> Result<Endpoints> {
     let resource_url = secure(resource)?;
+    let allow_loopback = is_loopback(&resource_url);
     // The resource's metadata, from the server's own 401 when it names it.
     let mut metadata_urls = Vec::new();
     if let Ok(answer) = http.request("POST", resource, &[("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json, text/event-stream".into())], Some(super::probe::initialize().to_string().into_bytes())) {
@@ -104,12 +124,12 @@ pub(crate) fn discover(http: &dyn Http, resource: &str) -> Result<Endpoints> {
         }
     }
     metadata_urls.extend(well_known(&resource_url, "oauth-protected-resource"));
-    let protected = metadata_urls.iter().filter(|u| secure(u).is_ok()).find_map(|u| get_json(http, u));
+    let protected = metadata_urls.iter().filter(|u| secure_for(u, allow_loopback).is_ok()).find_map(|u| get_json(http, u));
     let issuer = protected
         .as_ref()
         .and_then(|m| m.get("authorization_servers")?.as_array()?.first()?.as_str().map(String::from))
         .unwrap_or_else(|| resource_url.origin().ascii_serialization());
-    let issuer_url = secure(&issuer)?;
+    let issuer_url = secure_for(&issuer, allow_loopback)?;
     let mut candidates = well_known(&issuer_url, "oauth-authorization-server");
     candidates.extend(well_known(&issuer_url, "openid-configuration"));
     candidates.push(format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/')));
@@ -121,9 +141,9 @@ pub(crate) fn discover(http: &dyn Http, resource: &str) -> Result<Endpoints> {
     let iss_required = server.get("authorization_response_iss_parameter_supported").and_then(Value::as_bool).unwrap_or(false);
     let authorization = field("authorization_endpoint").context("The server does not say where to sign in.")?;
     let token = field("token_endpoint").context("The server does not say where to sign in.")?;
-    secure(&authorization)?;
-    secure(&token)?;
-    let registration = field("registration_endpoint").filter(|u| secure(u).is_ok());
+    secure_for(&authorization, allow_loopback)?;
+    secure_for(&token, allow_loopback)?;
+    let registration = field("registration_endpoint").filter(|u| secure_for(u, allow_loopback).is_ok());
     let scope = protected
         .as_ref()
         .and_then(|m| m.get("scopes_supported")?.as_array().cloned())

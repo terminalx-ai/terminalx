@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, FileText, FolderInput, GitMerge, GitPullRequest, Loader2, RotateCcw, Trash2 } from "@/icons";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/controls";
@@ -11,6 +11,7 @@ import { archiveFailure, archiveFailureDetail, archiveFailureTitle, useArchiveTe
 import { errorMessage } from "@/lib/api";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 import { closeWorkspaceRemove, openWorktreeCleanup, useDialogs } from "@/lib/dialogs";
+import { initialDeleteBranch, loadRemoveWorkspaceBehavior } from "@/lib/removeWorkspaceBehavior";
 import { relocateSession } from "@/lib/sessions";
 import { localWorkspaceHost, type WorkspaceHost } from "@/lib/workspaceRemoval";
 import { confirmRiskyRemoval, reportBranchOutcome } from "@/lib/worktreeConfirm";
@@ -50,22 +51,28 @@ export function WorkspaceRemoveDialog() {
   // A create the host never verified blocks the check; the host can settle it by URL.
   const [pendingPr, setPendingPr] = useState<string | null>(null);
   const [deleteBranch, setDeleteBranch] = useState(true);
+  const userToggledDeleteBranch = useRef(false);
   const [deleteConversations, setDeleteConversations] = useState(false);
 
-  const check = useCallback(async (host: WorkspaceHost, isLive: () => boolean = () => true) => {
+  const check = useCallback(async (host: WorkspaceHost, projectPath: string | null, isLive: () => boolean = () => true) => {
     setDisp(null);
     setCheckFailed(false);
     setPendingPr(null);
     try {
       // The one caller that fetches: the answer decides whether this
       // workspace can go with a single confirmation.
-      const d = await host.disposition({ fetch: true });
+      const [d, behavior] = await Promise.all([
+        host.disposition({ fetch: true }),
+        loadRemoveWorkspaceBehavior(projectPath),
+      ]);
       if (!isLive()) return;
       setDisp(d);
-      // The branch goes by default only with a workspace found clean and
-      // merged. Otherwise it is the person's to turn on (and even then a
-      // branch holding commits nothing else has is kept).
-      setDeleteBranch(!!d.landed?.safe);
+      // Preselect according to the user's/project's "When removing a workspace"
+      // default unless the user already toggled the switch in this dialog.
+      // Existing unpushed-commit and open-PR guards still apply regardless.
+      if (!userToggledDeleteBranch.current) {
+        setDeleteBranch(initialDeleteBranch(behavior, !!d.landed?.safe));
+      }
     } catch (e) {
       if (!isLive()) return;
       setCheckFailed(true);
@@ -84,13 +91,14 @@ export function WorkspaceRemoveDialog() {
     setFailure(request?.archiveFailure ?? null);
     setShowLog(false);
     setDeleteConversations(false);
+    userToggledDeleteBranch.current = false;
     setDeleteBranch(false);
     let live = true;
-    void check(host, () => live);
+    void check(host, request?.projectPath ?? null, () => live);
     return () => {
       live = false;
     };
-  }, [host, check, request?.archiveFailure]);
+  }, [host, check, request?.archiveFailure, request?.projectPath]);
 
   if (!request || !host) return null;
   const settle = !deleteConversations;
@@ -130,7 +138,7 @@ export function WorkspaceRemoveDialog() {
     } catch (e) {
       // It may have changed since it was checked, or been partly removed:
       // read it again before the next attempt is offered.
-      await check(host);
+      await check(host, request.projectPath);
       const failed = archiveFailure(errorMessage(e));
       setFailure(failed);
       setError(failed ? null : errorMessage(e));
@@ -145,7 +153,7 @@ export function WorkspaceRemoveDialog() {
     setError(null);
     try {
       await host.reconcilePrCreation(pendingPr);
-      await check(host);
+      await check(host, request.projectPath);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -277,7 +285,7 @@ export function WorkspaceRemoveDialog() {
                   {pr.state === "MERGED" ? <GitMerge className="mt-0.5 size-3.5 shrink-0 text-merged" /> : <GitPullRequest className={`mt-0.5 size-3.5 shrink-0 ${pr.state === "OPEN" ? "text-warning" : "text-faint"}`} />}
                   <span className="min-w-0">
                     Pull request{" "}
-                    <button type="button" className="underline-offset-2 hover:underline" onClick={() => void openUrl(pr.url)}>
+                    <button type="button" className="underline-offset-2 hover:underline" onClick={() => void openExternalWebUrl(pr.url)}>
                       #{pr.number}
                     </button>{" "}
                     is {pr.state === "MERGED" ? "merged" : pr.state === "OPEN" ? (pr.isDraft ? "still an open draft" : "still open") : "closed without merging"}.
@@ -297,7 +305,7 @@ export function WorkspaceRemoveDialog() {
             <span>
               Also delete the branch <span className="font-mono">{disp.branch}</span>
             </span>
-            <Switch checked={deleteBranch} onCheckedChange={setDeleteBranch} />
+            <Switch checked={deleteBranch} onCheckedChange={(next) => { userToggledDeleteBranch.current = true; setDeleteBranch(next); }} />
           </label>
         )}
 

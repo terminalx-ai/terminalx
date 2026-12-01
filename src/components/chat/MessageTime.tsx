@@ -32,7 +32,7 @@ export function HoverTime({ ts }: { ts?: string }) {
       title={time.full}
       aria-label={`Message time: ${time.full}`}
       tabIndex={0}
-      className="absolute right-1 top-full mt-0.5 rounded px-1 text-[11px] leading-4 text-faint opacity-0 transition-opacity outline-none group-hover/msg:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent"
+      className="absolute right-1 top-full mt-0.5 rounded px-1 text-2xs leading-4 text-faint opacity-0 transition-opacity outline-none group-hover/msg:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent"
     >
       {time.short}
     </time>

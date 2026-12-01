@@ -130,3 +130,34 @@ pub async fn browser_install_browser(state: State<'_, crate::AppState>) -> CmdRe
 pub fn browser_profiles(state: State<'_, crate::AppState>) -> Vec<super::profiles::BrowserProfile> {
     runtime(&state).profiles.list()
 }
+
+/// Resolve a concise CSS selector for the DOM element at CSS pixel `(x, y)` on
+/// the given page (PRO-250 annotation overlay). Returns `Ok(None)` when nothing
+/// matches or evaluation is unavailable.
+#[tauri::command]
+pub async fn browser_element_at(state: State<'_, crate::AppState>, page_id: String, x: f64, y: f64) -> CmdResult<Option<String>> {
+    if !x.is_finite() || !y.is_finite() {
+        return Ok(None);
+    }
+    let rt = runtime(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(page) = rt.pages.get(&page_id) else { return Ok(None) };
+        let Ok(target) = rt.target(page) else { return Ok(None) };
+        let expression = format!(
+            "(() => {{ const el = document.elementFromPoint({x:.2}, {y:.2}); if (!el || !el.tagName) return null; const tag = el.tagName.toLowerCase(); if (el.id) return tag + '#' + el.id; const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join('.') : ''; return cls ? tag + '.' + cls : tag; }})()"
+        );
+        let Ok(val) = ops::eval(&rt, &target, &serde_json::json!({ "expression": expression })) else {
+            return Ok(None);
+        };
+        let selector = val
+            .get("result")
+            .and_then(Value::as_str)
+            .or_else(|| val.get("value").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 200)
+            .map(str::to_string);
+        Ok(selector)
+    })
+    .await
+    .map_err(err)?
+}

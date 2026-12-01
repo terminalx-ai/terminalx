@@ -187,7 +187,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
       {rows.length > 0 && (
         <table className="mt-3 w-full table-fixed text-left text-xs">
           <thead>
-            <tr className="border-b border-hairline text-[11px] uppercase tracking-wide text-faint">
+            <tr className="border-b border-hairline text-2xs uppercase tracking-wide text-faint">
               <th scope="col" className="w-[38%] px-2 py-2 font-medium">Automation</th>
               <th scope="col" className="px-2 py-2 font-medium">Trigger</th>
               <th scope="col" className="px-2 py-2 font-medium">Last run</th>
@@ -205,7 +205,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                     <span className="flex min-w-0 items-center gap-1.5">
                       <button type="button" className="min-w-0 truncate text-left font-medium hover:underline" onClick={row.open}>{row.name}</button>
                       <Where className="size-3 shrink-0 text-faint" aria-label={row.source} />
-                      {row.paused && <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 text-[10px] text-faint">Paused</span>}
+                      {row.paused && <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">Paused</span>}
                     </span>
                   </td>
                   <td className="truncate px-2 py-2.5 text-muted-foreground">{row.trigger}</td>

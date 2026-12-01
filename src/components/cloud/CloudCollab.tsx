@@ -58,15 +58,15 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
         return (
           <span
             key={person.userId}
-            className="inline-flex items-center gap-1 rounded-full border border-hairline py-0.5 pl-0.5 pr-2 text-[11px]"
+            className="inline-flex items-center gap-1 rounded-full border border-hairline py-0.5 pl-0.5 pr-2 text-2xs"
             data-testid="cloud-participant"
             title={`${name} · ${ROLE_BADGE[person.role] ?? person.role}${person.canApprove ? " · can approve" : ""}${person.surfaces > 1 ? ` · ${person.surfaces} windows` : ""}${where ? ` · on ${where}` : ""}`}
           >
-            {profiles ? <MemberProfile member={memberOf(person.userId)} online className={cn("size-5 text-[9px]", typing && "ring-1 ring-accent")} /> : (
-              <span className={cn("flex size-5 items-center justify-center rounded-full bg-well text-[9px] font-medium", typing && "ring-1 ring-accent")}>{initials(nameOf(person.userId))}</span>
+            {profiles ? <MemberProfile member={memberOf(person.userId)} online className={cn("size-5 text-3xs", typing && "ring-1 ring-accent")} /> : (
+              <span className={cn("flex size-5 items-center justify-center rounded-full bg-well text-3xs font-medium", typing && "ring-1 ring-accent")}>{initials(nameOf(person.userId))}</span>
             )}
             <span className="max-w-24 truncate">{name}</span>
-            <span className="rounded bg-well px-1 text-[10px] text-muted-foreground">{ROLE_BADGE[person.role] ?? person.role}</span>
+            <span className="rounded bg-well px-1 text-2xs text-muted-foreground">{ROLE_BADGE[person.role] ?? person.role}</span>
             {person.surfaces > 1 && <span className="text-faint">×{person.surfaces}</span>}
             {where && <span className="max-w-28 truncate text-muted-foreground">on {where}</span>}
             {typing && (
@@ -113,17 +113,17 @@ export function PresenceAvatars({ collabKey, you, tabLabel, nudgeSession }: { co
           member={memberOf(person.userId)}
           online
           extra={nudgeSession && <SessionNudge session={nudgeSession} userId={person.userId} />}
-          className={cn("size-5 text-[9px] ring-2 ring-background", person.activity === "typing" && "ring-accent")}
+          className={cn("size-5 text-3xs ring-2 ring-background", person.activity === "typing" && "ring-accent")}
           title={describe(person)}
           data-testid="session-presence-person"
         /> : (
-          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-full bg-veil-strong text-[9px] font-medium text-foreground ring-2 ring-background", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
+          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-full bg-veil-strong text-3xs font-medium text-foreground ring-2 ring-background", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
             {initials(nameOf(person.userId))}
           </span>
         )
       ))}
       {others.length > shown.length && (
-        <span className="flex h-5 items-center rounded-full bg-veil-strong px-1 text-[9px] text-muted-foreground ring-2 ring-background" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
+        <span className="flex h-5 items-center rounded-full bg-veil-strong px-1 text-3xs text-muted-foreground ring-2 ring-background" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
           +{others.length - shown.length}
         </span>
       )}
@@ -154,7 +154,7 @@ export function AccessChip({ you, viewOnly = false, className }: { you: Workspac
         : "Not shared with you: ask an organization admin or its creator to share it.";
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1 text-[10px] text-muted-foreground", className)}
+      className={cn("flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1 text-2xs text-muted-foreground", className)}
       title={title}
       data-testid="cloud-access-chip"
       data-role={role}
@@ -177,7 +177,7 @@ export function ShareBadge({ you, sharedWith, className }: { you?: { role: Works
   if (!sharedWith) return null;
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-0.5 text-[10px] text-faint", className)}
+      className={cn("flex shrink-0 items-center gap-0.5 text-2xs text-faint", className)}
       title={`Shared with ${sharedWith} ${sharedWith === 1 ? "person" : "people"}`}
       data-testid="cloud-share-badge"
     >
@@ -355,7 +355,7 @@ export function LeaseBar({
       >
         <StickyNote className="size-3" /> Notes{noteCount ? ` (${noteCount})` : ""}
         {unreadNotes > 0 && !notesOpen && (
-          <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-medium leading-none text-accent-foreground" data-testid="cloud-notes-unread" aria-hidden>
+          <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-3xs font-medium leading-none text-accent-foreground" data-testid="cloud-notes-unread" aria-hidden>
             {unreadNotes > 9 ? "9+" : unreadNotes}
           </span>
         )}
@@ -415,7 +415,7 @@ export function NotesPanel({ collabKey, client, tabId, onClose }: { collabKey: s
         {tabNotes?.loaded && !tabNotes.notes.length && <li className="text-muted-foreground">No notes on this tab yet.</li>}
         {tabNotes?.notes.map((note) => (
           <li key={note.id} className="flex flex-col gap-0.5" data-testid="cloud-note">
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               <span className="text-foreground">{note.authorId === collab.you?.userId ? "You" : nameOf(note.authorId)}</span> ·{" "}
               {new Date(note.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </span>

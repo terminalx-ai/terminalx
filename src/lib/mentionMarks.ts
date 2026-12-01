@@ -138,6 +138,8 @@ export function dropWorkspaceMarks(workspaceId: string) {
 export function mentionMarked(sessionKey: string): boolean {
   return marks.has(sessionKey);
 }
+const subscribeMentionMarks = (listener: () => void) => { markListeners.add(listener); return () => { markListeners.delete(listener); }; };
+
 export function useMentionMarked(sessionKey: string): boolean {
-  return useSyncExternalStore((listener) => { markListeners.add(listener); return () => { markListeners.delete(listener); }; }, () => marks.has(sessionKey), () => false);
+  return useSyncExternalStore(subscribeMentionMarks, () => marks.has(sessionKey), () => false);
 }

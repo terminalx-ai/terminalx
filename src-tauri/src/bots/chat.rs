@@ -84,6 +84,33 @@ pub fn set_session_bot(entry: &mut SessionEntry, bot: &BotRef) {
     entry.unknown.insert(SESSION_KEY.into(), serde_json::to_value(bot).expect("a bot reference is JSON"));
 }
 
+/// Whether `entry` is a bot chat with a system-owned fixed title (home chat,
+/// place home chat, channel chat, or duty run) that must not be replaced by
+/// `adopt_agent_title` (PRO-585).
+pub(crate) fn has_fixed_title(entry: &SessionEntry) -> bool {
+    let Some(reference) = session_bot(entry) else { return false };
+    reference.home
+        || entry.unknown.get(PLACE_HOME_KEY) == Some(&Value::Bool(true))
+        || entry.unknown.contains_key(super::channels::SESSION_KEY)
+        || entry.unknown.contains_key(super::duties::SESSION_KEY)
+}
+
+/// Whether `entry` is a plain (non-home, non-channel, non-duty) bot chat still
+/// carrying its initial `"Chat with <bot>"` placeholder title (PRO-585).
+pub(crate) fn is_default_chat_title(entry: &SessionEntry) -> bool {
+    if session_bot(entry).is_none() || has_fixed_title(entry) {
+        return false;
+    }
+    entry.title.trim().strip_prefix("Chat with ").is_some_and(|rest| !rest.trim().is_empty())
+}
+
+/// Whether `entry` is a bot chat created with a purposeful title of its own
+/// (home chat, hand-off chat, channel chat, duty run, or a renamed chat) whose
+/// lone tab must not be overwritten from its first prompt or envelope (PRO-585).
+pub(crate) fn keeps_own_title(entry: &SessionEntry) -> bool {
+    session_bot(entry).is_some() && !entry.title.trim().is_empty() && !is_default_chat_title(entry)
+}
+
 /// The place `entry` works in for its bot (PRO-483), as it was recorded: its
 /// chat's, or that of the chat whose session started it. `None` for a
 /// session that records none (made by an earlier build, or a duty's run),

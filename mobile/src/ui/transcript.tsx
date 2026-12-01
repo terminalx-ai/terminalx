@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useRef, useState, type ComponentRef } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Check, CheckCheck } from "lucide-react-native";
 import { askAgentNote, COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
@@ -142,7 +142,7 @@ export function CompactingLine() {
  * turn ran, or one still queued for it. Under it, its time and where it is
  * (design 22.03): a small tick once the Mac has it, "Queued" while it waits.
  */
-function ReaderBubble({ text, ts, note, images, delivery }: { text: string; ts?: string; note?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
+export function ReaderBubble({ text, ts, note, images, delivery }: { text: string; ts?: string; note?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
   const { palette } = useTheme();
   return <View style={styles.reader}>
     {images?.length ? <PromptImages images={images} /> : null}
@@ -172,9 +172,10 @@ function DeliveryMark({ delivery }: { delivery: MessageDelivery }) {
  * A whole turn, drawn row by row as the transcript list draws it: a cloud workspace's tab draws its turns this way.
  * `deliveredTo` is what a delivered message's tick says aloud took it.
  */
-export function TurnCard({ turn, deliveredTo = "mac" }: { turn: Turn; deliveredTo?: MessagePlace }) {
-  return <DeliveredTo.Provider value={deliveredTo}><View>{turnRows(turn).map((row) => <TranscriptRow key={row.key} row={row} />)}</View></DeliveredTo.Provider>;
-}
+export const TurnCard = memo(function TurnCard({ turn, deliveredTo = "mac" }: { turn: Turn; deliveredTo?: MessagePlace }) {
+  const rows = useMemo(() => turnRows(turn), [turn]);
+  return <DeliveredTo.Provider value={deliveredTo}><View>{rows.map((row) => <TranscriptRow key={row.key} row={row} />)}</View></DeliveredTo.Provider>;
+});
 
 export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow }) {
   return <View style={row.startsTurn ? styles.turnStart : styles.row}>
@@ -205,17 +206,17 @@ function WorkRow({ item }: { item: WorkItem }) {
   return <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{item.text}</LinkedText>;
 }
 
-function MessageTime({ ts, align = "left" }: { ts?: string; align?: "left" | "right" }) {
+const MessageTime = memo(function MessageTime({ ts, align = "left" }: { ts?: string; align?: "left" | "right" }) {
   const { palette } = useTheme();
   const [open, setOpen] = useState(false);
-  const time = messageTime(ts);
+  const time = useMemo(() => messageTime(ts), [ts]);
   if (!time) return null;
   return <View>
     <Pressable accessibilityRole="button" accessibilityLabel={`Message time: ${time.full}`} accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} hitSlop={{ top: 12, bottom: 12, left: 16, right: 16 }} style={[styles.time, { alignSelf: align === "right" ? "flex-end" : "flex-start" }]}>
       <Text style={[styles.timeText, { color: palette.faint }]}>{open ? time.full : time.short}</Text>
     </Pressable>
   </View>;
-}
+});
 
 function safeJson(value: unknown) { try { return JSON.stringify(value, null, 2).slice(0, 2_000); } catch { return "Input unavailable"; } }
 

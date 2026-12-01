@@ -83,7 +83,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
           allPaused ? (
             <span className="inline-flex items-center gap-3">
               Bots
-              <span className="inline-flex h-[22px] items-center gap-1.5 rounded-full bg-warning/15 px-2 text-[11.5px] font-medium text-warning" data-testid="bots-all-paused">
+              <span className="inline-flex h-[22px] items-center gap-1.5 rounded-full bg-warning/15 px-2 text-xs font-medium text-warning" data-testid="bots-all-paused">
                 <Pause className="size-[11px]" /> All paused
               </span>
             </span>
@@ -117,12 +117,12 @@ function BotsTeam({ focus }: { focus: boolean }) {
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
         <div className="flex min-w-0 flex-col gap-5 px-6 py-4">
           {!store.loaded && (
-            <p role="status" className="flex items-center gap-2 text-[12.5px] text-faint" data-testid="bots-reading">
+            <p role="status" className="flex items-center gap-2 text-xs text-faint" data-testid="bots-reading">
               <Loader2 className="size-3.5 animate-spin" /> Reading the bots…
             </p>
           )}
           {store.error && (
-            <div role="alert" className="flex items-center gap-3 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">
+            <div role="alert" className="flex items-center gap-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
               <span className="min-w-0 flex-1">Couldn't read the bots: {store.error}</span>
               <Button variant="outline" size="sm" onClick={() => void reloadBots()} data-testid="bots-retry">
                 <RotateCw /> Retry
@@ -130,7 +130,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
             </div>
           )}
           {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="rounded-md bg-destructive/10 px-3 py-2" />}
-          {store.unreadable > 0 && <p className="rounded-md bg-warning/10 px-3 py-2 text-[12.5px] text-warning" data-testid="bots-unreadable">{unreadableText(store.unreadable)}</p>}
+          {store.unreadable > 0 && <p className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bots-unreadable">{unreadableText(store.unreadable)}</p>}
           {known && allPaused && (
             <BotsPaused bots={bots} busy={busy} onResumeAll={() => run(resumeAllBots)} onError={setError}>
               <NeedsYouQueue bots={bots} needs={needs} error={needsError} />
@@ -153,7 +153,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
           <NeedsYouQueue bots={bots} needs={needs} error={needsError} />
 
           <section aria-labelledby="bots-team-heading">
-            <h2 id="bots-team-heading" className="mb-1 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Team</h2>
+            <h2 id="bots-team-heading" className="mb-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">Team</h2>
             <TeamTable bots={bots} unreadable={store.unreadable} onError={setError} />
           </section>
           {/* Some bots paused (PRO-474): what their pause holds, as the paused page lists it. */}
@@ -176,7 +176,7 @@ function HandoffsButton() {
   return (
     <Button variant="outline" size="sm" onClick={() => showBotsHandoffs()} aria-label={open > 0 ? `Hand-offs, ${open} open` : "Hand-offs"} data-testid="bots-handoffs-open">
       <ArrowLeftRight /> Hand-offs
-      {open > 0 && <span className="rounded-full bg-warning/15 px-1.5 text-[11px] font-medium tabular-nums text-warning" data-testid="bots-handoffs-open-count">{open}</span>}
+      {open > 0 && <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" data-testid="bots-handoffs-open-count">{open}</span>}
     </Button>
   );
 }
@@ -196,7 +196,7 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
         </Button>
       </BotsHeader>
       {leaving && (
-        <div role="alertdialog" aria-label="Unsaved changes" className="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-[12.5px] text-warning" data-testid="bot-role-leave">
+        <div role="alertdialog" aria-label="Unsaved changes" className="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-role-leave">
           <span className="min-w-0 flex-1">The standing instructions have changes that are not saved.</span>
           <Button variant="outline" size="sm" autoFocus onClick={() => setLeaving(false)} data-testid="bot-role-leave-stay">Keep editing</Button>
           <Button variant="ghost" size="sm" onClick={() => { keepRoleDraft(botId, null); showBotsTeam(true); }} data-testid="bot-role-leave-discard">Leave and discard them</Button>
@@ -204,7 +204,7 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
       )}
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
         {bot ? <BotRoleMemory bot={bot} bots={store.bots} unreadable={store.unreadable} /> : (
-          <p className="px-6 py-6 text-[12.5px] text-faint" role={store.loaded ? "alert" : "status"}>
+          <p className="px-6 py-6 text-xs text-faint" role={store.loaded ? "alert" : "status"}>
             {!store.loaded ? "Reading the bots…" : store.error ? `Couldn't read the bots: ${store.error}` : "This bot is no longer on the team."}
           </p>
         )}
@@ -216,9 +216,9 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
 function StatCard({ label, value, note, accent = false }: { label: string; value: string; note: string; accent?: boolean }) {
   return (
     <div className="min-w-0 rounded-lg border border-hairline bg-card px-4 py-3" data-testid="bots-stat">
-      <p className="truncate text-[11px] font-medium uppercase tracking-[.08em] text-faint">{label}</p>
-      <p className={cn("mt-1 truncate text-[19px] font-semibold", accent ? "text-accent" : "text-foreground")}>{value}</p>
-      <p className="mt-0.5 text-[12px] text-faint">{note}</p>
+      <p className="truncate text-2xs font-medium uppercase tracking-[.08em] text-faint">{label}</p>
+      <p className={cn("mt-1 truncate text-lg font-semibold", accent ? "text-accent" : "text-foreground")}>{value}</p>
+      <p className="mt-0.5 text-xs text-faint">{note}</p>
     </div>
   );
 }
@@ -231,9 +231,9 @@ function TeamTable({ bots, unreadable, onError }: { bots: Bot[]; unreadable: num
   const needsError = useNeedsYouError();
   return (
     <div className="min-w-0 overflow-x-auto scrollbar-thin" data-testid="bots-table-scroll">
-      <table className="w-full min-w-[860px] border-collapse text-[12.5px]" aria-label="Team" data-testid="bots-table">
+      <table className="w-full min-w-[860px] border-collapse text-xs" aria-label="Team" data-testid="bots-table">
         <thead>
-          <tr className="border-b border-hairline text-left text-[11px] uppercase tracking-[.06em] text-faint">
+          <tr className="border-b border-hairline text-left text-2xs uppercase tracking-[.06em] text-faint">
             {COLUMNS.map((column, index) => (
               <th key={index} scope="col" className="px-2 py-2 font-medium">
                 {column || <span className="sr-only">Actions</span>}
@@ -255,7 +255,7 @@ function SomePausedHeld({ bots }: { bots: Bot[] }) {
   const error = usePauseHeldError();
   return (
     <section aria-labelledby="bots-held-heading">
-      <h2 id="bots-held-heading" className="mb-1 text-[11px] font-medium uppercase tracking-[.08em] text-faint">Held while paused</h2>
+      <h2 id="bots-held-heading" className="mb-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">Held while paused</h2>
       <HeldList entries={held?.entries ?? []} bots={bots} held={held} error={error} />
     </section>
   );
@@ -289,9 +289,9 @@ function TeamRow({ bot, bots, unreadable, onError, asking, trouble }: { bot: Bot
         >
           <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" paused={!!bot.paused} />
           <div className="min-w-0">
-            <p className="truncate text-[13px] text-foreground group-hover:underline" title={bot.name}>{bot.name}</p>
+            <p className="truncate text-xs text-foreground group-hover:underline" title={bot.name}>{bot.name}</p>
             {/* Full access is every bot's default; a bot that was lowered says so. */}
-            <p className="truncate text-[11.5px] text-faint" data-testid="bot-role-line">{bot.access === "full" ? bot.roleTitle : `${bot.roleTitle} · ${accessLabel(bot.access)}`}</p>
+            <p className="truncate text-xs text-faint" data-testid="bot-role-line">{bot.access === "full" ? bot.roleTitle : `${bot.roleTitle} · ${accessLabel(bot.access)}`}</p>
           </div>
         </button>
       </td>
@@ -301,7 +301,7 @@ function TeamRow({ bot, bots, unreadable, onError, asking, trouble }: { bot: Bot
             <Pause className="mt-px size-3.5 shrink-0 text-warning" />
             <span className="min-w-0">
               <span className="block truncate text-warning" title={wasLine(bot)}>{bot.resumeRequest ? statusLine(bot, null) : wasLine(bot)}</span>
-              {holding !== "Nothing held" && <span className="block truncate text-[11.5px] text-faint" title={holding} data-testid="bot-paused-held">{holding}</span>}
+              {holding !== "Nothing held" && <span className="block truncate text-xs text-faint" title={holding} data-testid="bot-paused-held">{holding}</span>}
             </span>
           </span>
         ) : doing ? (
@@ -316,8 +316,8 @@ function TeamRow({ bot, bots, unreadable, onError, asking, trouble }: { bot: Bot
       </td>
       <td className="px-2 py-2.5 text-faint" data-testid="bot-needs-you">
         {trouble ? (
-          <span className="inline-flex size-5 items-center justify-center rounded-full bg-destructive/15 text-[11px] font-medium text-destructive" title={`Couldn't read: ${trouble}`} aria-label="Couldn't read what needs you">!</span>
-        ) : asking > 0 ? <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent/15 text-[11px] font-medium text-accent">{asking}</span> : "–"}
+          <span className="inline-flex size-5 items-center justify-center rounded-full bg-destructive/15 text-2xs font-medium text-destructive" title={`Couldn't read: ${trouble}`} aria-label="Couldn't read what needs you">!</span>
+        ) : asking > 0 ? <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent/15 text-2xs font-medium text-accent">{asking}</span> : "–"}
       </td>
       <td className="px-2 py-2.5">
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">

@@ -72,7 +72,7 @@ fn include_file_replaces_stored_and_draft_patterns_even_when_empty() {
     let _home = crate::store::temp_home();
     let repo = repo();
     let project = projects::add(repo.path().to_str().unwrap()).unwrap();
-    projects::update(&project.path, projects::ProjectPatch { repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*"]) }), ..Default::default() }).unwrap();
+    projects::update(&project.path, projects::ProjectPatch { repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*"]), ..Default::default() }), ..Default::default() }).unwrap();
     write(repo.path(), ".env", "private");
     write(repo.path(), "config/local/app.json", "local");
     write(repo.path(), ".worktreeinclude", "# team choices\n\nconfig/local/**\r\n");
@@ -101,7 +101,7 @@ fn workspace_creation_uses_committed_policy_while_a_broader_draft_is_previewed()
     let repo = repo();
     let project = projects::add(repo.path().to_str().unwrap()).unwrap();
     projects::update(&project.path, projects::ProjectPatch {
-        repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env.local"]) }),
+        repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env.local"]), ..Default::default() }),
         ..Default::default()
     }).unwrap();
     write(repo.path(), ".env.local", "local");
@@ -122,7 +122,7 @@ fn repository_copy_settings_and_scripts_survive_independent_updates() {
     let scripts = projects::RepositoryScripts { setup: "echo setup".into(), archive: "echo archive".into(), archive_timeout_minutes: None };
     projects::update(&project.path, projects::ProjectPatch { scripts: Some(scripts.clone()), ..Default::default() }).unwrap();
     projects::update(&project.path, projects::ProjectPatch {
-        repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*"]) }),
+        repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*"]), ..Default::default() }),
         ..Default::default()
     }).unwrap();
     assert_eq!(projects::scripts(repo.path()).unwrap(), scripts);
@@ -141,7 +141,7 @@ fn create_and_checkout_copy_saved_patterns_before_returning() {
     let _home = crate::store::temp_home();
     let repo = repo();
     let project = projects::add(repo.path().to_str().unwrap()).unwrap();
-    projects::update(&project.path, projects::ProjectPatch { repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*", "config/local/**"]) }), ..Default::default() }).unwrap();
+    projects::update(&project.path, projects::ProjectPatch { repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*", "config/local/**"]), ..Default::default() }), ..Default::default() }).unwrap();
     write(repo.path(), ".env", "SECRET=value\n");
     write(repo.path(), "config/local/app.json", "local");
     let worktree = git::create_worktree(repo.path(), "copy-test", Some("main")).unwrap();
@@ -586,11 +586,33 @@ fn copy_report_names_the_first_copied_file() {
     let _home = crate::store::temp_home();
     let repo = repo();
     let project = projects::add(repo.path().to_str().unwrap()).unwrap();
-    projects::update(&project.path, projects::ProjectPatch { repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*"]) }), ..Default::default() }).unwrap();
+    projects::update(&project.path, projects::ProjectPatch { repository_settings: Some(projects::RepositorySettings { files_to_copy: patterns(&[".env*"]), ..Default::default() }), ..Default::default() }).unwrap();
     write(repo.path(), ".env.local", "a");
     write(repo.path(), ".env.two", "b");
     let worktree = git::create_worktree(repo.path(), "first-copied", Some("main")).unwrap();
     let report = worktree.worktree_base.unwrap().file_copy.unwrap();
     assert_eq!(report.copied_count, 2);
     assert_eq!(report.first_copied.as_deref(), Some(".env.local"));
+}
+
+#[test]
+fn single_flight_preview_and_cached_dir_scan_handle_nested_ignored_trees() {
+    let _home = crate::store::temp_home();
+    let repo = repo();
+    write(repo.path(), ".gitignore", "secrets/\n");
+    for i in 0..10 {
+        write(repo.path(), &format!("secrets/a/b/file-{i}.env"), "secret");
+    }
+    let path = repo.path().to_path_buf();
+    let results: Vec<Preview> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4).map(|_| {
+            let p = path.clone();
+            s.spawn(move || preview(&p, Some(&patterns(&["secrets/**/*.env"])), Some("shared-tok")).unwrap())
+        }).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for res in results {
+        assert_eq!(res.ignored_checked, 10);
+        assert_eq!(res.patterns[0].matches.len(), 10);
+    }
 }

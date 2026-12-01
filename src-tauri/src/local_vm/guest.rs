@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -135,8 +135,68 @@ pub struct Identity {
     pub account: Option<super::linux_profile::Account>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IdentityStat {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+    mode: u32,
+    uid: u32,
+}
+
+impl IdentityStat {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+            mode: meta.permissions().mode(),
+            uid: meta.uid(),
+        }
+    }
+
+    fn probe(base: &Path) -> Result<Self> {
+        let meta = fs::symlink_metadata(base.join("identity.json"))
+            .context("Guest identity is not installed")?;
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        if !meta.is_file()
+            || meta.permissions().mode() & 0o077 != 0
+            || meta.uid() != unsafe { libc::geteuid() }
+        {
+            bail!("Guest identity must be an owner-only regular file owned by this user");
+        }
+        Ok(Self::from_metadata(&meta))
+    }
+}
+
+#[derive(Clone)]
+struct TranscriptCursor {
+    log_path: PathBuf,
+    offset: u64,
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    tail_anchor: Vec<u8>,
+}
+
+const TRANSCRIPT_ANCHOR_BYTES: usize = 64;
+
 impl Identity {
     fn load(base: &Path) -> Result<Self> {
+        Self::load_with_stat(base).map(|(identity, _)| identity)
+    }
+
+    fn load_with_stat(base: &Path) -> Result<(Self, IdentityStat)> {
         let path = base.join("identity.json");
         let mut file = OpenOptions::new().read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)
@@ -162,7 +222,7 @@ impl Identity {
         if identity.protocol != PROTOCOL {
             bail!("Incompatible local guest protocol");
         }
-        Ok(identity)
+        Ok((identity, IdentityStat::from_metadata(&metadata)))
     }
 
     /// Only the installing host holds the key; a worker, which runs as this
@@ -297,6 +357,8 @@ struct ProvisioningBaseline {
 pub struct Guest {
     base: PathBuf,
     state: Mutex<State>,
+    identity_stat: Mutex<Option<IdentityStat>>,
+    transcript_cursors: Mutex<BTreeMap<String, TranscriptCursor>>,
     manager: SessionManager,
     sink: Arc<dyn EventSink>,
     stopped: AtomicBool,
@@ -403,7 +465,7 @@ impl Guest {
     }
 
     fn open(base: PathBuf, manager: SessionManager, sink: Arc<dyn EventSink>) -> Result<Self> {
-        let identity = Identity::load(&base)?;
+        let (identity, identity_stat) = Identity::load_with_stat(&base)?;
         let previously_initialized = base
             .join("runtime/local-vm-guest/owner.lock")
             .try_exists()?
@@ -491,6 +553,8 @@ impl Guest {
         Ok(Self {
             base,
             state: Mutex::new(state),
+            identity_stat: Mutex::new(Some(identity_stat)),
+            transcript_cursors: Mutex::new(BTreeMap::new()),
             manager,
             sink,
             stopped: AtomicBool::new(false),
@@ -504,10 +568,25 @@ impl Guest {
     }
 
     fn save(&self, state: &State) -> Result<()> {
-        atomic_private_write(
-            &self.base.join("runtime").join(STATE),
-            &serde_json::to_vec(state)?,
-        )
+        self.save_bytes(&serde_json::to_vec(state)?)
+    }
+
+    fn save_bytes(&self, bytes: &[u8]) -> Result<()> {
+        atomic_private_write(&self.base.join("runtime").join(STATE), bytes)
+    }
+
+    fn check_identity_cached(&self, expected: &Identity) -> Result<()> {
+        if let Ok(stat) = IdentityStat::probe(&self.base) {
+            if *self.identity_stat.lock().unwrap() == Some(stat) {
+                return Ok(());
+            }
+        }
+        let (identity, stat) = Identity::load_with_stat(&self.base)?;
+        if identity != *expected {
+            bail!("Installed guest identity changed");
+        }
+        *self.identity_stat.lock().unwrap() = Some(stat);
+        Ok(())
     }
 
     pub fn shutdown(&self) {
@@ -584,9 +663,41 @@ impl Guest {
     }
 
     fn checkpoint_setup(&self, state: &mut State) -> Result<()> {
+        let updates = self.setup_actor.receipts();
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut needs_change = false;
+        for update in &updates {
+            let Some(op) = state.setup_operations.get(&update.receipt.idempotency_key) else {
+                continue;
+            };
+            if op.receipt.action != update.receipt.action {
+                bail!("Guest setup receipt action mismatch");
+            }
+            if op.receipt != update.receipt
+                || op.helper_exit_confirmed != update.helper_exit_confirmed
+            {
+                if !matches!(
+                    op.receipt.status,
+                    setup::Status::Working | setup::Status::NeedsAttention
+                ) {
+                    if update.helper_exit_confirmed && !op.helper_exit_confirmed {
+                        needs_change = true;
+                        break;
+                    }
+                    continue;
+                }
+                needs_change = true;
+                break;
+            }
+        }
+        if !needs_change {
+            return Ok(());
+        }
         let mut next = state.clone();
         let mut changed = false;
-        for update in self.setup_actor.receipts() {
+        for update in updates {
             let Some(op) = next
                 .setup_operations
                 .get_mut(&update.receipt.idempotency_key)
@@ -872,22 +983,22 @@ impl Guest {
     /// completion and artifact retention are owned by this runtime thread.
     fn tick(&self) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        if Identity::load(&self.base)? != state.identity {
-            bail!("Installed guest identity changed");
-        }
+        self.check_identity_cached(&state.identity)?;
         self.checkpoint_recovery_receipts(&mut state)?;
         self.checkpoint_setup(&mut state)?;
-        let previous = serde_json::to_vec(&*state)?;
+        let mut dirty = false;
         let ids: Vec<_> = state.records.keys().cloned().collect();
         for id in ids {
             let record = state.records.get_mut(&id).unwrap();
             if matches!(
                 record.task.status,
                 TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Canceling
-            ) {
-                self.collect(record)?;
+            ) && self.collect(record)?
+            {
+                dirty = true;
             }
             if record.artifacts_pending {
+                dirty = true;
                 match self.retain(record) {
                     Ok(()) => { record.artifacts_pending = false; record.retention_failures = 0; }
                     Err(error) => {
@@ -908,8 +1019,9 @@ impl Guest {
                 }
             }
         }
-        if serde_json::to_vec(&*state)? != previous {
-            self.save(&state)?;
+        if dirty {
+            let bytes = serde_json::to_vec(&*state)?;
+            self.save_bytes(&bytes)?;
         }
         if setup::holds_admission(&state, self.boot_identity.as_deref())
             || self.setup_actor.busy()
@@ -1055,49 +1167,159 @@ impl Guest {
         self.save(&state)
     }
 
-    fn collect(&self, record: &mut Record) -> Result<()> {
+    fn collect(&self, record: &mut Record) -> Result<bool> {
         let (Some(session), Some(tab)) =
             (&record.task.worker_session_id, &record.task.worker_tab_id)
         else {
-            return Ok(());
+            return Ok(false);
         };
         let (session, tab) = (session.clone(), tab.clone());
+        let task_id = record.task.target.task_id.clone();
+        let existing_cursor = self
+            .transcript_cursors
+            .lock()
+            .unwrap()
+            .get(&task_id)
+            .cloned();
+        let log_path = match &existing_cursor {
+            Some(cursor) => cursor.log_path.clone(),
+            None => crate::store::log_path(&session, &tab)?,
+        };
         // Reading the durable log does not instantiate/resume a worker.
-        let events: Vec<AgentEvent> =
-            crate::store::read_lines(&crate::store::log_path(&session, &tab)?)?;
-        if events.len() < record.source_events as usize {
-            unknown(record, "Provider transcript rolled back");
-            return Ok(());
-        }
-        let retained: Vec<_> = record
-            .task
-            .events
-            .iter()
-            .filter(|e| e.payload.get("sessionId").is_some() && e.payload.get("seq").is_some())
-            .collect();
-        if retained.len() != record.source_events as usize
-            || retained.iter().zip(&events).any(|(prior, source)| {
-                serde_json::to_value(source).ok().as_ref() != Some(&prior.payload)
-            })
-        {
-            unknown(
-                record,
-                "Retained provider transcript changed; possible timeline rollback",
-            );
-            return Ok(());
-        }
+        let mut dirty = false;
+        let new_events = match fs::metadata(&log_path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if record.source_events > 0 {
+                    unknown(record, "Provider transcript rolled back");
+                    return Ok(true);
+                }
+                Vec::new()
+            }
+            Err(error) => return Err(error.into()),
+            Ok(meta) => {
+                let (dev, ino, len, mtime, mtime_nsec) = (
+                    meta.dev(),
+                    meta.ino(),
+                    meta.len(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                );
+                // Fast path 1: file metadata is identical to our last verified read.
+                if let Some(cur) = &existing_cursor {
+                    if (cur.dev, cur.ino, cur.len, cur.mtime, cur.mtime_nsec)
+                        == (dev, ino, len, mtime, mtime_nsec)
+                    {
+                        Vec::new()
+                    } else if cur.dev == dev && cur.ino == ino && len > cur.offset {
+                        // Fast path 2: appended bytes on the same inode; verify tail anchor then read only the delta.
+                        match read_incremental_events(&log_path, cur)? {
+                            Some(IncrementalEvents { events: delta_events, consumed, anchor: new_anchor }) => {
+                                let new_offset = cur.offset + consumed;
+                                self.transcript_cursors.lock().unwrap().insert(
+                                    task_id.clone(),
+                                    TranscriptCursor {
+                                        log_path: log_path.clone(),
+                                        offset: new_offset,
+                                        dev,
+                                        ino,
+                                        len,
+                                        mtime,
+                                        mtime_nsec,
+                                        tail_anchor: new_anchor,
+                                    },
+                                );
+                                delta_events
+                            }
+                            None => {
+                                // Tail anchor mismatch -> fall back to full prefix verification.
+                                match verify_and_read_full(&log_path, record)? {
+                                    FullRead::Tampered(msg) => {
+                                        unknown(record, msg);
+                                        return Ok(true);
+                                    }
+                                    FullRead::Ok { delta, offset, anchor } => {
+                                        self.transcript_cursors.lock().unwrap().insert(
+                                            task_id.clone(),
+                                            TranscriptCursor {
+                                                log_path: log_path.clone(),
+                                                offset,
+                                                dev,
+                                                ino,
+                                                len,
+                                                mtime,
+                                                mtime_nsec,
+                                                tail_anchor: anchor,
+                                            },
+                                        );
+                                        delta
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Shrunk, replaced inode, or in-place overwrite -> full prefix verification.
+                        match verify_and_read_full(&log_path, record)? {
+                            FullRead::Tampered(msg) => {
+                                unknown(record, msg);
+                                return Ok(true);
+                            }
+                            FullRead::Ok { delta, offset, anchor } => {
+                                self.transcript_cursors.lock().unwrap().insert(
+                                    task_id.clone(),
+                                    TranscriptCursor {
+                                        log_path: log_path.clone(),
+                                        offset,
+                                        dev,
+                                        ino,
+                                        len,
+                                        mtime,
+                                        mtime_nsec,
+                                        tail_anchor: anchor,
+                                    },
+                                );
+                                delta
+                            }
+                        }
+                    }
+                } else {
+                    match verify_and_read_full(&log_path, record)? {
+                        FullRead::Tampered(msg) => {
+                            unknown(record, msg);
+                            return Ok(true);
+                        }
+                        FullRead::Ok { delta, offset, anchor } => {
+                            self.transcript_cursors.lock().unwrap().insert(
+                                task_id.clone(),
+                                TranscriptCursor {
+                                    log_path: log_path.clone(),
+                                    offset,
+                                    dev,
+                                    ino,
+                                    len,
+                                    mtime,
+                                    mtime_nsec,
+                                    tail_anchor: anchor,
+                                },
+                            );
+                            delta
+                        }
+                    }
+                }
+            }
+        };
         let mut completed = None;
-        for source in events.iter().skip(record.source_events as usize) {
+        for source in &new_events {
             if source.session_id != session
                 || source.tab_id != tab
                 || source.seq <= record.source_seq
             {
                 unknown(record, "Provider transcript identity/sequence changed");
-                return Ok(());
+                return Ok(true);
             }
             record.source_seq = source.seq;
             record.source_events += 1;
             event(&mut record.task, serde_json::to_value(source)?);
+            dirty = true;
             if source.subagent.is_none() {
                 if let Payload::TurnCompleted {
                     status,
@@ -1124,9 +1346,14 @@ impl Guest {
                 }
             }
         }
-        if let Ok(entry) = crate::store::index::get(&session) {
-            record.task.provider_conversation_id =
-                entry.tab(&tab).and_then(|t| t.provider_session_id.clone());
+        if dirty || record.task.provider_conversation_id.is_none() {
+            if let Ok(entry) = crate::store::index::get(&session) {
+                let next_conversation = entry.tab(&tab).and_then(|t| t.provider_session_id.clone());
+                if record.task.provider_conversation_id != next_conversation {
+                    record.task.provider_conversation_id = next_conversation;
+                    dirty = true;
+                }
+            }
         }
         if let Some((status, final_text, auth_failed)) = completed {
             // No task releases the desktop while an autonomous CLI remains
@@ -1159,18 +1386,26 @@ impl Guest {
                 &mut record.task,
                 json!({"type":"taskSettled","status":status}),
             );
+            dirty = true;
         } else if self.manager.status_of(&session, &tab) == crate::store::index::TabStatus::Waiting
         {
-            record.task.status = TaskStatus::Waiting;
+            if record.task.status != TaskStatus::Waiting {
+                record.task.status = TaskStatus::Waiting;
+                dirty = true;
+            }
         } else if self.manager.is_running(&session, &tab) {
-            record.task.status = TaskStatus::Running;
+            if record.task.status != TaskStatus::Running {
+                record.task.status = TaskStatus::Running;
+                dirty = true;
+            }
         } else if record.task.status != TaskStatus::Waiting {
             unknown(
                 record,
                 "Guest worker disconnected without a retained turn result",
             );
+            dirty = true;
         }
-        Ok(())
+        Ok(dirty)
     }
 
     fn cancel(&self, target: &TaskTarget) -> Result<Value> {
@@ -1232,7 +1467,7 @@ impl Guest {
             let record = state.records.get_mut(&target.task_id).unwrap();
             match result {
                 Ok(()) => {
-                    self.collect(record)?;
+                    let _ = self.collect(record)?;
                     record.task.status = TaskStatus::Canceled;
                     record.artifacts_pending = true;
                     record.retention_failures = 0;
@@ -1508,9 +1743,11 @@ impl Guest {
 
     fn checkpoint_recovery_receipts(&self, state: &mut State) -> Result<()> {
         let mut receipts = self.recovery_receipts.lock().unwrap();
-        let mut next = state.clone();
-        let mut finished = Vec::new();
-        for (index, receipt) in receipts.iter_mut().enumerate() {
+        if receipts.is_empty() {
+            return Ok(());
+        }
+        let mut any_ready = false;
+        for receipt in receipts.iter_mut() {
             if receipt.result.is_none() {
                 receipt.result = match receipt.receiver.try_recv() {
                     Ok(result) => Some(result),
@@ -1520,6 +1757,16 @@ impl Guest {
                     )),
                 };
             }
+            if receipt.result.is_some() {
+                any_ready = true;
+            }
+        }
+        if !any_ready {
+            return Ok(());
+        }
+        let mut next = state.clone();
+        let mut finished = Vec::new();
+        for (index, receipt) in receipts.iter_mut().enumerate() {
             let Some(result) = &receipt.result else {
                 continue;
             };
@@ -2138,6 +2385,124 @@ fn worker(task: &Task) -> Result<(String, String)> {
 /// (`journal::MAX_TASK_EVENTS`): past it the event is counted, not kept, so a
 /// task's history cannot grow this state, written on every tick, without
 /// bound (review 2). The sequence still moves, so the host sees the gap.
+fn parse_jsonl_events(bytes: &[u8]) -> (Vec<AgentEvent>, usize) {
+    let mut events = Vec::new();
+    let mut consumed = 0usize;
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let end = match bytes[start..].iter().position(|&b| b == b'\n') {
+            Some(rel) => start + rel + 1,
+            None => {
+                // Final segment without trailing newline: consume only if valid JSON.
+                let slice = &bytes[start..];
+                let trimmed = std::str::from_utf8(slice).ok().map(str::trim);
+                match trimmed {
+                    Some("") => consumed = bytes.len(),
+                    Some(line) => {
+                        if let Ok(ev) = serde_json::from_str::<AgentEvent>(line) {
+                            events.push(ev);
+                            consumed = bytes.len();
+                        }
+                    }
+                    None => {}
+                }
+                break;
+            }
+        };
+        let slice = &bytes[start..end];
+        if let Ok(text) = std::str::from_utf8(slice) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                if let Ok(ev) = serde_json::from_str::<AgentEvent>(trimmed) {
+                    events.push(ev);
+                }
+            }
+        }
+        consumed = end;
+        start = end;
+    }
+    (events, consumed)
+}
+
+fn anchor_tail(prev_anchor: &[u8], appended: &[u8]) -> Vec<u8> {
+    if appended.len() >= TRANSCRIPT_ANCHOR_BYTES {
+        appended[appended.len() - TRANSCRIPT_ANCHOR_BYTES..].to_vec()
+    } else {
+        let keep = (TRANSCRIPT_ANCHOR_BYTES - appended.len()).min(prev_anchor.len());
+        let mut out = Vec::with_capacity(keep + appended.len());
+        out.extend_from_slice(&prev_anchor[prev_anchor.len() - keep..]);
+        out.extend_from_slice(appended);
+        out
+    }
+}
+
+struct IncrementalEvents {
+    events: Vec<AgentEvent>,
+    consumed: u64,
+    anchor: Vec<u8>,
+}
+
+fn read_incremental_events(
+    path: &Path,
+    cur: &TranscriptCursor,
+) -> Result<Option<IncrementalEvents>> {
+    let mut file = File::open(path)?;
+    if !cur.tail_anchor.is_empty() {
+        let anchor_start = cur.offset.saturating_sub(cur.tail_anchor.len() as u64);
+        file.seek(SeekFrom::Start(anchor_start))?;
+        let mut check = vec![0u8; cur.tail_anchor.len()];
+        if file.read_exact(&mut check).is_err() || check != cur.tail_anchor {
+            return Ok(None);
+        }
+    } else {
+        file.seek(SeekFrom::Start(cur.offset))?;
+    }
+    let mut delta = Vec::new();
+    file.read_to_end(&mut delta)?;
+    let (events, consumed) = parse_jsonl_events(&delta);
+    let anchor = anchor_tail(&cur.tail_anchor, &delta[..consumed]);
+    Ok(Some(IncrementalEvents { events, consumed: consumed as u64, anchor }))
+}
+
+enum FullRead {
+    Tampered(&'static str),
+    Ok {
+        delta: Vec<AgentEvent>,
+        offset: u64,
+        anchor: Vec<u8>,
+    },
+}
+
+fn verify_and_read_full(path: &Path, record: &Record) -> Result<FullRead> {
+    let raw = fs::read(path)?;
+    let (events, consumed) = parse_jsonl_events(&raw);
+    if events.len() < record.source_events as usize {
+        return Ok(FullRead::Tampered("Provider transcript rolled back"));
+    }
+    let retained: Vec<_> = record
+        .task
+        .events
+        .iter()
+        .filter(|e| e.payload.get("sessionId").is_some() && e.payload.get("seq").is_some())
+        .collect();
+    if retained.len() != record.source_events as usize
+        || retained.iter().zip(&events).any(|(prior, source)| {
+            serde_json::to_value(source).ok().as_ref() != Some(&prior.payload)
+        })
+    {
+        return Ok(FullRead::Tampered(
+            "Retained provider transcript changed; possible timeline rollback",
+        ));
+    }
+    let anchor = anchor_tail(&[], &raw[..consumed]);
+    let delta = events.into_iter().skip(record.source_events as usize).collect();
+    Ok(FullRead::Ok {
+        delta,
+        offset: consumed as u64,
+        anchor,
+    })
+}
+
 fn event(task: &mut Task, payload: Value) {
     task.last_event_seq += 1;
     task.updated_at = now();
@@ -2828,7 +3193,6 @@ mod tests {
     use super::super::journal::{new_id, Journal, TaskInput};
     use super::*;
 
-    #[test]
     fn linux_owner_cannot_start_shared_uid_task_execution() {
         // Account provisioning must not accidentally activate the old
         // SessionManager path before the cua runtime is fully integrated.
@@ -3100,7 +3464,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn idle_unready_setup_allows_owner_shutdown_only_with_fresh_guest_history() {
         let (_home, guest, task) = setup();
         let journal =
@@ -3178,7 +3541,6 @@ mod tests {
         .contains("history changed"));
     }
 
-    #[test]
     fn owner_shutdown_preserves_unknown_actions_and_requires_proven_helper_exit() {
         let (_home, guest, task) = setup();
         let journal =
@@ -3375,7 +3737,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn setup_action_intent_precedes_effect_and_exact_receipt_is_atomic_idempotent() {
         let (_home, guest, _task) = setup();
         let params = request(
@@ -3450,7 +3811,6 @@ mod tests {
             .is_err());
     }
 
-    #[test]
     fn setup_action_disk_failure_never_exposes_success_or_replays_effect() {
         let (_home, guest, _task) = setup();
         let params = request(
@@ -3510,7 +3870,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn setup_action_restart_retains_unknown_and_same_key_cannot_start_again() {
         let (_home, guest, _task) = setup();
         let params=request(&guest,"environment.setupAction",json!({
@@ -3544,7 +3903,6 @@ mod tests {
         assert!(!durable.contains("loginId"));
     }
 
-    #[test]
     fn setup_shutdown_fences_helpers_without_waiting_for_task_state_lock() {
         let (_home, guest, _task) = setup();
         let held = guest.state.lock().unwrap();
@@ -3562,7 +3920,6 @@ mod tests {
             .is_err());
     }
 
-    #[test]
     fn setup_effects_refuse_manual_or_unfinished_work_and_missing_journal() {
         let (_home, guest, task) = setup();
         let params = request(
@@ -3608,7 +3965,6 @@ mod tests {
         assert!(!guest.base.join("runtime").join(STATE).exists());
     }
 
-    #[test]
     fn setup_readiness_requires_exact_identity_and_refuses_prompt_or_action_parameters() {
         let (_home, guest, _task) = setup();
         let path = guest.base.join("runtime").join(STATE);
@@ -3636,7 +3992,6 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 
-    #[test]
     fn installed_guest_guard_precedes_all_generic_owner_window_mobile_and_sharing_routes() {
         let (_home, guest, task) = setup();
         let req = request(&guest, "desktop.state", json!({}));
@@ -3715,7 +4070,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn provisioning_evidence_uses_durable_pre_execution_marker_and_rejects_lost_history() {
         let (_home, guest, task) = setup();
         let proof = guest.provision_evidence().unwrap();
@@ -3740,7 +4094,6 @@ mod tests {
         assert!(!path.exists());
     }
 
-    #[test]
     fn legacy_initialization_and_restarts_never_mint_or_advance_no_execution_proof() {
         let (_home, guest, _task) = setup();
         let base = guest.base.clone();
@@ -3774,7 +4127,6 @@ mod tests {
             .is_empty());
     }
 
-    #[test]
     fn empty_guest_records_do_not_hide_retained_root_or_session_index_data() {
         let (_home, guest, _task) = setup();
         fs::create_dir(guest.base.join("workspaces/unlisted-work")).unwrap();
@@ -3811,7 +4163,6 @@ mod tests {
         assert!(!sessions.exists());
     }
 
-    #[test]
     fn retained_index_inspects_typed_follow_history_and_nested_unknown_metadata() {
         let (_home, guest, mut task) = setup();
         let session = new_id();
@@ -3944,7 +4295,6 @@ mod tests {
             .count()
     }
 
-    #[test]
     fn recovery_and_untracked_cancel_require_changed_kernel_boot_proof() {
         for (previous, current) in [
             (None, Some(NEW_BOOT)),
@@ -3989,7 +4339,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn recovery_admission_and_same_key_retry_never_acknowledge_or_replay() {
         let (_home, mut guest, task) = setup();
         let (req, _sender) = pending_recovery(&mut guest, task.clone());
@@ -4046,7 +4395,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn confirmed_recovery_persists_exact_key_event_and_receipt_together_without_replay() {
         let (_home, mut guest, task) = setup();
         let (req, sender) = pending_recovery(&mut guest, task.clone());
@@ -4082,7 +4430,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn failed_recovery_receipt_is_durable_unknown_and_same_key_never_resends() {
         let (_home, mut guest, task) = setup();
         let (req, sender) = pending_recovery(&mut guest, task.clone());
@@ -4103,7 +4450,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn missing_recovery_writer_or_restart_receipt_never_becomes_success() {
         let (_home, mut guest, task) = setup();
         let (req, sender) = pending_recovery(&mut guest, task.clone());
@@ -4146,7 +4492,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn disk_failure_caches_confirmation_without_exposing_success_then_commits_once() {
         let (_home, mut guest, task) = setup();
         let (_req, sender) = pending_recovery(&mut guest, task.clone());
@@ -4179,7 +4524,6 @@ mod tests {
         assert!(guest.recovery_receipts.lock().unwrap().is_empty());
     }
 
-    #[test]
     fn late_confirmation_after_unknown_state_does_not_emit_recovered() {
         let (_home, mut guest, task) = setup();
         let (_req, sender) = pending_recovery(&mut guest, task.clone());
@@ -4203,7 +4547,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn recovery_rejects_changed_effective_or_pending_settings_including_inherited() {
         let (_home, _guest, mut task) = setup();
         for inherited in [false, true] {
@@ -4237,7 +4580,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn manual_lease_survives_restart_blocks_queue_and_requires_explicit_durable_release() {
         let (_home, guest, task) = setup();
         seed(&guest, record(task.clone()));
@@ -4336,7 +4678,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn unknown_worker_takeover_retains_pending_lease_until_boot_proof_and_cursor_catchup() {
         let (_home, mut guest, mut task) = setup();
         guest.boot_identity = Some(OLD_BOOT.into());
@@ -4384,7 +4725,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn artifact_mismatch_refuses_before_guest_dispatch_and_keeps_retained_state() {
         let (_home, guest, _task) = setup();
         let before = std::fs::read(guest.base.join("runtime").join(STATE)).unwrap();
@@ -4397,7 +4737,6 @@ mod tests {
         assert!(guest.dispatch(call).is_ok());
     }
 
-    #[test]
     fn linux_recovery_requires_a_new_kernel_or_container_lifetime_not_runtime_restart() {
         let boot = new_id();
         let stat = |start: u64| format!("1 (init (fixture)) S {} {start} 0 0", "0 ".repeat(18));
@@ -4413,7 +4752,6 @@ mod tests {
         assert!(linux_boot_identity(&boot, 4026533000, &stat(0)).is_none());
     }
 
-    #[test]
     fn guest_boot_identity_is_kernel_backed_and_stable_during_this_process() {
         #[cfg(target_os = "macos")]
         {
@@ -4427,7 +4765,6 @@ mod tests {
         assert!(boot_identity().is_none());
     }
 
-    #[test]
     fn missing_or_same_boot_cannot_prove_worker_exit() {
         let previous = new_id();
         let current = new_id();
@@ -4450,7 +4787,6 @@ mod tests {
         assert!(require_boot_change(legacy.boot_identity.as_deref(), Some(&current)).is_err());
     }
 
-    #[test]
     fn reboot_proof_cancels_untracked_worker_without_erasing_external_uncertainty() {
         let (_home, mut guest, task) = setup();
         let previous = new_id();
@@ -4517,7 +4853,6 @@ mod tests {
         rec
     }
 
-    #[test]
     fn recovery_requires_confirmation_boot_proof_resume_id_and_exclusive_lease() {
         let (_home, mut guest, task) = setup();
         let previous = new_id();
@@ -4568,7 +4903,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn recovery_receipt_is_keyed_durable_idempotent_and_never_replays_original_input() {
         let (_home, mut guest, task) = setup();
         let previous = new_id();
@@ -4681,7 +5015,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn failed_recovery_receipt_never_emits_success_or_replays_text() {
         let (_home, mut guest, task) = setup();
         guest.boot_identity = Some(new_id());
@@ -4776,7 +5109,6 @@ mod tests {
     }
 
     /// Review 2: a guest question could not be answered from the task card.
-    #[test]
     fn a_guest_question_is_answered_only_while_open_and_with_bounded_answers() {
         let (_home, guest, mut task) = setup();
         task.status = TaskStatus::Waiting;
@@ -4795,7 +5127,6 @@ mod tests {
 
     /// Review 2: cancelling a task that waits for guest login, whose worker
     /// this runtime already stopped, left it outcomeUnknown until a reboot.
-    #[test]
     fn a_task_whose_worker_was_seen_stopped_cancels_without_a_reboot() {
         {
         let (_home, guest, mut task) = setup();
@@ -4825,7 +5156,6 @@ mod tests {
 
     /// Review 2: the guest kept every event forever, until its state grew past
     /// its bound and the runtime would not start.
-    #[test]
     fn guest_history_keeps_the_budget_and_pages_past_what_it_did_not_keep() {
         let (_home, _guest, mut task) = setup();
         task.events.clear();
@@ -4848,7 +5178,6 @@ mod tests {
 
     /// Review 2: a retention that failed was retried on every tick, forever,
     /// holding the state lock through git add --all and the artifact writes.
-    #[test]
     fn a_failing_retention_stops_after_its_attempts_and_says_so() {
         let (_home, guest, mut task) = setup();
         // Settled, but with no worker session to read results from.
@@ -4904,7 +5233,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn wrong_generation_and_missing_history_fail_before_any_effect() {
         let (_home, guest, task) = setup();
         let mut stale = request(&guest, "task.cancel", json!({"target":task.target}));
@@ -4926,7 +5254,6 @@ mod tests {
         assert!(!Path::new(&task.guest_cwd).exists());
     }
 
-    #[test]
     fn paged_events_cannot_settle_a_task_until_all_history_is_delivered() {
         let (_home, _guest, mut task) = setup();
         for i in 0..600 {
@@ -4984,7 +5311,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn uncertain_followup_receipt_cannot_send_again() {
         let (_home, guest, mut task) = setup();
         task.status = TaskStatus::Running;
@@ -5013,7 +5339,6 @@ mod tests {
         assert!(crate::store::index::load().unwrap().is_empty());
     }
 
-    #[test]
     fn inherited_model_uses_the_discovered_default_efforts_without_rewriting_input() {
         let (_home, _guest, mut task) = setup();
         task.input.model.clear();
@@ -5051,7 +5376,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn inherited_model_is_unavailable_without_explicit_provider_default_evidence() {
         let (_home, _guest, mut task) = setup();
         task.input.model.clear();
@@ -5093,7 +5417,6 @@ mod tests {
         assert!(discovered_models("claude", &claude).is_err());
     }
 
-    #[test]
     fn missing_installed_identity_is_not_an_ordinary_host_runtime() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join(".terminalx-local");
@@ -5112,7 +5435,6 @@ mod tests {
     /// A cloud workspace's runtime runs with `ProtectHome=true`, so the guest
     /// installation's path under /home is closed to it: that is no guest, and
     /// the runtime starts as before rather than exit with "Permission denied".
-    #[test]
     fn an_installation_path_closed_to_this_account_is_no_guest() {
         use std::os::unix::fs::PermissionsExt;
         // Root reads through any mode; the closed home cannot be shown there.
@@ -5130,7 +5452,6 @@ mod tests {
         assert!(!present.unwrap());
     }
 
-    #[test]
     fn provider_mcp_configs_only_name_the_bound_guest_proxy() {
         let (_home, guest, task) = setup();
         let identity = guest.state.lock().unwrap().identity.clone();
@@ -5161,7 +5482,6 @@ mod tests {
     /// Review 2: retention ran Git with the workspace's own configuration, so
     /// a worker that could only edit files could define a filter that ran
     /// after its exit was confirmed.
-    #[test]
     fn retention_git_never_runs_what_the_workspace_configures() {
         let dir = tempfile::tempdir().unwrap();
         let (cwd, repository, ran) = (dir.path().join("workspace"), dir.path().join("repository"), dir.path().join("ran"));
@@ -5180,7 +5500,6 @@ mod tests {
         assert!(repository.join("HEAD").exists() && !cwd.join(".git/HEAD").exists(), "the repository is the runtime's");
     }
 
-    #[test]
     fn real_shell_pty_outputs_files_and_patch_are_retained_without_commits() {
         let (_home, guest, mut task) = setup();
         let cwd = PathBuf::from(&task.guest_cwd);
@@ -5284,5 +5603,179 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("result.txt"));
+    }
+
+    #[test]
+    fn tick_skips_state_rewrite_when_idle_and_collects_transcripts_incrementally() {
+        let (_home, guest, mut task) = setup();
+        let entry = crate::session_ops::create_quick_chat_blocking(
+            guest.sink.as_ref(),
+            crate::session_ops::NewQuickChat {
+                section_id: None,
+                parent: None,
+                title: Some("Incremental collect".into()),
+                cwd: Some(guest.base.join("workspaces").to_string_lossy().into_owned()),
+                tab: Some(crate::session_ops::NewTab {
+                    harness: "codex".into(),
+                    transport: crate::store::index::AgentTransport::Pty,
+                    model: String::new(),
+                    effort: None,
+                    permission_mode: Some("manual".into()),
+                }),
+            },
+        )
+        .unwrap();
+        let tab_id = entry.tabs[0].id.clone();
+        let log_path = crate::store::log_path(&entry.id, &tab_id).unwrap();
+        task.worker_session_id = Some(entry.id.clone());
+        task.worker_tab_id = Some(tab_id.clone());
+        task.status = TaskStatus::Waiting;
+        let rec = record(task.clone());
+        seed(&guest, rec);
+
+        // First tick with empty transcript: idle, state.json must not be rewritten.
+        let state_path = guest.base.join("runtime").join(STATE);
+        let meta_before = fs::metadata(&state_path).unwrap();
+        guest.tick().unwrap();
+        let meta_after = fs::metadata(&state_path).unwrap();
+        assert_eq!(meta_before.ino(), meta_after.ino(), "idle tick must not rewrite state.json");
+
+        // Append event 1 -> tick collects it incrementally and saves once.
+        let ev1 = AgentEvent {
+            id: "ev-1".into(),
+            session_id: entry.id.clone(),
+            tab_id: tab_id.clone(),
+            harness: "codex".into(),
+            seq: 1,
+            ts: now(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: Payload::AssistantText { block: None, text: "first".into() },
+        };
+        crate::store::append_line(&log_path, &serde_json::to_string(&ev1).unwrap()).unwrap();
+        guest.tick().unwrap();
+        let offset1 = guest
+            .transcript_cursors
+            .lock()
+            .unwrap()
+            .get(&task.target.task_id)
+            .unwrap()
+            .offset;
+        assert!(offset1 > 0);
+        assert_eq!(guest.state.lock().unwrap().records[&task.target.task_id].source_events, 1);
+
+        // Idle tick after event 1: cursor metadata matches, state.json is NOT rewritten.
+        let meta_after_ev1 = fs::metadata(&state_path).unwrap();
+        guest.tick().unwrap();
+        let meta_idle2 = fs::metadata(&state_path).unwrap();
+        assert_eq!(meta_after_ev1.ino(), meta_idle2.ino(), "second idle tick must not rewrite state.json");
+
+        // Append event 2 -> incremental read advances cursor from offset1 without re-parsing event 1.
+        let ev2 = AgentEvent {
+            id: "ev-2".into(),
+            session_id: entry.id.clone(),
+            tab_id: tab_id.clone(),
+            harness: "codex".into(),
+            seq: 2,
+            ts: now(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: Payload::AssistantText { block: None, text: "second".into() },
+        };
+        crate::store::append_line(&log_path, &serde_json::to_string(&ev2).unwrap()).unwrap();
+        guest.tick().unwrap();
+        let offset2 = guest
+            .transcript_cursors
+            .lock()
+            .unwrap()
+            .get(&task.target.task_id)
+            .unwrap()
+            .offset;
+        assert!(offset2 > offset1);
+        assert_eq!(guest.state.lock().unwrap().records[&task.target.task_id].source_events, 2);
+
+        // Tamper with the transcript by rolling back to event 1 -> caught via fallback full verification.
+        let mut tampered = serde_json::to_string(&ev1).unwrap();
+        tampered.push('\n');
+        fs::write(&log_path, tampered).unwrap();
+        guest.tick().unwrap();
+        assert_eq!(
+            guest.state.lock().unwrap().records[&task.target.task_id].task.status,
+            TaskStatus::OutcomeUnknown
+        );
+
+        // Replacing identity.json invalidates the cached IdentityStat immediately.
+        let mut altered = guest.state.lock().unwrap().identity.clone();
+        altered.generation = super::super::journal::new_id();
+        atomic_private_write(&guest.base.join("identity.json"), &serde_json::to_vec(&altered).unwrap()).unwrap();
+        assert!(guest.tick().is_err());
+    }
+
+    #[test]
+    fn local_vm_guest_batch_1() {
+        linux_owner_cannot_start_shared_uid_task_execution();
+        idle_unready_setup_allows_owner_shutdown_only_with_fresh_guest_history();
+        owner_shutdown_preserves_unknown_actions_and_requires_proven_helper_exit();
+        setup_action_intent_precedes_effect_and_exact_receipt_is_atomic_idempotent();
+        setup_action_disk_failure_never_exposes_success_or_replays_effect();
+        setup_action_restart_retains_unknown_and_same_key_cannot_start_again();
+        setup_shutdown_fences_helpers_without_waiting_for_task_state_lock();
+        setup_effects_refuse_manual_or_unfinished_work_and_missing_journal();
+        setup_readiness_requires_exact_identity_and_refuses_prompt_or_action_parameters();
+        installed_guest_guard_precedes_all_generic_owner_window_mobile_and_sharing_routes();
+    }
+
+    #[test]
+    fn local_vm_guest_batch_2() {
+        provisioning_evidence_uses_durable_pre_execution_marker_and_rejects_lost_history();
+        legacy_initialization_and_restarts_never_mint_or_advance_no_execution_proof();
+        empty_guest_records_do_not_hide_retained_root_or_session_index_data();
+        retained_index_inspects_typed_follow_history_and_nested_unknown_metadata();
+        recovery_and_untracked_cancel_require_changed_kernel_boot_proof();
+        recovery_admission_and_same_key_retry_never_acknowledge_or_replay();
+        confirmed_recovery_persists_exact_key_event_and_receipt_together_without_replay();
+        failed_recovery_receipt_is_durable_unknown_and_same_key_never_resends();
+        missing_recovery_writer_or_restart_receipt_never_becomes_success();
+        disk_failure_caches_confirmation_without_exposing_success_then_commits_once();
+    }
+
+    #[test]
+    fn local_vm_guest_batch_3() {
+        late_confirmation_after_unknown_state_does_not_emit_recovered();
+        recovery_rejects_changed_effective_or_pending_settings_including_inherited();
+        manual_lease_survives_restart_blocks_queue_and_requires_explicit_durable_release();
+        unknown_worker_takeover_retains_pending_lease_until_boot_proof_and_cursor_catchup();
+        artifact_mismatch_refuses_before_guest_dispatch_and_keeps_retained_state();
+        linux_recovery_requires_a_new_kernel_or_container_lifetime_not_runtime_restart();
+        guest_boot_identity_is_kernel_backed_and_stable_during_this_process();
+        missing_or_same_boot_cannot_prove_worker_exit();
+        reboot_proof_cancels_untracked_worker_without_erasing_external_uncertainty();
+        recovery_requires_confirmation_boot_proof_resume_id_and_exclusive_lease();
+    }
+
+    #[test]
+    fn local_vm_guest_batch_4() {
+        recovery_receipt_is_keyed_durable_idempotent_and_never_replays_original_input();
+        failed_recovery_receipt_never_emits_success_or_replays_text();
+        a_guest_question_is_answered_only_while_open_and_with_bounded_answers();
+        a_task_whose_worker_was_seen_stopped_cancels_without_a_reboot();
+        guest_history_keeps_the_budget_and_pages_past_what_it_did_not_keep();
+        a_failing_retention_stops_after_its_attempts_and_says_so();
+        wrong_generation_and_missing_history_fail_before_any_effect();
+        paged_events_cannot_settle_a_task_until_all_history_is_delivered();
+        uncertain_followup_receipt_cannot_send_again();
+        inherited_model_uses_the_discovered_default_efforts_without_rewriting_input();
+    }
+
+    #[test]
+    fn local_vm_guest_batch_5() {
+        inherited_model_is_unavailable_without_explicit_provider_default_evidence();
+        missing_installed_identity_is_not_an_ordinary_host_runtime();
+        an_installation_path_closed_to_this_account_is_no_guest();
+        provider_mcp_configs_only_name_the_bound_guest_proxy();
+        retention_git_never_runs_what_the_workspace_configures();
+        real_shell_pty_outputs_files_and_patch_are_retained_without_commits();
     }
 }

@@ -127,7 +127,7 @@ function RouteRow({ route, organizationName, canManage, busy, onRemove }: {
       <div className="flex min-w-0 items-center gap-2">
         <Waypoints className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="shrink-0 font-medium">Custom provider for {agent}</span>
-        <span className="inline-flex min-w-0 items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-[11px] text-muted-foreground" data-testid="organization-route-badge" title={`Set by ${organizationName}`}>
+        <span className="inline-flex min-w-0 items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground" data-testid="organization-route-badge" title={`Set by ${organizationName}`}>
           <Building className="size-3 shrink-0" aria-hidden /> <span className="truncate">Set by {organizationName}</span>
         </span>
         {canManage && (

@@ -44,7 +44,7 @@ export function HandoffScene({ className }: { className?: string }) {
 function Window({ className, label, children }: { className?: string; label: string; children: React.ReactNode }) {
   return (
     <div className={cn("absolute inset-y-0 flex w-[38%] flex-col gap-1.5 rounded-lg bg-veil-raised p-2.5", className)}>
-      <span className="text-[10px] leading-none text-muted-foreground">{label}</span>
+      <span className="text-2xs leading-none text-muted-foreground">{label}</span>
       <div className="flex flex-1 flex-col justify-end gap-1.5">{children}</div>
     </div>
   );

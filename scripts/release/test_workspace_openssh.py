@@ -15,11 +15,11 @@ spec.loader.exec_module(tool)
 
 class PayloadTest(unittest.TestCase):
     def test_tracking_uses_numeric_portable_versions(self):
-        self.assertEqual(tool.discover("openssh-9.6p0.tar.gz openssh-9.9p9.tar.gz "
+        self.assertEqual(tool.discover("openssh-9.6p1.tar.gz openssh-9.9p9.tar.gz "
                                       "openssh-9.10p1.tar.gz openssh-09.99p1.tar.gz"), "9.10p1")
         with self.assertRaises(ValueError):
-            tool.discover("openssh-9.6p0.tar.gz")
-        for invalid in ("9.6p0", "9.6p1-terminalx.00", "9.6p1/../bad"):
+            tool.discover("openssh-9.6p1.tar.gz openssh-9.9p1.tar.gz")
+        for invalid in ("9.6p1", "9.9p1", "9.9p2-terminalx.00", "9.9p2/../bad"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 tool.version_order(invalid)
 
@@ -33,7 +33,7 @@ class PayloadTest(unittest.TestCase):
             sshd.parent.mkdir(parents=True)
             sshd.write_bytes(b"fixture")
             sshd.chmod(0o755)
-            version = "9.6p1-terminalx.1"
+            version = "10.2p1-terminalx.1"
             x64 = out / tool.artifact_name(version, "x86_64")
             arm = out / tool.artifact_name(version, "aarch64")
             tool.pack(tree, x64)
@@ -71,7 +71,7 @@ class PayloadTest(unittest.TestCase):
     def test_local_runner_streams_two_offline_builds(self):
         with tempfile.TemporaryDirectory() as scratch:
             directory = Path(scratch)
-            source = directory / "openssh-9.6p1.tar.gz"
+            source = directory / "openssh-10.2p1.tar.gz"
             source.write_bytes(b"local fixture")
             out = directory / "out"
             out.mkdir()
@@ -88,7 +88,7 @@ assert args[args.index("--network") + 1] == "none"
 assert "--mount" not in args
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
     assert sorted(member.name for member in archive) == [
-        "openssh-9.6p1.tar.gz", "workspace-openssh.py"
+        "openssh-10.2p1.tar.gz", "workspace-openssh.py"
     ]
 platform = args[args.index("--platform") + 1]
 with open(os.environ["DOCKER_TRACE"], "a") as log:
@@ -99,7 +99,7 @@ sys.stdout.write(platform)
             env = dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}", DOCKER_TRACE=str(trace))
             runner = SOURCE.with_name("build-workspace-openssh-local.sh")
             subprocess.run([
-                "bash", runner, "9.6p1", source, tool.sha256(source), out,
+                "bash", runner, "10.2p1", source, tool.sha256(source), out,
                 "local-amd64-builder", "local-arm64-builder",
             ], env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), ["linux/amd64", "linux/arm64"])

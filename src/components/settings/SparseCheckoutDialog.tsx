@@ -241,7 +241,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
         {box(state, `${folder.path}/`, onToggle)}
         <Folder aria-hidden className={cn("size-3.5 shrink-0", dim ? "text-faint" : "text-accent")} />
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className={cn("min-w-0 break-all font-mono text-[12.5px]", dim && "text-faint")}>{folder.path}/</span>
+          <span className={cn("min-w-0 break-all font-mono text-xs", dim && "text-faint")}>{folder.path}/</span>
           {!sparseFolderAllowed(folder.path)
             ? <span className="min-w-0 flex-1 text-xs text-warning">Only with all folders: its name has *, ? or {"\\"}</span>
             : folder.description && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={folder.description}>{folder.description}</span>}
@@ -255,11 +255,11 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
     <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
       <DialogContent width="max-w-[600px]" layout="pinned" className="mt-14 max-h-[calc(100dvh-4.5rem)] p-0" aria-describedby="sparse-checkout-subtitle" onKeyDown={onKeyDown}>
         <div className="shrink-0 px-5 pb-3 pt-4 pr-12">
-          <DialogTitle className="text-[15px] font-semibold">Check out only some folders</DialogTitle>
-          <DialogDescription id="sparse-checkout-subtitle" className="mt-0.5 break-words text-[12.5px] text-muted-foreground">{subtitle}</DialogDescription>
+          <DialogTitle className="text-sm font-semibold">Check out only some folders</DialogTitle>
+          <DialogDescription id="sparse-checkout-subtitle" className="mt-0.5 break-words text-xs text-muted-foreground">{subtitle}</DialogDescription>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5">
-          <label className="flex h-8 min-w-40 flex-1 items-center gap-2 rounded-md border border-border px-2.5 text-[12.5px] focus-within:ring-1 focus-within:ring-ring/50 [&_svg]:size-3.5">
+          <label className="flex h-8 min-w-40 flex-1 items-center gap-2 rounded-md border border-border px-2.5 text-xs focus-within:ring-1 focus-within:ring-ring/50 [&_svg]:size-3.5">
             <Search aria-hidden className="shrink-0 text-faint" />
             <input type="search" aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => setFilter(event.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
           </label>
@@ -287,7 +287,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
                 <span className="w-4 shrink-0" />
                 <Lock aria-hidden className="size-3.5 shrink-0 text-faint" />
                 <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                  <span className="text-[12.5px]">Files at the root</span>
+                  <span className="text-xs">Files at the root</span>
                   <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">always checked out</span>
                 </span>
                 {sizeCell(listing.rootFiles.size, false)}
@@ -297,7 +297,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
         </DialogScrollArea>
         <div className="shrink-0 px-5">
           {listing && (
-            <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]" aria-live="polite" data-sparse-summary>
+            <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" aria-live="polite" data-sparse-summary>
               <HardDrive aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
               <span>{chosenTops} of {folders.length} folder{folders.length === 1 ? "" : "s"}</span>
               {sizes === "measuring" ? <span className="text-muted-foreground">· measuring sizes…</span>

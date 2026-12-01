@@ -16,7 +16,7 @@ function SettingLinkToast({ toast }: { toast: SettingToast }) {
     dismissSettingToast(toast.id);
     openSettingRow(toast.settingId as SettingId);
   };
-  return <div role="status" aria-label={toast.message} className="pointer-events-auto flex min-h-10 items-center gap-2 rounded-lg bg-popover px-3 py-2 text-[12.5px] text-card-foreground shadow-surface hairline animate-fade-in">
+  return <div role="status" aria-label={toast.message} className="pointer-events-auto flex min-h-10 items-center gap-2 rounded-lg bg-popover px-3 py-2 text-xs text-card-foreground shadow-surface hairline animate-fade-in">
     <Icon className={cn("size-3.5 shrink-0", toast.kind === "enabled" ? "text-add" : toast.kind === "copied" ? "text-muted-foreground" : "text-warning")} />
     <span className="min-w-0">{toast.message}</span>
     {toast.kind === "enabled" && <button type="button" onClick={open}

@@ -6,7 +6,7 @@ import { isFailingCheck } from "@/lib/checks";
 import { checksMarkOf, noteChecksMark } from "@/lib/panelMarks";
 import { cn } from "@/lib/cn";
 import { showPanelTab } from "@/lib/panelTab";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -14,6 +14,10 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { isMac, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { BRANCH_ACTIONS, BRANCH_STATES, branchError, branchStep, useBranchStep, type BranchAction, type BranchRequest } from "@/lib/branchStep";
+import { githubCompareUrl } from "@/lib/gitPrompts";
+import { getPrefs } from "@/lib/prefs";
+import { prExternalUrl } from "@/lib/prUrl";
+import { openSettingRow } from "@/lib/settingsLinks";
 import type { SessionEntry } from "@/types/session";
 import type { AgentEvent } from "@/types/events";
 
@@ -26,6 +30,7 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
   const [pending, setPending] = useState<BranchRequest | null>(null);
   const [message, setMessage] = useState("");
   const [body, setBody] = useState("");
+  const [draftPr, setDraftPr] = useState(false);
   const lock = useRef(false);
   const alive = useRef(true);
   const agentRun = useRef<{ tabId: string; started: boolean; acceptedAfter?: number } | null>(null);
@@ -83,7 +88,7 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
     setPending(null);
     setError(null);
     setNotice(null);
-    const isAgent = BRANCH_ACTIONS[request.action].agent || (request.action === "pull" && request.expected.pullNeedsAgent);
+    const isAgent = BRANCH_ACTIONS[request.action].agent || !!request.agentPrompt || (request.action === "pull" && request.expected.pullNeedsAgent);
     setRunning(isAgent ? "Sending to agent…" : BRANCH_ACTIONS[request.action].progress);
     if (isAgent && request.tabId) {
       agentRun.current = { tabId: request.tabId, started: false };
@@ -97,12 +102,19 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
     catch (reason) { agentRun.current = null; setAgentPending(false); setError(branchError(reason)); }
     finally { lock.current = false; setRunning(null); refresh(false); }
   };
-  const prepare = async (action: BranchAction) => {
+  const prepare = async (action: BranchAction, options?: { draft?: boolean; agentPrompt?: boolean }) => {
     if (lock.current || pending || !snapshot || !enabled(action)) return;
     lock.current = true;
     setError(null);
     setNotice(null);
-    const request: BranchRequest = { action, expected: snapshot, tabId };
+    const request: BranchRequest = {
+      action,
+      expected: snapshot,
+      tabId,
+      ...(options?.draft ? { draft: true } : {}),
+      ...(options?.agentPrompt ? { agentPrompt: true } : {}),
+      ...(action === "createPr" && options?.agentPrompt ? { extraInstructions: getPrefs().createPrInstructions } : {}),
+    };
     try {
       request.authority = await gh.checkAuthority();
       if (!alive.current) return;
@@ -112,9 +124,16 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
         if (!alive.current) return;
         request.confirmedAccount = account;
       }
-      if (action === "commitPush" || action === "createPr" || (request.confirmedAccount && !request.confirmedAccount.approved)) {
+      if (options?.agentPrompt) {
+        if (request.confirmedAccount && !request.confirmedAccount.approved) {
+          setPending(request);
+        } else {
+          await run(request);
+        }
+      } else if (action === "commitPush" || action === "createPr" || (request.confirmedAccount && !request.confirmedAccount.approved)) {
         setMessage(action === "createPr" ? session.title : "");
         setBody("");
+        setDraftPr(!!options?.draft);
         setPending(request);
       } else {
         await run(request);
@@ -154,7 +173,8 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
     : "Reading branch status";
   const failure = error;
   if ((!snapshot || snapshot.state === "hidden" || snapshot.state === "merged") && !error && !running && !pending) return null;
-  const needsMessage = pending?.action === "commitPush" || pending?.action === "createPr";
+  const needsMessage = !pending?.agentPrompt && (pending?.action === "commitPush" || pending?.action === "createPr");
+  const manualPrUrl = snapshot ? githubCompareUrl(snapshot.remoteUrl, snapshot.base, snapshot.branch) : null;
   return (
     <div className="flex min-w-0 items-center gap-2" data-testid="branch-git-button">
       <div className="flex shrink-0 items-center">
@@ -172,9 +192,23 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
                 {action === "resolveConflicts" && snapshot?.state === "diverged" ? BRANCH_STATES.diverged.label : definition.label}{definition.shortcut && <span className="ml-auto pl-4 text-xs text-muted-foreground">{joinKeycaps(keycaps(definition.shortcut))}</span>}
               </DropdownMenuItem>
             ))}
+            {enabled("createPr") && tabId && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem disabled={!!pending} onSelect={() => void prepare("createPr", { agentPrompt: true })}>Create PR with agent</DropdownMenuItem>
+                <DropdownMenuItem disabled={!!pending} onSelect={() => void prepare("createPr", { draft: true, agentPrompt: true })}>Create draft PR</DropdownMenuItem>
+              </>
+            )}
+            {enabled("commitPush") && tabId && (
+              <DropdownMenuItem disabled={!!pending} onSelect={() => void prepare("commitPush", { agentPrompt: true })}>Commit and push with agent</DropdownMenuItem>
+            )}
+            {manualPrUrl && (
+              <DropdownMenuItem onSelect={() => void openExternalWebUrl(manualPrUrl).catch((reason) => setError(branchError(reason)))}>Create PR manually</DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => openSettingRow("git.createPrInstructions")}>PR instructions…</DropdownMenuItem>
             <DropdownMenuSeparator />
             {snapshot?.pr && <DropdownMenuItem onSelect={() => showPanelTab("branch")}>Show checks</DropdownMenuItem>}
-            {snapshot?.pr && <DropdownMenuItem onSelect={() => void openUrl(snapshot.pr!.url).catch((reason) => setError(branchError(reason)))}>Open pull request</DropdownMenuItem>}
+            {snapshot?.pr && <DropdownMenuItem onSelect={() => void openExternalWebUrl(prExternalUrl(snapshot.pr!.url, getPrefs().openPrIn, session.issue?.provider === "linear" ? session.issue.url : null)).catch((reason) => setError(branchError(reason)))}>Open pull request</DropdownMenuItem>}
             <DropdownMenuItem disabled={refreshing} onSelect={() => refresh()}>Refresh Git status</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -184,19 +218,32 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
       <Dialog open={!!pending} onOpenChange={(open) => { if (!open) setPending(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{pending ? BRANCH_ACTIONS[pending.action].label : "Git action"}</DialogTitle>
+            <DialogTitle>{pending?.draft ? "Create draft PR" : pending ? BRANCH_ACTIONS[pending.action].label : "Git action"}</DialogTitle>
             <DialogDescription>
-              {pending?.action === "commitPush" ? "Commit all staged, unstaged and new files in this checkout, then push to origin. " : null}
+              {pending?.action === "commitPush" && !pending.agentPrompt ? "Commit all staged, unstaged and new files in this checkout, then push to origin. " : null}
+              {pending?.action === "commitPush" && pending.agentPrompt ? "Ask the agent to commit uncommitted changes and push this branch. " : null}
+              {pending?.action === "createPr" && pending.agentPrompt ? `Ask the agent to commit, push, review the diff and open a${pending.draft ? " draft" : ""} pull request into ${pending.expected.base}. ` : null}
               {pending?.action === "merge" ? `Merge into ${pending.expected.base} using ${pending.expected.mergeMethod}. ` : null}
               {pending?.confirmedAccount && <>{pending.action === "merge" ? "GitHub account" : "Push as"}: <strong>{pending.confirmedAccount.login}</strong>. {pending.confirmedAccount.approved ? "Publishing is approved for this session." : "Allow publishing from this session with this account?"}</>}
             </DialogDescription>
           </DialogHeader>
           {pending?.confirmedAccount && <p className="mb-3 break-all text-xs text-muted-foreground">{pending.confirmedAccount.destination}</p>}
           {needsMessage && <label className="block text-sm">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="mt-1 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
-          {pending?.action === "createPr" && <label className="mt-3 block text-sm">Description<textarea className="mt-1 min-h-24 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
+          {needsMessage && pending?.action === "createPr" && <label className="mt-3 block text-sm">Description<textarea className="mt-1 min-h-24 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
+          {needsMessage && pending?.action === "createPr" && (
+            <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" checked={draftPr} onChange={(event) => setDraftPr(event.target.checked)} />
+              Draft pull request
+            </label>
+          )}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setPending(null)}>Cancel</Button>
-            <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => pending && void run({ ...pending, message, body })}>{pending ? BRANCH_ACTIONS[pending.action].label : "Continue"}</Button>
+            {needsMessage && pending?.action === "createPr" && tabId && (
+              <Button variant="outline" onClick={() => pending && void run({ ...pending, message, body, draft: draftPr, agentPrompt: true, extraInstructions: getPrefs().createPrInstructions })}>
+                Let agent write PR
+              </Button>
+            )}
+            <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => pending && void run({ ...pending, message, body, ...(pending.action === "createPr" ? { draft: pending.draft ?? draftPr } : {}) })}>{pending ? BRANCH_ACTIONS[pending.action].label : "Continue"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

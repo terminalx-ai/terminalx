@@ -30,7 +30,7 @@ export function Avatar({ person, className }: { person: Person; className?: stri
     return <PrivacyImage src={person.avatarUrl} alt="" aria-hidden draggable={false} referrerPolicy="no-referrer" onError={() => setBroken(true)} className={cn(box, "bg-veil-strong object-cover")} />;
   }
   return (
-    <span aria-hidden className={cn(box, "flex items-center justify-center bg-accent/15 text-[9px] font-semibold text-accent")}>
+    <span aria-hidden className={cn(box, "flex items-center justify-center bg-accent/15 text-3xs font-semibold text-accent")}>
       {initial ?? <UserRound className="size-3" />}
     </span>
   );
@@ -47,7 +47,7 @@ export function AvatarStack({ people, max = 3, className, avatarClassName }: { p
         {people.slice(0, max).map((person, index) => (
           <Avatar key={personKey(person)} person={person} className={cn("ring-2 ring-background", index > 0 && "-ml-1.5", avatarClassName)} />
         ))}
-        {extra > 0 && <span className="-ml-1 rounded-full bg-veil-strong px-1 text-[9px] leading-4 text-muted-foreground ring-2 ring-background">+{extra}</span>}
+        {extra > 0 && <span className="-ml-1 rounded-full bg-veil-strong px-1 text-3xs leading-4 text-muted-foreground ring-2 ring-background">+{extra}</span>}
       </span>
     </WithTooltip>
   );
@@ -166,7 +166,7 @@ export function PeoplePicker({
                 onMouseEnter={() => setActive(index)}
                 onClick={() => can && onPick(person)}
                 className={cn(
-                  "flex min-w-0 cursor-default select-none items-center gap-2 rounded-md px-2 py-1 text-[13px]",
+                  "flex min-w-0 cursor-default select-none items-center gap-2 rounded-md px-2 py-1 text-xs",
                   index === active && "bg-veil-strong",
                   !can && "opacity-50",
                 )}
@@ -179,7 +179,7 @@ export function PeoplePicker({
                 <Avatar person={person} />
                 <span className="min-w-0 flex-1 truncate">
                   {person.name}
-                  {person.login && person.login !== person.name && <span className="ml-1.5 text-[11px] text-faint">{person.login}</span>}
+                  {person.login && person.login !== person.name && <span className="ml-1.5 text-2xs text-faint">{person.login}</span>}
                 </span>
                 {!multiple && isChosen && <Check className="size-3.5 shrink-0 text-muted-foreground" />}
               </div>
@@ -199,7 +199,7 @@ export function PeoplePickerAction({ icon, children, onClick, disabled }: { icon
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-veil-strong disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
+      className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-veil-strong disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
     >
       {icon}
       <span className="truncate">{children}</span>

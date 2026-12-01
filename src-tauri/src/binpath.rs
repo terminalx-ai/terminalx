@@ -245,15 +245,27 @@ fn scan(name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
+fn is_safe_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains('/')
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+#[cfg(unix)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
     if let Some(found) = scan(name) {
         return Some(found);
     }
-    if name.contains('/') {
+    if !is_safe_command_name(name) {
         return None;
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let out = Command::new(shell).args(["-lc", &format!("command -v {name}")]).output().ok()?;
+    // Pass `name` as a positional parameter so shell metacharacters can never execute.
+    let out = Command::new(shell)
+        .args(["-lc", "command -v -- \"$1\"", "_", name])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -522,5 +534,17 @@ mod tests {
         // A fresh miss is believed, so a burst of checks costs one scan.
         assert_eq!(resolve_at(name, start + MISS_RECHECK / 2), None);
         assert_eq!(resolve_at(name, start + MISS_RECHECK), Some(cli));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_uncached_rejects_shell_injection_and_metacharacters() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("pwned");
+        let payload = format!("nonexistent;touch {}", marker.display());
+        assert_eq!(resolve_uncached(&payload), None);
+        assert_eq!(resolve_uncached("nonexistent$(id)"), None);
+        assert_eq!(resolve_uncached("-v"), None);
+        assert!(!marker.exists(), "shell injection payload must never execute");
     }
 }

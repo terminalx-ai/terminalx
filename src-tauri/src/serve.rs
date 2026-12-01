@@ -338,7 +338,7 @@ fn run(options: Options) -> Result<()> {
     // The identity comes first: nothing is served until the runtime knows
     // which workspace it is, and a rejected token stops here.
     let cloud = match options.runtime_kind {
-        RuntimeKind::CloudWorkspace => bootstrap_cloud_workspace(&data_dir)?,
+        RuntimeKind::CloudWorkspace => bootstrap_cloud_workspace(&data_dir, options.self_test)?,
         RuntimeKind::Local => None,
     };
     let tokio = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("start the async runtime")?;
@@ -441,6 +441,13 @@ fn run(options: Options) -> Result<()> {
     // An archive asks for a final checkpoint before compute stops.
     if let (Some((cloud, origin)), false) = (&cloud, options.self_test) {
         crate::cloud_quiesce::spawn(cloud.clone(), origin, agents);
+        // Hosted preview outbound tunnel (PRO-132): connects outbound to the
+        // preview ingress using the runtime credential; opens zero inbound ports.
+        let preview_cloud = cloud.clone();
+        let preview_origin = origin.clone();
+        tokio.spawn(async move {
+            crate::preview_tunnel::spawn(preview_cloud, &preview_origin);
+        });
     }
     let outcome = if options.self_test {
         self_test(&runtime, &tokio)
@@ -499,7 +506,7 @@ fn run(options: Options) -> Result<()> {
 
 /// Redeem or refresh, then keep the session fresh in the background. The
 /// relay host registers with this session once the runtime is up.
-fn bootstrap_cloud_workspace(data_dir: &std::path::Path) -> Result<Option<(Arc<crate::cloud_bootstrap::Bootstrapped>, String)>> {
+fn bootstrap_cloud_workspace(data_dir: &std::path::Path, self_test: bool) -> Result<Option<(Arc<crate::cloud_bootstrap::Bootstrapped>, String)>> {
     use crate::cloud_bootstrap::{establish, Config, HttpApi, Policy};
     let Some(config) = Config::from_env(data_dir)? else {
         log::warn!("no cloud workspace bootstrap configured; serving without a cloud identity");
@@ -512,7 +519,9 @@ fn bootstrap_cloud_workspace(data_dir: &std::path::Path) -> Result<Option<(Arc<c
         log::info!("cloud workspace {} bootstrapped as relay host {}", session.workspace_id, session.relay_host_id);
     }
     cloud.record_memory_baseline();
-    cloud.clone().spawn_refresh_loop(api);
+    if !self_test {
+        cloud.clone().spawn_refresh_loop(api);
+    }
     Ok(Some((cloud, config.origin)))
 }
 

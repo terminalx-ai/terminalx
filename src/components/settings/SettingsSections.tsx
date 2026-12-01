@@ -6,12 +6,11 @@ import { saveSidebarOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarOrderError } from "@/components/layout/SidebarSort";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, ChevronsUpDown, CircleAlert, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Sun } from "@/icons";
+import { Check, ChevronsUpDown, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Sun } from "@/icons";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { isMac, profile } from "@/lib/platform";
 import { getVersion } from "@tauri-apps/api/app";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { checkForUpdate, installUpdate, useUpdate } from "@/lib/updates";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { LocalGitHubConnection } from "@/components/changes/GitRecovery";
@@ -23,8 +22,10 @@ import { CLOUD_CONTROL_HAS_SETTING, CLOUD_CONTROL_POLICY, CLOUD_CONTROL_SETTING,
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { repoFile } from "@/lib/repo";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
-import { api, errorMessage, issues, USAGE_REFRESH_MINUTES, type BrowserRuntimeStatus, type CliToolStatus, type LinearStatus, type SkillInstallStatus } from "@/lib/api";
-import { forgetIssueViewers } from "@/lib/issueViewer";
+import { api, errorMessage, gh, USAGE_REFRESH_MINUTES, type AccountGithubIdentity, type BrowserRuntimeStatus, type CliToolStatus, type SkillInstallStatus } from "@/lib/api";
+import { GitHubSignInSheet } from "./GitHubSignInSheet";
+import { LinearAccountRow } from "./LinearManageDialog";
+import { PortForwardingSettings } from "./PortForwardingSettings";
 import { ComputerUseRows } from "./ComputerUseSettings";
 import changelog from "../../../CHANGELOG.md?raw";
 import { setStatusSettings, useStatus } from "@/lib/status";
@@ -38,6 +39,14 @@ import { openStartupDiagnostics } from "@/lib/startupDiagnostics";
 import { QuickChatSettings } from "./FloatingWindowSettings";
 import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
+import { AppearanceAccentRow } from "./AppearanceAccentRow";
+import { AppearanceAccessibilityRows } from "./AppearanceAccessibilityRows";
+import { AppearanceTypographyRows } from "./AppearanceTypographyRows";
+import { AppearanceCodeMarkdownRows } from "./AppearanceCodeMarkdownRows";
+import { GeneralBehaviorRows, GeneralLowerBehaviorRows } from "./GeneralBehaviorSettings";
+import { AboutHelpSection, AboutUpdatesSection } from "./AboutUpdateSection";
+import { LocalDiagnosticsPage } from "./LocalDiagnosticsPage";
+import { SystemPowerRows } from "./SystemPowerSettings";
 import { TeamArtifactsPublishSetting } from "@/components/teamArtifacts/PublishSetting";
 import { teamArtifactOrg } from "@/lib/teamArtifacts";
 
@@ -94,7 +103,7 @@ export function GeneralTab() {
       )}
       {/* Why the switch did not turn on (refused, not answered, or asked again too soon): never a silent no. */}
       {CLOUD_CONTROL_HAS_SETTING && cloudControlReason && (
-        <p role="status" data-testid="cloud-control-reason" className="pb-2 text-[11px] text-amber-600 dark:text-amber-400">
+        <p role="status" data-testid="cloud-control-reason" className="pb-2 text-2xs text-warning">
           {cloudControlReason}
         </p>
       )}
@@ -116,16 +125,16 @@ export function GeneralTab() {
       {cliError && <div className="-mt-2 mb-3 text-xs text-destructive">{cliError}</div>}
       <LayeredConfiguration />
       <ComputerUseRows />
+      <SystemPowerRows />
       <BrowserRuntimeRow />
+      <GeneralBehaviorRows />
       <RegisteredSetting setting="general.mentionNotifications"
         control={<Switch checked={prefs.mentionNotifications} onCheckedChange={(v) => setPrefs({ mentionNotifications: v })} />}
-      />
-      <RegisteredSetting setting="general.sounds"
-        control={<Switch checked={prefs.sounds} onCheckedChange={(v) => setPrefs({ sounds: v })} />}
       />
       <RegisteredSetting setting="general.animations"
         control={<Switch checked={prefs.animations} onCheckedChange={(v) => setPrefs({ animations: v })} />}
       />
+      <GeneralLowerBehaviorRows />
       <RegisteredSetting setting="general.foldToolCalls"
         control={<Switch checked={prefs.foldToolCalls} onCheckedChange={(v) => setPrefs({ foldToolCalls: v })} />}
       />
@@ -320,7 +329,7 @@ export function AppearanceTab() {
                 )}
               >
                 <ThemePreview theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
-                <span className="px-0.5 text-[12.5px] font-medium leading-4">{t.name}</span>
+                <span className="px-0.5 text-xs font-medium leading-4">{t.name}</span>
                 <span className="-mt-1 px-0.5 text-xs leading-4 text-faint">{t.caption}</span>
               </button>
             ))}
@@ -335,6 +344,10 @@ export function AppearanceTab() {
         disabled={!light}
         control={<ModeSelect value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
       />
+      <AppearanceAccentRow />
+      <AppearanceAccessibilityRows />
+      <AppearanceTypographyRows />
+      <AppearanceCodeMarkdownRows />
       <RegisteredSetting setting="appearance.colourLineCounts"
         control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
       />
@@ -502,88 +515,95 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
   );
 }
 
-/** Trackers the issues view can read. Keys live in the app's own settings file. */
+/** Connections: GitHub, Linear OAuth/API key (PRO-161, PRO-260) and cloud port forwarding (PRO-189). */
 export function IntegrationsTab() {
   const { revision } = useSettingsFile();
-  const [linear, setLinear] = useState<LinearStatus | null>(null);
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    issues.linearStatus().then((value) => live && setLinear(value)).catch(() => live && setLinear({ connected: false }));
-    return () => { live = false; };
-  }, [revision]);
-  const save = async (value: string) => {
-    setBusy(true);
-    setError(null);
+  const account = useAccount().status;
+  const activeOrgId = account.state === "signed-in" ? account.identity?.organizationId ?? null : null;
+  const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
+  const [githubManageOpen, setGithubManageOpen] = useState(false);
+
+  const loadGithub = async (refresh = false) => {
     try {
-      const s = await issues.linearSetApiKey(value);
-      forgetIssueViewers("linear");
-      setLinear(s);
-      setKey("");
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
+      const next = await gh.accountIdentity(refresh);
+      if (next && typeof next === "object") setGithubIdentity(next);
+    } catch {
+      // Ignore in minimal test harnesses.
     }
   };
+
+  useEffect(() => {
+    void loadGithub(false);
+  }, [revision]);
+
   return (
-    <div className="flex flex-col gap-4">
-      <RegisteredSetting setting="integrations.github"><div>
-        <div className="text-sm font-medium">GitHub</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">Issues and pull requests go through the GitHub CLI, which holds its own login.</p>
-        <LocalGitHubConnection />
-      </div></RegisteredSetting>
-      <RegisteredSetting setting="integrations.linear"><div>
-        <div className="text-sm font-medium">Linear</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          A personal API key from Linear → Settings → Security &amp; access. It is stored in TerminalX's settings file, readable only by you, and sent only to api.linear.app.
-        </p>
-        <div className="mt-2 flex items-center gap-2 text-xs">
-          {linear?.connected ? (
-            <span className="flex items-center gap-1 text-add">
-              <Check className="size-3.5" /> Connected as {linear.viewer ?? "you"}
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-faint">
-              <CircleAlert className="size-3.5" /> Not connected
-            </span>
-          )}
-        </div>
-        <div className="mt-2 flex items-center gap-2">
-          <input
-            type="password"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && key.trim() && void save(key)}
-            placeholder={linear?.connected ? "Paste a new key to replace" : "lin_api_…"}
-            spellCheck={false}
-            className="h-8 min-w-0 flex-1 rounded-md bg-well px-2 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
-          />
-          <Button size="sm" variant="outline" disabled={busy || !key.trim()} onClick={() => void save(key)}>
-            {busy ? <Loader2 className="animate-spin" /> : null} Save
-          </Button>
-          {linear?.connected && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save("")}>
-              Disconnect
-            </Button>
-          )}
-        </div>
-        {error && <div className="mt-2 text-xs text-destructive">{error}</div>}
-      </div></RegisteredSetting>
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-col divide-y divide-hairline">
+        <div className="pb-1 text-xs font-medium uppercase tracking-wide text-faint">Accounts</div>
+        <RegisteredSetting setting="integrations.github">
+          <div className="py-3">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs font-medium">
+                  <span>GitHub</span>
+                  {githubIdentity?.login && (
+                    <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
+                      <Check className="size-3" /> {githubIdentity.login}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {githubIdentity?.login
+                    ? `Signed in as ${githubIdentity.login} via ${githubIdentity.source === "pat" ? "personal access token" : "GitHub CLI"}.`
+                    : "Issues and pull requests go through the GitHub CLI or a personal access token."}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" className="shrink-0" onClick={() => setGithubManageOpen(true)}>
+                Manage
+              </Button>
+            </div>
+            <LocalGitHubConnection />
+            <GitHubSignInSheet
+              open={githubManageOpen}
+              identity={githubIdentity}
+              activeOrganizationId={activeOrgId}
+              onClose={() => setGithubManageOpen(false)}
+              onIdentityChanged={() => loadGithub(true)}
+            />
+          </div>
+        </RegisteredSetting>
+        <RegisteredSetting setting="integrations.linear">
+          <div>
+            <LinearAccountRow variant="connections" revision={revision} />
+          </div>
+        </RegisteredSetting>
+      </div>
+
+      <PortForwardingSettings revision={revision} />
     </div>
   );
 }
 
-export function AboutTab() {
-  const prefs = usePrefs();
+export function AboutTab({ row }: { row?: string | null }) {
   const [version, setVersion] = useState("");
-  const { state } = useUpdate();
+  const [showDiagnostics, setShowDiagnostics] = useState(() => row === "about.diagnostics");
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion("dev"));
   }, []);
-  const checkNow = () => void checkForUpdate();
+  useEffect(() => {
+    if (row === "about.diagnostics") setShowDiagnostics(true);
+    else if (row) setShowDiagnostics(false);
+  }, [row]);
+
+  if (showDiagnostics) {
+    return (
+      <RegisteredSetting setting="about.diagnostics">
+        <div>
+          <LocalDiagnosticsPage onBack={() => setShowDiagnostics(false)} />
+        </div>
+      </RegisteredSetting>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -596,47 +616,18 @@ export function AboutTab() {
           <button
             type="button"
             className="inline-flex items-center gap-1 underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
-            onClick={() => void openUrl(repoFile("THIRD-PARTY-NOTICES.md"))}
+            onClick={() => void openExternalWebUrl(repoFile("THIRD-PARTY-NOTICES.md"))}
           >
             Third-party notices <ExternalLink className="size-3" />
           </button>
         </p>
       </div></RegisteredSetting>
 
-      <RegisteredSetting setting="about.updates"
-        control={
-          <Segmented
-            aria-label="Update channel"
-            value={prefs.updateChannel}
-            onChange={(v) => setPrefs({ updateChannel: v })}
-            options={[
-              { value: "stable", label: "Stable" },
-              { value: "beta", label: "Beta" },
-            ]}
-          />
-        }
-      />
-      <RegisteredSetting setting="about.checkUpdates"><div className="flex items-center gap-2">
-        <Button size="sm" variant="outline" onClick={checkNow} disabled={state.kind === "checking" || state.kind === "installing"}>
-          {state.kind === "checking" ? <Loader2 className="animate-spin" /> : <RefreshCw />} Check for updates
-        </Button>
-        {state.kind === "none" && <span className="text-xs text-muted-foreground">You have the latest version.</span>}
-        {state.kind === "error" && <span className="text-xs text-destructive">{state.message}</span>}
-        {state.kind === "available" && (
-          <>
-            <span className="text-xs text-foreground">Version {state.update.version} is available.</span>
-            <Button size="sm" onClick={() => void installUpdate()}>
-              Install and relaunch
-            </Button>
-          </>
-        )}
-        {state.kind === "choosing" && (
-          <span className="text-xs text-foreground">Version {state.update.version} would stop work in progress: choose when to update in the card below.</span>
-        )}
-        {state.kind === "installing" && <span className="text-xs text-muted-foreground">Installing… {state.pct}%</span>}
-      </div></RegisteredSetting>
+      <AboutUpdatesSection version={version} />
 
       <RegisteredSetting setting="about.supportReport" control={<Button variant="outline" size="sm" onClick={openSupportReport}>Prepare report</Button>} />
+
+      <AboutHelpSection onOpenDiagnostics={() => setShowDiagnostics(true)} />
 
       <div>
         <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">What's new</div>
@@ -661,8 +652,8 @@ function Changelog() {
   const earlier = RELEASES.length - FIRST_SHOWN;
   return (
     <div className="flex flex-col gap-2">
-      <div className="prose-chat rounded-lg bg-well px-3 py-2 text-[13px]">
-        <Markdown text={(all ? RELEASES : RELEASES.slice(0, FIRST_SHOWN)).join("\n")} />
+      <div className="prose-chat rounded-lg bg-well px-3 py-2 text-xs">
+        <Markdown text={(all ? RELEASES : RELEASES.slice(0, FIRST_SHOWN)).join("\n")} webLinksOnly remoteImages={false} />
       </div>
       {!all && earlier > 0 && (
         <Button variant="ghost" size="sm" className="self-start" onClick={() => setAll(true)}>

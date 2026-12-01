@@ -10,14 +10,14 @@ import { useInvites } from "@/lib/myInvites";
 import { BadgeLegend, CantSaveToast, OpenSettingsFileButton } from "./SettingSources";
 import { useSettingsFile } from "@/lib/settingsFile";
 import type { SourceBadgeKind } from "@/lib/settingSources";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ArrowLeft, BarChart3, Bot, MessageSquare, Sparkles, Wrench, Building2, ChevronDown, ChevronRight, FlaskConical, FolderPlus, Folders, HardDrive, Info, Keyboard, KeyRound, Laptop, Mic, Monitor, Network, Palette, Plug, Plus, Return, Search, Server, Settings, Smartphone, UserRound, X } from "@/icons";
+import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { ArrowLeft, BarChart3, Bot, Building2, ChevronDown, ChevronRight, FlaskConical, FolderPlus, Folders, GitBranch, HardDrive, Info, Keyboard, KeyRound, Laptop, MessageSquare, Mic, Monitor, Network, Palette, Plug, Plus, Return, Search, Server, Settings, Smartphone, Sparkles, UserRound, Wrench, X } from "@/icons";
 import type { LucideIcon } from "lucide-react";
 import { ProjectGlyph } from "@/components/layout/ProjectRail";
 import { OrgMark } from "@/components/layout/OrgMark";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
+import { hasEscapeOverlay, isEditable, useHotkey } from "@/lib/hotkeys";
 import { useSessionStore } from "@/lib/sessions";
 import { userFileKeys } from "@/lib/settingSources";
 import { isRowLink, resolveSetting, sectionShowsUserValues, settingById, SETTINGS_ROWS, SettingControlSlots, SETTINGS_GROUPS, SETTINGS_SECTIONS, type SettingId, type SettingsSection } from "./settingsRegistry";
@@ -41,7 +41,9 @@ import { HighlightedText } from "@/components/ui/HighlightedText";
 import { movePaletteSelection, type PaletteNavigationKey } from "@/lib/commandPalette";
 import { groupSettingsByPage, searchSettings, settingsSearchSummary, type SettingSearchMatch } from "@/lib/settingsSearch";
 import { WindowControls } from "@/components/layout/WindowControls";
+import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
+import { unscaledTitlebarInset } from "@/lib/appZoom";
 
 /** Legacy section names and stable row ids are both accepted by every existing entry point. */
 export type SettingsTab = SettingsSection | SettingId;
@@ -56,14 +58,15 @@ const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   general: Settings,
   appearance: Palette,
   agents: Bot,
-  orchestrator: Network,
   defaultModels: Sparkles,
   prompts: MessageSquare,
+  orchestrator: Network,
   environment: KeyRound,
   mcp: Server,
   localVms: Monitor,
   transcription: Mic,
   integrations: Plug,
+  git: GitBranch,
   projects: FolderPlus,
   repositories: HardDrive,
   organizations: Building2,
@@ -110,7 +113,7 @@ interface Destination {
 
 // Menu rows (design 09.02): 32px, inset 8px from both edges with rounded corners, text 16px in.
 const navClass = (selected: boolean) => cn(
-  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
   selected ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-selected/50 hover:text-foreground",
 );
 /** What an open row lists beneath it, indented along a hairline (design 11.02, 11.15). */
@@ -120,7 +123,7 @@ const NESTED_CLASS = "ml-[15px] grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px bo
 /** "1 invite" beside Organizations while invitations wait (PRO-175, 12.20). */
 function InviteBadge({ count, className }: { count: number; className?: string }) {
   if (!count) return null;
-  return <span className={cn("shrink-0 rounded-[4px] bg-[#f2766b]/15 px-1.5 text-[11px] leading-4 text-[#f2766b]", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
+  return <span className={cn("shrink-0 rounded-[4px] bg-[#f2766b]/15 px-1.5 text-2xs leading-4 text-[#f2766b]", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
 }
 
 function MenuGroupRow({ label, icon: Icon, count, open, controls, onToggle, invites = 0 }: { label: string; icon: LucideIcon; count: number; open: boolean; controls: string; onToggle: () => void; invites?: number }) {
@@ -129,7 +132,7 @@ function MenuGroupRow({ label, icon: Icon, count, open, controls, onToggle, invi
     <Icon aria-hidden className="size-4 shrink-0" />
     <span className={cn("truncate", open && "font-medium text-foreground")}>{label}</span>
     {!open && <InviteBadge count={invites} className="ml-auto" />}
-    <span className={cn("shrink-0 text-[12px] tabular-nums text-faint", (open || !invites) && "ml-auto")}>{count}</span>
+    <span className={cn("shrink-0 text-xs tabular-nums text-faint", (open || !invites) && "ml-auto")}>{count}</span>
     <Chevron aria-hidden className="size-3 shrink-0 text-faint" />
   </button>;
 }
@@ -137,7 +140,7 @@ function MenuGroupRow({ label, icon: Icon, count, open, controls, onToggle, invi
 /** One of a project's or an organization's pages, under its open row. */
 function MenuPageRow({ label, icon: Icon, current, onClick }: { label: string; icon: LucideIcon; current: boolean; onClick: () => void }) {
   return <button type="button" aria-current={current ? "page" : undefined} onClick={onClick}
-    className={cn("flex h-7 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-[12.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+    className={cn("flex h-7 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
       current ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-selected/50 hover:text-foreground")}>
     <Icon aria-hidden className="size-3.5 shrink-0" />
     <span className="truncate">{label}</span>
@@ -355,8 +358,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   }, [selected, query]);
 
 
-  useHotkey("escape", () => {
+  useHotkey("escape", (event) => {
     if (hasEscapeOverlay(resultsRef.current)) return false;
+    const target = event.target;
+    const isReadOnlyField = (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.readOnly;
+    if (target !== inputRef.current && isEditable(target) && !isReadOnlyField) return false;
     if (query) {
       changeQuery("");
       inputRef.current?.focus();
@@ -419,13 +425,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <main className="flex h-full min-w-0 flex-1 bg-background" aria-label="Settings">
       <aside className="flex h-full min-h-0 w-(--sidebar-w) shrink-0 flex-col border-r border-hairline">
         {/* Design 09.02: "← Back to app" with its esc key, right of the traffic lights. The page is named by <main>. */}
-        <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center justify-end pr-2" style={{ paddingLeft: TITLEBAR_INSET }}>
+        <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center justify-between gap-1 pr-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }}>
           <h1 className="sr-only">Settings</h1>
+          <NavigationButtons />
           <button type="button" aria-label="Back to app" aria-keyshortcuts="Escape" onClick={close}
-            className="flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[12px] text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+            className="flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
             <ArrowLeft aria-hidden className="size-3.5" />
             <span>Back to app</span>
-            <kbd aria-hidden className="rounded border border-hairline px-1 font-sans text-[11px] leading-4 text-faint">esc</kbd>
+            <kbd aria-hidden className="rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">esc</kbd>
           </button>
         </div>
         {/* Search heads the menu, as it does the things it searches. */}
@@ -454,15 +461,15 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 open(results[selected]);
               }
             }}
-            className="h-7 min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint"
+            className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
           />
-          {!query && <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-[12px] leading-4 text-faint">{bindingText("mod+f")}</kbd>}
+          {!query && <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-xs leading-4 text-faint">{bindingText("mod+f")}</kbd>}
           {query && <Button variant="ghost" size="icon-sm" aria-label="Clear settings search" className="-mr-1.5 size-6" onClick={() => { changeQuery(""); inputRef.current?.focus(); }}><X /></Button>}
           </div>
         <nav aria-label="Settings sections" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 pb-3 pt-2 scrollbar-thin">
           {SETTINGS_GROUPS.map((group, index) => (
             <div key={group} role="group" aria-labelledby={`settings-group-${index}`}>
-              <div id={`settings-group-${index}`} className="flex h-6 items-center px-2 text-[11px] font-medium uppercase tracking-[.08em] text-faint">{group}</div>
+              <div id={`settings-group-${index}`} className="flex h-6 items-center px-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">{group}</div>
               {group === "Projects & organizations" ? <>
                 {/* One row each, with its count, closed until opened (design 11.14). Opened, Projects lists Project
                     templates and then each project; a project's row opens its General page and, while open, lists
@@ -512,7 +519,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                         <button type="button" title={name} aria-expanded={open} className={navClass(false)} onClick={() => chooseOrganization(candidate.id)}>
                           <OrgMark name={name} />
                           <span className={cn("truncate", open && "font-medium text-foreground")}>{name}</span>
-                          <span className="shrink-0 text-[12px] text-faint">{ROLE_LABEL[candidate.role] ?? candidate.role}</span>
+                          <span className="shrink-0 text-xs text-faint">{ROLE_LABEL[candidate.role] ?? candidate.role}</span>
                           <Chevron aria-hidden className="ml-auto size-3 shrink-0 text-faint" />
                         </button>
                         {open && <div role="group" aria-label={`${name} settings`} className={NESTED_CLASS}>
@@ -542,7 +549,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
         {/* Open settings.json, top right of every page (PRO-140); a project page opens the project's own file (PRO-388). */}
         <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-2 px-3 empty:hidden">
           {/* A project page says where it is: ⚙ › Projects › project › page (design 11.02). */}
-          {section === "repositories" && project && !searching && <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 pl-2 text-[12px] text-faint">
+          {section === "repositories" && project && !searching && <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 pl-2 text-xs text-faint">
             <Settings aria-hidden className="size-3.5 shrink-0" />
             <ChevronRight aria-hidden className="size-3 shrink-0" />
             <span className="whitespace-nowrap">Projects</span>
@@ -552,7 +559,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
             <span aria-current="page" className="whitespace-nowrap text-muted-foreground">{pageLabel}</span>
           </nav>}
           {/* And an organization's page: ⚙ › Organizations › organization › page (design 11.16). */}
-          {organization && !searching && <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 pl-2 text-[12px] text-faint">
+          {organization && !searching && <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 pl-2 text-xs text-faint">
             <Settings aria-hidden className="size-3.5 shrink-0" />
             <ChevronRight aria-hidden className="size-3 shrink-0" />
             <span className="whitespace-nowrap">Organizations</span>
@@ -577,23 +584,23 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           <div className="mx-auto w-full max-w-[48rem] px-6 pt-2 empty:hidden"><SettingsFileError /></div>
           {searching && <div className="mx-auto w-full max-w-[48rem] px-6 pt-2 pb-6">
             {/* Design 09.31: the query as the page title, the count and the keys beneath it, then the rows by page. */}
-            <h2 id="settings-results-title" className="break-words text-[22px] font-semibold tracking-tight">Results for “{query.trim()}”</h2>
-            {results.length > 0 && <p className="mt-1 text-[13px] text-muted-foreground">{settingsSearchSummary(results)} · ↑↓ to move · ↵ opens the setting · esc clears</p>}
-            <div ref={resultsRef} id="settings-search-results" role="listbox" aria-label="Settings search results" className="mt-2">
+            <h2 id="settings-results-title" className="break-words text-xl font-semibold tracking-tight">Results for “{query.trim()}”</h2>
+            {results.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{settingsSearchSummary(results)} · ↑↓ to move · ↵ opens the setting · esc clears</p>}
+            <div ref={resultsRef} id="settings-search-results" role="grid" aria-label="Settings search results" className="mt-2">
               {pages.map((page) => {
                 const Icon = SECTION_ICONS[page.section];
                 return (
-                  <div key={page.section} role="group" aria-labelledby={`settings-results-${page.section}`}>
-                    <div id={`settings-results-${page.section}`} className="mb-1 mt-4 px-3 text-[12px] uppercase tracking-[.08em] text-faint">{page.title}</div>
+                  <div key={page.section} role="rowgroup" aria-labelledby={`settings-results-${page.section}`}>
+                    <div id={`settings-results-${page.section}`} className="mb-1 mt-4 px-3 text-xs uppercase tracking-[.08em] text-faint">{page.title}</div>
                     {page.matches.map((match) => {
                       const index = results.indexOf(match);
                       const current = selected === index;
                       return (
-                        // An option, not a button: it holds the row's live control (design 09.01), which takes its own clicks.
+                        // Composite grid row so portaled live controls keep their ARIA roles and keyboard operability.
                         <div
                           key={match.id}
                           id={resultId(match.id)}
-                          role="option"
+                          role="row"
                           aria-selected={current}
                           onMouseEnter={() => setSelected(index)}
                           onClick={() => open(match)}
@@ -602,13 +609,22 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                             current ? "bg-selected ring-1 ring-accent/40" : "hover:bg-veil-raised",
                           )}
                         >
-                          <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="flex min-w-0 flex-1 flex-col [&_mark]:rounded-[3px] [&_mark]:bg-accent/25 [&_mark]:px-px [&_mark]:[font-weight:inherit]">
-                            <span className="text-[13px] font-medium"><HighlightedText text={match.row.title} ranges={match.titleRanges} /></span>
-                            {/* One line, as designed; the full text is on the page and in the tooltip. */}
-                            <span title={match.row.description} className="truncate text-xs text-muted-foreground"><HighlightedText text={match.row.description} ranges={match.descriptionRanges} /></span>
-                          </span>
-                          <span ref={slotRef(match.id)} data-result-control="" className="flex shrink-0 items-center empty:hidden" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} />
+                          <div role="gridcell" className="flex min-w-0 flex-1 items-center gap-5">
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={(event) => { event.stopPropagation(); open(match); }}
+                              className="flex min-w-0 flex-1 items-center gap-5 text-left outline-none"
+                            >
+                              <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                              <span className="flex min-w-0 flex-1 flex-col [&_mark]:rounded-[3px] [&_mark]:bg-accent/25 [&_mark]:px-px [&_mark]:[font-weight:inherit]">
+                                <span className="text-xs font-medium"><HighlightedText text={match.row.title} ranges={match.titleRanges} /></span>
+                                {/* One line, as designed; the full text is on the page and in the tooltip. */}
+                                <span title={match.row.description} className="truncate text-xs text-muted-foreground"><HighlightedText text={match.row.description} ranges={match.descriptionRanges} /></span>
+                              </span>
+                            </button>
+                          </div>
+                          <div role="gridcell" ref={slotRef(match.id)} data-result-control="" className="flex shrink-0 items-center empty:hidden" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} />
                           {current && <Return aria-hidden className="size-3.5 shrink-0 text-faint" />}
                         </div>
                       );
@@ -630,31 +646,33 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
             {/* Design 09.33. */}
             {!results.length && <div role="status" className="py-6 text-center">
               <p className="text-sm text-muted-foreground">No settings match “{query.trim()}”</p>
-              <p className="mt-1 text-[12px] text-faint">Try fewer letters, or <button type="button" className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => choose("shortcuts")}>search keyboard shortcuts</button>.</p>
+              <p className="mt-1 text-xs text-faint">Try fewer letters, or <button type="button" className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => choose("shortcuts")}>search keyboard shortcuts</button>.</p>
             </div>}
           </div>}
           <div hidden={searching} data-search-page={section} className={cn("mx-auto w-full px-6 pt-2 pb-12", section === "stats" ? "max-w-[58rem]" : "max-w-[48rem]")} key={`${section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}>
             <div className={cn("flex flex-wrap items-start justify-between gap-3", (section === "repositories" && project) || organization ? "mb-3" : "mb-5")}>
               {section === "repositories" && project ? <div className="min-w-0 flex-1 basis-48">
                 {/* One title a page, the page's name, with the project beneath it (design 11.02, 11.10). */}
-                <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" className="break-words text-[22px] font-semibold tracking-tight outline-none">{pageLabel}</h2>
+                <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" className="break-words text-xl font-semibold tracking-tight outline-none">{pageLabel}</h2>
                 <ProjectPageSubtitle project={project} page={page} />
               </div> : organization ? <div className="min-w-0 flex-1 basis-48">
                 {/* The page's name, with the organization and the person's role in it beneath (design 11.16). */}
-                <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" className="break-words text-[22px] font-semibold tracking-tight outline-none">{organizationPageLabel}</h2>
-                <p className="mt-1 break-words text-[13px] text-muted-foreground">{organizationName(organization)} · you are {ORGANIZATION_ROLE[organization.role] ?? organization.role}</p>
-              </div> : <div className="min-w-0 flex-1 basis-48"><h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-[22px] font-semibold leading-7 tracking-tight outline-none">{SETTINGS_SECTIONS[section].title}</h2><SettingsDescription section={section} id="settings-section-subtitle" className="mt-1" /></div>}
+                <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" className="break-words text-xl font-semibold tracking-tight outline-none">{organizationPageLabel}</h2>
+                <p className="mt-1 break-words text-xs text-muted-foreground">{organizationName(organization)} · you are {ORGANIZATION_ROLE[organization.role] ?? organization.role}</p>
+              </div> : <div className="min-w-0 flex-1 basis-48"><h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{SETTINGS_SECTIONS[section].title}</h2><SettingsDescription section={section} id="settings-section-subtitle" className="mt-1" /></div>}
               {/* A page's own buttons beside its title (settingsHeaderActions.tsx). */}
               <div ref={setHeaderSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
             </div>
             {leaveWarning && <p role="alert" className="mb-3 text-sm text-destructive">Save your changes before leaving Settings. If a save is in progress, wait for it to finish.</p>}
             <SettingsHeaderSlotProvider value={headerSlot}>
               <SettingControlSlots.Provider value={searching ? slots : null}>
-                {settingsSectionRenderers[section]({
-                  onOpenSkills, projectPath: project?.path, projectPage: page, row: target, openRequest,
-                  onSelectRow: (row) => choose(section, { path: project?.path, row, organization: organization?.id }),
-                  organizationId: organization?.id, organizationPage: organizationPageShown, onOpenOrganization: (id) => chooseOrganization(id),
-                })}
+                <Suspense fallback={<div className="py-6 text-xs text-faint">Loading section…</div>}>
+                  {settingsSectionRenderers[section]({
+                    onOpenSkills, projectPath: project?.path, projectPage: page, row: target, openRequest,
+                    onSelectRow: (row) => choose(section, { path: project?.path, row, organization: organization?.id }),
+                    organizationId: organization?.id, organizationPage: organizationPageShown, onOpenOrganization: (id) => chooseOrganization(id),
+                  })}
+                </Suspense>
               </SettingControlSlots.Provider>
             </SettingsHeaderSlotProvider>
             <SectionBadgeLegend section={section} />
@@ -678,10 +696,10 @@ function ProjectPageSubtitle({ project, page }: { project: Project; page: Projec
     return () => { live = false; };
   }, [project.path, project.kind]);
   // Actions says what it holds, not where the project is (design 11.06).
-  if (page === "actions") return <p className="mt-1 text-[13px] text-muted-foreground">{ACTIONS_SUBTITLE}</p>;
-  if (page === "settingsFiles") return <p className="mt-1 text-[13px] text-muted-foreground">Where {project.name}’s values come from, highest first. Edits made in an editor show up here within a second.</p>;
+  if (page === "actions") return <p className="mt-1 text-xs text-muted-foreground">{ACTIONS_SUBTITLE}</p>;
+  if (page === "settingsFiles") return <p className="mt-1 text-xs text-muted-foreground">Where {project.name}’s values come from, highest first. Edits made in an editor show up here within a second.</p>;
   const name = repository?.path === project.path ? repository.name : null;
-  return <p className="mt-1 break-words text-[13px] text-muted-foreground"><span className="font-mono text-[12px]">{shortPath(project.path)}</span>{name && <> · {name}</>}</p>;
+  return <p className="mt-1 break-words text-xs text-muted-foreground"><span className="font-mono text-xs">{shortPath(project.path)}</span>{name && <> · {name}</>}</p>;
 }
 
 /**

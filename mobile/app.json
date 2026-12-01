@@ -12,8 +12,11 @@
       "bundleIdentifier": "com.terminalx.next.mobile",
       "buildNumber": "4",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false,
-        "NSLocalNetworkUsageDescription": "TerminalX connects directly to a computer you choose to pair."
+        "ITSAppUsesNonExemptEncryption": true,
+        "NSLocalNetworkUsageDescription": "TerminalX connects directly to a computer you choose to pair.",
+        "UIBackgroundModes": [
+          "remote-notification"
+        ]
       }
     },
     "android": {
@@ -64,7 +67,7 @@
           }
         }
       ],
-      "expo-notifications",
+      ["expo-notifications", { "icon": "./assets/notification-icon.png", "color": "#e7806d" }],
       "expo-status-bar",
       "expo-web-browser"
     ],

@@ -180,6 +180,7 @@ pub(crate) fn gh() -> Result<Command> {
     c.env("PATH", crate::binpath::login_path());
     c.env("GH_PROMPT_DISABLED", "1");
     c.env("NO_COLOR", "1");
+    crate::github_pat::apply_to_command(&mut c);
     Ok(c)
 }
 
@@ -188,7 +189,7 @@ pub(crate) fn run_gh(cwd: &Path, args: &[&str]) -> Result<String> {
     command.current_dir(gh_dir(cwd)).args(args);
     let out = crate::github_process::output(command, crate::github_process::TIMEOUT, None).with_context(|| format!("gh {}", args.join(" ")))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim());
         bail!("{}", if err.is_empty() { format!("gh {} failed", args.join(" ")) } else { err });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -544,9 +545,13 @@ pub fn github_comment(cwd: &Path, repo: &str, number: i64, body: &str) -> Result
 
 // ------------------------------------------------------------------ Linear
 
+pub(crate) fn linear_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| crate::data_privacy::http_agent().timeout(Duration::from_secs(20)).build())
+}
+
 pub(crate) fn graphql(key: &str, query: &str, variables: Value) -> Result<Value> {
-    let agent = crate::data_privacy::http_agent().timeout(Duration::from_secs(20)).build();
-    let resp = agent
+    let resp = linear_agent()
         .post(linear_api().as_ref())
         .set("Authorization", key)
         .set("Content-Type", "application/json")
@@ -1293,5 +1298,10 @@ mod tests {
         assert_eq!(i.body.as_deref(), Some("Users get logged out."));
         let teams = parse_linear_teams(&serde_json::from_str::<Value>(r#"{"teams":{"nodes":[{"id":"t1","key":"ENG","name":"Engineering"}]}}"#).unwrap());
         assert_eq!(teams[0].key, "ENG");
+    }
+
+    #[test]
+    fn linear_agent_is_pooled_across_calls() {
+        assert!(std::ptr::eq(linear_agent(), linear_agent()));
     }
 }

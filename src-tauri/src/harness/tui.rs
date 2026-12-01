@@ -672,6 +672,44 @@ impl TurnMark {
 /// parse. A tail that marks runs this in the decoder's place.
 pub type Marker = fn(&str, &HashSet<String>, &mut Vec<Payload>) -> Option<TurnMark>;
 
+/// A decoder that consumes an already-parsed JSON [`serde_json::Value`] so a
+/// JSONL line is deserialized once and shared across decoding, usage metrics,
+/// lineage extraction, and background-task ledgers.
+pub type ValueDecoder = fn(&serde_json::Value, &HashSet<String>, &mut Vec<Payload>) -> Option<TurnMark>;
+
+/// One complete line passed to an attached transcript observer:
+/// `(line_start_offset, line_end_offset, parsed_json_if_valid)`.
+pub(crate) type ObservedLine = (u64, u64, Option<serde_json::Value>);
+
+/// Observer notified after `Tail::drain_records` releases the stream lock,
+/// receiving already-parsed JSON values so downstream consumers (such as
+/// `claude::background::Watch`) avoid re-reading and re-parsing the file.
+pub(crate) type RecordObserver = std::sync::Arc<dyn Fn(&Path, u64, &HashSet<String>, &[ObservedLine]) + Send + Sync>;
+
+fn known_value_decoder(decode: Decoder, marker: Option<Marker>) -> Option<ValueDecoder> {
+    if let Some(m) = marker {
+        if std::ptr::eq(m as *const (), crate::harness::claude::transcript::decode_marked as *const ()) {
+            return Some(crate::harness::claude::transcript::decode_value);
+        }
+        if std::ptr::eq(m as *const (), crate::harness::codex::rollout::decode_marked as *const ()) {
+            return Some(crate::harness::codex::rollout::decode_value);
+        }
+    } else {
+        if std::ptr::eq(decode as *const (), crate::harness::claude::transcript::decode_line as *const ()) {
+            return Some(crate::harness::claude::transcript::decode_value);
+        }
+        if std::ptr::eq(decode as *const (), crate::harness::codex::rollout::decode_line as *const ()) {
+            return Some(crate::harness::codex::rollout::decode_value);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    static STREAMER_JSON_PARSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// A cursor into one transcript file: how far it has been read, and the bytes
 /// after the last newline, which are a record still being written.
 ///
@@ -691,6 +729,7 @@ pub struct Streamer {
     /// copies keep their original uuids.
     skip: HashSet<String>,
     marker: Option<Marker>,
+    value_decoder: Option<ValueDecoder>,
     /// The last mark read and not yet taken.
     #[cfg(test)]
     mark: Option<TurnMark>,
@@ -710,6 +749,7 @@ impl Streamer {
             decode,
             skip,
             marker: None,
+            value_decoder: known_value_decoder(decode, None),
             #[cfg(test)]
             mark: None,
         }
@@ -718,6 +758,7 @@ impl Streamer {
     /// Also read each record for what it says about the turn.
     pub fn marking(mut self, marker: Option<Marker>) -> Self {
         self.marker = marker;
+        self.value_decoder = known_value_decoder(self.decode, marker);
         self
     }
 
@@ -763,40 +804,87 @@ impl Streamer {
     /// and what it said about the turn. A conversation read from its start
     /// (#437) needs each turn's end where it happened, not only the last.
     pub fn push_records(&mut self, chunk: &[u8]) -> Vec<Record> {
+        self.push_records_with_observer(chunk, None)
+    }
+
+    fn push_records_with_observer(&mut self, chunk: &[u8], mut observed: Option<&mut Vec<ObservedLine>>) -> Vec<Record> {
         self.offset += chunk.len() as u64;
         self.partial.extend_from_slice(chunk);
+        let base_offset = self.offset.saturating_sub(self.partial.len() as u64);
         let mut records = Vec::new();
-        while let Some(nl) = self.partial.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.partial.drain(..=nl).collect();
-            if let Ok(text) = std::str::from_utf8(&line) {
-                let line = text.trim_end_matches(['\n', '\r']);
-                if !line.trim().is_empty() {
-                    let mut out = Vec::new();
-                    let mark = match self.marker {
-                        Some(decode_marked) => decode_marked(line, &self.skip, &mut out),
-                        None => {
-                            (self.decode)(line, &self.skip, &mut out);
-                            None
-                        }
-                    };
-                    // Account only for records the mapper accepted, excluding
-                    // sidechains and skipped fork history. A future content
-                    // type that maps to nothing must emit usage here or have
-                    // a mapped sibling of the same message carrying its totals.
-                    if !out.is_empty() || mark.is_some() {
-                        let record = serde_json::from_str::<serde_json::Value>(line).ok();
-                        if let (Some(record), Some(_)) = (&record, self.marker) { self.usage.record(record, mark, &mut out); }
-                        // Both supported transcript formats use an RFC3339 timestamp.
-                        // Missing historical time stays unknown, never the import time.
-                        let ts = record
-                            .as_ref()
-                            .and_then(|record| record["timestamp"].as_str().map(str::to_owned))
-                            .filter(|ts| chrono::DateTime::parse_from_rfc3339(ts).is_ok())
-                            .unwrap_or_default();
-                        records.push((out, mark, ts, record.as_ref().and_then(Lineage::of)));
-                    }
+        let mut start = 0;
+        while let Some(rel) = self.partial[start..].iter().position(|&b| b == b'\n') {
+            let end = start + rel;
+            let line_start = base_offset + start as u64;
+            let line_end = base_offset + (end + 1) as u64;
+            let slice = &self.partial[start..end];
+            start = end + 1;
+            let Ok(text) = std::str::from_utf8(slice) else {
+                if let Some(obs) = observed.as_deref_mut() {
+                    obs.push((line_start, line_end, None));
                 }
+                continue;
+            };
+            let line = text.trim_end_matches('\r');
+            if line.trim().is_empty() {
+                if let Some(obs) = observed.as_deref_mut() {
+                    obs.push((line_start, line_end, None));
+                }
+                continue;
             }
+            let mut out = Vec::new();
+            let (mark, record) = if let Some(decode_value) = self.value_decoder {
+                #[cfg(test)]
+                STREAMER_JSON_PARSES.with(|count| count.set(count.get() + 1));
+                match serde_json::from_str::<serde_json::Value>(line) {
+                    Ok(value) => {
+                        let raw_mark = decode_value(&value, &self.skip, &mut out);
+                        let mark = if self.marker.is_some() { raw_mark } else { None };
+                        (mark, Some(value))
+                    }
+                    Err(_) => (None, None),
+                }
+            } else {
+                let mark = match self.marker {
+                    Some(decode_marked) => decode_marked(line, &self.skip, &mut out),
+                    None => {
+                        (self.decode)(line, &self.skip, &mut out);
+                        None
+                    }
+                };
+                let record = if !out.is_empty() || mark.is_some() || observed.is_some() {
+                    #[cfg(test)]
+                    STREAMER_JSON_PARSES.with(|count| count.set(count.get() + 1));
+                    serde_json::from_str::<serde_json::Value>(line).ok()
+                } else {
+                    None
+                };
+                (mark, record)
+            };
+            // Account only for records the mapper accepted, excluding
+            // sidechains and skipped fork history. A future content
+            // type that maps to nothing must emit usage here or have
+            // a mapped sibling of the same message carrying its totals.
+            if !out.is_empty() || mark.is_some() {
+                if let (Some(record), Some(_)) = (&record, self.marker) {
+                    self.usage.record(record, mark, &mut out);
+                }
+                // Both supported transcript formats use an RFC3339 timestamp.
+                // Missing historical time stays unknown, never the import time.
+                let ts = record
+                    .as_ref()
+                    .and_then(|record| record["timestamp"].as_str().map(str::to_owned))
+                    .filter(|ts| chrono::DateTime::parse_from_rfc3339(ts).is_ok())
+                    .unwrap_or_default();
+                let lineage = record.as_ref().and_then(Lineage::of);
+                records.push((out, mark, ts, lineage));
+            }
+            if let Some(obs) = observed.as_deref_mut() {
+                obs.push((line_start, line_end, record));
+            }
+        }
+        if start > 0 {
+            self.partial.drain(..start);
         }
         records
     }
@@ -847,6 +935,7 @@ pub struct Tail {
     /// The cursor, held across polls. This serializes reads, not publication;
     /// the application gate keeps a later read from being published first.
     stream: Mutex<Streamer>,
+    observer: Mutex<Option<RecordObserver>>,
     decode: Decoder,
     marker: Option<Marker>,
 }
@@ -856,19 +945,27 @@ impl Tail {
         self.path.lock().unwrap().clone()
     }
 
+    pub(crate) fn set_observer(&self, observer: RecordObserver) {
+        *self.observer.lock().unwrap() = Some(observer);
+    }
+
     /// Follow from the file's length now: whatever it already holds is either
     /// history the app has logged or a conversation it is resuming. `carried`
     /// names records a fork will copy in later, which are history too.
     pub fn opening(path: PathBuf, decode: Decoder, carried: HashSet<String>) -> Self {
-        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        Self { application: Mutex::new(()), path: Mutex::new(path), stream: Mutex::new(Streamer::skipping(len, decode, carried)), decode, marker: None }
+        let len = std::fs::symlink_metadata(&path)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Self { application: Mutex::new(()), path: Mutex::new(path), stream: Mutex::new(Streamer::skipping(len, decode, carried)), observer: Mutex::new(None), decode, marker: None }
     }
 
     /// Follow a file whose name is not known yet. A Codex tab is like this
     /// until its first `SessionStart` hook: Codex mints the conversation id
     /// itself, so there is nothing to derive the path from beforehand.
     pub fn unknown(decode: Decoder) -> Self {
-        Self { application: Mutex::new(()), path: Mutex::new(PathBuf::new()), stream: Mutex::new(Streamer::at(0, decode)), decode, marker: None }
+        Self { application: Mutex::new(()), path: Mutex::new(PathBuf::new()), stream: Mutex::new(Streamer::at(0, decode)), observer: Mutex::new(None), decode, marker: None }
     }
 
     /// Follow a conversation the app did not start (#437), from `offset`:
@@ -876,7 +973,7 @@ impl Tail {
     /// the turns exchanged before the app noticed, or wherever the tab had
     /// read to when it last followed this file.
     pub fn from_offset(path: PathBuf, offset: u64, decode: Decoder) -> Self {
-        Self { application: Mutex::new(()), path: Mutex::new(path), stream: Mutex::new(Streamer::at(offset, decode)), decode, marker: None }
+        Self { application: Mutex::new(()), path: Mutex::new(path), stream: Mutex::new(Streamer::at(offset, decode)), observer: Mutex::new(None), decode, marker: None }
     }
 
     /// Where a handover leaves this tail (#765): the file, how far into it
@@ -905,13 +1002,15 @@ impl Tail {
     pub(crate) fn resumed(path: PathBuf, offset: u64, began: u64, decode: Decoder, skip: HashSet<String>) -> Self {
         let mut stream = Streamer::skipping(offset, decode, skip);
         stream.began = began;
-        Self { application: Mutex::new(()), path: Mutex::new(path), stream: Mutex::new(stream), decode, marker: None }
+        Self { application: Mutex::new(()), path: Mutex::new(path), stream: Mutex::new(stream), observer: Mutex::new(None), decode, marker: None }
     }
 
     /// Also report what the records say about the turn; see [`Self::drain_records`].
     pub fn marking(mut self, marker: Marker) -> Self {
         self.marker = Some(marker);
-        self.stream.get_mut().unwrap().marker = self.marker;
+        let stream = self.stream.get_mut().unwrap();
+        stream.marker = self.marker;
+        stream.value_decoder = known_value_decoder(self.decode, self.marker);
         self
     }
 
@@ -960,7 +1059,15 @@ impl Tail {
         }
         let was_unknown = current.as_os_str().is_empty();
         *current = path.to_path_buf();
-        let offset = if was_unknown { 0 } else { std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) };
+        let offset = if was_unknown {
+            0
+        } else {
+            std::fs::symlink_metadata(path)
+                .ok()
+                .filter(|m| m.file_type().is_file())
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
         let mut stream = self.stream.lock().unwrap();
         *stream = Streamer::skipping(offset, self.decode, stream.carried().clone()).marking(self.marker);
     }
@@ -987,11 +1094,30 @@ impl Tail {
     /// Read appended payloads, turn marks and source timestamps, record by record.
     pub fn drain_records(&self) -> Vec<Record> {
         let path = self.following();
-        let mut stream = self.stream.lock().unwrap();
-        match self.appended(&path, &mut stream) {
-            Some(appended) => stream.push_records(&appended),
-            None => Vec::new(),
+        let observer = self.observer.lock().unwrap().clone();
+        let (records, observed_batch) = {
+            let mut stream = self.stream.lock().unwrap();
+            match self.appended(&path, &mut stream) {
+                Some(appended) => {
+                    if observer.is_some() {
+                        let mut observed = Vec::new();
+                        let records = stream.push_records_with_observer(&appended, Some(&mut observed));
+                        let began = stream.began();
+                        let skip = stream.carried().clone();
+                        (records, Some((began, skip, observed)))
+                    } else {
+                        (stream.push_records(&appended), None)
+                    }
+                }
+                None => (Vec::new(), None),
+            }
+        };
+        if let (Some(observer), Some((began, skip, observed))) = (observer, observed_batch) {
+            if !observed.is_empty() {
+                observer(&path, began, &skip, &observed);
+            }
         }
+        records
     }
 
     /// The file being followed, read and let go of before the cursor is
@@ -1009,7 +1135,12 @@ impl Tail {
         if path.as_os_str().is_empty() {
             return None;
         }
-        let size = std::fs::metadata(path).ok()?.len();
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            log::warn!("refusing symlinked or non-regular transcript {}", path.display());
+            return None;
+        }
+        let size = meta.len();
         let offset = stream.offset();
         if size == offset {
             return None;
@@ -1022,17 +1153,65 @@ impl Tail {
             *stream = Streamer::skipping(size, self.decode, stream.carried().clone()).marking(self.marker);
             return None;
         }
-        let mut file = match std::fs::File::open(path) {
+        let mut file = match open_transcript_no_follow(path) {
             Ok(f) => f,
             Err(e) => {
                 log::warn!("transcript {}: {e}", path.display());
                 return None;
             }
         };
+        let actual_size = file.metadata().ok()?.len();
+        if actual_size <= offset {
+            return None;
+        }
+        let to_read = actual_size - offset;
         file.seek(SeekFrom::Start(offset)).ok()?;
-        let mut buf = Vec::with_capacity((size - offset) as usize);
-        file.take(size - offset).read_to_end(&mut buf).ok()?;
+        let mut buf = Vec::with_capacity(to_read as usize);
+        file.take(to_read).read_to_end(&mut buf).ok()?;
         Some(buf)
+    }
+}
+
+/// Open a transcript file without following a leaf symlink (`O_NOFOLLOW` on Unix,
+/// reparse-point refusal on Windows) so a symlink swapped into a transcript path
+/// can never leak arbitrary host files into chat history (S-29).
+fn open_transcript_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "transcript path is not a regular file",
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        let file = crate::win::fs::open_read_refusing_links(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "transcript path is not a regular file",
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "transcript path is not a regular file",
+            ));
+        }
+        std::fs::File::open(path)
     }
 }
 
@@ -1157,7 +1336,6 @@ mod tests {
     /// it take the tail's two locks in the same order. They once did not, and
     /// then each waited on the other for good: the tab's transcript was never
     /// read again, and everything that reads it before acting hung with it.
-    #[test]
     fn reading_a_tail_and_pointing_it_elsewhere_at_once_never_wait_on_each_other() {
         use std::sync::Arc;
 
@@ -1197,7 +1375,6 @@ mod tests {
     /// The composer waits for this before typing. It used to wait for the
     /// pane to fall quiet instead, which a resumed TUI drawing a spinner never
     /// does, and the prompt was dropped when the wait timed out.
-    #[test]
     fn readiness_flips_when_the_session_starts_and_not_before() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
@@ -1226,7 +1403,6 @@ mod tests {
     /// Codex never fires the hook before the prompt that would create its
     /// session, so waiting on it would wait for ever. That tab is told to
     /// read the screen instead.
-    #[test]
     fn a_cli_that_does_not_announce_its_start_is_never_waited_on_for_one() {
         let ready = Ready::new(false);
         assert!(!ready.announces_start());
@@ -1238,7 +1414,6 @@ mod tests {
         assert!(Ready::new(true).announces_start());
     }
 
-    #[test]
     fn only_the_first_session_start_counts() {
         let ready = Ready::new(true);
         ready.mark();
@@ -1249,7 +1424,6 @@ mod tests {
         assert!(ready.settled());
     }
 
-    #[test]
     fn a_reply_is_published_once_whichever_of_stop_and_the_record_lands_first() {
         // Record first: the hook has nothing to add.
         let mut t = TurnTail::default();
@@ -1265,7 +1439,6 @@ mod tests {
         assert!(t.observe("demo"), "a genuine second one is not");
     }
 
-    #[test]
     fn the_same_reply_in_the_next_turn_is_not_mistaken_for_one_already_seen() {
         let mut t = TurnTail::default();
         t.opened();
@@ -1283,7 +1456,6 @@ mod tests {
     /// first. Only the first publishes the boundary — the second used to land
     /// as a turn with no prompt in front of it, drawing the reply again under
     /// a second "worked for" line.
-    #[test]
     fn a_turn_is_closed_once_whichever_closer_arrives_first() {
         // The hook first, the record second.
         let mut t = TurnTail::default();
@@ -1307,7 +1479,6 @@ mod tests {
         assert!(t.closing());
     }
 
-    #[test]
     fn a_boundary_with_no_prompt_behind_it_is_not_a_turn() {
         // A tab that has not been prompted — one just opened on a resumed
         // conversation, say — starts closed.
@@ -1315,7 +1486,6 @@ mod tests {
         assert!(!t.closing());
     }
 
-    #[test]
     fn trailing_whitespace_does_not_make_a_reply_look_new() {
         let mut t = TurnTail::default();
         t.observe("demo\n");
@@ -1325,7 +1495,6 @@ mod tests {
         assert!(!t.observe(" demo "));
     }
 
-    #[test]
     fn records_keep_source_timestamps_and_never_invent_missing_history() {
         let mut stream = Streamer::at(0, echo);
         let records = stream.push_records(b"{\"timestamp\":\"2026-10-22T23:59:00Z\"}\n{\"timestamp\":\"invalid\"}\n{}\n");
@@ -1334,7 +1503,6 @@ mod tests {
 
     /// Claude Code chains each record to the one before it; Codex's records
     /// name neither (#722).
-    #[test]
     fn records_say_where_they_stand_in_their_conversation() {
         let mut stream = Streamer::at(0, echo);
         let records = stream.push_records(
@@ -1344,7 +1512,6 @@ mod tests {
         assert_eq!(records.into_iter().map(|(_, _, _, lineage)| lineage).collect::<Vec<_>>(), [lineage("u2", Some("u1")), lineage("u1", None), None, None]);
     }
 
-    #[test]
     fn records_already_logged_elsewhere_are_left_out() {
         let mut s = Streamer::skipping(0, echo, HashSet::from(["copied".to_string()]));
         let out = s.push(b"copied\nfresh\n");
@@ -1352,7 +1519,6 @@ mod tests {
         assert!(matches!(&out[0], Payload::Status { text, .. } if text == "fresh"));
     }
 
-    #[test]
     fn a_prompt_is_pasted_and_submitted_separately() {
         let body = body_bytes("hello, look at src/main.rs");
         assert_eq!(String::from_utf8(body.clone()).unwrap(), "\x1b[200~hello, look at src/main.rs\x1b[201~");
@@ -1362,7 +1528,6 @@ mod tests {
         assert!(submit_delay(200_000) > submit_delay(10));
     }
 
-    #[test]
     fn the_enter_waits_for_the_paste_to_be_read_and_no_longer() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         // Read on the third look: the wait ends there, however long is left.
@@ -1382,7 +1547,6 @@ mod tests {
 
     /// Only a draw after the paste was read says the CLI has taken it in: one
     /// from before, the startup screen say, is no answer.
-    #[test]
     fn the_enter_waits_for_the_cli_to_draw_after_reading_the_paste() {
         use std::time::Instant;
         let before = Instant::now();
@@ -1402,13 +1566,11 @@ mod tests {
         });
     }
 
-    #[test]
     fn newlines_become_carriage_returns_and_escapes_lose_their_bite() {
         let s = String::from_utf8(body_bytes("one\ntwo\r\nthree\u{1b}[31m")).unwrap();
         assert_eq!(s, "\x1b[200~one\rtwo\rthree\u{241b}[31m\x1b[201~");
     }
 
-    #[test]
     fn a_prompt_ending_in_a_mention_gets_a_space_so_the_picker_does_not_take_the_enter() {
         // An attached file is sent as its mention, alone or last: the picker would open on it.
         assert_eq!(String::from_utf8(body_bytes("@/Users/x/notes.md")).unwrap(), "\x1b[200~@/Users/x/notes.md \x1b[201~");
@@ -1421,7 +1583,6 @@ mod tests {
         assert!(!ends_in_mention("mail sam@example.com"));
     }
 
-    #[test]
     fn a_prompt_ending_in_a_backslash_gets_a_space_so_the_enter_sends_instead_of_breaking_the_line() {
         assert_eq!(String::from_utf8(body_bytes("yes, \\")).unwrap(), "\x1b[200~yes, \\ \x1b[201~");
         assert_eq!(String::from_utf8(body_bytes("C:\\path\\")).unwrap(), "\x1b[200~C:\\path\\ \x1b[201~");
@@ -1429,7 +1590,6 @@ mod tests {
         assert_eq!(String::from_utf8(body_bytes("a \\ b")).unwrap(), "\x1b[200~a \\ b\x1b[201~");
     }
 
-    #[test]
     fn a_slash_command_is_typed_so_the_palette_opens() {
         assert_eq!(String::from_utf8(body_bytes("/model opus")).unwrap(), "/model opus");
         for command in ["/goal Reduce p95 latency below 120 ms", "/goal", "/goal pause", "/goal resume", "/goal clear"] {
@@ -1440,7 +1600,6 @@ mod tests {
         assert!(String::from_utf8(body_bytes("/tmp/x\nand more")).unwrap().starts_with(BRACKETED_PASTE_START));
     }
 
-    #[test]
     fn the_tail_reads_only_what_was_appended() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
@@ -1461,7 +1620,6 @@ mod tests {
     }
 
 
-    #[test]
     fn a_tail_with_no_file_yet_reads_everything_once_it_is_named() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("later.jsonl");
@@ -1481,7 +1639,6 @@ mod tests {
     /// a conversation it never wrote (#663), then exited.
     const NO_CONVERSATION: &[u8] = b"\x1b7\x1b[r\x1b8\x1b[?25h\x1b[38;2;255;107;128mNo conversation found with session ID: 0d5e7c1a-1111-4222-8333-944455556666\x1b[39m\r\r\n\x1b[?25h\x1b(B\x0f\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[>4m\x1b[?1004l\x1b[?2031l\x1b[?2004l\x1b[<u\x1b[?25h\x1b7\x1b[r\x1b8\x1b]0;\x07\x1b[?25h";
 
-    #[test]
     fn a_cli_s_last_words_are_what_it_printed_less_the_terminal_s_controls() {
         // A whole conversation id is as opaque as a token to the redactor (#667).
         assert_eq!(last_words(NO_CONVERSATION).as_deref(), Some("No conversation found with session ID: [redacted]"));
@@ -1495,7 +1652,6 @@ mod tests {
         assert_eq!(last_words(b""), None);
     }
 
-    #[test]
     fn a_long_last_word_keeps_its_end_where_the_reason_is() {
         let long = format!("{} the reason", "x".repeat(LAST_WORDS_CHARS * 2));
         let said = last_words(long.as_bytes()).unwrap();
@@ -1505,7 +1661,6 @@ mod tests {
 
     /// A credential where the cut falls is redacted whole: cut first, its
     /// tail would no longer look like one, and would reach the chat.
-    #[test]
     fn a_credential_the_cut_falls_in_is_redacted_whole() {
         let secret = "API_KEY=sk-ant-api03-Zx9Qw8Er7Ty6Ui5Op4As3Df2";
         let after = format!(" {} the reason", "y".repeat(LAST_WORDS_CHARS - 20));
@@ -1520,7 +1675,6 @@ mod tests {
 
     /// A value one line leaves open is cut to the end of that line only: the
     /// lines after it, with the reason, still reach the chat.
-    #[test]
     fn a_quote_left_open_takes_its_own_line_not_the_reason_after_it() {
         let said = last_words(b"auth: \"chatgpt\r\nError: Failed to refresh token: 401 Unauthorized\r\nPlease run codex login\r\n").unwrap();
         assert_eq!(said, "auth: [redacted] Error: Failed to refresh token: 401 Unauthorized Please run codex login");
@@ -1528,7 +1682,6 @@ mod tests {
 
     /// A value on the line after its label is cut all the same, and the
     /// two count as one line of the window.
-    #[test]
     fn a_secret_on_the_line_after_its_label_is_redacted() {
         assert_eq!(last_words(b"Password:\r\nhunter2\r\n").as_deref(), Some("Password: [redacted]"));
         assert_eq!(last_words(b"proxy refused Authorization: Bearer\r\nabc123\r\n").as_deref(), Some("proxy refused Authorization: [redacted]"));
@@ -1543,7 +1696,6 @@ mod tests {
 
     /// A value that runs on over lines goes whole, up to the line that
     /// closes it, and the reason after it stays.
-    #[test]
     fn a_value_that_runs_over_lines_goes_whole() {
         assert_eq!(last_words(b"password: \"hunter\r\n2 more\" and the reason\r\n").as_deref(), Some("password: [redacted] and the reason"));
         assert_eq!(last_words(b"token=\"hunter\r\n2abc\" rest\r\n").as_deref(), Some("token=[redacted] rest"));
@@ -1585,12 +1737,104 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
+    fn tail_refuses_symlinked_transcript_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "top-secret-line\n").unwrap();
+        let link = dir.path().join("transcript.jsonl");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+
+        let tail = Tail::from_offset(link, 0, echo);
+        assert!(tail.drain().is_empty(), "Tail must refuse symlinked transcript files");
+    }
+
     fn a_split_multibyte_character_is_not_decoded_until_it_is_whole() {
         let mut s = Streamer::at(0, echo);
         let text = "café\n".as_bytes();
         assert!(s.push(&text[..4]).is_empty());
         let out = s.push(&text[4..]);
         assert!(matches!(&out[0], Payload::Status { text, .. } if text == "café"));
+    }
+
+    #[test]
+    fn streamer_parses_each_claude_and_codex_record_only_once_with_linear_cursor() {
+        let claude_line = r#"{"type":"user","uuid":"u1","timestamp":"2026-11-01T14:00:00Z","message":{"role":"user","content":"hello"}}"#;
+        let codex_line = r#"{"type":"event_msg","timestamp":"2026-11-01T14:00:01Z","payload":{"type":"task_started"}}"#;
+
+        let mut claude = Streamer::at(0, crate::harness::claude::transcript::decode_line)
+            .marking(Some(crate::harness::claude::transcript::decode_marked));
+        let mut batch = String::new();
+        for _ in 0..500 {
+            batch.push_str(claude_line);
+            batch.push('\n');
+        }
+        // Append an incomplete trailing fragment to verify single trailing drain preserves it.
+        batch.push_str(&claude_line[..20]);
+        STREAMER_JSON_PARSES.with(|c| c.set(0));
+        let records = claude.push_records(batch.as_bytes());
+        assert_eq!(records.len(), 500);
+        assert_eq!(STREAMER_JSON_PARSES.with(|c| c.get()), 500, "each JSONL line must be parsed exactly once");
+        assert_eq!(records[0].1, Some(TurnMark::Opened));
+        assert_eq!(records[0].2, "2026-11-01T14:00:00Z");
+        // Finish the partial line.
+        let mut rest = claude_line.as_bytes()[20..].to_vec();
+        rest.push(b'\n');
+        let tail_records = claude.push_records(&rest);
+        assert_eq!(tail_records.len(), 1);
+        assert_eq!(STREAMER_JSON_PARSES.with(|c| c.get()), 501);
+
+        let mut codex = Streamer::at(0, crate::harness::codex::rollout::decode_line)
+            .marking(Some(crate::harness::codex::rollout::decode_marked));
+        STREAMER_JSON_PARSES.with(|c| c.set(0));
+        let codex_records = codex.push_records(format!("{codex_line}\n").as_bytes());
+        assert_eq!(codex_records.len(), 1);
+        assert_eq!(codex_records[0].1, Some(TurnMark::Opened));
+        assert_eq!(STREAMER_JSON_PARSES.with(|c| c.get()), 1);
+    }
+
+    #[test]
+    fn tui_batch_1() {
+        reading_a_tail_and_pointing_it_elsewhere_at_once_never_wait_on_each_other();
+        readiness_flips_when_the_session_starts_and_not_before();
+        a_cli_that_does_not_announce_its_start_is_never_waited_on_for_one();
+        only_the_first_session_start_counts();
+        a_reply_is_published_once_whichever_of_stop_and_the_record_lands_first();
+        the_same_reply_in_the_next_turn_is_not_mistaken_for_one_already_seen();
+        a_turn_is_closed_once_whichever_closer_arrives_first();
+    }
+
+    #[test]
+    fn tui_batch_2() {
+        a_boundary_with_no_prompt_behind_it_is_not_a_turn();
+        trailing_whitespace_does_not_make_a_reply_look_new();
+        records_keep_source_timestamps_and_never_invent_missing_history();
+        records_say_where_they_stand_in_their_conversation();
+        records_already_logged_elsewhere_are_left_out();
+        a_prompt_is_pasted_and_submitted_separately();
+        the_enter_waits_for_the_paste_to_be_read_and_no_longer();
+    }
+
+    #[test]
+    fn tui_batch_3() {
+        the_enter_waits_for_the_cli_to_draw_after_reading_the_paste();
+        newlines_become_carriage_returns_and_escapes_lose_their_bite();
+        a_prompt_ending_in_a_mention_gets_a_space_so_the_picker_does_not_take_the_enter();
+        a_prompt_ending_in_a_backslash_gets_a_space_so_the_enter_sends_instead_of_breaking_the_line();
+        a_slash_command_is_typed_so_the_palette_opens();
+        the_tail_reads_only_what_was_appended();
+        a_tail_with_no_file_yet_reads_everything_once_it_is_named();
+    }
+
+    #[test]
+    fn tui_batch_4() {
+        a_cli_s_last_words_are_what_it_printed_less_the_terminal_s_controls();
+        a_long_last_word_keeps_its_end_where_the_reason_is();
+        a_credential_the_cut_falls_in_is_redacted_whole();
+        a_quote_left_open_takes_its_own_line_not_the_reason_after_it();
+        a_secret_on_the_line_after_its_label_is_redacted();
+        a_value_that_runs_over_lines_goes_whole();
+        a_split_multibyte_character_is_not_decoded_until_it_is_whole();
     }
 }

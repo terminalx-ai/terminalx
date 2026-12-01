@@ -59,7 +59,7 @@ export function mayDoHere(bot: Bot): string {
  * with the owner's note (PRO-475).
  */
 export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number; onBack: () => void }) {
-  const item = useBotItem(bot.id, number);
+  const { item, loading, error: loadError, reload } = useBotItem(bot.id, number);
   const store = useSessionStore();
   const { bots } = useBotStore();
   const [busy, setBusy] = useState(false);
@@ -75,7 +75,19 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
     return (
       <div className="flex min-h-0 flex-1 flex-col px-6 py-4" data-testid="bot-item-page">
         <Back bot={bot} number={number} onBack={onBack} />
-        <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading item #{number}…</p>
+        {loadError ? (
+          <div role="alert" className="mt-6 flex flex-wrap items-center gap-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" data-testid="bot-item-error">
+            <span className="min-w-0 flex-1">Couldn't read item #{number}: {loadError}</span>
+            <Button size="xs" variant="outline" onClick={reload} data-testid="bot-item-retry">Retry</Button>
+          </div>
+        ) : loading ? (
+          <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading item #{number}…</p>
+        ) : (
+          <div className="mt-6 flex flex-wrap items-center gap-3 text-sm text-muted-foreground" data-testid="bot-item-not-found">
+            <span>Item #{number} was not found.</span>
+            <Button size="xs" variant="outline" onClick={onBack}>Back to Home</Button>
+          </div>
+        )}
       </div>
     );
   }
@@ -135,11 +147,11 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
           </div>
 
           {handing && !closed && <HandToBot bot={bot} item={item} onClose={() => setHanding(false)} onHanded={(handoff) => { setHanding(false); setHanded(handoff.number); }} />}
-          {handed !== null && <p className="text-[12.5px] text-muted-foreground" role="status" data-testid="bot-item-handed">Handed on as hand-off {handed}. While it is open it shows as a line above the receiving bot's chat; the answer comes back to {bot.name}.</p>}
+          {handed !== null && <p className="text-xs text-muted-foreground" role="status" data-testid="bot-item-handed">Handed on as hand-off {handed}. While it is open it shows as a line above the receiving bot's chat; the answer comes back to {bot.name}.</p>}
 
           <div className="flex min-w-0 flex-col gap-2">
-            <h1 className="text-[19px] font-semibold break-words text-foreground">{item.title}</h1>
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[12.5px] text-faint">
+            <h1 className="text-lg font-semibold break-words text-foreground">{item.title}</h1>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-faint">
               <Chip className={cn(item.state === "needsYou" && "text-accent", item.state === "inProgress" && "text-warning")}>
                 <StateIcon item={item} className="size-3" /> {itemStateLabel(item.state)}
               </Chip>
@@ -152,8 +164,8 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
             </div>
           </div>
 
-          {item.summary && <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-muted-foreground" data-testid="bot-item-summary">{item.summary}</p>}
-          {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">{error}</p>}
+          {item.summary && <p className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground" data-testid="bot-item-summary">{item.summary}</p>}
+          {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
           <NotDelivered bot={bot} item={item} />
 
           {item.question && (
@@ -164,29 +176,29 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
 
           <section aria-label="Done means" className="flex min-w-0 flex-col gap-2" data-testid="bot-item-done-means">
             <div className="flex items-baseline gap-2">
-              <h2 className="text-[11px] font-medium uppercase tracking-[.08em] text-faint">Done means</h2>
-              <span className="min-w-0 flex-1 truncate text-[12px] text-faint">{bot.name} marks each line met itself and closes the item once all are; you can reopen it</span>
-              {lines.length > 0 && <span className="shrink-0 text-[12px] text-muted-foreground">{met} of {lines.length}</span>}
+              <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Done means</h2>
+              <span className="min-w-0 flex-1 truncate text-xs text-faint">{bot.name} marks each line met itself and closes the item once all are; you can reopen it</span>
+              {lines.length > 0 && <span className="shrink-0 text-xs text-muted-foreground">{met} of {lines.length}</span>}
             </div>
             {lines.length > 0 ? (
               <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card">
                 {lines.map((line, index) => (
                   <li key={index} className="flex min-w-0 items-center gap-3 px-3 py-2" data-testid="bot-item-done-line" data-met={line.met ? "true" : "false"}>
                     {line.met ? <Check aria-label="Met" className="size-4 shrink-0 text-add" /> : <Circle aria-label="Not met" className="size-4 shrink-0 text-faint" />}
-                    <span className="min-w-0 flex-1 text-[13px] break-words text-foreground">{line.text}</span>
-                    <span className="shrink-0 text-[11.5px] text-faint">{[line.how, line.met && line.metAt ? clock(line.metAt) : ""].filter(Boolean).join(" · ")}</span>
+                    <span className="min-w-0 flex-1 text-xs break-words text-foreground">{line.text}</span>
+                    <span className="shrink-0 text-xs text-faint">{[line.how, line.met && line.metAt ? clock(line.metAt) : ""].filter(Boolean).join(" · ")}</span>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-[12.5px] text-faint">{bot.name} has not written what done means for this item yet.</p>
+              <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint">{bot.name} has not written what done means for this item yet.</p>
             )}
           </section>
 
           <section aria-label="Activity" className="flex min-w-0 flex-col gap-2" data-testid="bot-item-activity">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-[11px] font-medium uppercase tracking-[.08em] text-faint">Activity</h2>
-              <span className="text-[12px] text-faint">{usd.format(item.spentUsd || 0)} spent on this item</span>
+              <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Activity</h2>
+              <span className="text-xs text-faint">{usd.format(item.spentUsd || 0)} spent on this item</span>
             </div>
             <ol className="flex flex-col">
               {withHandoffs(item.activity ?? [], runs).map((row, index) =>
@@ -212,9 +224,9 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
           </Panel>
           <Panel label="Sessions and links">
             {/* A failed read of the hand-offs is said: an item with none looks the same as one whose hand-offs were not read. */}
-            {handoffs.error && <p role="alert" className="text-[12.5px] text-destructive" data-testid="bot-item-handoffs-error">Couldn't read this item's hand-offs: {handoffs.error}</p>}
+            {handoffs.error && <p role="alert" className="text-xs text-destructive" data-testid="bot-item-handoffs-error">Couldn't read this item's hand-offs: {handoffs.error}</p>}
             {otherLinks.length === 0 && runs.length === 0 && itemHandoffs.length === 0 ? (
-              <p className="text-[12.5px] text-faint">None yet.</p>
+              <p className="text-xs text-faint">None yet.</p>
             ) : (
               <ul className="flex flex-col divide-y divide-hairline">
                 {itemHandoffs.map((handoff) => <HandoffLinkRow key={handoff.number} handoff={handoff} bot={bot} bots={bots} />)}
@@ -224,7 +236,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
             )}
           </Panel>
           <Panel label={`What ${bot.name} may do here`}>
-            <p className="text-[12.5px] leading-relaxed text-muted-foreground">{mayDoHere(bot)}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{mayDoHere(bot)}</p>
           </Panel>
         </aside>
       </div>
@@ -248,7 +260,7 @@ export function askedBy(item: BotItem, bot: Bot, bots: Bot[] = []): string {
 
 function Back({ bot, number, onBack }: { bot: Bot; number: number; onBack: () => void }) {
   return (
-    <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground">
+    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
       <Button size="xs" variant="ghost" onClick={onBack} data-testid="bot-item-back"><ArrowLeft /> Home</Button>
       <span className="truncate text-faint">· item {number} of {bot.name}'s work</span>
     </div>
@@ -258,7 +270,7 @@ function Back({ bot, number, onBack }: { bot: Bot; number: number; onBack: () =>
 function Panel({ label, children }: { label: string; children: ReactNode }) {
   return (
     <section aria-label={label} className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-[11px] font-medium uppercase tracking-[.08em] text-faint">{label}</h2>
+      <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">{label}</h2>
       {children}
     </section>
   );
@@ -266,7 +278,7 @@ function Panel({ label, children }: { label: string; children: ReactNode }) {
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-baseline gap-3 border-b border-hairline pb-1.5 text-[12.5px]">
+    <div className="flex min-w-0 items-baseline gap-3 border-b border-hairline pb-1.5 text-xs">
       <span className="w-[92px] shrink-0 text-faint">{label}</span>
       <span className="min-w-0 flex-1 truncate text-foreground">{children}</span>
     </div>
@@ -296,8 +308,8 @@ function LinkRow({ link, session }: { link: BotItemLink; session: SessionEntry |
     <>
       <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[12.5px] text-foreground" title={title}>{title}</span>
-        <span className="block truncate text-[11.5px] text-faint" title={sub}>{sub}</span>
+        <span className="block truncate text-xs text-foreground" title={title}>{title}</span>
+        <span className="block truncate text-xs text-faint" title={sub}>{sub}</span>
       </span>
     </>
   );
@@ -327,8 +339,8 @@ function HandoffLinkRow({ handoff, bot, bots }: { handoff: Handoff; bot: Bot; bo
       <button type="button" onClick={() => showBotsHandoffs(handoff.number)} aria-label={`Open hand-off ${handoff.number} in its thread`} className="flex w-full min-w-0 items-start gap-2 rounded-md text-left hover:bg-veil" data-testid="bot-item-handoff-link" data-number={handoff.number}>
         <ArrowLeftRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[12.5px] text-foreground" title={title}>{title}</span>
-          <span className="block truncate text-[11.5px] text-faint" title={sub}>{sub}</span>
+          <span className="block truncate text-xs text-foreground" title={title}>{title}</span>
+          <span className="block truncate text-xs text-faint" title={sub}>{sub}</span>
         </span>
       </button>
     </li>
@@ -345,16 +357,16 @@ function ActivityRow({ entry, bot }: { entry: BotItemActivity; bot: Bot }) {
   const detailLabel = entry.kind === "chose" ? `${bot.name}'s wording of that answer` : owners ? "your words" : `${bot.name}'s words · not an approval`;
   return (
     <li className="flex min-w-0 gap-3 border-b border-hairline py-2 last:border-b-0" data-testid="bot-item-activity-row" data-by={owners ? "owner" : app ? "terminalx" : "bot"}>
-      <span className="w-12 shrink-0 pt-0.5 font-mono text-[11.5px] text-faint" title={entry.at}>{clock(entry.at)}</span>
+      <span className="w-12 shrink-0 pt-0.5 font-mono text-xs text-faint" title={entry.at}>{clock(entry.at)}</span>
       <MessageSquare className={cn("mt-0.5 size-3.5 shrink-0", owners ? "text-accent" : app ? "text-faint" : "text-muted-foreground")} />
       <div className="min-w-0 flex-1">
-        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13px] text-foreground">
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-foreground">
           <span className="break-words">{entry.text || `${who(entry.by, bot)}: ${entry.kind}`}</span>
           {words && entry.detail && (
-            <span className="rounded border border-hairline px-1.5 text-[10.5px] text-faint">{detailLabel}</span>
+            <span className="rounded border border-hairline px-1.5 text-2xs text-faint">{detailLabel}</span>
           )}
         </p>
-        {entry.detail && <p className="mt-0.5 text-[12.5px] break-words whitespace-pre-wrap text-muted-foreground">{entry.detail}</p>}
+        {entry.detail && <p className="mt-0.5 text-xs break-words whitespace-pre-wrap text-muted-foreground">{entry.detail}</p>}
       </div>
     </li>
   );
@@ -381,7 +393,7 @@ function NotDelivered({ bot, item }: { bot: Bot; item: BotItem }) {
   // A paused bot gets nothing from a chat start, and Send again is refused: only its resume sends these (PRO-474).
   const paused = !!bot.paused;
   return (
-    <section aria-label="Not delivered yet" role="alert" className="flex min-w-0 flex-col gap-2 rounded-lg bg-warning/10 px-4 py-3 text-[12.5px] text-warning" data-testid="bot-item-undelivered">
+    <section aria-label="Not delivered yet" role="alert" className="flex min-w-0 flex-col gap-2 rounded-lg bg-warning/10 px-4 py-3 text-xs text-warning" data-testid="bot-item-undelivered">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {paused ? (
           <p className="min-w-0 flex-1 font-medium">Kept while paused: {bot.name} gets {waiting.length === 1 ? "this" : "these"} when you resume it.</p>
@@ -398,7 +410,7 @@ function NotDelivered({ bot, item }: { bot: Bot; item: BotItem }) {
             {message.choice ? (
               <>
                 <span className="text-warning">You chose answer {message.choice}, {relativeTime(message.at)}.</span>{" "}
-                <span className="rounded border border-hairline px-1.5 text-[10.5px] text-faint">{bot.name}'s wording of that answer</span>{" "}
+                <span className="rounded border border-hairline px-1.5 text-2xs text-faint">{bot.name}'s wording of that answer</span>{" "}
                 {message.label}
               </>
             ) : (
@@ -438,13 +450,13 @@ function CommentBox({ bot, item }: { bot: Bot; item: BotItem }) {
           onChange={(event) => setText(event.target.value)}
           placeholder={`Comment, or tell ${bot.name} what to change on this item`}
           aria-label={`Comment, or tell ${bot.name} what to change on this item`}
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-faint"
+          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
         />
         <Button size="icon-xs" variant="secondary" type="submit" disabled={busy || !text.trim()} aria-label="Send">
           {busy ? <Loader2 className="animate-spin" /> : <ArrowUp />}
         </Button>
       </div>
-      {error && <p role="alert" className="text-[12px] text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </form>
   );
 }

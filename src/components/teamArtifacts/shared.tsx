@@ -177,9 +177,9 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent width="max-w-[24rem]" data-testid="team-artifact-publish">
-        <DialogTitle className="text-[15px] font-semibold">Publish to {org.name}</DialogTitle>
-        <DialogDescription className="text-[12.5px] text-muted-foreground">Everyone at {org.name} can open it from the overview.</DialogDescription>
-        <div className="mt-3 flex flex-col gap-3 text-[12.5px]">
+        <DialogTitle className="text-sm font-semibold">Publish to {org.name}</DialogTitle>
+        <DialogDescription className="text-xs text-muted-foreground">Everyone at {org.name} can open it from the overview.</DialogDescription>
+        <div className="mt-3 flex flex-col gap-3 text-xs">
           <div className="flex items-center gap-2">
             <Button variant="secondary" size="sm" onClick={pick} disabled={busy}>Choose file…</Button>
             <span className="min-w-0 truncate text-muted-foreground" data-testid="team-artifact-publish-file">{file?.name ?? "Markdown, HTML or text, up to 1 MB"}</span>

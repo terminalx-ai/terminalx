@@ -183,6 +183,11 @@ pub trait RuntimeLink: Send + Sync + 'static {
     /// that keeps its token until it nears expiry asks the API again now, so
     /// it learns whether it was superseded (PRO-368).
     fn fenced(&self, _runtime_generation: u64) {}
+    /// Optional signal fired whenever the underlying session cache changes,
+    /// letting `refresh_loop` wake immediately instead of waiting out `SESSION_POLL_INTERVAL`.
+    fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
 }
 
 /// A link read from a JSON file, for local development and tests. It is
@@ -353,6 +358,35 @@ mod hash_b64 {
     }
 }
 
+const MAX_TRACKED_HOST_EVENTS: usize = 4096;
+
+#[derive(Default)]
+struct BoundedSet {
+    set: HashSet<String>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl BoundedSet {
+    fn contains(&self, value: &str) -> bool {
+        self.set.contains(value)
+    }
+
+    fn insert(&mut self, value: String) -> bool {
+        if !self.set.insert(value.clone()) {
+            return false;
+        }
+        self.order.push_back(value);
+        while self.set.len() > MAX_TRACKED_HOST_EVENTS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 struct HostState {
     devices: HashMap<String, Device>,
@@ -360,10 +394,10 @@ struct HostState {
     /// Keyed by attachment id and device: the API re-mints an attachment
     /// (a refreshed pairing, a reopened session) under the same id with a new
     /// device, and that one must be answered too.
-    completed: HashSet<String>,
+    completed: BoundedSet,
     /// Revocations confirmed to the API in this process. The session read
     /// right after a confirmation may still list them.
-    confirmed: HashSet<String>,
+    confirmed: BoundedSet,
     /// A revocation removed a device but the list could not be written.
     devices_unsaved: bool,
     /// Open client connections per device, closed on revocation.
@@ -602,13 +636,25 @@ impl RelayHost {
     fn save_devices(&self, devices: &HashMap<String, Device>) -> bool {
         let Some(path) = &self.devices_path else { return true };
         let write = || -> Result<()> {
+            use std::io::Write;
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+                crate::machine_host::private_dir(parent)?;
             }
             let temporary = path.with_extension("new");
-            std::fs::write(&temporary, serde_json::to_vec(devices)?)?;
-            #[cfg(unix)]
-            std::fs::set_permissions(&temporary, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+            let bytes = serde_json::to_vec(devices)?;
+            #[cfg(windows)]
+            let mut file = crate::win::fs::create_private(&temporary, true)?;
+            #[cfg(not(windows))]
+            let mut file = {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                options.open(&temporary)?
+            };
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
             std::fs::rename(&temporary, path)?;
             Ok(())
         };
@@ -871,6 +917,12 @@ impl RelayHost {
                 Ok(()) => {
                     attempt = 0;
                     refusals = 0;
+                    self.close_all_connections();
+                    if self.is_stopped() {
+                        return;
+                    }
+                    // Clean reregister (e.g. rotated runtime generation): reconnect immediately without 250 ms backoff.
+                    continue;
                 }
                 Err(error) if error.downcast_ref::<Revoked>().is_some() => {
                     self.revoked().await;
@@ -971,7 +1023,7 @@ impl RelayHost {
         request.headers_mut().insert("authorization", HeaderValue::from_str(&format!("Bearer {relay_token}"))?);
         let (mut socket, _) = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            crate::data_privacy::connect(request, Some(websocket_config()), false),
+            crate::data_privacy::connect(request, Some(websocket_config()), true),
         )
         .await
         .context("relay control connect timed out")??;
@@ -1043,9 +1095,43 @@ impl RelayHost {
         let mut invites = HashMap::<String, oneshot::Sender<Result<(String, i64)>>>::new();
         let mut installs = HashMap::<String, oneshot::Sender<Result<Value>>>::new();
         let mut forwarded = Forwarded::new();
+        // Detect VM freeze/snapshot thaw via wall-clock vs monotonic-clock jump:
+        // on a thawed VM, the relay TCP socket may be half-open; probe with Ping
+        // and reconnect in <= 3 s instead of hanging for 90 s SILENCE_TIMEOUT.
+        const THAW_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+        const THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
+        const THAW_PONG_TIMEOUT: Duration = Duration::from_secs(3);
+        let mut thaw_tick = tokio::time::interval(THAW_CHECK_INTERVAL);
+        thaw_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        thaw_tick.tick().await;
+        let mut last_wall = std::time::SystemTime::now();
+        let mut last_mono = Instant::now();
+        let mut thaw_probe_deadline: Option<Instant> = None;
         loop {
             forget_unanswered(&mut forwarded, Instant::now());
+            if let Some(deadline) = thaw_probe_deadline {
+                if Instant::now() >= deadline {
+                    bail!("relay control socket unresponsive after VM thaw");
+                }
+            }
             tokio::select! {
+                _ = thaw_tick.tick() => {
+                    let now_wall = std::time::SystemTime::now();
+                    let now_mono = Instant::now();
+                    let wall_delta = now_wall.duration_since(last_wall).unwrap_or_default();
+                    let mono_delta = now_mono.saturating_duration_since(last_mono);
+                    last_wall = now_wall;
+                    last_mono = now_mono;
+                    if let Some(deadline) = thaw_probe_deadline {
+                        if now_mono >= deadline {
+                            bail!("relay control socket unresponsive after VM thaw");
+                        }
+                    } else if wall_delta > mono_delta.saturating_add(THAW_JUMP_THRESHOLD) {
+                        log::info!("relay host: detected VM clock jump ({}ms wall vs {}ms mono); probing control socket", wall_delta.as_millis(), mono_delta.as_millis());
+                        socket.send(Message::Ping(b"thaw".to_vec().into())).await?;
+                        thaw_probe_deadline = Some(now_mono + THAW_PONG_TIMEOUT);
+                    }
+                }
                 command = commands.recv() => {
                     let Some(command) = command else { return Ok(()) };
                     match command {
@@ -1084,8 +1170,14 @@ impl RelayHost {
                         }
                     }
                 }
-                incoming = tokio::time::timeout(SILENCE_TIMEOUT, socket.next()) => {
+                incoming = tokio::time::timeout(
+                    thaw_probe_deadline
+                        .map(|d| d.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
+                        .unwrap_or(SILENCE_TIMEOUT),
+                    socket.next(),
+                ) => {
                     let incoming = incoming.context("relay control went silent")?.ok_or_else(|| anyhow!("relay control closed"))??;
+                    thaw_probe_deadline = None;
                     let text = match incoming {
                         Message::Text(text) => text,
                         Message::Close(frame) => return Err(closed(frame.as_ref())),
@@ -1093,6 +1185,7 @@ impl RelayHost {
                             socket.send(Message::Pong(bytes)).await?;
                             continue;
                         }
+                        Message::Pong(_) => continue,
                         _ => bail!("relay sent a non-text control message"),
                     };
                     let message: Value = serde_json::from_str(&text)?;
@@ -1173,7 +1266,11 @@ impl RelayHost {
 
     /// Answer new attachments with pairing codes and apply revocations.
     async fn refresh_loop(self: Arc<Self>, live: Live, director_url: String, runtime_generation: u64) {
+        let notify = self.link.session_notify();
         loop {
+            // Register notification waiter BEFORE fetching so updates arriving
+            // mid-fetch are never missed.
+            let notified = notify.as_ref().map(|n| n.notified());
             match self.fetch_session().await {
                 Ok(session) => {
                     // A rotated token with a newer generation needs a fresh
@@ -1200,7 +1297,14 @@ impl RelayHost {
                 }
                 Err(error) => log::warn!("relay host: refresh failed: {error:#}"),
             }
-            tokio::time::sleep(SESSION_POLL_INTERVAL).await;
+            if let Some(notified) = notified {
+                tokio::select! {
+                    _ = notified => {}
+                    _ = tokio::time::sleep(SESSION_POLL_INTERVAL) => {}
+                }
+            } else {
+                tokio::time::sleep(SESSION_POLL_INTERVAL).await;
+            }
         }
     }
 
@@ -1399,7 +1503,7 @@ impl RelayHost {
         let deadline = Duration::from_millis(connection.attach_deadline_ms.clamp(1, 60_000));
         let (mut socket, _) = tokio::time::timeout(
             deadline,
-            crate::data_privacy::connect(request, Some(websocket_config()), false),
+            crate::data_privacy::connect(request, Some(websocket_config()), true),
         )
         .await
         .context("relay data connect timed out")??;
@@ -1758,12 +1862,20 @@ struct ConnectionOpen {
 
 type Socket = crate::data_privacy::Socket;
 
+fn assign_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| crate::data_privacy::http_agent().redirects(0).build())
+}
+
 async fn assign(director_url: &str, relay_token: &str, relay_host_id: &str) -> Result<(String, u64)> {
+    if !valid_relay_origin(director_url) {
+        bail!("relay director origin is not trusted");
+    }
     let url = format!("{}/v1/assign", director_url.trim_end_matches('/'));
     let token = relay_token.to_string();
     let host = relay_host_id.to_string();
     let response: Value = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let response = crate::data_privacy::http_agent().build().post(&url)
+        let response = assign_agent().post(&url)
             .timeout(CONNECT_TIMEOUT)
             .set("authorization", &format!("Bearer {token}"))
             .send_json(json!({ "v": 1, "relayHostId": host }))
@@ -1772,6 +1884,9 @@ async fn assign(director_url: &str, relay_token: &str, relay_host_id: &str) -> R
     })
     .await??;
     let cell_url = response["cellUrl"].as_str().ok_or_else(|| anyhow!("relay assignment lacks cellUrl"))?.to_string();
+    if !valid_relay_origin(&cell_url) {
+        bail!("relay assignment returned untrusted cellUrl");
+    }
     let epoch = response["assignmentEpoch"].as_u64().ok_or_else(|| anyhow!("relay assignment lacks assignmentEpoch"))?;
     Ok((cell_url, epoch))
 }
@@ -1945,12 +2060,83 @@ pub(crate) fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(Some(4 * MAX_FRAME_BYTES)).max_frame_size(Some(4 * MAX_FRAME_BYTES))
 }
 
-/// `wss://` for HTTPS origins; plain `ws://` only for loopback development.
+const DEV_RELAY_DIRECTOR_URL_ENV: &str = "TERMINALX_DEV_RELAY_DIRECTOR_URL";
+
+/// Whether `origin` is a trusted canonical TerminalX relay origin (`director_url`
+/// or `cell_url`).
+///
+/// Release builds enforce `https://` pinned to TerminalX relay domains
+/// (`relay.terminalx.ai` / `*.terminalx.ai`). Debug and test builds also
+/// permit loopback (`http://` or `https://` on `127.0.0.1`, `localhost`,
+/// `[::1]`) and origins matching `TERMINALX_DEV_RELAY_DIRECTOR_URL`.
+pub(crate) fn valid_relay_origin(origin: &str) -> bool {
+    let allow_dev = cfg!(any(debug_assertions, test));
+    let dev_director = if allow_dev {
+        std::env::var(DEV_RELAY_DIRECTOR_URL_ENV).ok()
+    } else {
+        None
+    };
+    valid_relay_origin_for(origin, allow_dev, dev_director.as_deref())
+}
+
+pub(crate) fn valid_relay_origin_for(origin: &str, allow_dev: bool, dev_director: Option<&str>) -> bool {
+    let Ok(url) = url::Url::parse(origin) else { return false };
+    if url.origin().ascii_serialization() != origin
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let host_lc = host.to_ascii_lowercase();
+    if host_lc.starts_with('.') || host_lc.ends_with('.') || host_lc.contains("..") {
+        return false;
+    }
+    let loopback = matches!(host_lc.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+    match url.scheme() {
+        "http" => allow_dev && loopback,
+        "https" => {
+            if host_lc == "relay.terminalx.ai" || host_lc.ends_with(".terminalx.ai") {
+                return true;
+            }
+            if !allow_dev {
+                return false;
+            }
+            if loopback {
+                return true;
+            }
+            if let Some(dev_host) = dev_director
+                .and_then(|raw| url::Url::parse(raw.trim()).ok())
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+            {
+                if host_lc == dev_host {
+                    return true;
+                }
+                if let Some((_, parent)) = dev_host.split_once('.') {
+                    if parent.contains('.') && host_lc.ends_with(&format!(".{parent}")) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// `wss://` for trusted HTTPS relay origins; plain `ws://` only for loopback
+/// in debug/test builds.
 pub(crate) fn websocket_url(origin: &str, path: &str) -> Result<String> {
+    if !valid_relay_origin(origin) {
+        bail!("relay origin must be a trusted HTTPS TerminalX origin");
+    }
     let mut url = url::Url::parse(origin)?;
     match url.scheme() {
         "https" => url.set_scheme("wss").unwrap(),
-        "http" if matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) => url.set_scheme("ws").unwrap(),
+        "http" if cfg!(any(debug_assertions, test)) && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) => url.set_scheme("ws").unwrap(),
         _ => bail!("relay origin must use HTTPS"),
     }
     url.set_path(path);
@@ -1960,7 +2146,9 @@ pub(crate) fn websocket_url(origin: &str, path: &str) -> Result<String> {
 }
 
 pub(crate) fn valid_opaque_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 128
+    !value.is_empty()
+        && value.len() <= 128
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 pub(crate) fn valid_base64url_32(value: &str) -> bool {
@@ -2523,8 +2711,67 @@ mod tests {
     #[test]
     fn plaintext_relay_is_loopback_only() {
         assert_eq!(websocket_url("http://127.0.0.1:4000", "/v1/host/control").unwrap(), "ws://127.0.0.1:4000/v1/host/control");
-        assert_eq!(websocket_url("https://relay.example", "/v1/connect/abc").unwrap(), "wss://relay.example/v1/connect/abc");
-        assert!(websocket_url("http://relay.example", "/v1/host/control").is_err());
+        assert_eq!(websocket_url("https://relay.terminalx.ai", "/v1/connect/abc").unwrap(), "wss://relay.terminalx.ai/v1/connect/abc");
+        assert_eq!(websocket_url("https://cell-1.relay.terminalx.ai", "/v1/connect/abc").unwrap(), "wss://cell-1.relay.terminalx.ai/v1/connect/abc");
+        assert!(websocket_url("http://relay.terminalx.ai", "/v1/host/control").is_err());
+        assert!(websocket_url("https://relay.example", "/v1/connect/abc").is_err());
+        assert!(websocket_url("http://169.254.169.254", "/v1/host/control").is_err());
+    }
+
+    #[test]
+    fn relay_origin_pinning_enforces_https_in_release_and_blocks_ssrf_and_redirects() {
+        // Release mode: strictly canonical https:// on *.terminalx.ai (no loopback HTTP!).
+        assert!(valid_relay_origin_for("https://relay.terminalx.ai", false, None));
+        assert!(valid_relay_origin_for("https://cell-us1.relay.terminalx.ai", false, None));
+        assert!(!valid_relay_origin_for("http://127.0.0.1:4000", false, None));
+        assert!(!valid_relay_origin_for("http://localhost:4000", false, None));
+        assert!(!valid_relay_origin_for("https://127.0.0.1:4000", false, None));
+        assert!(!valid_relay_origin_for("http://relay.terminalx.ai", false, None));
+        assert!(!valid_relay_origin_for("https://relay.terminalx.ai/", false, None));
+        assert!(!valid_relay_origin_for("https://relay.terminalx.ai/v1", false, None));
+        assert!(!valid_relay_origin_for("https://.terminalx.ai", false, None));
+        assert!(!valid_relay_origin_for("https://..terminalx.ai", false, None));
+        assert!(!valid_relay_origin_for("https://a..terminalx.ai", false, None));
+        assert!(!valid_relay_origin_for("https://relay.terminalx.ai.", false, None));
+        assert!(!valid_relay_origin_for("https://relay.terminalx.ai.evil.com", false, None));
+        assert!(!valid_relay_origin_for("https://169.254.169.254", false, None));
+        assert!(!valid_relay_origin_for("https://evil.example", false, Some("https://evil.example")));
+
+        // Dev/test mode: loopback HTTP/HTTPS and configured dev director are allowed; arbitrary origins are still rejected.
+        assert!(valid_relay_origin_for("http://127.0.0.1:4000", true, None));
+        assert!(valid_relay_origin_for("http://localhost:4000", true, None));
+        assert!(valid_relay_origin_for("https://relay.staging.example", true, Some("https://relay.staging.example")));
+        assert!(valid_relay_origin_for("https://cell-1.staging.example", true, Some("https://relay.staging.example")));
+        assert!(!valid_relay_origin_for("http://relay.staging.example", true, Some("https://relay.staging.example")));
+        assert!(!valid_relay_origin_for("https://unrelated.example", true, Some("https://relay.staging.example")));
+
+        // assign_agent must NOT follow 3xx redirects when sending Bearer relay tokens.
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let redirect_target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = redirect_target.local_addr().unwrap();
+        redirect_target.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        });
+        let resp = assign_agent()
+            .post(&format!("http://{addr}/v1/assign"))
+            .set("authorization", "Bearer secret-relay-token")
+            .send_json(json!({ "v": 1, "relayHostId": "host" }))
+            .unwrap();
+        assert_eq!(resp.status(), 302, "assign_agent must not follow 3xx redirects");
+        assert!(redirect_target.accept().is_err(), "redirect target must never receive the token-bearing request");
+        server.join().unwrap();
     }
 
     #[test]
@@ -2547,5 +2794,25 @@ mod tests {
         link.complete_attachment("att-1", "code").unwrap();
         assert_eq!(std::fs::read_to_string(FileLink::pairing_dir(&path).join("att-1.pairing")).unwrap(), "code");
         assert!(link.complete_attachment("../x", "code").is_err());
+    }
+
+    #[test]
+    fn assign_agent_is_pooled_across_calls() {
+        assert!(std::ptr::eq(assign_agent(), assign_agent()));
+    }
+
+    #[test]
+    fn valid_opaque_id_restricts_to_safe_url_segment_chars_and_bounded_set_caps_growth() {
+        assert!(valid_opaque_id("host_01-abcXYZ"));
+        for bad in ["", "../admin", "a/b", "id?foo=1", "id#frag", "has space", "a.b", "a:b", &"a".repeat(129)] {
+            assert!(!valid_opaque_id(bad), "expected rejection for {bad:?}");
+        }
+        let mut set = BoundedSet::default();
+        for i in 0..(MAX_TRACKED_HOST_EVENTS + 10) {
+            assert!(set.insert(format!("id-{i}")));
+        }
+        assert_eq!(set.set.len(), MAX_TRACKED_HOST_EVENTS);
+        assert!(!set.contains("id-0"));
+        assert!(set.contains(&format!("id-{}", MAX_TRACKED_HOST_EVENTS + 9)));
     }
 }

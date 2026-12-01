@@ -11,18 +11,33 @@ const OPERATIONS: &[&str] = &["ssh", "https", "list", "legacy-read", "legacy-wri
 
 #[test]
 fn privacy_covers_identity_and_issue_entry_points() {
-    for managed in [false, true] {
-        for child in ["privacy_entry_points_child", "privacy_transport_entry_points_child"] {
-            let root = tempfile::tempdir().unwrap();
-            let mut command = Command::new(std::env::current_exe().unwrap());
-            command.args(["--exact", &format!("github_process::tests::{child}"), "--nocapture"])
-                .env("TERMINALX_TEST_GITHUB_ENTRIES", if managed { "managed" } else { "personal" })
-                .env("TERMINALX_HOME", root.path().canonical().unwrap());
-            let (output, timed_out) = fixture_output(&mut command, Duration::from_secs(300));
-            assert!(!timed_out, "policy={managed}/{child} exceeded 300 seconds; child killed and reaped\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            assert!(output.status.success(), "policy={managed}/{child}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            print!("{}", String::from_utf8_lossy(&output.stdout));
-        }
+    let cases = [
+        (false, "privacy_entry_points_child"),
+        (false, "privacy_transport_entry_points_child"),
+        (true, "privacy_entry_points_child"),
+        (true, "privacy_transport_entry_points_child"),
+    ];
+    let outputs: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .into_iter()
+            .map(|(managed, child)| {
+                scope.spawn(move || {
+                    let root = tempfile::tempdir().unwrap();
+                    let mut command = Command::new(std::env::current_exe().unwrap());
+                    command.args(["--exact", &format!("github_process::tests::{child}"), "--nocapture"])
+                        .env("TERMINALX_TEST_GITHUB_ENTRIES", if managed { "managed" } else { "personal" })
+                        .env("TERMINALX_HOME", root.path().canonical().unwrap());
+                    let (output, timed_out) = fixture_output(&mut command, Duration::from_secs(600));
+                    assert!(!timed_out, "policy={managed}/{child} exceeded 600 seconds; child killed and reaped\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+                    assert!(output.status.success(), "policy={managed}/{child}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+                    String::from_utf8_lossy(&output.stdout).into_owned()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for stdout in outputs {
+        print!("{stdout}");
     }
 }
 
@@ -154,6 +169,8 @@ case "${0##*/}" in
    printf "Hi privacy-reader! You've successfully authenticated.\n" >&2; exit 1 ;;
 esac
 case "$*" in
+ 'repo view '*) printf '{"owner":{"login":"privacy"},"name":"fixture","url":"https://github.com/privacy/fixture"}\n'; exit 0 ;;
+ *'b0:pullRequests('*'r0:pullRequests('*) printf '{"data":{"repository":{"b0":{"nodes":[{"number":7,"title":"Privacy fixture","state":"OPEN","isDraft":false,"headRefOid":"head","baseRefName":"develop","url":"https://github.com/privacy/fixture/pull/7","isCrossRepository":false}]},"r0":{"nodes":[]}}}}\n'; exit 0 ;;
  *'query=query($owner:'*) printf '{"data":{"repository":{"pullRequest":{"url":"https://github.com/privacy/fixture/pull/7","headRefOid":"head","baseRefOid":"base","reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}\n'; exit 0 ;;
  *'query=query($id:'*) printf '{"data":{"node":{"id":"thread","pullRequest":{"url":"https://github.com/privacy/fixture/pull/7"}}}}\n'; exit 0 ;;
  *'resolveReviewThread(input:'*) printf '{"data":{"resolveReviewThread":{"thread":{"id":"thread","isResolved":true}}}}\n'; exit 0 ;;
@@ -201,7 +218,7 @@ esac
     // verbs are observed substitutes, so metadata assertions exercise Git too.
     let git = bin.join("git");
     std::fs::write(&git, r#"#!/bin/sh
-if [ "$1" = cat-file ] && [ -f "$TERMINALX_HOME/media-cat-hold" ]; then
+if [ \( "$1" = cat-file -o "$1" = ls-tree \) ] && [ -f "$TERMINALX_HOME/media-cat-hold" ]; then
  printf '%s %s\n' "$$" "${GIT_NO_LAZY_FETCH:-unset}" > "$TERMINALX_HOME/media-cat-entered"
  while [ -f "$TERMINALX_HOME/media-cat-hold" ]; do /bin/sleep 0.01; done
 fi

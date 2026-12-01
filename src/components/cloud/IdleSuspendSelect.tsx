@@ -40,7 +40,7 @@ export function IdleSuspendSelect({
         </select>
       </label>
       {note && (
-        <span className="text-[11px] text-faint" data-testid={`${testId}-cap`}>
+        <span className="text-2xs text-faint" data-testid={`${testId}-cap`}>
           {note}
         </span>
       )}
