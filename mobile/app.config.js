@@ -17,6 +17,7 @@ export default ({ config }) => {
     android: {
       ...hardened.android,
       adaptiveIcon: {
+        // The themed icon keeps the plain glyph: Android draws only its shape, so the badge would be a blank disc.
         ...hardened.android?.adaptiveIcon,
         foregroundImage: './assets/adaptive-icon-dev.png',
       },
