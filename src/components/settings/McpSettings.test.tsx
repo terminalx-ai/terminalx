@@ -109,7 +109,7 @@ describe("Installed (design 10.09)", () => {
     const wiki = within(table).getByText("team-wiki").closest("tr")!;
     expect(within(wiki).getByText("Not added")).toBeTruthy();
     expect(within(within(table).getByText("moved").closest("tr")!).getByText("URL changed")).toBeTruthy();
-    expect(within(within(table).getByText("docs").closest("tr")!).getByText("Name already used on this Mac")).toBeTruthy();
+    expect(within(within(table).getByText("docs").closest("tr")!).getByText("Name already used on this computer")).toBeTruthy();
     expect(calls.filter(([command]) => command === "mcp_server_check")).toEqual([]);
     fireEvent.click(within(wiki).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(calls).toContainEqual(["mcp_server_add_shared", { key: "org-p/s2" }]));
@@ -221,7 +221,7 @@ describe("import (designs 10.10, 10.18)", () => {
     };
     render(<McpPage />);
     await screen.findByText("linear");
-    fireEvent.click(screen.getByRole("button", { name: "Import from this Mac" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import from this computer" }));
     expect(await screen.findByText("4 servers in ~/.claude.json")).toBeTruthy();
     expect(screen.getByText("2 servers in ~/.codex/config.toml")).toBeTruthy();
     expect(within(screen.getByRole("group", { name: "Linear" })).getByText("Added")).toBeTruthy();
