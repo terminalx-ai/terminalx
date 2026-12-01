@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from .config import ARCHIVE, Release
 from .content import Hit, Inspector
@@ -53,7 +53,7 @@ class Scanner:
             if hit.finding() not in self.findings:
                 self.findings.append(hit.finding())
 
-    def scan(self, where: str, data: bytes, extra: dict[str, bytes] | None = None, *,
+    def scan(self, where: str, data: bytes, extra: dict[str, tuple[bytes, ...]] | None = None, *,
              published: bytes | None = None, open_containers: bool = True) -> None:
         """Scan ``data``, binary or not, and everything inside it. ``published`` is the same file as it
         already is on main: a pattern or home-path match it already holds is not new and is not
@@ -73,11 +73,13 @@ class Scanner:
             self.scan(f'{prefix} {path.relative_to(base)}', path.read_bytes())
 
 
-def home_needles(home: Path) -> dict[str, bytes]:
+def home_needles(home: PurePath) -> dict[str, tuple[bytes, ...]]:
     """The home directory, for text a person wrote. Built binaries legitimately embed build paths,
-    so this is not looked for inside the assets."""
+    so this is not looked for inside the assets. A Windows home is written with either separator;
+    on macOS and Linux both forms are the same path."""
     text = str(home)
-    return {'home directory path': text.encode()} if len(text) > len('/Users/') else {}
+    forms = dict.fromkeys((text, home.as_posix()))
+    return {'home directory path': tuple(form.encode() for form in forms)} if len(text) > len('/Users/') else {}
 
 
 def read_objects(runner: Runner, root: Path, names: list[bytes]) -> list[tuple[str, bytes] | None]:
@@ -104,7 +106,7 @@ def read_objects(runner: Runner, root: Path, names: list[bytes]) -> list[tuple[s
     return objects
 
 
-def scan_commits(scanner: Scanner, runner: Runner, root: Path, base: str, home: Path) -> None:
+def scan_commits(scanner: Scanner, runner: Runner, root: Path, base: str, home: PurePath) -> None:
     """Every file version the pushed commits add, binary or not, including ones a later commit
     removes again (the push publishes them all), and the commit messages."""
     extra = home_needles(home)
@@ -150,7 +152,7 @@ def scan_assets(scanner: Scanner, runner: Runner, release: Release, assets: Path
             scanner.scan(label, path.read_bytes())
 
 
-def scan(release: Release, runner: Runner, needles: dict[str, str], home: Path, *, base: str | None = None,
+def scan(release: Release, runner: Runner, needles: dict[str, str], home: PurePath, *, base: str | None = None,
          include_assets: bool = True) -> dict:
     """Scan, write secret-scan.json, and return its contents. ``base`` defaults to the main commit
     prepare recorded; ``include_assets=False`` scans only the commits (for a branch, before a build)."""

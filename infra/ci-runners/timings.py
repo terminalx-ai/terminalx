@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 
 
 def api(path):
-    return json.loads(subprocess.check_output(["gh", "api", path], text=True))
+    return json.loads(subprocess.check_output(["gh", "api", path], encoding="utf-8"))
 
 
 def timestamp(value):
@@ -74,7 +74,7 @@ def main():
     if args.count < 10:
         parser.error("at least 10 runs are required")
     if args.input:
-        runs = json.loads(args.input.read_text())
+        runs = json.loads(args.input.read_text(encoding="utf-8"))
     else:
         runs = []
         page = 1
@@ -103,7 +103,7 @@ def main():
     if len(runs) < args.count:
         parser.error(f"only {len(runs)} qualifying runs; need {args.count}. No comparison claimed.")
     if args.output:
-        args.output.write_text(json.dumps(runs, indent=2) + "\n")
+        args.output.write_text(json.dumps(runs, indent=2) + "\n", encoding="utf-8")
     report(runs, args.label)
 
 

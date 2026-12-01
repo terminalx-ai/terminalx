@@ -1,3 +1,4 @@
+from functools import cache
 import importlib.util
 import json
 import os
@@ -13,6 +14,20 @@ tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 
 
+@cache
+def bash():
+    """The bash to run the local runner with. On Windows a bare `bash` resolves to System32's WSL
+    launcher before PATH is searched, so Git for Windows' own is used; its bin/bash.exe puts
+    Git's POSIX tools on PATH."""
+    if os.name != "nt":
+        return "bash"
+    found = subprocess.run(["git", "--exec-path"], capture_output=True, encoding="utf-8")
+    for folder in Path(found.stdout.strip()).parents if found.returncode == 0 else ():
+        if (folder / "bin/bash.exe").is_file() and (folder / "usr/bin").is_dir():
+            return str(folder / "bin/bash.exe")
+    raise unittest.SkipTest("the local runner needs a POSIX bash; on Windows that is Git for Windows' bash, which was not found")
+
+
 class PayloadTest(unittest.TestCase):
     def test_tracking_uses_numeric_portable_versions(self):
         self.assertEqual(tool.discover("openssh-9.6p1.tar.gz openssh-9.9p9.tar.gz "
@@ -23,6 +38,7 @@ class PayloadTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 tool.version_order(invalid)
 
+    @unittest.skipIf(os.name == "nt", "pack requires an executable usr/sbin/sshd, and Windows reports no executable bit for an extensionless file")
     def test_deterministic_package_and_locally_signed_manifest(self):
         with tempfile.TemporaryDirectory() as scratch:
             directory = Path(scratch)
@@ -96,10 +112,10 @@ with open(os.environ["DOCKER_TRACE"], "a") as log:
 sys.stdout.write(platform)
 """)
             docker.chmod(0o700)
-            env = dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}", DOCKER_TRACE=str(trace))
+            env = dict(os.environ, PATH=f"{directory}{os.pathsep}{os.environ['PATH']}", DOCKER_TRACE=str(trace))
             runner = SOURCE.with_name("build-workspace-openssh-local.sh")
             subprocess.run([
-                "bash", runner, "10.2p1", source, tool.sha256(source), out,
+                bash(), runner, "10.2p1", source, tool.sha256(source), out,
                 "local-amd64-builder", "local-arm64-builder",
             ], env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), ["linux/amd64", "linux/arm64"])
