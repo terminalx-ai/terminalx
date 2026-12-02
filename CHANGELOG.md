@@ -1,5 +1,38 @@
 # TerminalX changelog
 
+## 0.2.46
+
+- Skills: install a skill from a Git repository (#1735).
+- Start screen: below Recent projects, up to five repositories that Claude
+  Code and Codex already work in on this computer, added as a project in one
+  click (#1735).
+- Built-in MCP server: five read-only tools list projects, sessions,
+  worktrees and issues, held to the same rules as the `terminalx` commands
+  they mirror (#1734, #1735).
+- Editor and diff view highlight eleven more languages: Go, Java, C and C++,
+  YAML, TOML, shell, SQL, Ruby, PHP, Swift and Kotlin (#1732).
+- Windows and Linux: about 35 more strings say "this PC" or "this computer"
+  instead of "this Mac", and Clippy and the test build pass on Windows
+  (#1733).
+- Relay: a runtime whose relay connection went silent after a network
+  change, NAT expiry or relay restart now notices and reconnects, and the
+  phone recovers faster (#1736).
+- Cloud desktop: while a workspace is still installing the desktop
+  programs, the Desktop tab says it is being set up instead of "Not
+  available in this workspace image" (PRO-206, #1737).
+- Codex app-server tabs: a cloud browser approval card that timed out no
+  longer sends a stray answer or leaves the tab on Waiting (PRO-209, #1730);
+  a model route switch keeps its mark until the old connection ends and
+  announces the move only when it worked (PRO-310, #1731).
+- Phone on Android: connect to a computer paired on the local network, Paste
+  Image from the + menu, a notification icon, a dark splash screen and themed
+  icon, long choice lists in a sheet, and Dictate only where speech
+  recognition exists (#1727, #1728, #1729).
+- Phone: "Waiting for your PC…", "your Mac…" or "your computer…" by the
+  paired machine's system instead of always "Waiting for Mac…" (#1728).
+- First-run and Windows fixes (#1732); Python tests run on Windows, and the
+  docs cover the Android phone build (#1729).
+
 ## 0.2.45
 
 - Phone: saved sessions open straight away while the connection to the Mac
