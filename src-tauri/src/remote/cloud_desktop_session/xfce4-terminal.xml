@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A font that fits the desktop's terminal beside Chrome at 1280x800. -->
+<channel name="xfce4-terminal" version="1.0">
+  <property name="font-use-system" type="bool" value="false"/>
+  <property name="font-name" type="string" value="DejaVu Sans Mono 9"/>
+  <property name="misc-menubar-default" type="bool" value="false"/>
+</channel>

@@ -55,12 +55,26 @@ pub(crate) enum DesktopAccess {
 struct Tools {
     xvfb: PathBuf,
     xauth: PathBuf,
-    window_manager: PathBuf,
+    manager: Manager,
     vnc: PathBuf,
     chrome: PathBuf,
     /// Optional: a desktop without one still serves Chrome.
     terminal: Option<PathBuf>,
 }
+
+/// What draws the desktop around Chrome and the terminal.
+enum Manager {
+    /// A whole desktop session (XFCE): a panel with the application menu,
+    /// launchers and window list, a wallpaper with icons, and a file manager,
+    /// on a D-Bus session bus of its own.
+    Session { bus: PathBuf, session: PathBuf },
+    /// A bare window manager: what a workspace that installed the desktop's
+    /// programs before the session's has.
+    Plain(PathBuf),
+}
+
+/// The session's programs: all of them, or the bare window manager.
+const SESSION_PROGRAMS: [&str; 4] = ["xfwm4", "xfce4-panel", "xfdesktop", "thunar"];
 
 fn executable(dirs: &[&str], names: &[&str]) -> Result<PathBuf, DesktopError> {
     names
@@ -75,15 +89,124 @@ fn executable(dirs: &[&str], names: &[&str]) -> Result<PathBuf, DesktopError> {
 
 impl Tools {
     fn discover(dirs: &[&str]) -> Result<Self, DesktopError> {
+        let session = (|| {
+            for program in SESSION_PROGRAMS {
+                executable(dirs, &[program])?;
+            }
+            Ok::<_, DesktopError>(Manager::Session {
+                bus: executable(dirs, &["dbus-daemon"])?,
+                session: executable(dirs, &["xfce4-session"])?,
+            })
+        })();
+        let manager = match session {
+            Ok(session) => session,
+            Err(_) => Manager::Plain(executable(dirs, &["openbox", "fluxbox"])?),
+        };
+        let terminals: &[&str] = match manager {
+            Manager::Session { .. } => &["xfce4-terminal", "x-terminal-emulator", "xterm"],
+            Manager::Plain(_) => &["x-terminal-emulator", "xterm"],
+        };
         Ok(Self {
             xvfb: executable(dirs, &["Xvfb"])?,
             xauth: executable(dirs, &["xauth"])?,
-            window_manager: executable(dirs, &["openbox", "fluxbox"])?,
+            manager,
             vnc: executable(dirs, &["x11vnc"])?,
             chrome: executable(dirs, &["google-chrome", "chromium", "chromium-browser"])?,
-            terminal: executable(dirs, &["x-terminal-emulator", "xterm"]).ok(),
+            terminal: executable(dirs, terminals).ok(),
         })
     }
+}
+
+/// Where Chrome and the terminal open on a session's 1280x800 screen: side
+/// by side under the panel, the desktop's icons and wallpaper to their left,
+/// so neither covers the other or the panel.
+const CHROME_WINDOW: [&str; 2] = ["--window-position=568,29", "--window-size=712,742"];
+const XFCE_TERMINAL_WINDOW: &str = "--geometry=62x30+104+40";
+const XTERM_WINDOW: [&str; 2] = ["-geometry", "64x34+104+40"];
+
+/// The session's settings, written to the desktop's private home at each
+/// start: one panel, one workspace without a compositor, the wallpaper,
+/// icons, the terminal's font, and nothing saved at exit.
+const SESSION_SETTINGS: [(&str, &str); 6] = [
+    ("xfce4-panel.xml", include_str!("cloud_desktop_session/xfce4-panel.xml")),
+    ("xfwm4.xml", include_str!("cloud_desktop_session/xfwm4.xml")),
+    ("xfce4-desktop.xml", include_str!("cloud_desktop_session/xfce4-desktop.xml")),
+    ("xfce4-session.xml", include_str!("cloud_desktop_session/xfce4-session.xml")),
+    ("xsettings.xml", include_str!("cloud_desktop_session/xsettings.xml")),
+    ("xfce4-terminal.xml", include_str!("cloud_desktop_session/xfce4-terminal.xml")),
+];
+
+/// One argument of a desktop entry's `Exec` key, quoted as the Desktop Entry
+/// Specification asks; `None` for a value no entry can carry.
+fn desktop_exec_arg(value: &str) -> Option<String> {
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    let mut quoted = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    Some(quoted)
+}
+
+/// Writes the session's settings and its panel's launchers into `home`: the
+/// terminal and the file manager open in `workdir`, and the desktop shows it
+/// as an icon.
+fn write_session_home(home: &Path, chrome: &Path, terminal: Option<&Path>, workdir: Option<&Path>) -> io::Result<()> {
+    let config = home.join(".config/xfce4");
+    let channels = config.join("xfconf/xfce-perchannel-xml");
+    std::fs::create_dir_all(&channels)?;
+    for (name, text) in SESSION_SETTINGS {
+        std::fs::write(channels.join(name), text)?;
+    }
+    let workdir = workdir.filter(|dir| dir.is_dir());
+    let folder = workdir.and_then(|dir| dir.to_str()).and_then(desktop_exec_arg);
+    let program = |path: &Path| path.to_str().and_then(desktop_exec_arg);
+    let terminal = terminal.and_then(|path| {
+        let mut exec = program(path)?;
+        if let (Some(folder), Some("xfce4-terminal")) = (&folder, path.file_name().and_then(|name| name.to_str())) {
+            exec.push_str(" --working-directory=");
+            exec.push_str(folder);
+        }
+        Some(exec)
+    });
+    // The session needs Thunar, so it is on the panel's PATH.
+    let files = Some(folder.as_ref().map_or_else(|| "thunar".to_owned(), |folder| format!("thunar {folder}")));
+    let launchers = [
+        (3, "terminal", "Terminal", "org.xfce.terminal", terminal),
+        (4, "files", "Files", "org.xfce.thunar", files),
+        (5, "browser", "Google Chrome", "google-chrome", program(chrome)),
+    ];
+    for (id, name, title, icon, exec) in launchers {
+        let Some(exec) = exec else { continue };
+        let dir = config.join(format!("panel/launcher-{id}"));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join(format!("{name}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={title}\nIcon={icon}\nExec={exec}\n"),
+        )?;
+    }
+    if let Some(dir) = workdir {
+        let desktop = home.join("Desktop");
+        std::fs::create_dir_all(&desktop)?;
+        std::os::unix::fs::symlink(dir, desktop.join("Workspace"))?;
+    }
+    Ok(())
+}
+
+/// The runtime's own login shell for the desktop's terminals: the runtime
+/// user's account shell may be `nologin`, and the environment is cleared.
+fn terminal_shell() -> Option<PathBuf> {
+    std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|shell| shell.is_absolute())
+        .filter(|shell| shell.metadata().is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0))
 }
 
 /// Dropping a process stops its group while the child's id is still owned.
@@ -275,11 +398,14 @@ async fn write_cookie(
 /// Chrome on `display`. With `debugging`, `--remote-debugging-pipe` and
 /// nothing else: the DevTools protocol on fds 3 and 4, whose other ends only
 /// this runtime holds. No port is opened and no profile path changes.
+/// In a desktop session (`bus`), Chrome joins its bus and opens beside the
+/// terminal.
 fn spawn_chrome(
     chrome: &Path,
     display: &str,
     authority: &Path,
     files: &Arc<tempfile::TempDir>,
+    bus: Option<&str>,
     debugging: bool,
 ) -> Result<(Process, Option<Arc<crate::cloud_browser::cdp::Cdp>>), DesktopError> {
     let mut app = command(chrome);
@@ -288,6 +414,9 @@ fn spawn_chrome(
         .env("HOME", files.path())
         .current_dir(files.path())
         .args(["--no-first-run", "--no-default-browser-check"]);
+    if let Some(bus) = bus {
+        app.env("DBUS_SESSION_BUS_ADDRESS", bus).args(CHROME_WINDOW);
+    }
     let pipes = if debugging {
         let pipes = crate::cloud_browser::cdp::ChromePipes::new().map_err(|_| DesktopError::ChromeStartupFailed)?;
         app.arg("--remote-debugging-pipe");
@@ -299,6 +428,47 @@ fn spawn_chrome(
     app.arg("about:blank");
     let process = Process::spawn(&mut app, Some(files.clone())).map_err(|_| DesktopError::ChromeStartupFailed)?;
     Ok((process, pipes.map(crate::cloud_browser::cdp::ChromePipes::connect)))
+}
+
+/// A path as a D-Bus address value: bytes outside the optionally-escaped
+/// set are written `%XX`.
+fn dbus_address_value(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str()
+        .as_bytes()
+        .iter()
+        .map(|&byte| match byte {
+            b'-' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'/' | b'.' | b'\\' | b'*' => (byte as char).to_string(),
+            _ => format!("%{byte:02x}"),
+        })
+        .collect()
+}
+
+/// A session bus for the desktop alone: its socket in the desktop's private
+/// folder, its address read from the daemon once it listens.
+async fn start_bus(daemon: &Path, files: &Arc<tempfile::TempDir>) -> io::Result<(Process, String)> {
+    let mut bus = Process::spawn(
+        command(daemon)
+            .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
+            .arg(format!("--address=unix:path={}", dbus_address_value(&files.path().join("bus"))))
+            .env("HOME", files.path())
+            .current_dir(files.path())
+            .stdout(Stdio::piped()),
+        Some(files.clone()),
+    )?;
+    let mut output = bus.child().stdout.take().expect("piped bus address");
+    let mut address = Vec::new();
+    while address.len() < 1024 {
+        match output.read_u8().await? {
+            b'\n' => break,
+            byte => address.push(byte),
+        }
+    }
+    String::from_utf8(address)
+        .ok()
+        .filter(|address| address.starts_with("unix:") && !address.chars().any(char::is_control))
+        .map(|address| (bus, address))
+        .ok_or_else(|| io::Error::other("invalid desktop bus address"))
 }
 
 fn parse_display(bytes: &[u8]) -> io::Result<u16> {
@@ -319,6 +489,9 @@ pub(crate) struct Desktop {
     // Not watched: closing the terminal window must not restart the desktop.
     _terminal: Option<Process>,
     manager: Process,
+    /// The session's D-Bus daemon, and its address: a session desktop only.
+    bus: Option<Process>,
+    bus_address: Option<String>,
     xvfb: Process,
     files: Arc<tempfile::TempDir>,
     display: String,
@@ -372,7 +545,10 @@ impl Desktop {
     }
 
     fn is_running(&mut self) -> bool {
-        self.xvfb.is_running() && self.manager.is_running() && self.chrome.is_running()
+        self.xvfb.is_running()
+            && self.manager.is_running()
+            && self.bus.as_mut().is_none_or(Process::is_running)
+            && self.chrome.is_running()
     }
 
     async fn launch(tools: Tools, workdir: Option<&Path>, debugging: bool) -> Result<Self, DesktopError> {
@@ -427,12 +603,47 @@ impl Desktop {
                 .current_dir(files.path());
             app
         };
-        let manager = Process::spawn(&mut launch(&tools.window_manager), Some(files.clone()))?;
-        let (chrome, devtools) = spawn_chrome(&tools.chrome, &display, &authority, &files, debugging)?;
+        let shell = terminal_shell();
+        // A session's programs share its bus, and a UTF-8 locale.
+        let in_session = |app: &mut Command, bus: &Option<String>| {
+            if let Some(bus) = bus {
+                app.env("DBUS_SESSION_BUS_ADDRESS", bus)
+                    .env("LC_ALL", "C.UTF-8")
+                    .env("NO_AT_BRIDGE", "1");
+            }
+            if let Some(shell) = &shell {
+                app.env("SHELL", shell);
+            }
+        };
+        let (manager, bus, bus_address) = match &tools.manager {
+            Manager::Plain(path) => (Process::spawn(&mut launch(path), Some(files.clone()))?, None, None),
+            Manager::Session { bus, session } => {
+                write_session_home(files.path(), &tools.chrome, tools.terminal.as_deref(), workdir)?;
+                let (bus, address) = start_bus(bus, &files).await?;
+                let address = Some(address);
+                let mut session = launch(session);
+                in_session(&mut session, &address);
+                (Process::spawn(&mut session, Some(files.clone()))?, Some(bus), address)
+            }
+        };
+        let (chrome, devtools) = spawn_chrome(&tools.chrome, &display, &authority, &files, bus_address.as_deref(), debugging)?;
         let terminal = tools.terminal.as_deref().and_then(|path| {
             let mut terminal = launch(path);
-            if let Some(dir) = workdir.filter(|dir| dir.is_dir()) {
+            in_session(&mut terminal, &bus_address);
+            let dir = workdir.filter(|dir| dir.is_dir());
+            if let Some(dir) = dir {
                 terminal.current_dir(dir);
+            }
+            if bus_address.is_some() {
+                match path.file_name().and_then(|name| name.to_str()) {
+                    Some("xfce4-terminal") => {
+                        terminal.arg(XFCE_TERMINAL_WINDOW);
+                    }
+                    Some("xterm") => {
+                        terminal.args(XTERM_WINDOW);
+                    }
+                    _ => {}
+                }
             }
             Process::spawn(&mut terminal, Some(files.clone()))
                 .map_err(|error| log::warn!("cloud desktop: the terminal did not start: {error}"))
@@ -443,6 +654,8 @@ impl Desktop {
             devtools,
             _terminal: terminal,
             manager,
+            bus,
+            bus_address,
             xvfb,
             files,
             display,
@@ -476,7 +689,14 @@ impl Desktop {
         self.devtools = None;
         drop(std::mem::replace(&mut self.chrome, Process::stopped()));
         tokio::time::sleep(STARTUP_GRACE).await;
-        let (chrome, devtools) = spawn_chrome(&self.chrome_path, &self.display, &self.authority, &self.files, debugging)?;
+        let (chrome, devtools) = spawn_chrome(
+            &self.chrome_path,
+            &self.display,
+            &self.authority,
+            &self.files,
+            self.bus_address.as_deref(),
+            debugging,
+        )?;
         self.chrome = chrome;
         self.devtools = devtools;
         tokio::time::sleep(STARTUP_GRACE).await;
@@ -929,6 +1149,207 @@ mod tests {
         assert!(desktop.is_running(), "a closed terminal does not restart the desktop");
     }
 
+    /// The base tools every desktop needs, as stand-ins.
+    fn base_fixtures(dir: &Path) {
+        fixture(dir, "xauth", "umask 077; cat > \"$3\"");
+        fixture(dir, "Xvfb", "printf '42\\n'; exec /bin/sleep 15");
+        fixture(dir, "x11vnc", "exec /bin/cat");
+    }
+
+    /// A stand-in that records its arguments, folder and environment in
+    /// `<dir>/<name>.seen`, then stays up.
+    fn recording_fixture(dir: &Path, name: &str) {
+        let seen = dir.join(format!("{name}.seen"));
+        fixture(
+            dir,
+            name,
+            &format!(
+                "{{ printf 'pwd=%s\\n' \"$PWD\"; for arg; do printf 'arg=%s\\n' \"$arg\"; done; env | sed 's/^/env=/'; }} > '{0}.next'; mv '{0}.next' '{0}'; exec /bin/sleep 15",
+                seen.display()
+            ),
+        );
+    }
+
+    async fn seen(dir: &Path, name: &str) -> String {
+        let path = dir.join(format!("{name}.seen"));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name} started"));
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    fn session_fixtures(dir: &Path) {
+        base_fixtures(dir);
+        for program in SESSION_PROGRAMS {
+            fixture(dir, program, "exec /bin/sleep 15");
+        }
+        let bus = dir.join("dbus-daemon.seen");
+        fixture(
+            dir,
+            "dbus-daemon",
+            &format!("printf 'arg=%s\\n' \"$@\" > '{}'; printf 'unix:path=/fixture/bus,guid=0\\n'; exec /bin/sleep 15", bus.display()),
+        );
+        recording_fixture(dir, "xfce4-session");
+        recording_fixture(dir, "chromium");
+        recording_fixture(dir, "xfce4-terminal");
+    }
+
+    fn running(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    /// PRO-206: a whole desktop session, with a panel, wallpaper and file
+    /// manager, on its own bus; Chrome and the terminal open beside each
+    /// other, the terminal in the workspace with the runtime's shell.
+    #[tokio::test]
+    async fn starts_a_desktop_session_on_its_own_bus_with_chrome_and_a_terminal() {
+        let tools = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let dirs = [tools.path().to_str().unwrap()];
+        session_fixtures(tools.path());
+        // The bare window manager is there too: the session wins.
+        recording_fixture(tools.path(), "openbox");
+        let mut desktop = Desktop::start_in(&dirs, Some(workspace.path())).await.unwrap();
+        assert!(desktop.is_running());
+        assert!(!tools.path().join("openbox.seen").exists(), "no bare window manager under a session");
+        let home = desktop.files.path().to_owned();
+
+        let bus = std::fs::read_to_string(tools.path().join("dbus-daemon.seen")).unwrap();
+        for arg in ["arg=--session", "arg=--nofork", "arg=--print-address=1"] {
+            assert!(bus.lines().any(|line| line == arg), "{bus}");
+        }
+        let socket = format!("arg=--address=unix:path={}", dbus_address_value(&home.join("bus")));
+        assert!(bus.lines().any(|line| line == socket), "the bus listens only in the private folder: {bus}");
+
+        let session = seen(tools.path(), "xfce4-session").await;
+        for env in [
+            "env=DBUS_SESSION_BUS_ADDRESS=unix:path=/fixture/bus,guid=0".to_owned(),
+            format!("env=HOME={}", home.display()),
+            "env=DISPLAY=:42".to_owned(),
+            format!("env=XAUTHORITY={}", home.join("Xauthority").display()),
+            "env=LC_ALL=C.UTF-8".to_owned(),
+        ] {
+            assert!(session.lines().any(|line| line == env), "{env} in {session}");
+        }
+        let channels = home.join(".config/xfce4/xfconf/xfce-perchannel-xml");
+        for (name, text) in SESSION_SETTINGS {
+            assert_eq!(std::fs::read_to_string(channels.join(name)).unwrap(), text);
+        }
+        let panel = std::fs::read_to_string(channels.join("xfce4-panel.xml")).unwrap();
+        for plugin in ["applicationsmenu", "tasklist", "launcher", "clock"] {
+            assert!(panel.contains(&format!("value=\"{plugin}\"")), "{plugin}");
+        }
+        let folder = desktop_exec_arg(workspace.path().to_str().unwrap()).unwrap();
+        let launcher = |name: &str| std::fs::read_to_string(home.join(".config/xfce4/panel").join(name)).unwrap();
+        assert!(launcher("launcher-3/terminal.desktop").contains(&format!("xfce4-terminal\" --working-directory={folder}\n")));
+        assert!(launcher("launcher-4/files.desktop").contains(&format!("Exec=thunar {folder}\n")));
+        assert!(launcher("launcher-5/browser.desktop").contains("/chromium\"\n"));
+        assert_eq!(std::fs::read_link(home.join("Desktop/Workspace")).unwrap(), workspace.path());
+
+        let chrome = seen(tools.path(), "chromium").await;
+        for arg in CHROME_WINDOW.iter().chain(&["about:blank"]) {
+            assert!(chrome.lines().any(|line| line == format!("arg={arg}")), "{arg} in {chrome}");
+        }
+        assert!(chrome.lines().any(|line| line == "env=DBUS_SESSION_BUS_ADDRESS=unix:path=/fixture/bus,guid=0"));
+
+        let terminal = seen(tools.path(), "xfce4-terminal").await;
+        let pwd = terminal.lines().find_map(|line| line.strip_prefix("pwd=")).unwrap();
+        assert_eq!(Path::new(pwd).canonicalize().unwrap(), workspace.path().canonicalize().unwrap());
+        assert!(terminal.lines().any(|line| line == format!("arg={XFCE_TERMINAL_WINDOW}")), "{terminal}");
+        assert_eq!(
+            terminal.lines().find_map(|line| line.strip_prefix("env=SHELL=")).map(PathBuf::from),
+            terminal_shell(),
+            "the runtime's shell, not the account's: {terminal}"
+        );
+    }
+
+    /// Workspaces that have only the old tools keep today's desktop: the bare
+    /// window manager, no bus, Chrome and the terminal where they open.
+    #[tokio::test]
+    async fn falls_back_to_the_bare_window_manager_without_the_whole_session() {
+        let tools = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let dirs = [tools.path().to_str().unwrap()];
+        base_fixtures(tools.path());
+        recording_fixture(tools.path(), "chromium");
+        recording_fixture(tools.path(), "xterm");
+        assert_eq!(Desktop::start(&dirs).await.err(), Some(DesktopError::MissingTools), "no window manager at all");
+        // Part of the session only: xfwm4 and the rest are missing.
+        recording_fixture(tools.path(), "xfce4-session");
+        fixture(tools.path(), "dbus-daemon", "printf 'unix:path=/fixture/bus\\n'; exec /bin/sleep 15");
+        recording_fixture(tools.path(), "openbox");
+        let mut desktop = Desktop::start_in(&dirs, Some(workspace.path())).await.unwrap();
+        assert!(desktop.is_running());
+        assert!(desktop.bus.is_none() && desktop.bus_address.is_none());
+        let manager = seen(tools.path(), "openbox").await;
+        assert!(!manager.lines().any(|line| line.starts_with("arg=")), "plain openbox: {manager}");
+        assert!(!tools.path().join("xfce4-session.seen").exists());
+        assert!(!desktop.files.path().join(".config").exists(), "no session settings");
+        let chrome = seen(tools.path(), "chromium").await;
+        assert!(!chrome.contains("--window-"), "{chrome}");
+        assert!(!chrome.contains("DBUS_SESSION_BUS_ADDRESS"));
+        let terminal = seen(tools.path(), "xterm").await;
+        assert!(!terminal.lines().any(|line| line.starts_with("arg=")), "{terminal}");
+        let pwd = terminal.lines().find_map(|line| line.strip_prefix("pwd=")).unwrap();
+        assert_eq!(Path::new(pwd).canonicalize().unwrap(), workspace.path().canonicalize().unwrap());
+        assert_eq!(terminal.lines().find_map(|line| line.strip_prefix("env=SHELL=")).map(PathBuf::from), terminal_shell());
+    }
+
+    /// The session, its bus and their programs stop with the desktop, and a
+    /// session or bus that exits makes the desktop stop, not linger half up.
+    #[tokio::test]
+    async fn a_session_desktop_stops_whole_and_is_not_running_without_its_bus() {
+        let tools = tempfile::tempdir().unwrap();
+        let dirs = [tools.path().to_str().unwrap()];
+        session_fixtures(tools.path());
+        let desktop = Desktop::start(&dirs).await.unwrap();
+        let files = desktop.files.path().to_owned();
+        let pids: Vec<u32> = [&desktop.manager, desktop.bus.as_ref().unwrap(), &desktop.chrome, &desktop.xvfb]
+            .into_iter()
+            .map(|process| process.id().unwrap())
+            .collect();
+        assert!(pids.iter().all(|&pid| running(pid)));
+        drop(desktop);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while files.exists() || pids.iter().any(|&pid| running(pid)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("every process stopped and the private folder removed");
+
+        let mut desktop = Desktop::start(&dirs).await.unwrap();
+        desktop.bus.as_mut().unwrap().child().kill().await.unwrap();
+        assert!(!desktop.is_running(), "a desktop without its bus is restarted");
+        let mut desktop = Desktop::start(&dirs).await.unwrap();
+        desktop.manager.child().kill().await.unwrap();
+        assert!(!desktop.is_running(), "a session that exited (logged out) is restarted");
+    }
+
+    #[tokio::test]
+    async fn a_bus_that_never_says_where_it_listens_fails_the_start() {
+        let tools = tempfile::tempdir().unwrap();
+        let dirs = [tools.path().to_str().unwrap()];
+        session_fixtures(tools.path());
+        fixture(tools.path(), "dbus-daemon", "printf 'tcp:host=0.0.0.0\\n'; exec /bin/sleep 15");
+        assert_eq!(Desktop::start(&dirs).await.err(), Some(DesktopError::StartupFailed));
+        fixture(tools.path(), "dbus-daemon", "exit 1");
+        assert_eq!(Desktop::start(&dirs).await.err(), Some(DesktopError::StartupFailed));
+    }
+
+    #[test]
+    fn quotes_desktop_entry_arguments_and_bus_paths() {
+        assert_eq!(desktop_exec_arg("/var/lib/terminalx/workspace").unwrap(), "\"/var/lib/terminalx/workspace\"");
+        assert_eq!(desktop_exec_arg("/a b/$x\"`%\\").unwrap(), "\"/a b/\\\\$x\\\\\"\\\\`%%\\\\\\\\\"");
+        assert_eq!(desktop_exec_arg("/a\nExec=evil"), None);
+        assert_eq!(dbus_address_value(Path::new("/tmp/a b,c=d/bus")), "/tmp/a%20b%2cc%3dd/bus");
+    }
+
     #[tokio::test]
     async fn concurrent_opens_share_one_cold_desktop_start() {
         let tools = tempfile::tempdir().unwrap();
@@ -1275,6 +1696,79 @@ mod tests {
         Ok(())
     }
 
+    /// PRO-206: with the session's programs installed, the real desktop has
+    /// the panel, the wallpaper and icons, Chrome and the terminal, side by
+    /// side, within ten seconds; and nothing of it is left after it stops.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires the real desktop tools, the XFCE session and xdotool on Linux"]
+    async fn real_session_shows_panel_desktop_chrome_and_terminal() -> io::Result<()> {
+        let dirs = ["/usr/bin", "/bin"];
+        let Ok(xdotool) = executable(&dirs, &["xdotool"]) else {
+            eprintln!("Skipping real cloud desktop session test because xdotool is absent");
+            return Ok(());
+        };
+        if !matches!(Tools::discover(&dirs), Ok(Tools { manager: Manager::Session { .. }, .. })) {
+            eprintln!("Skipping real cloud desktop session test because the session is not installed");
+            return Ok(());
+        }
+        let workspace = tempfile::tempdir()?;
+        let started = std::time::Instant::now();
+        let desktop = Desktop::start_in(&dirs, Some(workspace.path())).await.expect("real session desktop starts");
+        async fn visible(xdotool: &Path, desktop: &Desktop, class: &str) -> io::Result<Vec<(i32, i32, i32, i32)>> {
+            let xdo = |args: &[&str]| {
+                let mut run = command(xdotool);
+                run.env("DISPLAY", &desktop.display)
+                    .env("XAUTHORITY", &desktop.authority)
+                    .args(args)
+                    .stdout(Stdio::piped());
+                run
+            };
+            let found = xdo(&["search", "--onlyvisible", "--class", class]).output().await?;
+            let mut geometry = Vec::new();
+            for id in String::from_utf8_lossy(&found.stdout).lines() {
+                let shape = xdo(&["getwindowgeometry", "--shell", id]).output().await?;
+                let shape = String::from_utf8_lossy(&shape.stdout).into_owned();
+                let value = |key: &str| -> i32 {
+                    shape.lines().find_map(|line| line.strip_prefix(key)).and_then(|v| v.parse().ok()).unwrap_or(0)
+                };
+                geometry.push((value("X="), value("Y="), value("WIDTH="), value("HEIGHT=")));
+            }
+            Ok(geometry)
+        }
+        let windows = |class: &'static str| visible(&xdotool, &desktop, class);
+        let largest = |found: Vec<(i32, i32, i32, i32)>| found.into_iter().max_by_key(|(_, _, w, h)| w * h);
+        let (panel, chrome, terminal) = loop {
+            let panel = largest(windows("xfce4-panel").await?);
+            let chrome = largest(windows("google-chrome").await?.into_iter().chain(windows("chromium").await?).collect());
+            let terminal = largest(windows("xfce4-terminal").await?);
+            let backdrop = largest(windows("xfdesktop").await?);
+            if let (Some(panel), Some(chrome), Some(terminal), Some(_)) = (panel, chrome, terminal, backdrop) {
+                break (panel, chrome, terminal);
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "panel, desktop, Chrome and terminal within 10 s");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        eprintln!("session desktop up in {:?}: panel {panel:?}, Chrome {chrome:?}, terminal {terminal:?}", started.elapsed());
+        let bottom = panel.1 + panel.3;
+        assert!(panel.2 >= 1200 && panel.1 == 0, "the panel spans the top: {panel:?}");
+        assert!(chrome.1 >= bottom && terminal.1 >= bottom, "nothing covers the panel");
+        assert!(terminal.0 + terminal.2 <= chrome.0, "the terminal is beside Chrome, not under it");
+        assert!(chrome.1 + chrome.3 <= 800 && chrome.0 + chrome.2 <= 1280, "Chrome is all on the screen: {chrome:?}");
+        let files = desktop.files.path().to_owned();
+        let group = desktop.manager.id().unwrap();
+        drop(desktop);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // SAFETY: signal 0 only checks that a member of the group exists.
+            while files.exists() || unsafe { libc::kill(-(group as i32), 0) } == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the session's process group and private folder are gone");
+        Ok(())
+    }
+
     /// PRO-209 review: Chrome gets the DevTools protocol only on a pipe only
     /// the runtime holds, only while agents may use it; otherwise it starts
     /// exactly as before, with no port and no other profile.
@@ -1290,7 +1784,7 @@ mod tests {
         std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o700)).unwrap();
         for debugging in [false, true] {
             let _ = std::fs::remove_file(seen.with_extension("fds"));
-            let (mut process, devtools) = spawn_chrome(&chrome, ":42", &files.path().join("Xauthority"), &files, debugging).unwrap();
+            let (mut process, devtools) = spawn_chrome(&chrome, ":42", &files.path().join("Xauthority"), &files, None, debugging).unwrap();
             let args = seen.with_extension("args");
             for _ in 0..100 {
                 if args.exists() && (!debugging || seen.with_extension("fds").exists()) { break; }
@@ -1320,6 +1814,8 @@ mod tests {
             devtools: None,
             _terminal: None,
             manager: idle(),
+            bus: None,
+            bus_address: None,
             xvfb: idle(),
             authority: files.path().join("Xauthority"),
             chrome_path: chrome,
@@ -1346,6 +1842,8 @@ mod tests {
             devtools: None,
             _terminal: None,
             manager: idle(),
+            bus: None,
+            bus_address: None,
             xvfb: idle(),
             authority: files.path().join("Xauthority"),
             chrome_path: PathBuf::from("/bin/sleep"),
