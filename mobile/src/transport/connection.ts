@@ -454,8 +454,11 @@ export class HostConnection {
     const openDirect = async (endpoint: string): Promise<ConnectionCandidate> => {
       const client = new RelayClient({ transport: "direct", endpoint, deviceToken: credential.deviceToken, desktopPublicKeyB64: storedHost.publicKeyB64, clientSecretKey });
       const connecting = connect(client);
-      const abandoned = relayAllFailed.then(() => wait(DIRECT_GRACE_MS)).then(() => {
-        if (!handshakeStarts.has(client)) throw new Error(`no answer ${DIRECT_GRACE_MS / 1_000} s after Relay failed`);
+      const graceMs = this.network?.label === "cellular" && isLanOnlyDirectEndpoint(endpoint) ? 0 : DIRECT_GRACE_MS;
+      const abandoned = relayAllFailed.then(() => (graceMs > 0 ? wait(graceMs) : Promise.resolve())).then(() => {
+        if (!handshakeStarts.has(client)) {
+          throw new Error(graceMs > 0 ? `no answer ${graceMs / 1_000} s after Relay failed` : "unreachable on cellular after Relay failed");
+        }
         return connecting;
       });
       try { await Promise.race([connecting, abandoned]); } catch (error) {
@@ -624,8 +627,16 @@ export class HostConnection {
       });
       if (!response.ok) return; // Older hosts can keep using their saved endpoint.
       const endpoints = PairingGetEndpointsResultSchema.parse(response.value);
-      if (generation !== this.generation || this.client !== client || !this.active || !endpoints.directEndpoints) return;
-      const host = { ...this.active.host, directEndpoints: endpoints.directEndpoints };
+      if (generation !== this.generation || this.client !== client || !this.active) return;
+      const relay = endpoints.relay && (!this.active.host.relay || endpoints.relay.relayHostId === this.active.host.relay.relayHostId)
+        ? endpoints.relay
+        : undefined;
+      if (!endpoints.directEndpoints && !relay) return;
+      const host = {
+        ...this.active.host,
+        ...(endpoints.directEndpoints ? { directEndpoints: endpoints.directEndpoints } : {}),
+        ...(relay ? { relay } : {}),
+      };
       this.active.host = host;
       await updateStoredHost(host);
     } catch (error) {
@@ -703,6 +714,21 @@ async function resolveRelay(host: StoredHost & { relay: NonNullable<StoredHost["
 }
 
 const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+/** Private RFC1918 LAN and mDNS `.local` endpoints cannot answer over cellular, unlike Tailscale (`100.64.0.0/10`) or `wss://`. */
+function isLanOnlyDirectEndpoint(endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "ws:") return false;
+    const host = url.hostname.toLowerCase();
+    if (host.endsWith(".local")) return true;
+    const parts = host.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+    const [a, b] = parts as [number, number, number, number];
+    return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+  } catch {
+    return false;
+  }
+}
 const relayError = (error: unknown) => {
   const meaning = error instanceof RelayOuterError ? RELAY_REFUSALS[error.code] : undefined;
   return meaning ? `${safeError(error)} (${meaning})` : safeError(error);
