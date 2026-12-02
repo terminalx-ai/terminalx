@@ -1008,7 +1008,7 @@ localdb   npx db-mcp                   -                     disabled  Unsupport
         let on = with_builtin_server(base.clone(), true);
         assert_eq!(on.servers.len(), 2);
         assert_eq!(on.servers[0].name, "terminalx");
-        assert_eq!(on.servers[0].tool_count, Some(6));
+        assert_eq!(on.servers[0].tool_count, Some(crate::mcp_server::TOOL_COUNT));
         assert!(on.servers[0].built_in);
         assert_eq!(on.servers[0].state, McpServerState::Connected);
 
