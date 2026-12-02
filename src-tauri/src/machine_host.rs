@@ -2465,4 +2465,16 @@ impl crate::remote::host::RuntimeLink for KeyedLink {
     fn complete_revocation(&self, attachment_id: &str) -> Result<()> {
         self.inner.complete_revocation(attachment_id)
     }
+
+    fn fenced(&self, runtime_generation: u64) {
+        self.inner.fenced(runtime_generation);
+    }
+
+    fn token_rejected(&self) {
+        self.inner.token_rejected();
+    }
+
+    fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.inner.session_notify()
+    }
 }

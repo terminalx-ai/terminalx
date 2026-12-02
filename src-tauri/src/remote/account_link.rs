@@ -204,16 +204,18 @@ impl RuntimeLink for AccountLink {
         if matches!(self.ended(), Some(Ended::Superseded | Ended::OwnerConflict)) {
             return Err(Revoked.into());
         }
-        let session = self.fresh_session()?;
+        // Check sign-out / account switch cheaply first; only refresh the
+        // access token when the cached relay grant actually needs renewal.
+        let saved = machine_account::load(&self.data_dir)?.ok_or_else(|| self.end(Ended::SignedOut))?;
         {
             let mut state = self.state.lock().unwrap();
             if state.ended == Some(Ended::SignedOut) {
                 state.ended = None;
             }
-            if state.user_id.as_deref() != Some(session.cloud.user_id.as_str()) {
+            if state.user_id.as_deref() != Some(saved.cloud.user_id.as_str()) {
                 // Another account: its own generation, from a fresh start.
                 let switched = state.user_id.is_some();
-                *state = State { user_id: Some(session.cloud.user_id.clone()), ..State::default() };
+                *state = State { user_id: Some(saved.cloud.user_id.clone()), ..State::default() };
                 if switched {
                     log::info!("machine relay: another account signed in; registering for it");
                     return Err(Revoked.into());
@@ -223,6 +225,7 @@ impl RuntimeLink for AccountLink {
                 return Ok(relay_session(grant));
             }
         }
+        let session = self.fresh_session()?;
         let grant = self.grant(&session)?;
         let mut state = self.state.lock().unwrap();
         if state.user_id.as_deref() == Some(session.cloud.user_id.as_str()) {
@@ -248,6 +251,12 @@ impl RuntimeLink for AccountLink {
         if state.generation == Some(runtime_generation) {
             state.grant = None;
         }
+    }
+
+    /// The relay or director rejected the cached relay token (4401 / HTTP 401):
+    /// drop the cached grant so the next reconnect mints a fresh one.
+    fn token_rejected(&self) {
+        self.state.lock().unwrap().grant = None;
     }
 }
 
@@ -464,5 +473,37 @@ mod tests {
         handle.join().unwrap();
         assert_eq!(link.ended(), Some(Ended::SignedOut));
         assert!(machine_account::load(dir.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn token_rejected_clears_cached_grant_so_next_session_mints_a_fresh_token() {
+        let dir = tempfile::tempdir().unwrap();
+        machine_account::save(dir.path(), &session("u1", "one", now_ms() + 1_800_000)).unwrap();
+        let (base, seen, handle) = service(vec![(200, grant(5)), (200, grant(5))]);
+        let link = AccountLink::with_api(dir.path().into(), [7; 32], None, Api::new(&base));
+        link.session().unwrap();
+        // Still cached: no second request yet.
+        link.session().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // After a 4401 / 401 token rejection, the cached grant is cleared and re-fetched.
+        link.token_rejected();
+        link.session().unwrap();
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn fresh_cached_grant_does_not_ask_window_to_refresh_access_token() {
+        let dir = tempfile::tempdir().unwrap();
+        machine_account::save(dir.path(), &session("u1", "one", now_ms() + 1_800_000)).unwrap();
+        let (base, _, handle) = service(vec![(200, grant(6))]);
+        let window = Arc::new(Window { attached: true, dir: dir.path().into(), refreshed: Mutex::new(0) });
+        let link = AccountLink::with_api(dir.path().into(), [7; 32], Some(window.clone()), Api::new(&base));
+        link.session().unwrap();
+        handle.join().unwrap();
+        // Access token is now close to expiry, while the cached relay grant is still fresh.
+        machine_account::save(dir.path(), &session("u1", "one", now_ms() + 1_000)).unwrap();
+        link.session().unwrap();
+        assert_eq!(*window.refreshed.lock().unwrap(), 0, "fresh relay grant does not trigger window account refresh");
     }
 }

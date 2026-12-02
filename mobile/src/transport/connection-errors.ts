@@ -77,7 +77,7 @@ export function decisiveProblem(problems: readonly (ConnectionProblem | null)[])
  */
 const TRANSPORT_MESSAGES = [
   /^Host is disconnected$/, /^Relay connection (unavailable|closed)$/, /^Connection attempt cancelled$/,
-  /^Relay endpoint unavailable$/, /^Relay director (returned|response)/, /^no answer \d+ s after Relay failed$/,
+  /^Relay endpoint unavailable$/, /^Relay director (returned|response)/, /^no answer \d+ s after Relay failed$/, /^unreachable on cellular after Relay failed$/,
   /^(Direct|Relay) handshake timed out/, /^WebSocket connection failed/, /^RPC timed out/,
   /^Unexpected (direct connection state|relay credential kind)$/, /^Expected plaintext relay hello$/, /^Invalid relay (hello|JSON|binary frame)$/,
   /^Relay resume (credential version mismatch|confirmation missing)$/, /^Invalid E2EE ready$/, /^Invalid or out-of-order E2EE frame$/,

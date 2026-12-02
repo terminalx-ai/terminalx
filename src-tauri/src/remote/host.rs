@@ -33,7 +33,22 @@ use super::server::{Peer, WorkspaceRpc, MAX_FRAME_BYTES};
 use crate::relay_e2ee::{answer_relay_challenge, begin_e2ee_session, E2eeHello, E2eeSession, HostKeypair, PayloadKind, RelayProofContext};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(90);
+/// The relay cell pings every 20 s, so 45 s is two missed pings plus margin
+/// (matching `pairing::relay::SILENCE_TIMEOUT` and `CONTROL_LIVENESS`).
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(45);
+/// After one missed cell ping plus margin, proactively send a WebSocket Ping
+/// so silent server restarts or NAT drops are caught in ~28 s and provoke a
+/// kernel RST when the peer has forgotten the TCP socket.
+const PROACTIVE_PING_AFTER: Duration = Duration::from_secs(25);
+/// How often the control loop checks the source IP, sleep/thaw clock jump,
+/// and silence window.
+const LIVENESS_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
+const PROBE_PONG_TIMEOUT: Duration = Duration::from_secs(3);
+/// Kernel TCP keepalive probes on the idle control socket.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+const KEEPALIVE_RETRIES: u32 = 3;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 /// How often pending attachments, revocations and shares are read from the
 /// link: a device waiting for its pairing code waits at most this long plus
@@ -183,6 +198,10 @@ pub trait RuntimeLink: Send + Sync + 'static {
     /// that keeps its token until it nears expiry asks the API again now, so
     /// it learns whether it was superseded (PRO-368).
     fn fenced(&self, _runtime_generation: u64) {}
+    /// The relay or director rejected the current relay token (4401 / HTTP 401).
+    /// A link that caches its relay grant drops it so the next reconnect fetches
+    /// a fresh token instead of reusing a rejected one.
+    fn token_rejected(&self) {}
     /// Optional signal fired whenever the underlying session cache changes,
     /// letting `refresh_loop` wake immediately instead of waiting out `SESSION_POLL_INTERVAL`.
     fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
@@ -874,6 +893,7 @@ impl RelayHost {
     /// until the link hands over a newer generation.
     pub async fn run(self: Arc<Self>) {
         let mut attempt = 0u32;
+        let mut has_connected = false;
         let mut fenced: Option<u64> = None;
         // Registrations the relay accepted and then closed with 4401, in a row.
         let mut refusals = 0u32;
@@ -913,8 +933,10 @@ impl RelayHost {
             fenced = None;
             self.status.send_replace(HostStatus::Connecting);
             let attempted_at = Instant::now();
-            match self.clone().connect_once(session, identity.clone()).await {
+            let reconnect = has_connected || attempt > 0;
+            match self.clone().connect_once(session, identity.clone(), reconnect).await {
                 Ok(()) => {
+                    has_connected = true;
                     attempt = 0;
                     refusals = 0;
                     self.close_all_connections();
@@ -938,7 +960,15 @@ impl RelayHost {
                 }
                 Err(error) => {
                     attempt += 1;
+                    if error.downcast_ref::<AssignUnauthorized>().is_some() {
+                        // Cached relay token was rejected by the director (e.g. key rotation
+                        // or expiry): clear it so the next attempt mints a fresh grant.
+                        self.link.token_rejected();
+                    }
                     if let Some(closed) = refusal_of(&error) {
+                        // A 4401 refusal may come from a stale/invalidated relay token after a
+                        // server restart or rotation: drop any cached grant before retrying.
+                        self.link.token_rejected();
                         refusals = refusals_after(refusals, attempted_at.elapsed());
                         let delay = protocol::refused_backoff(refusals, jitter());
                         log::warn!(
@@ -981,9 +1011,9 @@ impl RelayHost {
         tokio::task::spawn_blocking(move || link.session()).await?
     }
 
-    async fn connect_once(self: Arc<Self>, session: RelaySession, identity: TokenIdentity) -> Result<()> {
+    async fn connect_once(self: Arc<Self>, session: RelaySession, identity: TokenIdentity, reconnect: bool) -> Result<()> {
         let relay_host_id = self.keypair.host_id();
-        let (cell_url, assignment_epoch) = assign(&session.director_url, &session.relay_token, &relay_host_id).await?;
+        let (cell_url, assignment_epoch) = assign(&session.director_url, &session.relay_token, &relay_host_id, reconnect).await?;
         // Offsets, cursors and `rpc.hello` report the generation registered.
         self.rpc.set_generation(identity.runtime_generation);
         // Who has access is known before any client can connect, not only
@@ -1027,6 +1057,7 @@ impl RelayHost {
         )
         .await
         .context("relay control connect timed out")??;
+        enable_keepalive(&socket);
         socket
             .send(Message::Text(
                 json!({
@@ -1092,44 +1123,76 @@ impl RelayHost {
         commands: &mut mpsc::UnboundedReceiver<ControlCommand>,
         live: &Live,
     ) -> Result<()> {
+        self.control_loop_with(socket, commands, live, ControlTiming::default(), address_assigned).await
+    }
+
+    async fn control_loop_with(
+        self: &Arc<Self>,
+        socket: &mut Socket,
+        commands: &mut mpsc::UnboundedReceiver<ControlCommand>,
+        live: &Live,
+        timing: ControlTiming,
+        mut check_address: impl FnMut(std::net::IpAddr) -> bool,
+    ) -> Result<()> {
         let mut invites = HashMap::<String, oneshot::Sender<Result<(String, i64)>>>::new();
         let mut installs = HashMap::<String, oneshot::Sender<Result<Value>>>::new();
         let mut forwarded = Forwarded::new();
-        // Detect VM freeze/snapshot thaw via wall-clock vs monotonic-clock jump:
-        // on a thawed VM, the relay TCP socket may be half-open; probe with Ping
-        // and reconnect in <= 3 s instead of hanging for 90 s SILENCE_TIMEOUT.
-        const THAW_CHECK_INTERVAL: Duration = Duration::from_secs(5);
-        const THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
-        const THAW_PONG_TIMEOUT: Duration = Duration::from_secs(3);
-        let mut thaw_tick = tokio::time::interval(THAW_CHECK_INTERVAL);
-        thaw_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        thaw_tick.tick().await;
+        let local_ip = control_tcp(socket).local_addr().ok().map(|address| address.ip());
+        // Track silence across loop passes: a per-pass `tokio::time::timeout`
+        // inside `select!` resets whenever `liveness_tick` or `commands` wakes
+        // the loop, so a silence timeout longer than the tick interval can
+        // never fire.
+        let mut last_frame = tokio::time::Instant::now();
         let mut last_wall = std::time::SystemTime::now();
-        let mut last_mono = Instant::now();
-        let mut thaw_probe_deadline: Option<Instant> = None;
+        let mut last_mono = last_frame;
+        let mut probe_deadline: Option<tokio::time::Instant> = None;
+        let mut liveness_tick = tokio::time::interval_at(last_mono + timing.tick, timing.tick);
+        liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             forget_unanswered(&mut forwarded, Instant::now());
-            if let Some(deadline) = thaw_probe_deadline {
-                if Instant::now() >= deadline {
-                    bail!("relay control socket unresponsive after VM thaw");
+            let silence_deadline = last_frame + timing.silence;
+            let deadline = probe_deadline.map_or(silence_deadline, |probe| probe.min(silence_deadline));
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                if probe_deadline.is_some_and(|probe| now >= probe) {
+                    bail!("relay control socket unresponsive to liveness probe");
                 }
+                bail!("relay control went silent");
             }
             tokio::select! {
-                _ = thaw_tick.tick() => {
+                _ = tokio::time::sleep_until(deadline) => {
+                    let now = tokio::time::Instant::now();
+                    if probe_deadline.is_some_and(|probe| now >= probe) {
+                        bail!("relay control socket unresponsive to liveness probe");
+                    }
+                    bail!("relay control went silent");
+                }
+                _ = liveness_tick.tick() => {
                     let now_wall = std::time::SystemTime::now();
-                    let now_mono = Instant::now();
+                    let now_mono = tokio::time::Instant::now();
                     let wall_delta = now_wall.duration_since(last_wall).unwrap_or_default();
                     let mono_delta = now_mono.saturating_duration_since(last_mono);
                     last_wall = now_wall;
                     last_mono = now_mono;
-                    if let Some(deadline) = thaw_probe_deadline {
-                        if now_mono >= deadline {
-                            bail!("relay control socket unresponsive after VM thaw");
+                    if let Some(ip) = local_ip {
+                        if !check_address(ip) {
+                            bail!("relay control source address is no longer assigned (network changed)");
                         }
-                    } else if wall_delta > mono_delta.saturating_add(THAW_JUMP_THRESHOLD) {
-                        log::info!("relay host: detected VM clock jump ({}ms wall vs {}ms mono); probing control socket", wall_delta.as_millis(), mono_delta.as_millis());
+                    }
+                    if let Some(probe) = probe_deadline {
+                        if now_mono >= probe {
+                            bail!("relay control socket unresponsive to liveness probe");
+                        }
+                    } else if now_mono.saturating_duration_since(last_frame) >= timing.silence {
+                        bail!("relay control went silent");
+                    } else if wall_delta > mono_delta.saturating_add(timing.thaw_jump) {
+                        log::info!("relay host: detected clock jump ({}ms wall vs {}ms mono); probing control socket", wall_delta.as_millis(), mono_delta.as_millis());
                         socket.send(Message::Ping(b"thaw".to_vec().into())).await?;
-                        thaw_probe_deadline = Some(now_mono + THAW_PONG_TIMEOUT);
+                        probe_deadline = Some(now_mono + timing.probe_timeout);
+                    } else if now_mono.saturating_duration_since(last_frame) >= timing.proactive_ping {
+                        log::debug!("relay host: control silent for {}ms; sending liveness ping", now_mono.saturating_duration_since(last_frame).as_millis());
+                        socket.send(Message::Ping(b"liveness".to_vec().into())).await?;
+                        probe_deadline = Some(now_mono + timing.probe_timeout);
                     }
                 }
                 command = commands.recv() => {
@@ -1170,14 +1233,10 @@ impl RelayHost {
                         }
                     }
                 }
-                incoming = tokio::time::timeout(
-                    thaw_probe_deadline
-                        .map(|d| d.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
-                        .unwrap_or(SILENCE_TIMEOUT),
-                    socket.next(),
-                ) => {
-                    let incoming = incoming.context("relay control went silent")?.ok_or_else(|| anyhow!("relay control closed"))??;
-                    thaw_probe_deadline = None;
+                incoming = socket.next() => {
+                    let incoming = incoming.ok_or_else(|| anyhow!("relay control closed"))??;
+                    last_frame = tokio::time::Instant::now();
+                    probe_deadline = None;
                     let text = match incoming {
                         Message::Text(text) => text,
                         Message::Close(frame) => return Err(closed(frame.as_ref())),
@@ -1860,14 +1919,77 @@ struct ConnectionOpen {
     attach_deadline_ms: u64,
 }
 
+#[derive(Clone, Copy)]
+struct ControlTiming {
+    tick: Duration,
+    silence: Duration,
+    proactive_ping: Duration,
+    thaw_jump: Duration,
+    probe_timeout: Duration,
+}
+
+impl Default for ControlTiming {
+    fn default() -> Self {
+        Self {
+            tick: LIVENESS_CHECK_INTERVAL,
+            silence: SILENCE_TIMEOUT,
+            proactive_ping: PROACTIVE_PING_AFTER,
+            thaw_jump: THAW_JUMP_THRESHOLD,
+            probe_timeout: PROBE_PONG_TIMEOUT,
+        }
+    }
+}
+
+fn control_tcp(socket: &Socket) -> &tokio::net::TcpStream {
+    socket.get_ref().get_ref().get_ref()
+}
+
+fn enable_keepalive(socket: &Socket) {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_INTERVAL)
+        .with_retries(KEEPALIVE_RETRIES);
+    if let Err(error) = socket2::SockRef::from(control_tcp(socket)).set_tcp_keepalive(&keepalive) {
+        log::debug!("relay host control keepalive unavailable: {error}");
+    }
+}
+
+/// An address the interface list cannot be read for counts as still assigned.
+fn address_assigned(ip: std::net::IpAddr) -> bool {
+    match if_addrs::get_if_addrs() {
+        Ok(interfaces) => interfaces.iter().any(|interface| interface.ip() == ip),
+        Err(_) => true,
+    }
+}
+
+/// The relay director rejected the Bearer relay token with HTTP 401.
+#[derive(Debug)]
+struct AssignUnauthorized;
+
+impl std::fmt::Display for AssignUnauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("relay assignment failed: unauthorized (401)")
+    }
+}
+
+impl std::error::Error for AssignUnauthorized {}
+
 type Socket = crate::data_privacy::Socket;
 
 fn assign_agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| crate::data_privacy::http_agent().redirects(0).build())
+    AGENT.get_or_init(|| crate::data_privacy::http_agent().redirects(0).timeout_connect(Duration::from_secs(10)).build())
 }
 
-async fn assign(director_url: &str, relay_token: &str, relay_host_id: &str) -> Result<(String, u64)> {
+fn fresh_assign_agent() -> ureq::Agent {
+    crate::data_privacy::http_agent()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(10))
+        .max_idle_connections(0)
+        .build()
+}
+
+async fn assign(director_url: &str, relay_token: &str, relay_host_id: &str, reconnect: bool) -> Result<(String, u64)> {
     if !valid_relay_origin(director_url) {
         bail!("relay director origin is not trusted");
     }
@@ -1875,12 +1997,37 @@ async fn assign(director_url: &str, relay_token: &str, relay_host_id: &str) -> R
     let token = relay_token.to_string();
     let host = relay_host_id.to_string();
     let response: Value = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let response = assign_agent().post(&url)
-            .timeout(CONNECT_TIMEOUT)
-            .set("authorization", &format!("Bearer {token}"))
-            .send_json(json!({ "v": 1, "relayHostId": host }))
-            .map_err(|error| anyhow!("relay assignment failed: {}", protocol::redact(&error.to_string())))?;
-        Ok(response.into_json()?)
+        let mut body = json!({ "v": 1, "relayHostId": host });
+        if reconnect {
+            body["reconnect"] = json!(true);
+        }
+        let send = |agent: &ureq::Agent| {
+            agent
+                .post(&url)
+                .timeout(CONNECT_TIMEOUT)
+                .set("authorization", &format!("Bearer {token}"))
+                .send_json(body.clone())
+                .map_err(Box::new)
+        };
+        // Reconnects usually follow a sleep, network change, or drop where a
+        // pooled keep-alive socket may be half-open; dial fresh instead of
+        // waiting out CONNECT_TIMEOUT on a dead socket. On initial connects,
+        // retry once on a fresh socket if a pooled transport fails.
+        let answer = if reconnect {
+            send(&fresh_assign_agent())
+        } else {
+            match send(assign_agent()) {
+                Err(error) if matches!(*error, ureq::Error::Transport(_)) => send(&fresh_assign_agent()),
+                other => other,
+            }
+        };
+        match answer {
+            Ok(response) => Ok(response.into_json()?),
+            Err(error) => match *error {
+                ureq::Error::Status(401, _) => Err(AssignUnauthorized.into()),
+                other => Err(anyhow!("relay assignment failed: {}", protocol::redact(&other.to_string()))),
+            },
+        }
     })
     .await??;
     let cell_url = response["cellUrl"].as_str().ok_or_else(|| anyhow!("relay assignment lacks cellUrl"))?.to_string();
@@ -2799,6 +2946,198 @@ mod tests {
     #[test]
     fn assign_agent_is_pooled_across_calls() {
         assert!(std::ptr::eq(assign_agent(), assign_agent()));
+    }
+
+    #[tokio::test]
+    async fn silent_control_socket_times_out_across_liveness_ticks() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/host/control", listener.local_addr().unwrap());
+        let relay = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            // Hold open without ever sending a frame.
+            while socket.next().await.is_some() {}
+        });
+        let (mut socket, _) = crate::data_privacy::connect(url.as_str(), None, true).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let rpc = WorkspaceRpc::new(root.path(), 1, Arc::new(crate::sink::BroadcastSink::new(8)), Arc::new(crate::pty::Terminals::new()), None).unwrap();
+        let host = RelayHost::new(Arc::new(NoLink), rpc, None);
+        let (commands, mut command_rx) = mpsc::unbounded_channel();
+        let live = Live { commands: commands.clone(), cell_url: "ws://cell".into(), assignment_epoch: 1, relay_generation: 1 };
+        // `tick` (15ms) fires several times before `silence` (80ms). A per-pass
+        // timeout reset by ticks or commands would hang forever.
+        let timing = ControlTiming {
+            tick: Duration::from_millis(15),
+            silence: Duration::from_millis(80),
+            proactive_ping: Duration::from_secs(60),
+            thaw_jump: Duration::from_secs(60),
+            probe_timeout: Duration::from_millis(40),
+        };
+        let _ = commands.send(ControlCommand::Revoke { device_id: "dev-1".into() });
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            host.control_loop_with(&mut socket, &mut command_rx, &live, timing, |_| true),
+        )
+        .await
+        .expect("silence timeout must fire across liveness ticks")
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("silent"), "{error:#}");
+        relay.abort();
+    }
+
+    #[tokio::test]
+    async fn proactive_ping_catches_unresponsive_peer_and_pong_keeps_it_alive() {
+        // Case 1: peer accepts WS upgrade then stops reading/replying (blackholed socket).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/host/control", listener.local_addr().unwrap());
+        let blackhole = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let (mut socket, _) = crate::data_privacy::connect(url.as_str(), None, true).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let rpc = WorkspaceRpc::new(root.path(), 1, Arc::new(crate::sink::BroadcastSink::new(8)), Arc::new(crate::pty::Terminals::new()), None).unwrap();
+        let host = RelayHost::new(Arc::new(NoLink), rpc.clone(), None);
+        let (commands, mut command_rx) = mpsc::unbounded_channel();
+        let live = Live { commands, cell_url: "ws://cell".into(), assignment_epoch: 1, relay_generation: 1 };
+        let timing = ControlTiming {
+            tick: Duration::from_millis(15),
+            silence: Duration::from_secs(10),
+            proactive_ping: Duration::from_millis(30),
+            thaw_jump: Duration::from_secs(60),
+            probe_timeout: Duration::from_millis(40),
+        };
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            host.control_loop_with(&mut socket, &mut command_rx, &live, timing, |_| true),
+        )
+        .await
+        .expect("proactive ping must time out against a blackholed peer")
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("liveness probe"), "{error:#}");
+        blackhole.abort();
+
+        // Case 2: healthy peer answers Ping with Pong — connection stays alive past probe deadline.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/host/control", listener.local_addr().unwrap());
+        let healthy = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(msg)) = socket.next().await {
+                if let Message::Ping(bytes) = msg {
+                    let _ = socket.send(Message::Pong(bytes)).await;
+                }
+            }
+        });
+        let (mut socket, _) = crate::data_privacy::connect(url.as_str(), None, true).await.unwrap();
+        let (commands, mut command_rx) = mpsc::unbounded_channel();
+        let live = Live { commands: commands.clone(), cell_url: "ws://cell".into(), assignment_epoch: 1, relay_generation: 1 };
+        let running = tokio::spawn(async move {
+            host.control_loop_with(&mut socket, &mut command_rx, &live, timing, |_| true).await
+        });
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert!(!running.is_finished(), "pong replies must keep control_loop alive");
+        let _ = commands.send(ControlCommand::Reregister);
+        assert!(running.await.unwrap().is_ok());
+        healthy.abort();
+    }
+
+    #[tokio::test]
+    async fn lost_local_source_ip_exits_control_loop_promptly() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/host/control", listener.local_addr().unwrap());
+        let relay = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while socket.next().await.is_some() {}
+        });
+        let (mut socket, _) = crate::data_privacy::connect(url.as_str(), None, true).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let rpc = WorkspaceRpc::new(root.path(), 1, Arc::new(crate::sink::BroadcastSink::new(8)), Arc::new(crate::pty::Terminals::new()), None).unwrap();
+        let host = RelayHost::new(Arc::new(NoLink), rpc, None);
+        let (commands, mut command_rx) = mpsc::unbounded_channel();
+        let live = Live { commands, cell_url: "ws://cell".into(), assignment_epoch: 1, relay_generation: 1 };
+        let assigned = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let assigned_check = assigned.clone();
+        let timing = ControlTiming {
+            tick: Duration::from_millis(15),
+            silence: Duration::from_secs(30),
+            proactive_ping: Duration::from_secs(30),
+            thaw_jump: Duration::from_secs(60),
+            probe_timeout: Duration::from_secs(3),
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assigned.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            host.control_loop_with(&mut socket, &mut command_rx, &live, timing, move |_| {
+                assigned_check.load(std::sync::atomic::Ordering::SeqCst)
+            }),
+        )
+        .await
+        .expect("losing local IP must end control_loop on the next tick")
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("network changed"), "{error:#}");
+        relay.abort();
+    }
+
+    #[tokio::test]
+    async fn assign_sends_reconnect_flag_and_maps_401_to_unauthorized() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen_server = seen.clone();
+        let server = std::thread::spawn(move || {
+            let responses = [
+                (200, json!({ "cellUrl": format!("http://{addr}"), "assignmentEpoch": 1 })),
+                (200, json!({ "cellUrl": format!("http://{addr}"), "assignmentEpoch": 2 })),
+                (401, json!({ "error": "unauthorized" })),
+            ];
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    let n = stream.read(&mut chunk).unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                    .unwrap_or(0);
+                while buf.len() < head_end + len {
+                    let n = stream.read(&mut chunk).unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                seen_server.lock().unwrap().push(serde_json::from_slice(&buf[head_end..head_end + len]).unwrap());
+                let text = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                    text.len()
+                )
+                .unwrap();
+            }
+        });
+        let director = format!("http://{addr}");
+        let (_, epoch1) = assign(&director, "tok", "host-1", false).await.unwrap();
+        let (_, epoch2) = assign(&director, "tok", "host-1", true).await.unwrap();
+        let err = assign(&director, "tok", "host-1", true).await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!((epoch1, epoch2), (1, 2));
+        assert!(err.downcast_ref::<AssignUnauthorized>().is_some(), "{err:#}");
+        let bodies = seen.lock().unwrap();
+        assert!(bodies[0].get("reconnect").is_none());
+        assert_eq!(bodies[1]["reconnect"], json!(true));
     }
 
     #[test]
