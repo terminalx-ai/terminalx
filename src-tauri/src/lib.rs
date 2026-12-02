@@ -142,6 +142,7 @@ mod events;
 mod files;
 mod workspace_file;
 mod foreground;
+mod found_projects;
 #[cfg(feature = "desktop")]
 mod nudge_overlay;
 #[cfg(feature = "desktop")]
@@ -1047,6 +1048,7 @@ pub fn run() {
             commands::project_clone,
             commands::project_clone_cancel,
             commands::project_start_defaults,
+            commands::projects_found,
             commands::project_create,
             commands::project_templates,
             commands::project_template_add,

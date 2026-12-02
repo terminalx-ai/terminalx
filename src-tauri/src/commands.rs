@@ -2591,6 +2591,13 @@ pub async fn project_start_defaults(parent: Option<String>) -> CmdResult<crate::
         .map_err(err)
 }
 
+/// The start screen's "Found on this computer": repositories Claude Code and
+/// Codex record that are not projects yet. Read-only; see `found_projects`.
+#[tauri::command]
+pub async fn projects_found() -> CmdResult<Vec<crate::found_projects::FoundProject>> {
+    tauri::async_runtime::spawn_blocking(crate::found_projects::found).await.map_err(err)
+}
+
 /// "Create a project": a new Git repository at `parent/name` holding `template`'s
 /// files in one first commit on `main`, returned as a path to add.
 #[tauri::command]
