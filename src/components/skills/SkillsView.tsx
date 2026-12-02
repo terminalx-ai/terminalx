@@ -1,7 +1,8 @@
 import { EmptyView } from "@/components/start/EmptyView";
 import { thisComputer, revealInFileManager } from "@/lib/platform";
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, FileCode2, FolderOpen, Loader2, RefreshCw, Search } from "@/icons";
+import { ChevronDown, Download, FileCode2, FolderOpen, Loader2, RefreshCw, Search } from "@/icons";
+import { InstallSkillDialog } from "./InstallSkillDialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AgentMark } from "@/components/AgentMark";
 import { Markdown } from "@/components/chat/Markdown";
@@ -54,6 +55,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   const [agent, setAgent] = useState<AgentFilter>(initialAgent === "claude" || initialAgent === "codex" ? initialAgent : null);
   const [source, setSource] = useState<SkillSource | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -106,6 +108,9 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           </p>
         </div>
         <span className="text-xs tabular-nums text-faint">{rows.length} found</span>
+        <Button variant="outline" size="sm" onClick={() => setInstalling(true)}>
+          <Download aria-hidden /> Install from git…
+        </Button>
         <WithTooltip label="Refresh skills">
           <Button variant="ghost" size="icon-sm" aria-label="Refresh skills" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>
             <RefreshCw className={cn(loading && "animate-spin")} />
@@ -184,6 +189,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
 
         <SkillReader skill={selected} onRefresh={() => setRefresh((value) => value + 1)} />
       </div>
+      {installing && <InstallSkillDialog onClose={() => setInstalling(false)} onInstalled={() => setRefresh((value) => value + 1)} />}
     </div>
   );
 }

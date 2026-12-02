@@ -53,6 +53,12 @@ fn config_paths() -> Option<(PathBuf, PathBuf)> {
     }
 }
 
+/// The CLI's config file: where it records, among other things, the folders
+/// it has been run in.
+pub fn config_file() -> Option<PathBuf> {
+    config_paths().map(|(config, _)| config)
+}
+
 /// Whether the CLI has a backup it would offer to restore a missing config
 /// from. It looks for `<name>.backup.<stamp>` in its backups directory and
 /// beside the config, and for a plain `<name>.backup` (read out of 2.1.285).

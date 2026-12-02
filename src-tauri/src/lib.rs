@@ -142,6 +142,7 @@ mod events;
 mod files;
 mod workspace_file;
 mod foreground;
+mod found_projects;
 #[cfg(feature = "desktop")]
 mod nudge_overlay;
 #[cfg(feature = "desktop")]
@@ -288,6 +289,7 @@ mod reply_block;
 mod recovery_log;
 mod continuation;
 pub mod skills;
+mod skill_install;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -1047,6 +1049,7 @@ pub fn run() {
             commands::project_clone,
             commands::project_clone_cancel,
             commands::project_start_defaults,
+            commands::projects_found,
             commands::project_create,
             commands::project_templates,
             commands::project_template_add,
@@ -1167,6 +1170,10 @@ pub fn run() {
             commands::agent_setup_running,
             commands::list_skills,
             commands::skill_detail,
+            commands::skill_install_preview,
+            commands::skill_install_cancel,
+            commands::skill_install_discard,
+            commands::skill_install_apply,
             commands::agent_configs_compare,
             commands::agent_configs_preview,
             commands::agent_configs_apply,
