@@ -1,10 +1,12 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Eye, Info, Loader2, Lock, Monitor, PauseCircle, Sparkles } from "@/icons";
 import { VncView, type VncState } from "@/components/computer/VncView";
 import { CloudDesktopChannel } from "@/lib/cloudDesktopChannel";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import type { CloudDesktopAgent } from "@/lib/cloudBrowser";
+
+const SETUP_RETRY_MS = 10_000;
 
 export function CloudDesktopPane({ client, asleep, control, visible = true, agent = null, onReconnect }: {
   client: CloudSessionModel["client"];
@@ -19,10 +21,11 @@ export function CloudDesktopPane({ client, asleep, control, visible = true, agen
   const [state, setState] = useState<VncState>("connecting");
   const [watchFallback, setWatchFallback] = useState<typeof client>(null);
   const effectiveControl = control && watchFallback !== client;
-  const [failure, setFailure] = useState<"image" | "access" | "chrome" | null>(null);
+  const [failure, setFailure] = useState<"image" | "setup" | "access" | "chrome" | null>(null);
   const open = useCallback(() => new CloudDesktopChannel(client!, effectiveControl, (error) => {
     const code = error && typeof error === "object" && "code" in error ? error.code : null;
     if (code === "cloud_desktop_image_unavailable") setFailure("image");
+    if (code === "cloud_desktop_setting_up") setFailure("setup");
     if (code === "cloud_desktop_chrome_start_failed") setFailure("chrome");
     if (code === "forbidden") {
       if (effectiveControl) {
@@ -44,6 +47,17 @@ export function CloudDesktopPane({ client, asleep, control, visible = true, agen
     if (!online) onReconnect();
   };
 
+  // The workspace is still installing the desktop's programs: try again
+  // until they are there, without asking.
+  const settingUp = failure === "setup" && online && !asleep;
+  const retry = useRef(reconnect);
+  retry.current = reconnect;
+  useEffect(() => {
+    if (!settingUp) return;
+    const timer = window.setTimeout(() => retry.current(), SETUP_RETRY_MS);
+    return () => window.clearTimeout(timer);
+  }, [settingUp]);
+
   const watchOnly = available && !effectiveControl;
   const [handing, setHanding] = useState(false);
   // Take control pauses the agent; it waits until the desktop is handed back.
@@ -54,10 +68,11 @@ export function CloudDesktopPane({ client, asleep, control, visible = true, agen
   };
   const driving = available && !asleep && agent && !agent.held ? agent : null;
   const message = asleep ? "Workspace stopped" : failure === "image" ? "Not available in this workspace image."
+    : failure === "setup" ? "Setting up the cloud desktop…"
     : failure === "chrome" ? "Chrome could not start in this workspace image."
     : failure === "access" ? "Cloud desktop access is unavailable." : online && !available ? "Cloud desktop is unavailable in this runtime."
     : !online || state === "disconnected" ? "Disconnected" : "Connecting…";
-  const connecting = message === "Connecting…";
+  const connecting = message === "Connecting…" || failure === "setup";
   const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? Loader2 : Monitor;
 
   return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="cloud-desktop">
@@ -85,7 +100,8 @@ export function CloudDesktopPane({ client, asleep, control, visible = true, agen
       <div className={`absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground ${watchOnly ? "top-9" : ""}`}>
         <Icon className={`size-5 ${connecting ? "animate-spin" : ""}`} aria-hidden />
         <p role="status" className="font-medium text-foreground">{message}</p>
-        {!asleep && (!online || (available && state === "disconnected" && failure !== "image")) &&
+        {failure === "setup" && !asleep && <p className="max-w-sm text-xs">This workspace is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready.</p>}
+        {!asleep && (!online || (available && state === "disconnected" && failure !== "image" && failure !== "setup")) &&
           <Button size="sm" variant="outline" onClick={reconnect}>Reconnect</Button>}
       </div>}
   </div>;

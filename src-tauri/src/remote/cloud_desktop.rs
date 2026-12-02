@@ -18,11 +18,20 @@ use tokio::sync::Mutex;
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 const STARTUP_GRACE: Duration = Duration::from_secs(1);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(1);
+/// Written by the server's installer of the desktop's programs while it runs
+/// (`installing`, its modification time refreshed every 20 s) or after it
+/// gave up (`failed`), and removed once they are installed.
+const SETUP_STATUS: &str = "/run/terminalx-desktop-tools.status";
+/// An `installing` older than this was left by an installer that is gone.
+const SETUP_FRESH: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum DesktopError {
     #[error("Not available in this workspace image")]
     MissingTools,
+    /// The tools are missing, and the workspace is installing them now.
+    #[error("The cloud desktop is being set up")]
+    SettingUp,
     #[error("Could not start the cloud desktop")]
     StartupFailed,
     #[error("Chrome could not start in this workspace image")]
@@ -538,6 +547,7 @@ impl Desktop {
 pub(crate) struct DesktopPool {
     state: Mutex<PoolState>,
     bin_dirs: Vec<String>,
+    setup_status: PathBuf,
     workdir: Option<PathBuf>,
     idle_timeout: Duration,
     runtime: tokio::runtime::Handle,
@@ -591,10 +601,26 @@ pub(crate) fn shared_pool() -> Option<Arc<DesktopPool>> {
     SHARED.get().cloned()
 }
 
+fn being_set_up(status: &Path) -> bool {
+    let fresh = status
+        .metadata()
+        .and_then(|file| file.modified())
+        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age < SETUP_FRESH));
+    fresh && std::fs::read_to_string(status).is_ok_and(|text| text.trim() == "installing")
+}
+
 impl DesktopPool {
     #[cfg(test)]
     pub(crate) fn new(bin_dirs: Vec<String>, idle_timeout: Duration) -> Arc<Self> {
         Self::new_in(bin_dirs, None, idle_timeout)
+    }
+
+    /// A pool that reads the installer's status from `setup_status`.
+    #[cfg(test)]
+    pub(crate) fn new_with_setup_status(bin_dirs: Vec<String>, idle_timeout: Duration, setup_status: PathBuf) -> Arc<Self> {
+        let mut pool = Self::new_in(bin_dirs, None, idle_timeout);
+        Arc::get_mut(&mut pool).expect("a new pool is not shared").setup_status = setup_status;
+        pool
     }
 
     /// `workdir`: the folder the desktop's terminal opens in.
@@ -602,6 +628,7 @@ impl DesktopPool {
         Arc::new(Self {
             state: Mutex::default(),
             bin_dirs,
+            setup_status: PathBuf::from(SETUP_STATUS),
             workdir,
             idle_timeout,
             runtime: tokio::runtime::Handle::current(),
@@ -626,7 +653,9 @@ impl DesktopPool {
         }
         if state.desktop.is_none() {
             let dirs: Vec<_> = self.bin_dirs.iter().map(String::as_str).collect();
-            let desktop = Desktop::start_with(&dirs, self.workdir.as_deref(), crate::cloud_browser::debugging_wanted()).await?;
+            let desktop = Desktop::start_with(&dirs, self.workdir.as_deref(), crate::cloud_browser::debugging_wanted())
+                .await
+                .map_err(|error| self.explain(error))?;
             self.watch_health(desktop.files.path().to_owned());
             state.desktop = Some(desktop);
         }
@@ -659,6 +688,16 @@ impl DesktopPool {
         })
     }
 
+    /// Missing tools the workspace is installing right now are "being set
+    /// up": they are looked up again at the next open, so no restart is needed.
+    fn explain(&self, error: DesktopError) -> DesktopError {
+        if error == DesktopError::MissingTools && being_set_up(&self.setup_status) {
+            DesktopError::SettingUp
+        } else {
+            error
+        }
+    }
+
     /// Whether this image has the desktop packages at all.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn tools_present(&self) -> bool {
@@ -676,7 +715,9 @@ impl DesktopPool {
         }
         if state.desktop.is_none() {
             let dirs: Vec<_> = self.bin_dirs.iter().map(String::as_str).collect();
-            let desktop = Desktop::start_with(&dirs, self.workdir.as_deref(), true).await?;
+            let desktop = Desktop::start_with(&dirs, self.workdir.as_deref(), true)
+                .await
+                .map_err(|error| self.explain(error))?;
             self.watch_health(desktop.files.path().to_owned());
             state.desktop = Some(desktop);
         }
@@ -788,6 +829,43 @@ mod tests {
         );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(executable(&dirs, &["missing", "fixture"]), Ok(path));
+    }
+
+    #[test]
+    fn only_a_fresh_installing_status_means_being_set_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = dir.path().join("status");
+        assert!(!being_set_up(&status), "no installer ran");
+        std::fs::write(&status, "installing\n").unwrap();
+        assert!(being_set_up(&status));
+        std::fs::write(&status, "failed\n").unwrap();
+        assert!(!being_set_up(&status), "the installer gave up");
+        std::fs::write(&status, "installing\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&status).unwrap();
+        file.set_modified(std::time::SystemTime::now() - SETUP_FRESH - Duration::from_secs(1)).unwrap();
+        assert!(!being_set_up(&status), "a stale status was left by an installer that is gone");
+    }
+
+    #[tokio::test]
+    async fn says_being_set_up_while_installing_and_opens_once_the_tools_arrive() {
+        let tools = tempfile::tempdir().unwrap();
+        let status = tools.path().join("setup-status");
+        let pool = DesktopPool::new_with_setup_status(
+            vec![tools.path().to_string_lossy().into_owned()],
+            Duration::from_secs(1),
+            status.clone(),
+        );
+        assert!(matches!(pool.connect(DesktopAccess::Watch, || true).await, Err(DesktopError::MissingTools)));
+        std::fs::write(&status, "installing\n").unwrap();
+        assert!(matches!(pool.connect(DesktopAccess::Watch, || true).await, Err(DesktopError::SettingUp)));
+        // Installed after the runtime started: the same pool finds them.
+        fixture(tools.path(), "xauth", "umask 077; cat > \"$3\"");
+        fixture(tools.path(), "Xvfb", "printf '42\\n'; exec /bin/sleep 15");
+        fixture(tools.path(), "openbox", "exec /bin/sleep 15");
+        fixture(tools.path(), "x11vnc", "exec /bin/cat");
+        fixture(tools.path(), "google-chrome", "exec /bin/sleep 15");
+        std::fs::remove_file(&status).unwrap();
+        assert!(pool.connect(DesktopAccess::Watch, || true).await.is_ok());
     }
 
     fn fixture(dir: &Path, name: &str, body: &str) -> PathBuf {

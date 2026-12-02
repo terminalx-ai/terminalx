@@ -4202,7 +4202,8 @@ async fn cloud_desktop_requires_readiness_and_watchers_cannot_open_control_or_ge
     let (anonymous, _) = Peer::for_user("desktop-anonymous".into(), Authority::Participate, None);
     assert_eq!(call(&f.rpc, &anonymous, "rpc.hello", hello.clone()).await.unwrap()["capabilities"], json!(["ports/1"]));
     let tools = tempfile::tempdir().unwrap();
-    let pool = super::super::cloud_desktop::DesktopPool::new(vec![tools.path().to_string_lossy().into_owned()], Duration::from_millis(10));
+    let setup_status = tools.path().join("setup-status");
+    let pool = super::super::cloud_desktop::DesktopPool::new_with_setup_status(vec![tools.path().to_string_lossy().into_owned()], Duration::from_millis(10), setup_status.clone());
     assert!(f.rpc.desktop.set(pool).is_ok());
     let available = next_event(&mut events, "desktop.available").await;
     assert_eq!(available, json!({ "runtimeGeneration": 7, "runtimeEpoch": f.rpc.epoch }));
@@ -4221,6 +4222,10 @@ async fn cloud_desktop_requires_readiness_and_watchers_cannot_open_control_or_ge
     assert_eq!(code(call(&f.rpc, &viewer, "desktop.open", json!({"control":true})).await), "forbidden");
     assert_eq!(code(call(&f.rpc, &viewer, "ports.open", json!({"port":5900})).await), "forbidden");
     assert_eq!(code(call(&f.rpc, &viewer, "desktop.open", json!({})).await), "cloud_desktop_image_unavailable");
+    // PRO-206: while the workspace installs the tools, the desktop is being set up.
+    std::fs::write(&setup_status, "installing\n").unwrap();
+    assert_eq!(code(call(&f.rpc, &viewer, "desktop.open", json!({})).await), "cloud_desktop_setting_up");
+    std::fs::remove_file(&setup_status).unwrap();
 
     for (name, body) in [
         ("xauth", "umask 077; cat > \"$3\""),
