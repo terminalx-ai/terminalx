@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const SKILL_FILE_LIMIT: u64 = 256 * 1024;
+pub(crate) const SKILL_FILE_LIMIT: u64 = 256 * 1024;
 const PLUGIN_METADATA_LIMIT: u64 = 4 * 1024 * 1024;
 const SCAN_TTL: Duration = Duration::from_secs(10);
 const LAST_KNOWN_RETENTION: Duration = Duration::from_secs(5 * 60);
@@ -130,6 +130,12 @@ fn parse_frontmatter(path: &Path) -> Result<(Frontmatter, String)> {
         return Err(anyhow!("{} needs name and description", path.display()));
     }
     Ok((frontmatter, rest[end + "\n---\n".len()..].to_string()))
+}
+
+/// The `name` and `description` a `SKILL.md` declares, read and checked as discovery reads them.
+pub(crate) fn declared(path: &Path) -> Result<(String, String)> {
+    let (frontmatter, _) = parse_frontmatter(path)?;
+    Ok((frontmatter.name.trim().to_string(), frontmatter.description.trim().to_string()))
 }
 
 fn pretty_path(path: &Path, home: &Path) -> String {

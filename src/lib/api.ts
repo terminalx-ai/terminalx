@@ -42,7 +42,7 @@ import type {
   LeftoverProgress,
   LeftoverRemoval,
 } from "@/types/session";
-import type { DiscoveredSkill, SkillDetail } from "@/types/skills";
+import type { DiscoveredSkill, SkillDetail, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 import type { AgentConfigChange, AgentConfigComparison, AgentConfigPreview, AgentConfigWritten } from "@/types/agentConfigs";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
 import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate, PauseHeld } from "@/types/bots";
@@ -3263,6 +3263,15 @@ export const skills = {
   list: (projectPath?: string | null, refresh = false) =>
     invoke<DiscoveredSkill[]>("list_skills", { projectPath: projectPath ?? null, refresh }),
   detail: (dirPath: string) => invoke<SkillDetail>("skill_detail", { dirPath }),
+  /** Download an https:// repository and list the skills it holds; `id` names the download for a cancel. */
+  installPreview: (id: string, url: string, folder: string | null) =>
+    invoke<SkillInstallPreview>("skill_install_preview", { id, url, folder }),
+  installCancel: (id: string) => invoke<void>("skill_install_cancel", { id }),
+  /** Put a preview away without installing; its download is removed. */
+  installDiscard: (token: string) => invoke<void>("skill_install_discard", { token }),
+  /** Install the previewed skill in `folder` for `agents`; a skill of that name is backed up first. */
+  install: (token: string, folder: string, agents: SkillInstallAgent[]) =>
+    invoke<SkillInstalled[]>("skill_install_apply", { token, folder, agents }),
 };
 
 /** Copy MCP servers, slash commands and skills between Claude Code and Codex (PRO-153). */

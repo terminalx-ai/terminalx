@@ -289,6 +289,7 @@ mod reply_block;
 mod recovery_log;
 mod continuation;
 pub mod skills;
+mod skill_install;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -1169,6 +1170,10 @@ pub fn run() {
             commands::agent_setup_running,
             commands::list_skills,
             commands::skill_detail,
+            commands::skill_install_preview,
+            commands::skill_install_cancel,
+            commands::skill_install_discard,
+            commands::skill_install_apply,
             commands::agent_configs_compare,
             commands::agent_configs_preview,
             commands::agent_configs_apply,
