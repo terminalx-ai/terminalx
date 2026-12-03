@@ -191,42 +191,57 @@ fn in_workspace() -> bool {
     crate::cloud_grants::installed().is_some()
 }
 
-/// What `codex --version` says. Codex makes `$CODEX_HOME/tmp/arg0-*` at
-/// every start, this one too, so in a cloud workspace it runs in the native
-/// home the tab will use and the VM user's own `~/.codex` is left as it was
-/// (#705). On a Mac native Codex uses the reader's home anyway.
+/// What `codex --version` says, cached per `(binary_path, mtime, len, in_workspace)`
+/// so both `codex_supported()` and `prepare_codex_stdio()` reuse the same probe
+/// without re-spawning `codex --version` on every launch, while binary upgrades
+/// invalidate the entry automatically.
+///
+/// Codex makes `$CODEX_HOME/tmp/arg0-*` at every start, this one too, so in a
+/// cloud workspace it runs in the native home the tab will use and the VM
+/// user's own `~/.codex` is left as it was (#705).
 fn codex_version(program: &Path) -> Option<String> {
-    let mut probe = std::process::Command::new(program);
-    probe.arg("--version").env("PATH", crate::binpath::login_path());
-    if in_workspace() { probe.env("CODEX_HOME", codex::home::native_root().ok()?); }
-    crate::git::output_within(probe, Duration::from_secs(5)).ok()
-}
-
-/// Whether the installed Codex can serve the app-server connection.
-/// Cached per `(resolved binary path, mtime, len)` so repeated tab launches
-/// do not spawn `codex --version` every time while still picking up upgrades.
-fn codex_supported() -> bool {
+    use std::collections::HashMap;
     use std::sync::LazyLock;
     use std::time::SystemTime;
-    type CacheEntry = (PathBuf, Option<SystemTime>, u64, bool, bool);
-    static CACHE: LazyLock<Mutex<Option<CacheEntry>>> = LazyLock::new(|| Mutex::new(None));
 
-    let Some(program) = crate::binpath::resolve("codex") else { return false };
+    type CacheKey = (PathBuf, bool);
+    type CacheVal = (Option<SystemTime>, u64, String);
+    static VERSION_CACHE: LazyLock<Mutex<HashMap<CacheKey, CacheVal>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
     let workspace = in_workspace();
-    let stamp = std::fs::metadata(&program).ok().map(|meta| (meta.modified().ok(), meta.len()));
+    let stamp = std::fs::metadata(program)
+        .ok()
+        .map(|meta| (meta.modified().ok(), meta.len()));
+    let key = (program.to_path_buf(), workspace);
     if let Some((mtime, len)) = stamp {
-        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((cached_path, cached_mtime, cached_len, cached_ws, supported)) = cache.as_ref() {
-            if cached_path == &program && *cached_mtime == mtime && *cached_len == len && *cached_ws == workspace {
-                return *supported;
+        let cache = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_mtime, cached_len, version)) = cache.get(&key) {
+            if *cached_mtime == mtime && *cached_len == len {
+                return Some(version.clone());
             }
         }
     }
-    let supported = codex_version(&program).is_some_and(|version| codex::stdio::supported(&version));
+
+    let mut probe = std::process::Command::new(program);
+    probe.arg("--version").env("PATH", crate::binpath::login_path());
+    if workspace { probe.env("CODEX_HOME", codex::home::native_root().ok()?); }
+    let version = crate::git::output_within(probe, Duration::from_secs(5)).ok()?;
     if let Some((mtime, len)) = stamp {
-        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, mtime, len, workspace, supported));
+        let mut cache = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(key, (mtime, len, version.clone()));
     }
-    supported
+    Some(version)
+}
+
+/// Whether the installed Codex can serve the app-server connection.
+/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache.
+fn codex_supported() -> bool {
+    let Some(program) = crate::binpath::resolve("codex") else { return false };
+    codex_version(&program).is_some_and(|version| codex::stdio::supported(&version))
 }
 
 impl SessionManager {

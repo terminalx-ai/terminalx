@@ -1890,6 +1890,44 @@ fn a_command_native_codex_cannot_run_is_refused_as_a_request() {
 
 #[cfg(unix)]
 #[test]
+fn codex_version_probe_is_cached_per_binary_path_and_mtime() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let counter = dir.path().join("version-count");
+    let program = dir.path().join("fake-codex");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\necho x >> '{}'\nprintf 'codex-cli 0.169.0\\n'\n", counter.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.169.0\n"));
+    assert_eq!(
+        std::fs::read_to_string(&counter).unwrap().lines().count(),
+        1,
+        "codex --version must be cached across repeated launches"
+    );
+
+    // Upgrading the binary (different content length / mtime) invalidates cache.
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\necho x >> '{}'\nprintf 'codex-cli 0.170.0-new\\n'\n", counter.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.170.0-new\n"));
+    assert_eq!(
+        std::fs::read_to_string(&counter).unwrap().lines().count(),
+        2,
+        "upgraded binary must re-probe codex --version"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn child_fixture() {
     let Ok(case) = std::env::var(CASE) else { return };
     if case == "phase2-native-start" { return phase2_native_start_fixture(); }

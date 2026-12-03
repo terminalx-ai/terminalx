@@ -146,15 +146,29 @@ export type Delta =
   | { delta: "input_delta"; block: BlockRef; partialJson: string }
   | { delta: "block_stop"; block: BlockRef };
 
-export type RecoveryKind = "capacity" | "usage_limit" | "tool" | "timeout" | "delivery_unconfirmed" | "unsent" | "disconnected" | "permission_expired" | "signed_out" | "failed";
+export type RecoveryKind = "capacity" | "usage_limit" | "context_limit" | "tool" | "timeout" | "delivery_unconfirmed" | "unsent" | "disconnected" | "permission_expired" | "signed_out" | "failed";
 
-export interface HeldFollowUp { id: string; text: string; images: ImageRef[]; files?: FileRef[] }
+export type HeldDeliveryState = "queued" | "sending" | "uncertain" | "delivered";
+export interface HeldFollowUp {
+  id: string;
+  text: string;
+  images: ImageRef[];
+  files?: FileRef[];
+  /** Idempotent client UUID so retried enqueues never duplicate a follow-up. */
+  clientCommandId?: string;
+  /** Per-item delivery lifecycle state (`uncertain` prevents automatic crash replay). */
+  deliveryState?: HeldDeliveryState;
+}
 export interface HeldQueue {
   items: HeldFollowUp[];
   paused: boolean;
   sending: string | null;
   next: string | null;
   error: string | null;
+  /** Idempotent pause/recovery token required to safely resume after an error or crash. */
+  resumeToken?: string | null;
+  /** Item id whose send was interrupted before confirmation; never auto-replayed. */
+  uncertain?: string | null;
 }
 
 /** Reported by Codex; tokensUsed is goal usage, not context-window occupancy. */

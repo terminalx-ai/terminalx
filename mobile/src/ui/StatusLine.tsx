@@ -29,6 +29,7 @@ const listLabel = (tab: StatusTab) => sessionStatus({ tabs: [tab] }).label;
 /** A recovery the Mac named for a stopped or failed turn, in a few words. */
 const RECOVERY_REASON: Record<RecoveryKind, string> = {
   capacity: "model over capacity",
+  context_limit: "context limit reached",
   usage_limit: "usage limit reached",
   tool: "a tool failed",
   timeout: "timed out",

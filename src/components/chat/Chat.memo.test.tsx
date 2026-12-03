@@ -1,6 +1,6 @@
 import { Profiler } from "react";
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
 import { Chat } from "./Chat";
@@ -9,7 +9,18 @@ vi.mock("./Markdown", () => ({
   Markdown: ({ text }: { text: string }) => <div data-testid="md">{text}</div>,
 }));
 
-afterEach(cleanup);
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("reduced-motion"),
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function makeEvents(): AgentEvent[] {
   return [

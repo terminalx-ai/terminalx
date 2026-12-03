@@ -4617,11 +4617,13 @@ pub async fn git_branch_here(app: AppHandle, project_path: String, cwd: String, 
 #[tauri::command]
 pub async fn working_changes(cwd: String, hide_whitespace: Option<bool>) -> CmdResult<(String, Vec<git::ChangedFile>)> {
     tauri::async_runtime::spawn_blocking(move || {
-        let p = Path::new(&cwd);
-        let head = git::head_tree(p).map_err(err)?;
-        let snapshot = git::snapshot_tree(p).map_err(err)?;
-        let files = if head == snapshot { Vec::new() } else { git::changes_between_options(p, &head, Some(&snapshot), hide_whitespace.unwrap_or(false)).map_err(err)? };
-        Ok((head, files))
+        crate::git_limiter::with_lane(crate::git_limiter::GitLane::BackgroundPoll, || {
+            let p = Path::new(&cwd);
+            let head = git::head_tree(p).map_err(err)?;
+            let snapshot = git::snapshot_tree(p).map_err(err)?;
+            let files = if head == snapshot { Vec::new() } else { git::changes_between_options(p, &head, Some(&snapshot), hide_whitespace.unwrap_or(false)).map_err(err)? };
+            Ok((head, files))
+        })
     })
     .await
     .map_err(err)?
@@ -4633,7 +4635,9 @@ pub async fn working_change_sets(
     hide_whitespace: Option<bool>,
 ) -> CmdResult<(String, String, Vec<git::ChangedFile>, Vec<git::ChangedFile>)> {
     tauri::async_runtime::spawn_blocking(move || {
-        git::working_change_sets(Path::new(&cwd), hide_whitespace.unwrap_or(false)).map_err(err)
+        crate::git_limiter::with_lane(crate::git_limiter::GitLane::BackgroundPoll, || {
+            git::working_change_sets(Path::new(&cwd), hide_whitespace.unwrap_or(false)).map_err(err)
+        })
     })
     .await
     .map_err(err)?

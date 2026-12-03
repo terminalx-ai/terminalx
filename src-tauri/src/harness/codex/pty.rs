@@ -207,8 +207,32 @@ impl Launcher {
     }
 
     fn inspect(program: PathBuf, timeout: Duration) -> anyhow::Result<Self> {
-        // Probe each launch: upgrades can replace the executable at the same
-        // path. A stale positive cache must not admit an incompatible CLI.
+        use std::collections::HashMap;
+        use std::sync::LazyLock;
+        use std::time::SystemTime;
+
+        type Stamp = (Option<SystemTime>, u64);
+        static HELP_CACHE: LazyLock<std::sync::Mutex<HashMap<PathBuf, (Stamp, bool)>>> =
+            LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+        // Cache `--no-daemon` capability per `(binary_path, mtime, len)` so
+        // repeated launches do not re-spawn `codex --help`, while binary
+        // upgrades automatically invalidate the entry.
+        let stamp = std::fs::metadata(&program)
+            .ok()
+            .map(|meta| (meta.modified().ok(), meta.len()));
+        if let Some(stamp) = stamp {
+            let cache = HELP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_stamp, supports_no_daemon)) = cache.get(&program) {
+                if *cached_stamp == stamp {
+                    if *supports_no_daemon {
+                        return Ok(Self { program });
+                    }
+                    anyhow::bail!("TerminalX requires Codex's --no-daemon option to keep each session isolated. Update Codex to a version with this option (0.164.0 is verified), then retry. No agent was started.");
+                }
+            }
+        }
+
         let mut probe = std::process::Command::new(&program);
         probe.arg("--help").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
         let help = crate::git::output_within(probe, timeout).map_err(|error| {
@@ -220,7 +244,15 @@ impl Launcher {
             };
             anyhow::anyhow!("Could not verify Codex's --no-daemon support: {reason}. Check that `codex --help` completes successfully, or update Codex (0.164.0 is verified), then retry. No agent was started.")
         })?;
-        if !help.lines().any(|line| line.split_whitespace().next() == Some("--no-daemon")) {
+        let supports_no_daemon = help.lines().any(|line| line.split_whitespace().next() == Some("--no-daemon"));
+        if let Some(stamp) = stamp {
+            let mut cache = HELP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 32 {
+                cache.clear();
+            }
+            cache.insert(program.clone(), (stamp, supports_no_daemon));
+        }
+        if !supports_no_daemon {
             anyhow::bail!("TerminalX requires Codex's --no-daemon option to keep each session isolated. Update Codex to a version with this option (0.164.0 is verified), then retry. No agent was started.");
         }
         Ok(Self { program })
@@ -639,6 +671,33 @@ mod tests {
         assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
         help_program(directory.path(), "printf '  --no-alt-screen\n'");
         assert!(Launcher::inspect(program, Duration::from_secs(5)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn help_probe_is_cached_per_binary_path_and_mtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let counter = directory.path().join("count");
+        let body = format!(
+            "echo x >> '{}'\nprintf '  --no-daemon\\n'",
+            counter.display()
+        );
+        let program = help_program(directory.path(), &body);
+        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
+        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
+        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
+        let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(runs, 1, "codex --help must be cached across repeated launches");
+
+        // Replacing the binary changes length/mtime and triggers a fresh probe.
+        let updated_body = format!(
+            "echo x >> '{}'\nprintf '  --no-daemon # updated\\n'",
+            counter.display()
+        );
+        help_program(directory.path(), &updated_body);
+        assert!(Launcher::inspect(program, Duration::from_secs(5)).is_ok());
+        let runs_after_upgrade = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(runs_after_upgrade, 2, "upgraded binary must invalidate cache");
     }
 
     #[test]

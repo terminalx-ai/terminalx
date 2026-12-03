@@ -683,7 +683,25 @@ export class TranscriptReducer {
         break;
       }
       case "turn_checkpoint": {
-        if (!event.subagent) this.ensureTurn(event).checkpointSeq = payload.seq;
+        if (!event.subagent) {
+          let target: Turn | undefined;
+          for (let i = this.turns.length - 1; i >= 0; i--) {
+            const candidate = this.turns[i];
+            if (candidate.seq === payload.seq || candidate.prompt?.seq === payload.seq) {
+              target = candidate;
+              break;
+            }
+          }
+          const turn = target ?? this.ensureTurn(event);
+          turn.checkpointSeq = payload.seq;
+          if (turn.prompt && !turn.prompt.baseline && payload.base) {
+            turn.prompt = { ...turn.prompt, baseline: payload.base };
+          }
+          if (turn.completed && !turn.completed.head && payload.head) {
+            turn.completed = { ...turn.completed, head: payload.head };
+          }
+          this.touch(turn);
+        }
         break;
       }
       case "turn_completed": {

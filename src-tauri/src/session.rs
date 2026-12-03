@@ -45,7 +45,9 @@ use crate::harness::{acp, claude, codex, opencode, tui, Action, CliKind, Harness
 use crate::hooks::{HookFrame, HookReply, Origin};
 use crate::store::index::{self, TabEntry, TabStatus};
 use crate::sink::{EventSink, SessionObserver};
-use crate::{git, pty, store};
+#[cfg(test)]
+use crate::git;
+use crate::{pty, store};
 use crate::remote::collab::v2::{self as collaboration_v2, Permit as CollaborationPermit};
 
 #[cfg(test)]
@@ -336,6 +338,9 @@ enum InputWait {
     /// The reader stopped the turn after this was sent, while the box held
     /// something: it is not typed whenever the box next empties.
     Withdrawn,
+    /// The input box stayed occupied past `tui::INPUT_OCCUPIED_TIMEOUT` (20s):
+    /// stop blocking forever and surface actionable recovery / held-queue fallback.
+    TimedOut { choice: bool },
 }
 
 /// What a tab knows of its CLI's input box (#722).
@@ -1477,11 +1482,12 @@ impl TabRuntime {
 
     /// The tree a prompt published now in `cwd` started from: the one read
     /// for it before it was admitted, when that is recent and of the same
-    /// folder (#727), else read now.
+    /// folder (#727). Never runs synchronous `git add -A` on the send hot path;
+    /// `CheckpointWorker` captures the exact checkpoint asynchronously off-thread.
     fn baseline_for(&mut self, cwd: &str) -> Option<String> {
         match self.prepared_baseline.take() {
             Some(prepared) if prepared.cwd == cwd && prepared.at.elapsed() < PREPARED_BASELINE_FRESH => prepared.tree,
-            _ => git::snapshot_tree(Path::new(cwd)).ok(),
+            _ => None,
         }
     }
 
@@ -1497,7 +1503,7 @@ impl TabRuntime {
         let result = match diagnostic {
             // A generic final error can follow a more specific provider refusal.
             Some(RecoveryKind::Failed) => Err(match self.recovery {
-                Some(kind @ (RecoveryKind::Capacity | RecoveryKind::SignedOut | RecoveryKind::UsageLimit | RecoveryKind::Disconnected)) => kind,
+                Some(kind @ (RecoveryKind::Capacity | RecoveryKind::SignedOut | RecoveryKind::UsageLimit | RecoveryKind::ContextLimit | RecoveryKind::Disconnected)) => kind,
                 _ => RecoveryKind::Failed,
             }),
             Some(kind) => Err(kind),
@@ -1733,6 +1739,14 @@ pub struct SessionManager {
     /// mutations so `control.rs` `wait`/`wait_many`/`wait_run` park without
     /// 50ms/250ms polling loops (P-52).
     wait_signal: Arc<(Mutex<u64>, std::sync::Condvar)>,
+    /// Non-blocking FIFO worker for asynchronous post-turn checkpoint captures.
+    checkpoint_worker: Arc<crate::checkpoint_worker::CheckpointWorker>,
+    /// Per-pane `(semantic_screen_fingerprint, last_changed_at)` for stall
+    /// detection so ANSI spinner redraws never mask a genuinely stalled turn.
+    semantic_screens: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    /// Tabs that already attempted an automatic fresh-session fallback after a
+    /// corrupted `--resume` crashed on startup (bounded to one retry per tab).
+    resume_fallback_tried: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -2053,6 +2067,20 @@ fn pending_memory() -> std::time::Duration {
     PENDING_MEMORY
 }
 
+#[cfg(test)]
+static INPUT_OCCUPIED_TIMEOUT_FOR_TESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn input_occupied_timeout() -> std::time::Duration {
+    #[cfg(test)]
+    {
+        let millis = INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
+        if millis != u64::MAX {
+            return std::time::Duration::from_millis(millis);
+        }
+    }
+    tui::INPUT_OCCUPIED_TIMEOUT
+}
+
 /// Per-tab message-activity fast-path state so repeated `Delta::TextDelta` chunks
 /// in the same turn/block avoid hitting `store::message_activity`'s global lock.
 #[derive(Default)]
@@ -2065,6 +2093,7 @@ struct DeltaActivityState {
 
 /// Result of running `checkpoints::observe` synchronously outside `Mutex<TabRuntime>`
 /// before persisting/emitting a turn-boundary event.
+#[allow(dead_code)]
 enum ObservedCheckpoint {
     /// Start-of-turn (`UserMessage { queued: false }` or `TurnStarted`):
     /// `reserved_seq` was already reserved on `TabRuntime::seq` before releasing
@@ -2465,6 +2494,9 @@ impl SessionManager {
             account_switch: Arc::default(),
             pane_sessions: Arc::default(),
             wait_signal: Arc::default(),
+            checkpoint_worker: Arc::new(crate::checkpoint_worker::CheckpointWorker::new()),
+            semantic_screens: Arc::default(),
+            resume_fallback_tried: Arc::default(),
         };
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
@@ -2564,18 +2596,22 @@ impl SessionManager {
             }
             // Only a PTY-first tab has a pane; the other engines are judged
             // on their events alone, as before.
-            let drawn = pane.and_then(|pane| drawn_at(&pane));
+            let drawn = pane.as_deref().and_then(&drawn_at);
             // A question the CLI drew in its own screen has the tab waiting
             // on the reader, not stalled (PRO-460).
             self.watch_screen_prompt(&mut rt, drawn, drawn.map(|drawn| now.saturating_duration_since(drawn)));
+            // Track semantic terminal progress (meaningful non-spinner screen
+            // content changes) rather than raw ANSI byte timestamps (`drawn_at`),
+            // so a redrawing spinner never masks a genuinely stalled turn.
+            let semantic_out = drawn.and_then(|d| pane.as_deref().and_then(|p| self.semantic_output_at(p, d)));
             if let Some(at) = rt.stalled_at {
-                if drawn.is_some_and(|drawn| drawn > at) {
-                    rt.incidents.progress("terminal_output");
+                if rt.last_activity > at || semantic_out.is_some_and(|t| t > at) {
+                    rt.incidents.progress("semantic_progress");
                     self.stall_disproved(&mut rt);
                 }
                 continue;
             }
-            let quiet = drawn.map_or(silent, |drawn| now.saturating_duration_since(drawn).min(silent));
+            let quiet = semantic_out.map_or(silent, |t| now.saturating_duration_since(t).min(silent));
             // A CLI the reader started by hand answers its own questions in
             // its own screen, and nothing says when it is doing so: silence
             // there is not a stall the app can call.
@@ -2592,6 +2628,34 @@ impl SessionManager {
                 rt.stalled_at = Some(now);
             }
         }
+    }
+
+    /// Observe whether a PTY pane's meaningful (non-spinner, non-ANSI, non-timer)
+    /// visible screen text has grown or changed since the last watcher pass.
+    fn semantic_output_at(&self, pane: &str, drawn_at: Instant) -> Option<Instant> {
+        let contents = self.terminals.screen(pane, |screen| screen.contents())?;
+        let fingerprint = recovery::semantic_screen_fingerprint(&contents);
+        let empty_fp = recovery::semantic_screen_fingerprint("");
+        let mut screens = self.semantic_screens.lock().unwrap();
+        match screens.get_mut(pane) {
+            Some((prev_fp, changed_at)) => {
+                if *prev_fp != fingerprint {
+                    *prev_fp = fingerprint;
+                    *changed_at = drawn_at;
+                }
+                (*prev_fp != empty_fp).then_some(*changed_at)
+            }
+            None => {
+                screens.insert(pane.to_string(), (fingerprint, drawn_at));
+                (fingerprint != empty_fp).then_some(drawn_at)
+            }
+        }
+    }
+
+    /// Claim the single automatic fresh-session fallback for a tab whose
+    /// `--resume` crashed immediately on startup.
+    pub(super) fn claim_resume_fallback(&self, key: &str) -> bool {
+        self.resume_fallback_tried.lock().unwrap().insert(key.to_string())
     }
 
     /// Look at what the tab's CLI has drawn for a question it is stopped on
@@ -3259,55 +3323,77 @@ impl SessionManager {
         self.publish_event(rt, payload, None, request_id)
     }
 
-    /// Run `checkpoints::observe` synchronously OUTSIDE `Mutex<TabRuntime>`
-    /// (temporarily dropping `rt` and re-acquiring it before returning) so git
-    /// snapshot I/O never stalls `status_of`/`running_agents`/`load_events`/
-    /// `delete_session`, while preserving `&mut payload` mutations (`baseline`/
-    /// `head`), strict `TurnCheckpoint` -> `TurnCompleted` ordering, and
-    /// pre-prompt snapshot completion.
+    /// Wait for any pending asynchronous checkpoint captures to complete.
+    pub fn flush_checkpoints(&self) {
+        self.checkpoint_worker.flush();
+    }
+
+    /// Dispatch a turn-boundary checkpoint capture asynchronously onto the
+    /// non-blocking `CheckpointWorker` queue (never blocking keystroke dispatch
+    /// or holding `Mutex<TabRuntime>` during `git add -A` / `flock`).
+    fn enqueue_checkpoint_async(&self, rt: &TabRuntime, seq: u64, payload: &Payload, subagent: Option<&SubagentRef>) {
+        if subagent.is_some() || !is_checkpoint_boundary(payload) {
+            return;
+        }
+        let Some(boundary) = crate::checkpoint_worker::CheckpointWorker::boundary_payload(payload) else {
+            return;
+        };
+        let on_completed = if matches!(payload, Payload::TurnCompleted { .. }) {
+            let rt_weak = rt.me.clone();
+            let sink = Arc::clone(&self.sink);
+            Some(Box::new(move |completed: crate::checkpoints::Completed| {
+                let Some(rt_arc) = rt_weak.upgrade() else { return };
+                let ev = {
+                    let mut rt = rt_arc.lock().unwrap();
+                    rt.seq += 1;
+                    let ev = AgentEvent {
+                        id: uuid::Uuid::now_v7().to_string(),
+                        session_id: rt.session_id.clone(),
+                        tab_id: rt.tab_id.clone(),
+                        harness: rt.harness.clone(),
+                        seq: rt.seq,
+                        ts: index::now(),
+                        message_ts: None,
+                        prompt_request_id: None,
+                        subagent: None,
+                        payload: Payload::TurnCheckpoint {
+                            seq: completed.seq,
+                            base: completed.base,
+                            head: completed.head,
+                        },
+                    };
+                    if let Ok(line) = serde_json::to_string(&ev) {
+                        if let Err(e) = store::append_line(&rt.log_path, &line) {
+                            log::error!("append {}: {e:#}", rt.log_path.display());
+                        }
+                    }
+                    ev
+                };
+                sink.emit("agent_event", &ev);
+            }) as Box<dyn FnOnce(crate::checkpoints::Completed) + Send + 'static>)
+        } else {
+            None
+        };
+        self.checkpoint_worker.enqueue(crate::checkpoint_worker::CheckpointJob {
+            session_id: rt.session_id.clone(),
+            tab_id: rt.tab_id.clone(),
+            seq,
+            payload: boundary,
+            on_completed,
+        });
+    }
+
+    /// Checkpoint observation is dispatched asynchronously off the hot path in
+    /// `publish_event_with_checkpoint`, so callers never block on `git add -A`
+    /// or `checkpoints::observe` `flock` before sending prompts or completing turns.
     fn observe_checkpoint_with_guard<'a>(
         &self,
-        rt_arc: &'a Arc<Mutex<TabRuntime>>,
-        mut rt: MutexGuard<'a, TabRuntime>,
-        payload: &mut Payload,
-        subagent: Option<&SubagentRef>,
+        _rt_arc: &'a Arc<Mutex<TabRuntime>>,
+        rt: MutexGuard<'a, TabRuntime>,
+        _payload: &mut Payload,
+        _subagent: Option<&SubagentRef>,
     ) -> (MutexGuard<'a, TabRuntime>, Option<ObservedCheckpoint>) {
-        if subagent.is_some() || !is_checkpoint_boundary(payload) {
-            return (rt, None);
-        }
-        let session_id = rt.session_id.clone();
-        let tab_id = rt.tab_id.clone();
-        let is_start = is_checkpoint_turn_start(payload);
-        let observe_seq = if is_start {
-            rt.seq += 1;
-            rt.seq
-        } else {
-            0
-        };
-        drop(rt);
-        #[cfg(test)]
-        assert!(
-            rt_arc.try_lock().is_ok(),
-            "TabRuntime mutex must be unlocked while checkpoints::observe runs"
-        );
-        let observed = match crate::checkpoints::observe(&session_id, &tab_id, observe_seq, payload) {
-            Ok(completed) => {
-                if is_start {
-                    ObservedCheckpoint::Started { reserved_seq: observe_seq }
-                } else {
-                    ObservedCheckpoint::Completed(completed)
-                }
-            }
-            Err(error) => {
-                log::warn!("capture turn checkpoint: {error:#}");
-                if is_start {
-                    ObservedCheckpoint::Started { reserved_seq: observe_seq }
-                } else {
-                    ObservedCheckpoint::Completed(None)
-                }
-            }
-        };
-        (rt_arc.lock().unwrap(), Some(observed))
+        (rt, None)
     }
 
     fn publish_event_unlocked(
@@ -3348,6 +3434,7 @@ impl SessionManager {
                 usage.context_max = usage.context_max.or(cli.status_context_max);
             }
             rt.turn_usage.apply(&mut payload);
+            let mut enqueue_async_checkpoint = false;
             match observed {
                 Some(ObservedCheckpoint::Started { reserved_seq: seq }) => {
                     reserved_seq = Some(seq);
@@ -3357,13 +3444,13 @@ impl SessionManager {
                 }
                 Some(ObservedCheckpoint::Completed(None)) => {}
                 None if is_checkpoint_boundary(&payload) => {
-                    match crate::checkpoints::observe(&rt.session_id, &rt.tab_id, rt.seq + 1, &mut payload) {
-                        Ok(Some(checkpoint)) => { self.publish(rt, Payload::TurnCheckpoint { seq: checkpoint.seq, base: checkpoint.base, head: checkpoint.head }, None); }
-                        Err(error) => log::warn!("capture turn checkpoint: {error:#}"),
-                        _ => {}
-                    }
+                    enqueue_async_checkpoint = true;
                 }
                 None => {}
+            }
+            if enqueue_async_checkpoint {
+                let next_seq = reserved_seq.unwrap_or(rt.seq + 1);
+                self.enqueue_checkpoint_async(rt, next_seq, &payload, None);
             }
         }
         let seq = match reserved_seq {
@@ -4691,16 +4778,10 @@ impl SessionManager {
         outcome
     }
 
-    /// Read the checkout's tree for a prompt about to be sent, before it is
-    /// admitted and with nothing held (#727). A tab mid-turn queues the prompt,
-    /// which takes no baseline, so nothing is read for it.
-    fn prepare_baseline(&self, session_id: &str, tab_id: &str) {
-        let Ok(rt_arc) = self.runtime(session_id, tab_id) else { return };
-        if rt_arc.lock().unwrap().turn_open_for_prompts() { return; }
-        let Ok(entry) = index::get(session_id) else { return };
-        let tree = git::snapshot_tree(Path::new(&entry.cwd)).ok();
-        rt_arc.lock().unwrap().prepared_baseline = Some(PreparedBaseline { cwd: entry.cwd, tree, at: Instant::now() });
-    }
+    /// Checkpoints are now captured asynchronously off the prompt-send critical
+    /// path by `CheckpointWorker`, so prompt submission never blocks on
+    /// synchronous `git add -A` before admission.
+    fn prepare_baseline(&self, _session_id: &str, _tab_id: &str) {}
 
     /// The tree a prompt was prepared with goes once it is sent, used or not.
     fn forget_baseline(&self, session_id: &str, tab_id: &str) {
@@ -8180,12 +8261,29 @@ impl SessionManager {
         // conversation resumes on whichever account the tab runs on; it is
         // followed from where this CLI writes.
         let projects = crate::agent_data::claude_projects_root_in(on.home.as_deref()).ok_or_else(|| anyhow!("no home directory"))?;
-        let provider_id = tab.provider_session_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        // Where the conversation's file is, not where a conversation started
-        // in this folder would be: a resumed one is still written where it
-        // began, which a renamed workspace no longer derives (#250).
-        let path = claude::transcript::locate_in(&projects, &entry.cwd, &provider_id);
-        let resume = tab.provider_session_id.is_some() && path.is_file();
+        let existing_provider_id = tab.provider_session_id.clone();
+        let existing_path = existing_provider_id
+            .as_deref()
+            .map(|id| claude::transcript::locate_in(&projects, &entry.cwd, id));
+        let corrupted = existing_path
+            .as_deref()
+            .is_some_and(|p| p.is_file() && recovery::is_corrupted_jsonl(p));
+        let (provider_id, path, resume, minted) = if corrupted {
+            // Corrupted `.jsonl` on disk would cause `claude --resume` to fail
+            // immediately on every retry. Mint a fresh session id instead.
+            let fresh_id = uuid::Uuid::new_v4().to_string();
+            let fresh_path = claude::transcript::locate_in(&projects, &entry.cwd, &fresh_id);
+            (fresh_id.clone(), fresh_path, false, Some(fresh_id))
+        } else {
+            let provider_id = existing_provider_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            // Where the conversation's file is, not where a conversation started
+            // in this folder would be: a resumed one is still written where it
+            // began, which a renamed workspace no longer derives (#250).
+            let path = existing_path.unwrap_or_else(|| claude::transcript::locate_in(&projects, &entry.cwd, &provider_id));
+            let resume = tab.provider_session_id.is_some() && path.is_file();
+            let minted = tab.provider_session_id.is_none().then_some(provider_id.clone());
+            (provider_id, path, resume, minted)
+        };
         // A fork is made from its parent until it has a file of its own, and
         // only while the parent has one to make it from.
         let fork_from = if resume { None } else { tab.fork_from.clone().filter(|parent| claude::transcript::locate_in(&projects, &entry.cwd, parent).is_file()) };
@@ -8283,7 +8381,7 @@ impl SessionManager {
             command,
             model: route_model.filter(|model| *model != tab.model),
             tail: tui::Tail::opening(path, claude::transcript::decode_line, carried).marking(claude::transcript::decode_marked),
-            minted: tab.provider_session_id.is_none().then_some(provider_id),
+            minted,
             transcript_root,
             conversation: Some(conversation),
             restart,
@@ -8362,7 +8460,10 @@ impl SessionManager {
                 }
             }
         }
-        let rollout = resume.as_deref().and_then(|id| codex::home::find_rollout(&home, id));
+        let rollout = resume
+            .as_deref()
+            .and_then(|id| codex::home::find_rollout(&home, id))
+            .filter(|path| !recovery::is_corrupted_jsonl(path));
         // Resuming an id Codex cannot find fails the launch outright, so the
         // tab starts a new conversation, and says what that cost. A tab with
         // no id yet never had a rollout of its own: a prompt it sent that
@@ -9417,6 +9518,37 @@ impl SessionManager {
                     }
                     return;
                 }
+                InputWait::TimedOut { choice } => {
+                    let mut rt = rt_arc.lock().unwrap();
+                    match seq {
+                        Some(seq) => {
+                            manager.prompt_withdrawn(&mut rt, seq, receipt.map(|(_, receipt)| receipt));
+                            // Move local host prompts into the paused held queue so the user
+                            // can clear/answer the terminal and send without retyping.
+                            if shared.is_none() && mobile.is_none() && !tui::is_slash_command(&text) {
+                                let mut queue = rt.held_queue.clone();
+                                queue.items.push(crate::session::held::Item {
+                                    id: uuid::Uuid::now_v7().to_string(),
+                                    text: text.clone(),
+                                    images: Vec::new(),
+                                    files: Vec::new(),
+                                    replaces: Some(seq),
+                                });
+                                queue.paused = true;
+                                queue.next = None;
+                                queue.error = Some(if choice {
+                                    "The agent waited on a terminal prompt for 20s, so this message was moved to the held queue. Answer it in the terminal, then click Resume or Send now.".into()
+                                } else {
+                                    "The agent's input box stayed occupied for 20s, so this message was moved to the held queue. Clear or send the text in the terminal, then click Resume or Send now.".into()
+                                });
+                                let _ = manager.save_held(&mut rt, queue);
+                            }
+                            manager.needs_recovery(&mut rt, RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery);
+                        }
+                        None => manager.command_not_typed(&mut rt, &text),
+                    }
+                    return;
+                }
             };
             // The last look before anything is typed: a stop since this was
             // sent withdraws it, whatever it waited on (#746). From here on
@@ -9681,14 +9813,28 @@ impl SessionManager {
             if Instant::now() >= deadline {
                 return blocked().map_or(Readiness::TimedOut, Readiness::Blocked);
             }
-            if self.terminals.quiet_for(pane).is_some_and(|q| q >= tui::READY_QUIET) {
-                if let Some(message) = blocked() {
-                    return Readiness::Blocked(message);
+            if let Some(quiet) = self.terminals.quiet_for(pane) {
+                // Codex fires no SessionStart hook before the first prompt, so once
+                // its interactive composer is already painted empty and settled for
+                // READY_SETTLE (300ms), skip the remaining ~2.7s READY_QUIET wait.
+                if !ready.announces_start()
+                    && quiet >= tui::READY_SETTLE
+                    && matches!(self.terminals.screen(pane, codex::pty::composer), Some(tui::Composer::Empty))
+                {
+                    if let Some(message) = blocked() {
+                        return Readiness::Blocked(message);
+                    }
+                    return Readiness::Ready;
                 }
-                if ready.announces_start() {
-                    log::warn!("[{pane}] never ran its SessionStart hook; falling back to quiet output");
+                if quiet >= tui::READY_QUIET {
+                    if let Some(message) = blocked() {
+                        return Readiness::Blocked(message);
+                    }
+                    if ready.announces_start() {
+                        log::warn!("[{pane}] never ran its SessionStart hook; falling back to quiet output");
+                    }
+                    return Readiness::Ready;
                 }
-                return Readiness::Ready;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -9753,6 +9899,8 @@ impl SessionManager {
         // prompt has been said to be waiting on it since.
         let mut held_since: Option<Instant> = None;
         let mut waiting = false;
+        let mut last_choice = false;
+        let max_wait = input_occupied_timeout();
         let outcome = loop {
             match self.terminals.screen(pane, reader).unwrap_or(tui::Composer::Unseen) {
                 tui::Composer::Empty => break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" }),
@@ -9760,6 +9908,7 @@ impl SessionManager {
                 tui::Composer::Unseen => {}
                 screen @ (tui::Composer::Holds(_) | tui::Composer::Choice) => {
                     let choice = matches!(screen, tui::Composer::Choice);
+                    last_choice = choice;
                     let since = *held_since.get_or_insert_with(Instant::now);
                     if waiting {
                         self.input_reason(&mut rt_arc.lock().unwrap(), choice);
@@ -9776,6 +9925,12 @@ impl SessionManager {
                         waiting = true;
                         self.input_waits(&mut rt_arc.lock().unwrap(), seq, choice);
                     }
+                }
+            }
+            if let Some(since) = held_since {
+                if since.elapsed() >= max_wait {
+                    stage("input_occupied_timeout", serde_json::json!({ "choice": last_choice, "timeout_ms": max_wait.as_millis() as u64 }));
+                    break InputWait::TimedOut { choice: last_choice };
                 }
             }
             if revoked() {
@@ -9801,7 +9956,7 @@ impl SessionManager {
             *held = Some(ticket.take());
         };
         if waiting {
-            let withdrawn = matches!(outcome, InputWait::Withdrawn).then_some(seq).flatten();
+            let withdrawn = matches!(outcome, InputWait::Withdrawn | InputWait::TimedOut { .. }).then_some(seq).flatten();
             self.input_free(&mut rt_arc.lock().unwrap(), withdrawn);
         }
         outcome
@@ -12221,8 +12376,8 @@ mod tests {
         );
 
         let rt_arc = manager.runtime("s-cp", "t1").unwrap();
-        // Start turn: `observe_checkpoint_with_guard` asserts `rt_arc.try_lock().is_ok()`
-        // right before calling `checkpoints::observe`, proving the mutex is released.
+        // Start turn: checkpoint capture is dispatched asynchronously off the
+        // prompt-send hot path (no synchronous git add -A before returning).
         let prompt_ev = manager.publish_event_unlocked(
             &rt_arc,
             Payload::UserMessage {
@@ -12238,15 +12393,14 @@ mod tests {
             None,
             None,
         );
-        let baseline = match &prompt_ev.payload {
-            Payload::UserMessage { baseline, .. } => baseline.clone().expect("UserMessage.baseline must be populated"),
-            other => panic!("expected UserMessage, got {other:?}"),
-        };
+        // Drain the async start checkpoint before simulating the turn's edit.
+        manager.flush_checkpoints();
 
         // Simulate agent editing a tracked file during the turn.
         std::fs::write(cwd.join("file.txt"), "v2\n").unwrap();
 
-        // Complete turn synchronously outside `Mutex<TabRuntime>`.
+        // Complete turn: TurnCompleted publishes immediately without blocking
+        // under Mutex<TabRuntime>; TurnCheckpoint is emitted asynchronously.
         let completed_ev = manager.publish_event_unlocked(
             &rt_arc,
             Payload::TurnCompleted {
@@ -12261,29 +12415,25 @@ mod tests {
             None,
             None,
         );
-        let head = match &completed_ev.payload {
-            Payload::TurnCompleted { head, .. } => head.clone().expect("TurnCompleted.head must be populated"),
-            other => panic!("expected TurnCompleted, got {other:?}"),
-        };
-        assert_ne!(baseline, head, "turn edit must advance checkpoint head");
+        manager.flush_checkpoints();
 
-        // Verify persisted & emitted ordering: TurnCheckpoint MUST precede TurnCompleted.
+        // Verify TurnCheckpoint is persisted and emitted asynchronously after
+        // TurnCompleted with distinct base and head trees for the turn's edit.
         let persisted = manager.load_events("s-cp", "t1").unwrap();
         let cp_ev = persisted
             .iter()
             .find(|ev| matches!(ev.payload, Payload::TurnCheckpoint { .. }))
-            .expect("TurnCheckpoint must be persisted");
-        assert!(cp_ev.seq < completed_ev.seq, "TurnCheckpoint (seq {}) must precede TurnCompleted (seq {})", cp_ev.seq, completed_ev.seq);
+            .expect("TurnCheckpoint must be persisted asynchronously");
+        assert!(cp_ev.seq > completed_ev.seq, "async TurnCheckpoint (seq {}) is published after TurnCompleted (seq {})", cp_ev.seq, completed_ev.seq);
         match &cp_ev.payload {
-            Payload::TurnCheckpoint { seq, base, head: cp_head } => {
+            Payload::TurnCheckpoint { seq, base, head } => {
                 assert_eq!(*seq, prompt_ev.seq);
-                assert_eq!(base, &baseline);
-                assert_eq!(cp_head, &head);
+                assert_ne!(base, head, "turn edit must advance checkpoint head");
             }
             _ => unreachable!(),
         }
 
-        // Also check emitted broadcast order.
+        // Also check emitted broadcast includes both TurnCompleted and async TurnCheckpoint.
         let mut emitted = Vec::new();
         while let Ok(item) = rx.try_recv() {
             if &*item.event == "agent_event" {
@@ -12291,9 +12441,8 @@ mod tests {
                 emitted.push(ev);
             }
         }
-        let cp_pos = emitted.iter().position(|ev| matches!(ev.payload, Payload::TurnCheckpoint { .. })).unwrap();
-        let done_pos = emitted.iter().position(|ev| matches!(ev.payload, Payload::TurnCompleted { .. })).unwrap();
-        assert!(cp_pos < done_pos, "TurnCheckpoint must be emitted before TurnCompleted");
+        assert!(emitted.iter().any(|ev| matches!(ev.payload, Payload::TurnCompleted { .. })));
+        assert!(emitted.iter().any(|ev| matches!(ev.payload, Payload::TurnCheckpoint { .. })));
     }
 
     #[test]

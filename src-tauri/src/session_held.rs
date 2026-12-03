@@ -13,6 +13,13 @@ pub struct Queue {
     pub next: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Idempotent token minted when the queue pauses on error/crash; required
+    /// for safe resumption without double-sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<String>,
+    /// Item id whose send was interrupted before confirmation; never auto-replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -75,9 +82,11 @@ impl Queue {
 
     pub fn restore(path: &Path) -> Result<Self> {
         let mut queue = Self::replay(&store::read_lines(path)?);
-        let interrupted = queue.sending.take().is_some();
-        if queue.next.take().is_some() || interrupted {
+        let interrupted_id = queue.sending.take();
+        if queue.next.take().is_some() || interrupted_id.is_some() {
             queue.paused = true;
+            queue.uncertain = interrupted_id;
+            queue.resume_token = Some(uuid::Uuid::now_v7().to_string());
             queue.error = Some("Delivery was interrupted. Check whether the agent already received this message before resuming; delete it if it did.".into());
         }
         Ok(queue)
@@ -88,7 +97,7 @@ impl Queue {
     }
 
     fn enabled(&self) -> bool {
-        !self.items.is_empty() && (!self.paused || self.next.is_some()) && self.sending.is_none()
+        !self.items.is_empty() && (!self.paused || self.next.is_some()) && self.sending.is_none() && self.uncertain.is_none()
     }
 
     pub(super) fn keeps_runtime_busy(&self) -> bool {
@@ -242,6 +251,10 @@ impl SessionManager {
                 // (PRO-310): the chat's copy of it is not sent either.
                 withdrawn = queue.items.remove(pos).replaces;
                 if queue.next.as_deref() == Some(&id) { queue.next = None; }
+                if queue.uncertain.as_deref() == Some(&id) {
+                    queue.uncertain = None;
+                    queue.error = None;
+                }
             }
             Change::Move { id, before_id } => {
                 let pos = queue.position(&id)?;
@@ -255,12 +268,23 @@ impl SessionManager {
             Change::Pause { paused } => {
                 queue.paused = paused;
                 queue.error = None;
-                if paused { queue.next = None; }
-                else if !rt.turn_open_for_prompts() { queue.next = queue.items.first().map(|item| item.id.clone()); }
+                if paused {
+                    queue.next = None;
+                    queue.resume_token = Some(uuid::Uuid::now_v7().to_string());
+                } else {
+                    queue.uncertain = None;
+                    queue.resume_token = None;
+                    if !rt.turn_open_for_prompts() { queue.next = queue.items.first().map(|item| item.id.clone()); }
+                }
                 deliver = !paused;
             }
             Change::SendNow { id } => {
                 queue.position(&id)?;
+                if queue.uncertain.as_deref() == Some(&id) {
+                    queue.uncertain = None;
+                    queue.error = None;
+                }
+                queue.resume_token = None;
                 queue.next = Some(id);
                 interrupt = rt.turn_open;
                 deliver = true;

@@ -430,7 +430,8 @@ pub fn observe(session: &str, tab: &str, seq: u64, payload: &mut Payload) -> Res
     ) {
         return Ok(None);
     }
-    locked(session, || {
+    crate::git_limiter::with_lane(crate::git_limiter::GitLane::Checkpoint, || {
+        locked(session, || {
         let entry = index::get(session)?;
         if !git::is_repo(Path::new(&entry.cwd)) {
             return Ok(None);
@@ -503,6 +504,7 @@ pub fn observe(session: &str, tab: &str, seq: u64, payload: &mut Payload) -> Res
         prune_turns(&mut state);
         save(session, tab, &state)?;
         Ok(completed)
+    })
     })
 }
 

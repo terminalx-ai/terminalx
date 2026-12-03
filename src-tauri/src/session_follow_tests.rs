@@ -516,7 +516,7 @@ fn an_agent_tab_becomes_a_terminal_when_its_cli_exits_and_follows_what_is_starte
 
 #[cfg(unix)]
 #[test]
-fn an_exit_in_the_middle_of_a_turn_ends_the_turn_as_interrupted_and_says_so_once() {
+fn an_exit_in_the_middle_of_a_turn_emits_recovery_banner_instead_of_downgrading_to_shell() {
     let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
     let transcript = rig.dir.path().join("claude.jsonl");
     let pane = rig.launched("t1", CliKind::Claude, &transcript);
@@ -524,17 +524,41 @@ fn an_exit_in_the_middle_of_a_turn_ends_the_turn_as_interrupted_and_says_so_once
     rig.wait("a running turn", || rig.status("t1") == TabStatus::InProgress);
 
     rig.exit(&pane);
-    rig.wait("the tab to become a terminal", || rig.tab().follow.front == Front::Terminal);
-    assert_eq!(rig.said("t1"), ["user: a long job", "turn Aborted", "status: Claude Code exited before the turn finished."]);
-    assert!(rig.settled_as_terminal("t1"));
-    // The exit is heard twice, from the pane and from the thread following the transcript, and settled once.
-    rig.wait("a shell in the tab's pane", || rig.manager.terminals.is_running(&pane));
-    std::thread::sleep(tui::POLL_INTERVAL * 3);
-    assert_eq!(rig.said("t1").len(), 3);
-    assert!(rig.settled_as_terminal("t1"));
-    // Opening its log again finds nothing to recover either.
-    rig.manager.load_events(SESSION, "t1").unwrap();
-    assert!(rig.settled_as_terminal("t1"));
+    rig.wait("structured recovery banner", || rig.runtime("t1").lock().unwrap().recovery == Some(RecoveryKind::Failed));
+    assert_eq!(rig.tab().follow.front, Front::Agent, "mid-turn crash must not silently downgrade tab to a plain shell");
+    assert_eq!(rig.status("t1"), TabStatus::Waiting);
+    assert!(!rig.manager.terminals.is_running(&pane), "must not spawn a plain shell on mid-turn crash");
+    let said = rig.said("t1");
+    assert!(said.iter().any(|s| s == "user: a long job"), "{said:?}");
+    assert!(said.iter().any(|s| s == "turn Error"), "{said:?}");
+    assert!(said.iter().any(|s| s == "status: Claude Code exited before the turn finished."), "{said:?}");
+    // Reloading the log preserves the recovery state.
+    let events = rig.manager.load_events(SESSION, "t1").unwrap();
+    assert_eq!(recovery::from_history(&events), Some(RecoveryKind::Failed));
+}
+
+#[cfg(unix)]
+#[test]
+fn corrupted_resume_startup_crash_falls_back_to_fresh_session() {
+    let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
+    let transcript = rig.dir.path().join("claude.jsonl");
+    let pane = rig.launched_running("t1", CliKind::Claude, &transcript, "sh -c 'echo \"Error: corrupted session file\"; exit 1'");
+    {
+        let rt_arc = rig.runtime("t1");
+        let mut rt = rt_arc.lock().unwrap();
+        rt.turn_open = true;
+        if let Engine::Cli(cli) = &mut rt.engine {
+            cli.command = format!("claude --resume {CLAUDE_ID}");
+        }
+    }
+    rig.wait("fresh-session fallback recovery", || rig.runtime("t1").lock().unwrap().recovery == Some(RecoveryKind::Unsent));
+    assert_eq!(
+        rig.tab().provider_session_id,
+        None,
+        "corrupted provider_session_id must be cleared so retry launches a fresh session"
+    );
+    assert_eq!(rig.tab().follow.front, Front::Agent);
+    assert!(!rig.manager.terminals.is_running(&pane));
 }
 
 #[cfg(unix)]

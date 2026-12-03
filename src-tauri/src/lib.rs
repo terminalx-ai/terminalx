@@ -159,6 +159,8 @@ mod branch_overview;
 mod branch_rename;
 mod branch_step;
 mod git;
+mod git_limiter;
+mod checkpoint_worker;
 mod github_pat;
 mod linear_oauth;
 mod fork_allocation;

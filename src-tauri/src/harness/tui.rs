@@ -226,6 +226,10 @@ pub const INPUT_POLL: Duration = Duration::from_millis(250);
 /// typed into it is said to be waiting. A CLI that has just taken the prompt
 /// before it is still drawing its box empty.
 pub const INPUT_SETTLE: Duration = Duration::from_secs(1);
+/// Maximum time a prompt waits behind an occupied CLI input box before timing
+/// out and falling back to actionable recovery / held queue instead of hanging
+/// indefinitely.
+pub const INPUT_OCCUPIED_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Whether the CLI read what was written into its pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

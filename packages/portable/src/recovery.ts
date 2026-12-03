@@ -3,6 +3,7 @@ import type { AgentEvent, RecoveryKind } from "./events";
 export const RECOVERY_MESSAGES: Record<RecoveryKind, string> = {
   capacity: "The provider is at capacity. Retry or choose another available model.",
   usage_limit: "Your plan's usage limit is reached. Wait for it to reset, or continue on another model.",
+  context_limit: "This chat reached the model's context limit. Compact the conversation to free up room here, or continue in a new session.",
   tool: "A tool or command failed. Review its outcome before continuing.",
   timeout: "No progress was confirmed before the timeout. The process outcome is unknown.",
   delivery_unconfirmed: "Prompt delivery could not be confirmed. Check the terminal: if your message is still in the agent's input, press Enter there to send it. To resend instead, stop the session, then press Up in the composer to recall your message.",
@@ -73,6 +74,7 @@ export function isContextLimitError(message: string, detail?: string): boolean {
 export function classifyRecovery(message: string): RecoveryKind {
   // The agents' own sign-in wording only, as `recovery.rs` reads it: another service's 401 is that tool's failure.
   if (/run \/login|authentication_failed|oauth token has expired|run codex login|agent is signed out/i.test(message)) return "signed_out";
+  if (CONTEXT_LIMIT_PATTERN.test(message)) return "context_limit";
   if (/usage.?limit|hit your|limit reached|quota/i.test(message)) return "usage_limit";
   if (/capacity|overloaded|rate.?limit|too many requests|429|529/i.test(message)) return "capacity";
   if (/timeout|timed out|no progress/i.test(message)) return "timeout";
@@ -126,12 +128,12 @@ export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = fa
 }): RecoveryOffer {
   const open = asks === 0;
   return {
-    title: asks ? "Waiting for input" : kind === "usage_limit" ? "Usage limit reached" : kind === "signed_out" ? "Signed out" : kind === "unsent" ? "Prompt not received" : kind ? "Needs attention" : "Waiting for input",
+    title: asks ? "Waiting for input" : kind === "usage_limit" ? "Usage limit reached" : kind === "context_limit" ? "Context limit reached" : kind === "signed_out" ? "Signed out" : kind === "unsent" ? "Prompt not received" : kind ? "Needs attention" : "Waiting for input",
     message: kind ? (native ? NATIVE_RECOVERY_MESSAGES[kind] : undefined) ?? RECOVERY_MESSAGES[kind]
       : asks ? "Review the pending request to continue." : native ? NATIVE_WAITING : "Check the terminal for a pending decision, or stop the session.",
     signIn: kind === "signed_out" && canSignIn && open,
     resend: kind === "unsent" && canResend && open,
-    retry: kind && kind !== "usage_limit" && kind !== "permission_expired" && kind !== "delivery_unconfirmed" && kind !== "unsent" && open
+    retry: kind && kind !== "usage_limit" && kind !== "context_limit" && kind !== "permission_expired" && kind !== "delivery_unconfirmed" && kind !== "unsent" && open
       ? (kind === "signed_out" ? "Retry" : "Retry safely") : null,
     // "continue" only where the turn has ended or the agent's process has gone (a send starts it again): a usage
     // limit once its window has reset, and signed out as the step after signing in. Not on a turn still open (a
