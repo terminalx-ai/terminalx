@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { PageElement } from "@/lib/browserAnnotations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { PageInputEvent } from "@/lib/browserInput";
@@ -235,6 +236,18 @@ export async function elementAtPagePoint(pageId: string, x: number, y: number): 
   try {
     const result = await invoke<string | null>("browser_element_at", { pageId, x, y });
     return typeof result === "string" && result.trim() ? result.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The element at `(x, y)` CSS pixels on the live page, for the annotation overlay's Element tool (7.6). */
+export async function elementInfoAtPagePoint(pageId: string, x: number, y: number, full = true): Promise<PageElement | null> {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  try {
+    // While hovering only where it is and its selector are needed: its HTML is not read.
+    const result = await invoke<PageElement | null>("browser_element_info", { pageId, x, y, full });
+    return result && typeof result.tag === "string" && result.rect ? result : null;
   } catch {
     return null;
   }

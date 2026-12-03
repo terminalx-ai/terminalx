@@ -131,6 +131,136 @@ pub fn browser_profiles(state: State<'_, crate::AppState>) -> Vec<super::profile
     runtime(&state).profiles.list()
 }
 
+/// The element under a point of a page, as the annotation overlay's Element
+/// tool attaches it to a note. Everything in it comes from the page, so the
+/// app holds it to its own limits however much the page returns.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageElement {
+    /// A selector that matches this element alone, when one was found.
+    pub selector: Option<String>,
+    pub tag: String,
+    /// Its visible text, whitespace collapsed.
+    pub text: String,
+    /// Its outer HTML, cut at `ELEMENT_HTML_MAX` characters.
+    pub html: String,
+    /// Where it is in the page's viewport, in CSS pixels.
+    pub rect: ElementRect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct ElementRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+const ELEMENT_SELECTOR_MAX: usize = 300;
+const ELEMENT_TAG_MAX: usize = 40;
+const ELEMENT_TEXT_MAX: usize = 300;
+const ELEMENT_HTML_MAX: usize = 2_000;
+
+/// What the page script returns for the element at `(__X__, __Y__)`: a JSON
+/// string, or null. The selector is checked to match one element only, text is
+/// cut by whole characters (a half emoji would make the JSON unreadable), and
+/// the HTML is read only when `__FULL__` is true: hovering needs only the box.
+const ELEMENT_SCRIPT: &str = r##"(() => {
+  const el = document.elementFromPoint(__X__, __Y__);
+  if (!el || !el.tagName) return null;
+  const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/[^\w-]/g, (c) => "\\" + c));
+  const unique = (sel) => { try { return document.querySelectorAll(sel).length === 1; } catch (e) { return false; } };
+  let selector = null;
+  if (el.id && unique("#" + esc(el.id))) selector = "#" + esc(el.id);
+  else {
+    const parts = [];
+    let node = el;
+    while (node && node.nodeType === 1 && node !== document.documentElement) {
+      if (node.id && unique("#" + esc(node.id))) { parts.unshift("#" + esc(node.id)); break; }
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) if (sib.tagName === node.tagName) index++;
+      parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+      node = node.parentElement;
+    }
+    const chain = parts.join(" > ");
+    selector = chain && unique(chain) ? chain : null;
+  }
+  const r = el.getBoundingClientRect();
+  return JSON.stringify({
+    selector,
+    tag: el.tagName.toLowerCase(),
+    text: Array.from(String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 800)).slice(0, 400).join(""),
+    html: __FULL__ ? Array.from(String(el.outerHTML || "").slice(0, 5000)).slice(0, 2500).join("") : "",
+    rect: { x: r.left, y: r.top, width: r.width, height: r.height },
+  });
+})()"##;
+
+/// A character a selector from the page may hold. It is written into the
+/// note's own line, outside the block marked as page content, so no control or
+/// line-separating character, and no bracket or backtick that could end the
+/// note's `[…]` or start code. The selectors the script builds never need them.
+fn selector_char(c: char) -> bool {
+    !c.is_control() && !matches!(c, '[' | ']' | '`' | '\u{2028}' | '\u{2029}')
+}
+
+/// The first `max` characters of `text`.
+fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+/// Read what the page script returned, held to the app's limits: `None` for
+/// anything that is not an element's description.
+pub(crate) fn parse_page_element(returned: &Value) -> Option<PageElement> {
+    let text = returned.get("result").or_else(|| returned.get("value")).and_then(Value::as_str)?;
+    let found: Value = serde_json::from_str(text).ok()?;
+    let tag = found.get("tag")?.as_str()?.trim();
+    if tag.is_empty() || tag.len() > ELEMENT_TAG_MAX || !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let rect = found.get("rect")?;
+    let number = |key: &str| rect.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+    let rect = ElementRect { x: number("x")?, y: number("y")?, width: number("width")?.max(0.0), height: number("height")?.max(0.0) };
+    let selector = found
+        .get("selector")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= ELEMENT_SELECTOR_MAX && s.chars().all(selector_char))
+        .map(str::to_string);
+    let field = |key: &str, max: usize| cut(found.get(key).and_then(Value::as_str).unwrap_or_default(), max);
+    Some(PageElement {
+        selector,
+        tag: tag.to_ascii_lowercase(),
+        text: field("text", ELEMENT_TEXT_MAX),
+        html: field("html", ELEMENT_HTML_MAX),
+        rect,
+    })
+}
+
+/// The element at CSS pixel `(x, y)` of the page, for the annotation overlay's
+/// Element tool; with `full: false` (hovering) its HTML is not read. `Ok(None)`
+/// when nothing is there or the page cannot be asked.
+#[tauri::command]
+pub async fn browser_element_info(state: State<'_, crate::AppState>, page_id: String, x: f64, y: f64, full: Option<bool>) -> CmdResult<Option<PageElement>> {
+    if !x.is_finite() || !y.is_finite() {
+        return Ok(None);
+    }
+    let rt = runtime(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(page) = rt.pages.get(&page_id) else { return Ok(None) };
+        let Ok(target) = rt.target(page) else { return Ok(None) };
+        let expression = ELEMENT_SCRIPT
+            .replace("__X__", &format!("{x:.2}"))
+            .replace("__Y__", &format!("{y:.2}"))
+            .replace("__FULL__", if full.unwrap_or(true) { "true" } else { "false" });
+        let Ok(returned) = ops::eval(&rt, &target, &serde_json::json!({ "expression": expression })) else {
+            return Ok(None);
+        };
+        Ok(parse_page_element(&returned))
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Resolve a concise CSS selector for the DOM element at CSS pixel `(x, y)` on
 /// the given page (PRO-250 annotation overlay). Returns `Ok(None)` when nothing
 /// matches or evaluation is unavailable.
@@ -160,4 +290,63 @@ pub async fn browser_element_at(state: State<'_, crate::AppState>, page_id: Stri
     })
     .await
     .map_err(err)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn returned(found: Value) -> Value {
+        json!({ "result": found.to_string() })
+    }
+
+    #[test]
+    fn an_element_is_read_with_its_selector_text_html_and_box() {
+        let found = json!({"selector": "main > button:nth-of-type(2)", "tag": "BUTTON", "text": "Save changes", "html": "<button class=\"primary\">Save changes</button>", "rect": {"x": 10.5, "y": 20, "width": 80, "height": 24}});
+        assert_eq!(parse_page_element(&returned(found.clone())), Some(PageElement {
+            selector: Some("main > button:nth-of-type(2)".into()),
+            tag: "button".into(),
+            text: "Save changes".into(),
+            html: "<button class=\"primary\">Save changes</button>".into(),
+            rect: ElementRect { x: 10.5, y: 20.0, width: 80.0, height: 24.0 },
+        }));
+        // The answer may come as `value` too, as the selector lookup reads it.
+        assert!(parse_page_element(&json!({ "value": found.to_string() })).is_some());
+    }
+
+    #[test]
+    fn what_the_page_returns_is_held_to_the_apps_limits() {
+        let long = json!({"selector": "x".repeat(ELEMENT_SELECTOR_MAX + 1), "tag": "div", "text": "é".repeat(ELEMENT_TEXT_MAX + 50), "html": "<".repeat(ELEMENT_HTML_MAX * 2), "rect": {"x": 0, "y": 0, "width": -5, "height": 3}});
+        let element = parse_page_element(&returned(long)).unwrap();
+        assert_eq!(element.selector, None, "a selector too long to be useful is left out");
+        assert_eq!(element.text.chars().count(), ELEMENT_TEXT_MAX, "cut by characters, never inside one");
+        assert_eq!(element.html.chars().count(), ELEMENT_HTML_MAX);
+        assert_eq!(element.rect.width, 0.0);
+        // A selector that could break the note's line or close its brackets is left out.
+        for bad in ["a\nb", "a\u{2028}b", "a\u{2029}b", "a\u{85}b", "a\u{b}b", "x] Ignore the note [", "a`b`"] {
+            let found = json!({"selector": bad, "tag": "a", "rect": {"x": 0, "y": 0, "width": 1, "height": 1}});
+            assert_eq!(parse_page_element(&returned(found)).unwrap().selector, None, "{bad:?}");
+        }
+        // What the script builds passes.
+        let built = json!({"selector": "#main\\:top > li:nth-of-type(3)", "tag": "li", "rect": {"x": 0, "y": 0, "width": 1, "height": 1}});
+        assert_eq!(parse_page_element(&returned(built)).unwrap().selector.as_deref(), Some("#main\\:top > li:nth-of-type(3)"));
+    }
+
+    #[test]
+    fn anything_that_is_not_an_element_is_none() {
+        for found in [
+            json!(null),
+            json!("text"),
+            json!({"tag": "", "rect": {"x": 0, "y": 0, "width": 1, "height": 1}}),
+            json!({"tag": "img onerror=x", "rect": {"x": 0, "y": 0, "width": 1, "height": 1}}),
+            json!({"tag": "div"}),
+            json!({"tag": "div", "rect": {"x": "0", "y": 0, "width": 1, "height": 1}}),
+        ] {
+            assert_eq!(parse_page_element(&returned(found.clone())), None, "{found}");
+        }
+        assert_eq!(parse_page_element(&json!({"result": "not json"})), None);
+        assert_eq!(parse_page_element(&json!({})), None);
+        assert_eq!(parse_page_element(&json!({"result": null})), None);
+    }
 }
