@@ -153,6 +153,7 @@ mod media_types;
 mod attachments;
 pub mod artifacts;
 pub mod artifact_preview;
+pub mod enterprise_secrets;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
 mod artifacts_commands;
@@ -1667,6 +1668,8 @@ pub fn run() {
             swarm_board::commands::swarm_kill_worker,
             voice_duplex::commands::voice_model_status,
             voice_duplex::commands::format_voice_speak_output,
+            enterprise_secrets::parse_op_secret_ref,
+            enterprise_secrets::evaluate_dpop_scope_narrowing,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());

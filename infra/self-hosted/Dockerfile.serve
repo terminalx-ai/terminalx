@@ -1,0 +1,82 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage hardened container image for headless `terminalx-serve` (PRO-619).
+# Supports linux/amd64 and linux/arm64 via `docker buildx build --platform linux/amd64,linux/arm64`.
+
+ARG RUST_VERSION=1.100.0
+ARG DEBIAN_SUITE=bookworm
+
+# ---------------------------------------------------------------------------
+# Stage 1: Build headless `terminalx-serve` (--no-default-features)
+# ---------------------------------------------------------------------------
+FROM rust:${RUST_VERSION}-${DEBIAN_SUITE} AS builder
+
+WORKDIR /src
+
+# Install native build prerequisites for OpenSSL / pkg-config if needed by TLS crates.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        pkg-config \
+        libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy Rust workspace manifests and source.
+COPY rust-toolchain.toml ./
+COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
+COPY src-tauri/serve/Cargo.toml ./src-tauri/serve/
+COPY src-tauri/src ./src-tauri/src
+COPY src-tauri/serve/src ./src-tauri/serve/src
+COPY src-tauri/build.rs ./src-tauri/build.rs
+
+# Build only the headless `terminalx-serve` runtime (no WebView, GTK, or audio).
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build \
+        --release \
+        --locked \
+        --manifest-path src-tauri/Cargo.toml \
+        --no-default-features \
+        -p terminalx-serve \
+    && install -Dm0755 src-tauri/target/release/terminalx-serve /out/terminalx-serve
+
+# ---------------------------------------------------------------------------
+# Stage 2: Minimal hardened non-root runtime image (UID 10001, read-only rootfs ready)
+# ---------------------------------------------------------------------------
+FROM debian:${DEBIAN_SUITE}-slim AS runtime
+
+ARG TARGETARCH
+
+LABEL org.opencontainers.image.title="terminalx-serve" \
+      org.opencontainers.image.description="Hardened headless TerminalX runtime for self-hosted and cloud workspaces" \
+      org.opencontainers.image.source="https://github.com/terminalx/terminalx" \
+      org.opencontainers.image.licenses="MIT"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        git \
+        openssh-client \
+        tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 --system terminalx \
+    && useradd --uid 10001 --gid 10001 --system --home-dir /run/terminalx/home --shell /usr/sbin/nologin terminalx \
+    && install -d -o 10001 -g 10001 -m 0750 /var/lib/terminalx /run/terminalx /run/terminalx/home /run/terminalx/tmp /workspaces
+
+COPY --from=builder /out/terminalx-serve /usr/local/bin/terminalx-serve
+
+ENV TERMINALX_HOME=/var/lib/terminalx \
+    HOME=/run/terminalx/home \
+    TMPDIR=/run/terminalx/tmp \
+    XDG_RUNTIME_DIR=/run/terminalx \
+    RUST_LOG=info
+
+EXPOSE 6768
+
+USER 10001:10001
+WORKDIR /workspaces
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/bin/sh", "-c", "/usr/local/bin/terminalx-serve --version >/dev/null 2>&1 && test -d \"$TERMINALX_HOME\""]
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/terminalx-serve"]
+CMD ["--data-dir", "/var/lib/terminalx"]
