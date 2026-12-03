@@ -3311,7 +3311,8 @@ export interface BranchContributor {
   last: string;
 }
 
-export type ProjectForge = "github" | "githubUnavailable" | "localOnly";
+/** `gitlab` and `gitlabUnavailable` (glab missing or signed out) only with Settings → Experimental → GitLab on. */
+export type ProjectForge = "github" | "githubUnavailable" | "gitlab" | "gitlabUnavailable" | "localOnly";
 
 /** A checkout's branch against the branch it merges into, read from refs already here. */
 export interface BranchOverview {
@@ -3361,6 +3362,8 @@ export interface PullRequest {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** Absent on older workspace runtimes. */
   mergeState?: string;
+  /** Why the forge says it cannot merge yet, in its own words: GitLab's detailed merge status. */
+  mergeBlockedBy?: string | null;
   mergeQueueEnabled?: boolean | null;
   mergeQueueEntry?: { position: number; state: string } | null;
   autoMergeEnabled?: boolean;
@@ -3451,6 +3454,8 @@ export interface GitHubConnectionStatus {
   state: "missing" | "signed_out" | "connected" | "unavailable";
   details: string | null;
   hostname?: string;
+  /** Who the forge's command line is signed in as, when it says (GitLab). */
+  account?: string | null;
 }
 
 export interface AccountGithubIdentity {
@@ -3492,6 +3497,11 @@ export interface ActiveForwardWorkspace {
   workspaceId?: string | null;
   forwardCount: number;
 }
+
+/** The GitLab CLI, for Settings → Integrations while Settings → Experimental → GitLab is on. */
+export const glab = {
+  connectionStatus: () => invoke<GitHubConnectionStatus>("glab_connection_status"),
+};
 
 export const gh = {
   checkAuthority: () => invoke<CheckAuthority>("pr_check_authority"),
@@ -4172,6 +4182,8 @@ export interface ExperimentalSettings {
   customAgents?: boolean;
   /** Jira Cloud as a read-only issue tracker on the Issues page. */
   jira?: boolean;
+  /** GitLab merge requests in the side panel for a project whose remote is on GitLab. */
+  gitlab?: boolean;
   /** Bots, AI employees with standing roles (PRO-459). Off, the app shows nothing of them and `terminalx bots` says so. */
   bots?: boolean;
   /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
@@ -4230,6 +4242,7 @@ export const experimental = {
   setCursor: (cursor: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { cursor }),
   setCustomAgents: (customAgents: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { customAgents }),
   setJira: (jira: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { jira }),
+  setGitlab: (gitlab: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { gitlab }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
   setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),

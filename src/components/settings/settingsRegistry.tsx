@@ -696,6 +696,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.jira" },
   }),
   defineSetting({
+    id: "experimental.gitlab", section: "experimental", title: "GitLab",
+    description: "Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself. Off, such a project offers local merges only.",
+    searchTerms: ["experimental", "gitlab", "merge requests", "pull requests", "forge"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.gitlab" },
+  }),
+  defineSetting({
     id: "experimental.localVmTasks", section: "experimental", title: "Local VM tasks",
     description: LOCAL_VM_TASKS_DESCRIPTION,
     searchTerms: ["experimental", "local vm", "vm", "virtual machine", "computer", "desktop", "tasks", "guest", "linux", "macos"], scope: "user",
@@ -1081,6 +1087,12 @@ export const SETTINGS_ROWS = [
     description: "Connect a Jira Cloud site with your e-mail and an API token to read its issues. Shown while Settings → Experimental → Jira is on.",
     searchTerms: ["integrations", "connections", "jira", "atlassian", "api token"], scope: "user",
     storage: { kind: "system", location: secretStore }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.gitlab", section: "integrations", title: "GitLab",
+    description: "Merge requests go through the GitLab CLI (glab) and its sign-in. Shown while Settings → Experimental → GitLab is on.",
+    searchTerms: ["integrations", "connections", "gitlab", "glab", "merge requests"], scope: "user",
+    storage: { kind: "system", location: "GitLab CLI credentials" }, layout: "content",
   }),
   defineSetting({
     id: "integrations.portForwardingOneAtATime", section: "integrations", title: "One workspace at a time",

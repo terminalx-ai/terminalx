@@ -13,7 +13,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
-import { LocalGitHubConnection } from "@/components/changes/GitRecovery";
+import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/changes/GitRecovery";
 import { AgentsPanel } from "./AgentsPanel";
 import { Markdown } from "@/components/chat/Markdown";
 import { cn } from "@/lib/cn";
@@ -524,7 +524,9 @@ export function IntegrationsTab() {
   const activeOrgId = account.state === "signed-in" ? account.identity?.organizationId ?? null : null;
   const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
   const [githubManageOpen, setGithubManageOpen] = useState(false);
-  const jiraOn = useExperimentalSettings()?.jira === true;
+  const experimentalSettings = useExperimentalSettings();
+  const jiraOn = experimentalSettings?.jira === true;
+  const gitlabOn = experimentalSettings?.gitlab === true;
 
   const loadGithub = async (refresh = false) => {
     try {
@@ -584,6 +586,15 @@ export function IntegrationsTab() {
           <RegisteredSetting setting="integrations.jira">
             <div>
               <JiraAccountRow revision={revision} />
+            </div>
+          </RegisteredSetting>
+        )}
+        {gitlabOn && (
+          <RegisteredSetting setting="integrations.gitlab">
+            <div className="py-3">
+              <div className="text-xs font-medium">GitLab</div>
+              <p className="mt-0.5 text-xs text-muted-foreground">Merge requests go through the GitLab CLI (glab). Sign in with <code className="font-mono">glab auth login</code> in a terminal.</p>
+              <LocalGitLabConnection />
             </div>
           </RegisteredSetting>
         )}

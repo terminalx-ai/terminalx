@@ -811,6 +811,9 @@ pub struct ExperimentalSettings {
     /// Issues page lists a Jira project's issues and a session can start from
     /// one. Off, Jira is not offered and its issues are not read.
     pub jira: bool,
+    /// GitLab merge requests in the side panel for a project whose remote is
+    /// on GitLab. Off, such a project offers local merges only, as before.
+    pub gitlab: bool,
     /// Bots (PRO-459): AI employees with standing roles. Off, the app shows
     /// nothing of them, its bot commands refuse, and `terminalx bots` says
     /// the feature is off.
@@ -843,6 +846,7 @@ impl Default for ExperimentalSettings {
             cursor: false,
             custom_agents: false,
             jira: false,
+            gitlab: false,
             bots: false,
             matrix_working_indicator: false,
             agent_tools_mcp: true,
@@ -1249,7 +1253,7 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);

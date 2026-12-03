@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   setCursor: vi.fn(),
   setCustomAgents: vi.fn(),
   setJira: vi.fn(),
+  setGitlab: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -22,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -51,6 +52,7 @@ beforeEach(() => {
   mocks.setCursor.mockReset();
   mocks.setCustomAgents.mockReset();
   mocks.setJira.mockReset();
+  mocks.setGitlab.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();
@@ -366,5 +368,30 @@ describe("Settings → Experimental: Jira", () => {
     expect(jira().getAttribute("aria-checked")).toBe("false");
     mocks.listeners.get("experimental_settings_changed")?.({ payload: { jira: true } });
     await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));
+  });
+});
+
+describe("Settings → Experimental: GitLab", () => {
+  const gitlab = () => screen.getByRole("switch", { name: "GitLab" });
+
+  it("is off by default, says what it shows, and turns on without touching another switch", async () => {
+    mocks.setGitlab.mockResolvedValue({ nativeCodex: false, gitlab: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(gitlab().hasAttribute("disabled")).toBe(false));
+    expect(gitlab().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself.");
+    fireEvent.click(gitlab());
+    await waitFor(() => expect(mocks.setGitlab).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(gitlab().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setJira).not.toHaveBeenCalled();
+  });
+
+  it("goes back when the change fails", async () => {
+    mocks.setGitlab.mockRejectedValue(new Error("settings.json is read only"));
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(gitlab().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(gitlab());
+    await screen.findByText("settings.json is read only");
+    expect(gitlab().getAttribute("aria-checked")).toBe("false");
   });
 });

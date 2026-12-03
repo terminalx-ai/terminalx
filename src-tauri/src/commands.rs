@@ -4533,9 +4533,17 @@ pub async fn git_add_remote(window: tauri::WebviewWindow, cwd: String, url: Stri
     tauri::async_runtime::spawn_blocking(move || git::add_remote(Path::new(&cwd), &url).map_err(err)).await.map_err(err)?
 }
 
+/// The GitLab CLI's sign-in, for Settings → Integrations while
+/// Settings → Experimental → GitLab is on.
+#[tauri::command]
+pub async fn glab_connection_status() -> CmdResult<crate::github::ConnectionStatus> {
+    use crate::forge::Forge;
+    github_work(move || crate::forge::gitlab::GitlabForge.connection_status(None).map_err(err)).await.map_err(err)?
+}
+
 #[tauri::command]
 pub async fn gh_connection_status(cwd: Option<String>) -> CmdResult<crate::github::ConnectionStatus> {
-    github_work(move || crate::github::connection_status(cwd.as_deref().map(Path::new))).await.map_err(err)
+    github_work(move || crate::forge::for_project(cwd.as_deref().map(Path::new)).and_then(|forge| forge.connection_status(cwd.as_deref().map(Path::new))).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4830,7 +4838,7 @@ pub async fn pr_associations_batch(session_keys: Vec<String>) -> CmdResult<std::
 
 #[tauri::command]
 pub async fn pr_list(cwd: String, branch: String, authority: Option<crate::data_privacy::Ticket>) -> CmdResult<Vec<crate::github::PullRequest>> {
-    github_action_work(authority, move || crate::github::panel_prs_for_branch(Path::new(&cwd), &branch).map_err(err)).await.map_err(err)?
+    github_action_work(authority, move || crate::forge::for_project(Some(Path::new(&cwd))).and_then(|forge| forge.prs_for_branch(Path::new(&cwd), &branch)).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4840,7 +4848,7 @@ pub async fn pr_landed(cwd: String) -> CmdResult<crate::landed::Landed> {
 
 #[tauri::command]
 pub async fn pr_details(cwd: String, number: u64, url: Option<String>, authority: Option<crate::data_privacy::Ticket>) -> CmdResult<crate::github::PullRequest> {
-    github_action_work(authority, move || crate::github::panel_pr_details(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
+    github_action_work(authority, move || crate::forge::for_project(Some(Path::new(&cwd))).and_then(|forge| forge.pr_details(Path::new(&cwd), number, url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 /// Capture once at the start of a desktop Actions click/shortcut. The owner
@@ -4906,9 +4914,14 @@ pub async fn pr_review_reply(url: String, thread_id: String, body: String) -> Cm
 #[tauri::command]
 pub async fn pr_create(cwd: String, title: String, body: String, base: Option<String>, draft: bool, session_id: Option<String>) -> CmdResult<String> {
     github_work(move || {
-        let url = crate::github::create_pr(Path::new(&cwd), &title, &body, base.as_deref(), draft).map_err(err)?;
+        let forge = crate::forge::for_project(Some(Path::new(&cwd))).map_err(err)?;
+        let url = forge.create_pr(Path::new(&cwd), &title, &body, base.as_deref(), draft).map_err(err)?;
         if let Some(session) = session_id {
-            crate::pr_associations::record_local(&session, Path::new(&cwd), &url, &crate::git::current_branch(Path::new(&cwd)).unwrap_or_default())
+            let record = match forge.kind() {
+                crate::forge::ForgeKind::Github => crate::pr_associations::record_local,
+                crate::forge::ForgeKind::Gitlab => crate::pr_associations::record_local_gitlab,
+            };
+            record(&session, Path::new(&cwd), &url, &crate::git::current_branch(Path::new(&cwd)).unwrap_or_default())
                 .map_err(|error| format!("Created {url}, but saving its session association failed: {error:#}"))?;
         }
         Ok(url)
@@ -4919,12 +4932,12 @@ pub async fn pr_create(cwd: String, title: String, body: String, base: Option<St
 
 #[tauri::command]
 pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>, head_sha: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::merge_associated_pr_at(Path::new(&cwd), number, &method, url.as_deref(), head_sha.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::for_project(Some(Path::new(&cwd))).and_then(|forge| forge.merge(Path::new(&cwd), number, &method, url.as_deref(), head_sha.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
 pub async fn pr_set_auto_merge(cwd: String, number: u64, enable: bool, method: Option<String>, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::set_auto_merge(Path::new(&cwd), number, enable, method.as_deref(), url.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::github_only(Path::new(&cwd)).and_then(|()| crate::github::set_auto_merge(Path::new(&cwd), number, enable, method.as_deref(), url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4958,12 +4971,12 @@ pub async fn graphite_sync(cwd: String) -> CmdResult<crate::graphite::GraphiteSy
 
 #[tauri::command]
 pub async fn pr_delete_branch(cwd: String, number: u64, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::delete_merged_branch(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::github_only(Path::new(&cwd)).and_then(|()| crate::github::delete_merged_branch(Path::new(&cwd), number, url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
 pub async fn pr_ready(cwd: String, number: u64, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::ready_associated_pr(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::github_only(Path::new(&cwd)).and_then(|()| crate::github::ready_associated_pr(Path::new(&cwd), number, url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -7890,6 +7903,7 @@ pub async fn set_experimental_settings(
     cursor: Option<bool>,
     custom_agents: Option<bool>,
     jira: Option<bool>,
+    gitlab: Option<bool>,
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
     agent_tools_mcp: Option<bool>,
@@ -7918,6 +7932,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = jira {
         settings.experimental.jira = on;
+    }
+    if let Some(on) = gitlab {
+        settings.experimental.gitlab = on;
     }
     if let Some(on) = native_codex {
         settings.experimental.native_codex = on;

@@ -14,7 +14,8 @@ export function projectForge(path: string): Promise<ProjectForge> {
   checks.set(path, entry);
   // Share pending checks regardless of their duration. Start the short failure
   // cache at completion, so remounts cannot immediately repeat a timed-out call.
-  void value.then((forge) => { entry.expiresAt = Date.now() + (forge === "githubUnavailable" ? RETRY : RECHECK); });
+  // Signing in to glab is noticed as soon as a failed GitHub check is retried.
+  void value.then((forge) => { entry.expiresAt = Date.now() + (forge === "githubUnavailable" || forge === "gitlabUnavailable" ? RETRY : RECHECK); });
   return value;
 }
 

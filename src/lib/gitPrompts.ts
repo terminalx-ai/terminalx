@@ -104,6 +104,40 @@ export function githubCompareUrl(remoteUrl: string | null | undefined, base: str
   return `https://${parsed.host}/${parsed.owner}/${parsed.repo}/compare/${encBranch}?expand=1`;
 }
 
+/**
+ * GitLab's new merge request page for `branch`, from a Git `remote_url`, for
+ * "Create MR manually". A GitLab project can sit in nested groups, so the
+ * whole path is kept.
+ */
+export function gitlabNewMergeRequestUrl(remoteUrl: string | null | undefined, branch: string | null | undefined): string | null {
+  if (!remoteUrl?.trim() || !branch?.trim()) return null;
+  const parsed = parseGitRemotePath(remoteUrl.trim());
+  if (!parsed) return null;
+  const encBranch = encodeURIComponent(branch.trim()).replace(/%2F/gi, "/");
+  return `https://${parsed.host}/${parsed.path}/-/merge_requests/new?merge_request[source_branch]=${encBranch}`;
+}
+
+/** Parse HTTPS or SSH Git remote URLs into `{ host, path }`, the path being two segments or more. */
+function parseGitRemotePath(raw: string): { host: string; path: string } | null {
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  if (/^(https?|ssh):\/\//i.test(cleaned)) {
+    try {
+      const url = new URL(cleaned);
+      const segments = url.pathname.replace(/^\/+/, "").replace(/\.git$/i, "").split("/").filter(Boolean);
+      if (segments.length < 2) return null;
+      return { host: url.host, path: segments.join("/") };
+    } catch {
+      return null;
+    }
+  }
+  const scp = /^[^@\s]+@([^:\s]+):([^\s]+?)(?:\.git)?$/i.exec(cleaned);
+  if (scp) {
+    const segments = scp[2].split("/").filter(Boolean);
+    return segments.length >= 2 ? { host: scp[1], path: segments.join("/") } : null;
+  }
+  return null;
+}
+
 /** Parse HTTPS or SSH Git remote URLs into `{ host, owner, repo }`. */
 export function parseGitRemoteRepo(raw: string): { host: string; owner: string; repo: string } | null {
   const cleaned = raw.trim().replace(/\/+$/, "");

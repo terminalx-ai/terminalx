@@ -172,6 +172,8 @@ mod sparse_checkout;
 mod git_media;
 mod github;
 mod github_process;
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+mod forge;
 
 /// Internal stdio transport entry, handled before starting a desktop/runtime.
 /// Its parent owns admission and the process group, including all probes.
@@ -1290,6 +1292,7 @@ pub fn run() {
             commands::git_has_remote,
             commands::git_add_remote,
             commands::gh_connection_status,
+            commands::glab_connection_status,
             commands::gh_login_start,
             commands::gh_create_repository,
             commands::git_pull,
