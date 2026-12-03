@@ -2,14 +2,105 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 import { androidChannel } from "./android-channels";
+import { dismissDeliveredNotificationsForSession, wasDismissed } from "./dismissal";
 import { prepareCategory } from "../notification-actions";
 import { readHosts } from "../store/hosts";
 import { hostDisplayName, FALLBACK_HOST_LABEL } from "../store/host-name";
 import type { HostConnection } from "../transport/connection";
 import { present, shouldShow, subscribeFilter, type HostNotification, type SubscribeFilter } from "./filter";
 import { deliveryOn } from "./model";
+import { readNativeNotificationData } from "./native-data";
 import { notificationPermission, requestNotificationPermission, type PermissionState } from "./permissions";
 import { bindConnectionHost, connectionHost, loadNotificationSettings, onNotificationSettingsChanged, setMachineNotifications, updateNotificationSettings } from "./store";
+
+/** The session/thread currently open on screen, used for exact foreground push suppression. */
+export interface ActiveNotificationTarget {
+  hostId?: string | null;
+  sessionId: string | null;
+  tabId?: string | null;
+  threadId?: string | null;
+}
+
+const SUPPRESS_FOREGROUND: Notifications.NotificationBehavior = {
+  shouldShowBanner: false,
+  shouldShowList: false,
+  shouldPlaySound: false,
+  shouldSetBadge: false,
+};
+
+let activeNotificationTarget: ActiveNotificationTarget | null = null;
+
+/**
+ * Updates which session/thread is currently focused on screen.
+ * When a session becomes active, any already-delivered OS notifications for
+ * that exact session are also dismissed from the notification tray.
+ */
+export function setActiveNotificationTarget(target: ActiveNotificationTarget | null): void {
+  activeNotificationTarget = target;
+  if (target?.sessionId || target?.threadId) {
+    void dismissDeliveredNotificationsForSession({
+      hostId: target.hostId ?? undefined,
+      sessionId: target.sessionId ?? undefined,
+      tabId: target.tabId ?? undefined,
+      threadId: target.threadId ?? undefined,
+    });
+  }
+}
+
+export function getActiveNotificationTarget(): ActiveNotificationTarget | null {
+  return activeNotificationTarget;
+}
+
+function readDataString(data: Record<string, unknown> | undefined, key: string): string | null {
+  const value = data?.[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
+ * Computes foreground notification behavior for an incoming notification.
+ *
+ * Notifications for OTHER sessions/threads are NOT suppressed when the app is
+ * foregrounded — only notifications targeting the exact active session/thread
+ * currently on screen are suppressed.
+ */
+export function foregroundNotificationBehavior(
+  notification: Notifications.Notification,
+  activeTarget: ActiveNotificationTarget | null,
+): Notifications.NotificationBehavior {
+  const data = readNativeNotificationData(notification.request);
+  const content = notification.request.content as { threadIdentifier?: unknown };
+  const threadIdentifier = typeof content.threadIdentifier === "string" && content.threadIdentifier.length > 0
+    ? content.threadIdentifier
+    : null;
+  const silent = data?.silent === true;
+
+  if (activeTarget) {
+    const notifSessionId = readDataString(data, "sessionId");
+    const notifHostId = readDataString(data, "hostId");
+    const notifTabId = readDataString(data, "tabId");
+
+    // Exact threadId match (when both specify a thread identifier).
+    if (activeTarget.threadId && threadIdentifier && activeTarget.threadId === threadIdentifier) {
+      return SUPPRESS_FOREGROUND;
+    }
+
+    // Exact active session match: require sessionId to match, plus hostId/tabId whenever both sides specify them.
+    if (activeTarget.sessionId && notifSessionId && activeTarget.sessionId === notifSessionId) {
+      const hostMatches = !activeTarget.hostId || !notifHostId || activeTarget.hostId === notifHostId;
+      const tabMatches = !activeTarget.tabId || !notifTabId || activeTarget.tabId === notifTabId;
+      if (hostMatches && tabMatches) {
+        return SUPPRESS_FOREGROUND;
+      }
+    }
+  }
+
+  return {
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: !silent,
+    shouldSetBadge: false,
+  };
+}
 
 /** One Mac's live notification stream on this phone. */
 interface Delivery {
@@ -26,12 +117,8 @@ const reconcileQueues = new Map<string, Promise<boolean>>();
 const watchedConnections = new WeakSet<HostConnection>();
 
 Notifications.setNotificationHandler({
-  handleNotification: async (notification) => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: (notification.request.content.data as { silent?: unknown } | undefined)?.silent !== true,
-    shouldSetBadge: false,
-  }),
+  handleNotification: async (notification) =>
+    foregroundNotificationBehavior(notification, activeNotificationTarget),
 });
 
 // A change of choices reaches every connected Mac: it subscribes, resubscribes with the new filter, or stops.
@@ -95,6 +182,10 @@ export async function handleNotificationEvent(hostId: string, value: unknown): P
   await serialized(hostId, async () => {
     const watermark = await readWatermark(hostId);
     if (watermark?.epoch === event.epoch && event.seq <= watermark.lastSeenSeq) return;
+    if (event.sessionId && await wasDismissed({ hostId, notificationId: event.sessionId, epoch: event.epoch, seq: event.seq })) {
+      await writeWatermark(hostId, event);
+      return;
+    }
     await deliver(hostId, event);
     await writeWatermark(hostId, event);
   });
