@@ -697,7 +697,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "experimental.agentToolsMcp", section: "experimental", title: "Agent tools over MCP",
-    description: "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+    description: "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
     searchTerms: ["experimental", "mcp", "agent", "tools", "terminalx", "claude", "codex", "progress", "diff"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
   }),

@@ -94,14 +94,14 @@ it("opens Details dialog with error text, Copy error, Sign in again in terminal 
   expect(onSignIn).toHaveBeenCalledTimes(1);
 });
 
-it("shows terminalx built-in server with 6 tools and icon/letter badges for common MCP servers (PRO-229)", async () => {
+it("shows terminalx built-in server with its tools and icon/letter badges for common MCP servers (PRO-229)", async () => {
   const snapshot: McpStatusSnapshot = {
     harness: "claude",
     cwd: "/repo/demo",
     checkedAt: "2026-11-28T14:31:00Z",
     source: "claude mcp list",
     servers: [
-      { name: "terminalx", state: "connected", toolCount: 6, transport: "stdio", target: "raccoon mcp", builtIn: true },
+      { name: "terminalx", state: "connected", toolCount: 11, transport: "stdio", target: "raccoon mcp", builtIn: true },
       { name: "github", state: "connected", toolCount: 12, transport: "HTTP" },
       { name: "notion", state: "connected", toolCount: 4, transport: "HTTP" },
       { name: "playwright", state: "connected", toolCount: 8, transport: "stdio" },
@@ -116,7 +116,7 @@ it("shows terminalx built-in server with 6 tools and icon/letter badges for comm
   const txRow = screen.getByTestId("mcp-server-row-terminalx");
   expect(txRow.textContent).toContain("terminalx");
   expect(txRow.textContent).toContain("built in");
-  expect(txRow.textContent).toContain("6 tools");
+  expect(txRow.textContent).toContain("11 tools");
   expect(screen.getByTestId("mcp-builtin-terminalx").textContent).toBe("built in");
   expect(screen.getByTestId("mcp-server-badge-terminalx").textContent).toBe("TX");
   expect(screen.getByTestId("mcp-server-badge-github").textContent).toBe("GH");

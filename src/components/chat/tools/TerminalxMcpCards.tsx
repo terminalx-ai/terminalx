@@ -30,8 +30,8 @@ export type TerminalxMcpToolName = (typeof TERMINALX_MCP_TOOLS)[number];
 const TERMINALX_TOOL_SET: ReadonlySet<string> = new Set(TERMINALX_MCP_TOOLS);
 
 /**
- * Normalize a Claude/Codex MCP tool call name into one of TerminalX's 6 built-in
- * tool names (`mcp__terminalx__update_progress`, `terminalx__update_progress`,
+ * Normalize a Claude/Codex MCP tool call name into one of the built-in
+ * tool names that have a card here (`mcp__terminalx__update_progress`, `terminalx__update_progress`,
  * `terminalx.update_progress`, `terminalx/update_progress`, or bare `update_progress`).
  */
 export function terminalxMcpToolName(name: string): TerminalxMcpToolName | null {

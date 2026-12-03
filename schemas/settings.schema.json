@@ -97,7 +97,7 @@
       "additionalProperties": false,
       "properties": {
         "agentToolsMcp": {
-          "description": "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+          "description": "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
           "type": "boolean"
         },
         "bots": {
