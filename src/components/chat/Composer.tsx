@@ -6,7 +6,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FolderOpen, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageCircleQuestion, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -76,6 +76,38 @@ import { matchMentionPeople, mentionText, mentionedPeople, noAccessMessage, with
 import { useMentionPeople } from "./useMentionPeople";
 import { MentionChips, MentionRefusal, mentionsTooFast, PersonAvatar, personDetail, type MentionRefused } from "./ComposerMentions";
 import { useCollab } from "@/lib/cloudCollab";
+import {
+  createPasteSnippetChip,
+  expandPasteChipsForSend,
+  expandPasteChipToDraft,
+  removePasteChip,
+  shouldConvertPasteToChip,
+  type PastedSnippetChip,
+} from "@/lib/composerChips";
+import {
+  loadSessionDraftSnapshot,
+  popSessionStash,
+  saveSessionDraftSnapshot,
+  stashSessionDraft,
+  useSessionStashes,
+} from "@/lib/composerDrafts";
+import {
+  defaultTurnTrackForFollowUps,
+  resolveTurnTrackAction,
+  TurnTrackPill,
+  turnTrackUsesAlternate,
+  type TurnTrackMode,
+} from "./TurnTrackPill";
+import {
+  applyModelLoadoutSlot,
+  parseLoadoutHotkey,
+  type LoadoutSlotIndex,
+  type ModelLoadoutSlot,
+  type UnifiedModelChoice,
+} from "@/lib/modelLoadouts";
+import { ModelLoadoutsPicker } from "./ModelLoadoutsPicker";
+import { formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
+import { SideQuestionDrawer } from "./SideQuestionDrawer";
 
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
 
@@ -198,6 +230,16 @@ export function Composer({
   richEditor: richEditorOverride,
   linkedDirs,
   onRemoveLinkedDir,
+  turnTrack,
+  onTurnTrackChange,
+  canSteer,
+  queuedCount = 0,
+  onSendWithTrack,
+  pasteAsChip = false,
+  threadLabels,
+  onApplyModelLoadout,
+  unifiedModels,
+  onAskSideQuestion,
 }: {
   attachmentDraft?: AttachmentDraft;
   /** Optional MCP status popover trigger rendered in the toolbar (PRO-224). */
@@ -222,6 +264,26 @@ export function Composer({
   linkedDirs?: readonly string[];
   /** Remove a linked directory chip (click × or Backspace on empty input). */
   onRemoveLinkedDir?: (dir: string) => void;
+  /** Controlled mid-turn track mode (`queue` | `steer` | `interrupt`, PRO-611). */
+  turnTrack?: TurnTrackMode;
+  /** Called when the user selects a mid-turn follow-up track in `TurnTrackPill`. */
+  onTurnTrackChange?: (mode: TurnTrackMode) => void;
+  /** False when the active turn cannot accept mid-turn steering (defaults to `!compacting`). */
+  canSteer?: boolean;
+  /** Optional count of queued/held follow-ups displayed on the Queue pill. */
+  queuedCount?: number;
+  /** Optional track-aware send handler invoked when `busy` is true. */
+  onSendWithTrack?: (track: TurnTrackMode, text: string, images: ImageInput[], files?: FileInput[]) => Promise<void> | void;
+  /** Automatically turn large pasted plain-text snippets into expandable paste chips (PRO-611). */
+  pasteAsChip?: boolean;
+  /** Optional map of thread ids/slugs to titles for `#thread` inline chip tooltips (PRO-611). */
+  threadLabels?: Readonly<Record<string, string>>;
+  /** Apply a provider-agnostic 5-slot model loadout (`1..5`, PRO-611). */
+  onApplyModelLoadout?: (slot: ModelLoadoutSlot, slotNumber: LoadoutSlotIndex) => void;
+  /** Optional cross-provider model choices shown inside the unified loadouts picker. */
+  unifiedModels?: readonly UnifiedModelChoice[];
+  /** Responder powering the ephemeral Side Question drawer without interrupting the main turn (PRO-611). */
+  onAskSideQuestion?: SideQuestionResponder;
   tab: TabEntry;
   /** Stable backend/tab identity; pending sends survive view replacement. */
   sendScope?: string;
@@ -771,18 +833,135 @@ export function Composer({
   const [aiEditorOpen, setAiEditorOpen] = useState(false);
   // What Apply replaced, for its one step of Undo while the draft is still what it wrote.
   const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string } | null>(null);
+  // PRO-611: per-session paste-as-chip snippets, stashed drafts, turn track, and side questions.
+  const [pasteChips, setPasteChips] = useState<PastedSnippetChip[]>(() => loadSessionDraftSnapshot(tab.id)?.pasteChips ?? []);
+  const [expandedPasteId, setExpandedPasteId] = useState<string | null>(null);
+  const sessionStashes = useSessionStashes(tab.id);
+  const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
+  const [localTurnTrack, setLocalTurnTrack] = useState<TurnTrackMode>(() => defaultTurnTrackForFollowUps(followUps));
+  useEffect(() => {
+    if (turnTrack === undefined) setLocalTurnTrack(defaultTurnTrackForFollowUps(followUps));
+  }, [followUps, turnTrack, tab.id]);
+  const activeTurnTrack: TurnTrackMode = turnTrack ?? localTurnTrack;
+  const setTurnTrack = useCallback(
+    (next: TurnTrackMode) => {
+      if (turnTrack === undefined) setLocalTurnTrack(next);
+      onTurnTrackChange?.(next);
+    },
+    [turnTrack, onTurnTrackChange],
+  );
+  const effectiveCanSteer = canSteer ?? !compacting;
+  const showTurnTrackPill =
+    busy &&
+    !disabled &&
+    !heldReason &&
+    (followUps !== undefined || turnTrack !== undefined || onTurnTrackChange !== undefined || onSendWithTrack !== undefined);
+
   useEffect(() => {
     setAiEditorOpen(false);
     setAiApplied(null);
     setHistoryOpen(false);
     setSnippetsOpen(false);
     setFilling(null);
+    setExpandedPasteId(null);
+    setSideQuestionOpen(false);
+    setPasteChips(loadSessionDraftSnapshot(tab.id)?.pasteChips ?? []);
   }, [tab.id]);
+
+  // Keep paste-as-chip snippets persisted across session switches & reloads.
+  const hadPersistedPasteChips = useRef(false);
+  useEffect(() => {
+    if (pasteChips.length > 0) {
+      hadPersistedPasteChips.current = true;
+      saveSessionDraftSnapshot(tab.id, draft, pasteChips);
+    } else if (hadPersistedPasteChips.current) {
+      hadPersistedPasteChips.current = false;
+      saveSessionDraftSnapshot(tab.id, "", []);
+    }
+  }, [tab.id, draft, pasteChips]);
+
+  const handleBoxPaste = useCallback(
+    (event: React.ClipboardEvent<HTMLElement>) => {
+      if (pasteAsChip && !disabled) {
+        const dt = event.clipboardData;
+        const files = dt?.files ? Array.from(dt.files) : [];
+        const plain = files.length === 0 ? (dt?.getData("text/plain") ?? "") : "";
+        const html = dt?.getData("text/html") ?? "";
+        if (plain && !/<table\b/i.test(html) && shouldConvertPasteToChip(plain)) {
+          event.preventDefault();
+          event.stopPropagation();
+          setPasteChips((prev) => [...prev, createPasteSnippetChip(plain, { existingCount: prev.length })]);
+          return;
+        }
+      }
+      attach.dropZoneProps.onPaste?.(event);
+    },
+    [pasteAsChip, disabled, attach.dropZoneProps],
+  );
+
+  const stashCurrentDraft = useCallback(() => {
+    if (disabled) return;
+    const result = stashSessionDraft(tab.id, draft, pasteChips);
+    if (!result.ok) return;
+    onDraftChange("");
+    setPasteChips([]);
+    setExpandedPasteId(null);
+    requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+  }, [disabled, tab.id, draft, pasteChips, onDraftChange]);
+
+  const restoreLatestStash = useCallback(() => {
+    if (disabled) return;
+    const restored = popSessionStash(tab.id);
+    if (!restored) return;
+    onDraftChange(restored.text);
+    setPasteChips(restored.pasteChips);
+    setExpandedPasteId(null);
+    requestAnimationFrame(() => {
+      ref.current?.focus({ preventScroll: true });
+      ref.current?.setSelectionRange(restored.text.length, restored.text.length);
+      setCaret(restored.text.length);
+    });
+  }, [disabled, tab.id, onDraftChange]);
+
+  const handleApplyModelLoadout = useCallback(
+    (slot: ModelLoadoutSlot, slotNumber: LoadoutSlotIndex) => {
+      if (onApplyModelLoadout) {
+        onApplyModelLoadout(slot, slotNumber);
+        return;
+      }
+      if (onApplyFavouriteSlot && (slot.provider === "claude" || slot.provider === "codex")) {
+        onApplyFavouriteSlot({
+          agent: slot.provider,
+          model: slot.model,
+          effort: slot.effort,
+          fast: false,
+        });
+        return;
+      }
+      onSetModel(slot.model);
+      if (slot.effort !== null) onSetEffort(slot.effort);
+    },
+    [onApplyModelLoadout, onApplyFavouriteSlot, onSetModel, onSetEffort],
+  );
+
+  const unifiedModelChoices = useMemo<UnifiedModelChoice[]>(() => {
+    if (unifiedModels && unifiedModels.length > 0) return [...unifiedModels];
+    return models.map((m) => ({
+      provider: m.harness || tab.harness,
+      model: m.id,
+      label: m.label,
+      efforts: m.efforts,
+      defaultEffort: m.defaultEffort,
+      description: m.description,
+    }));
+  }, [unifiedModels, models, tab.harness]);
+
   // `override`: the text to send when the draft state has not caught up with it yet.
   const send = useCallback(async (alternate = false, override?: string) => {
-    const text = (override ?? draft).trim();
+    const rawText = override ?? draft;
+    const text = expandPasteChipsForSend(rawText, pasteChips).trim();
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
-    if (!sendable.length && onAppSlashCommand) {
+    if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
       if (appCommand) {
         const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
@@ -830,7 +1009,7 @@ export function Composer({
         return;
       }
       // Typed into while the check ran: that newer draft is the reader's, not this send's.
-      if (override === undefined && latestDraft.current.trim() !== text) return;
+      if (override === undefined && expandPasteChipsForSend(latestDraft.current, pasteChips).trim() !== text) return;
     }
     setMentionRefused(null);
     const previews = sendable.flatMap((a) => (a.image && a.previewUrl ? [{ url: a.previewUrl, name: a.name }] : []));
@@ -847,19 +1026,43 @@ export function Composer({
     const completeHistory = recall.captureSend();
     // Bind this send's learnable correction before the draft is cleared.
     const learnOnSuccess = dictation.prepareSend(text);
+    const sentPasteChips = pasteChips;
     onDraftChange(completeHistory() ?? "");
+    if (sentPasteChips.length > 0) {
+      setPasteChips([]);
+      setExpandedPasteId(null);
+    }
     const images = attach.setAside();
     ref.current?.focus({ preventScroll: true });
+    const resolvedAction = resolveTurnTrackAction({
+      busy,
+      track: activeTurnTrack,
+      alternateModifier: alternate,
+      canSteer: effectiveCanSteer,
+      followUps,
+    });
+    const effectiveAlternate = alternate
+      ? true
+      : busy && activeTurnTrack !== defaultTurnTrackForFollowUps(followUps)
+        ? turnTrackUsesAlternate(resolvedAction === "send" ? activeTurnTrack : resolvedAction, followUps)
+        : false;
     try {
-      // Files go with their own argument; a message without any is sent exactly as before.
-      if (images.files.length) await onSend(text, images.images, alternate, images.files);
-      else if (alternate) await onSend(text, images.images, true);
-      else await onSend(text, images.images);
+      if (busy && onSendWithTrack && resolvedAction !== "send") {
+        await onSendWithTrack(resolvedAction, text, images.images, images.files.length ? images.files : undefined);
+      } else if (images.files.length) {
+        // Files go with their own argument; a message without any is sent exactly as before.
+        await onSend(text, images.images, effectiveAlternate, images.files);
+      } else if (effectiveAlternate) {
+        await onSend(text, images.images, true);
+      } else {
+        await onSend(text, images.images);
+      }
     } catch (error) {
       // Back in the composer; into the tab's saved draft once this one has gone.
       if (mounted.current) {
-        const back = withReturned(latestDraft.current, text);
+        const back = withReturned(latestDraft.current, rawText.trim() || text);
         if (back !== latestDraft.current) onDraftChange(back);
+        if (sentPasteChips.length > 0) setPasteChips(sentPasteChips);
       } else returnToDraft(tab.id, text);
       restoreReviewSend(tab.id, text, reviewSend);
       images.settle(false);
@@ -883,7 +1086,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, sendable, attach, disabled, heldReason, prMention.attaching, onSend, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, onAppSlashCommand, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, onAppSlashCommand, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
@@ -973,6 +1176,41 @@ export function Composer({
       if (nextEffort) {
         e.preventDefault();
         onSetEffort(nextEffort);
+        return;
+      }
+    }
+    // PRO-611: 5-slot model loadout chord (Alt+1..5 or Ctrl+Cmd+1..5).
+    if (!disabled && !modelLock && !dictation.dictating) {
+      const loadoutSlot = parseLoadoutHotkey(e.nativeEvent, "chord");
+      if (loadoutSlot) {
+        const applied = applyModelLoadoutSlot(loadoutSlot, {
+          onSelectModel: onSetModel,
+          onSelectEffort: onSetEffort,
+          onApplySlot: handleApplyModelLoadout,
+        });
+        if (applied) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+    // PRO-611: Cmd+S / Ctrl+S stashes the current draft, or restores the newest stash when empty.
+    if (
+      !disabled &&
+      !dictation.dictating &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === "s"
+    ) {
+      if (draft.trim() || pasteChips.length > 0) {
+        e.preventDefault();
+        stashCurrentDraft();
+        return;
+      }
+      if (sessionStashes.length > 0) {
+        e.preventDefault();
+        restoreLatestStash();
         return;
       }
     }
@@ -1093,6 +1331,20 @@ export function Composer({
         requested={tab.requestedFastMode}
         onDismiss={onDismissFastModeNotice}
       />
+      {onAskSideQuestion && sideQuestionOpen && (
+        <SideQuestionDrawer
+          sessionId={tab.id}
+          open={sideQuestionOpen}
+          onClose={() => setSideQuestionOpen(false)}
+          turns={turns}
+          onAsk={onAskSideQuestion}
+          mainTurnBusy={busy}
+          onInsertIntoDraft={(answer) => {
+            onDraftChange(formatSideAnswerForDraft(answer, draft));
+            requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+          }}
+        />
+      )}
       <div
         className={cn(
           "relative rounded-2xl bg-composer p-2.5 shadow-surface hairline focus-within:ring-1 focus-within:ring-ring/40",
@@ -1103,6 +1355,7 @@ export function Composer({
         // What stays in the corner of the window (the clean-up indicator) keeps off this box.
         data-composer-box
         {...attach.dropZoneProps}
+        onPaste={handleBoxPaste}
       >
         {pickerOpen && (
           <PickerMenu
@@ -1158,6 +1411,92 @@ export function Composer({
           </div>
         )}
         <AttachmentChips attach={attach} />
+        {pasteChips.length > 0 && (
+          <div className="mb-1.5 space-y-1 px-1" data-testid="paste-chips-bar" aria-label="Pasted snippets">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {pasteChips.map((chip) => {
+                const isPreviewOpen = expandedPasteId === chip.id;
+                return (
+                  <span
+                    key={chip.id}
+                    data-testid={`paste-chip-${chip.id}`}
+                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline-strong bg-veil-raised px-2 py-0.5 text-xs text-foreground"
+                  >
+                    <FileText aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                    <button
+                      type="button"
+                      onClick={() => setExpandedPasteId(isPreviewOpen ? null : chip.id)}
+                      aria-expanded={isPreviewOpen}
+                      data-testid={`paste-chip-preview-toggle-${chip.id}`}
+                      title="Toggle snippet preview"
+                      className="max-w-[220px] truncate text-left font-mono text-2xs hover:underline"
+                    >
+                      {chip.label}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Expand ${chip.label} into draft`}
+                      title="Expand into draft"
+                      data-testid={`paste-chip-expand-${chip.id}`}
+                      onClick={() => {
+                        const expanded = expandPasteChipToDraft(draft, pasteChips, chip.id);
+                        onDraftChange(expanded.draft);
+                        setPasteChips(expanded.chips);
+                        if (expandedPasteId === chip.id) setExpandedPasteId(null);
+                        requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+                      }}
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-veil-strong hover:text-foreground"
+                    >
+                      <Maximize2 className="size-2.5" aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${chip.label}`}
+                      title="Remove pasted snippet"
+                      data-testid={`paste-chip-remove-${chip.id}`}
+                      onClick={() => {
+                        const removed = removePasteChip(draft, pasteChips, chip.id);
+                        if (removed.draft !== draft) onDraftChange(removed.draft);
+                        setPasteChips(removed.chips);
+                        if (expandedPasteId === chip.id) setExpandedPasteId(null);
+                      }}
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-veil-strong hover:text-foreground"
+                    >
+                      <X className="size-2.5" aria-hidden />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+            {expandedPasteId && pasteChips.some((chip) => chip.id === expandedPasteId) && (
+              <pre
+                data-testid="paste-chip-preview"
+                className="max-h-32 overflow-auto rounded-md border border-hairline bg-background/70 p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
+              >
+                {pasteChips.find((chip) => chip.id === expandedPasteId)?.preview}
+              </pre>
+            )}
+          </div>
+        )}
+        {sessionStashes.length > 0 && !draft && pasteChips.length === 0 && !disabled && (
+          <div
+            data-testid="stashed-draft-banner"
+            className="mb-1.5 flex items-center gap-1.5 px-1 text-2xs text-muted-foreground"
+          >
+            <ArchiveRestore aria-hidden className="size-3 shrink-0" />
+            <span className="min-w-0 truncate">
+              {sessionStashes.length} stashed {sessionStashes.length === 1 ? "draft" : "drafts"}: {sessionStashes[0].label}
+            </span>
+            <button
+              type="button"
+              data-testid="stashed-draft-restore"
+              onClick={restoreLatestStash}
+              className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline"
+            >
+              Restore
+            </button>
+          </div>
+        )}
         {linkedDirs && linkedDirs.length > 0 && (
           <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1" data-testid="linked-dir-chips" aria-label="Linked folders">
             {linkedDirs.map((dir) => (
@@ -1209,7 +1548,7 @@ export function Composer({
             }}
             onSelectCaret={setCaret}
             onKeyDown={onKeyDown}
-            onPaste={attach.dropZoneProps.onPaste}
+            onPaste={handleBoxPaste}
             placeholder={placeholder}
             disabled={disabled}
             ariaInvalid={goalMissing || undefined}
@@ -1220,6 +1559,8 @@ export function Composer({
             commandNames={commandNames}
             skillNames={skillNames}
             linkedDirs={linkedDirs ?? tab.addedDirs}
+            threadLabels={threadLabels}
+            pasteChips={pasteChips}
           />
         ) : (
           <textarea
@@ -1404,6 +1745,43 @@ export function Composer({
                   onToggle={onSetFastMode}
                 />
               )}
+              <DropdownMenuSeparator />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-testid="model-picker-loadouts">
+                  <span className="flex-1">Loadouts (1–5)</span>
+                  <span className="ml-auto pl-3 font-mono text-2xs text-faint">Alt+1–5</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-72 p-2">
+                  <ModelLoadoutsPicker
+                    currentProvider={tab.harness}
+                    currentModel={model?.id ?? tab.model}
+                    currentEffort={tab.effort ?? model?.defaultEffort ?? null}
+                    currentLabel={modelName}
+                    models={unifiedModelChoices}
+                    disabled={!!modelLock}
+                    onApplySlot={(slot, slotNumber) => {
+                      handleApplyModelLoadout(slot, slotNumber);
+                      modelMenu.root.onOpenChange(false);
+                    }}
+                    onSelectModel={(choice) => {
+                      if (choice.provider === tab.harness) {
+                        pickModel(choice.model);
+                      } else {
+                        handleApplyModelLoadout(
+                          {
+                            provider: choice.provider,
+                            model: choice.model,
+                            effort: choice.defaultEffort ?? null,
+                            label: choice.label,
+                          },
+                          1,
+                        );
+                      }
+                      modelMenu.root.onOpenChange(false);
+                    }}
+                  />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
                 </>
               )}
             </DropdownMenuContent>
@@ -1424,8 +1802,36 @@ export function Composer({
             }}
           />
 
+          {showTurnTrackPill && (
+            <TurnTrackPill
+              value={activeTurnTrack}
+              onChange={setTurnTrack}
+              canSteer={effectiveCanSteer}
+              steerDisabledReason={compacting ? "Steering is unavailable while compacting context" : undefined}
+              queuedCount={queuedCount}
+              disabled={disabled || sending}
+            />
+          )}
+
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {mcpStatus}
+            {onAskSideQuestion && !isNarrow && (
+              <WithTooltip label={sideQuestionOpen ? "Hide side question" : "Ask side question"}>
+                <Button
+                  type="button"
+                  variant={sideQuestionOpen ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  className="shrink-0"
+                  aria-label="Side question"
+                  aria-pressed={sideQuestionOpen}
+                  data-testid="side-question-trigger"
+                  disabled={disabled}
+                  onClick={() => setSideQuestionOpen((prev) => !prev)}
+                >
+                  <MessageCircleQuestion />
+                </Button>
+              </WithTooltip>
+            )}
             <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
@@ -1486,11 +1892,17 @@ export function Composer({
               aiEditorDisabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
               onToggleDictate={dictation.available !== false ? dictation.toggle : undefined}
               dictating={dictation.dictating}
+              onStashDraft={draft.trim() || pasteChips.length > 0 ? stashCurrentDraft : undefined}
+              canStashDraft={Boolean(draft.trim() || pasteChips.length > 0)}
+              stashedCount={sessionStashes.length}
+              onRestoreStash={restoreLatestStash}
+              onToggleSideQuestion={onAskSideQuestion ? () => setSideQuestionOpen((prev) => !prev) : undefined}
+              sideQuestionOpen={sideQuestionOpen}
             />
             {beforeSend}
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
             {/* What is on its way is drawn in the chat, as sending (#727); the button waits for it. */}
-            {!sending && busy && canStop && !draft.trim() && !sendable.length ? (
+            {!sending && busy && canStop && !draft.trim() && !sendable.length && !pasteChips.length ? (
               <WithTooltip label={stopMode === "force" ? "Stop session" : "Stop"} keys={keysOf(stopMode === "interrupt" ? "session.interrupt" : "session.stop")}>
                 <Button
                   size="icon-sm"
@@ -1508,10 +1920,10 @@ export function Composer({
                   <Button
                     size="icon-sm"
                     className={CORNER}
-                    variant={draft.trim() || sendable.length ? "accent" : "secondary"}
+                    variant={draft.trim() || sendable.length || pasteChips.length ? "accent" : "secondary"}
                     aria-label={sending ? "Sending" : "Send"}
                     aria-busy={sending}
-                    disabled={disabled || !!heldReason || sending || checkingMentions || prMention.attaching || (!draft.trim() && !sendable.length)}
+                    disabled={disabled || !!heldReason || sending || checkingMentions || prMention.attaching || (!draft.trim() && !sendable.length && !pasteChips.length)}
                     onClick={() => void send()}
                   >
                     <ArrowUp />
