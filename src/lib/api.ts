@@ -3881,7 +3881,8 @@ export interface IssueTeam {
   name: string;
 }
 export interface Issue {
-  provider: "github" | "linear";
+  /** `jira` only with Settings → Experimental → Jira on; Jira issues are read only. */
+  provider: "github" | "linear" | "jira";
   id: string;
   nodeId?: string | null;
   identifier: string;
@@ -3900,6 +3901,8 @@ export interface Issue {
   updatedAt: string;
   body?: string | null;
   team?: IssueTeam | null;
+  /** Jira's priority by name (`High`); the other trackers leave it out. */
+  priorityName?: string | null;
 }
 /** Who has the issue: the reader, nobody, or someone as assignees are named (the GitHub login, the Linear user id). */
 export type AssigneeFilter = { kind: "me" } | { kind: "unassigned" } | { kind: "person"; id: string };
@@ -3928,8 +3931,21 @@ export interface LinearStatus {
   connecting?: boolean;
   lastError?: string | null;
 }
+/** Jira's connection as Settings shows it; the API token never comes back. */
+export interface JiraStatus {
+  connected: boolean;
+  site?: string | null;
+  email?: string | null;
+  /** Who the token belongs to, as Jira names them. */
+  viewer?: string | null;
+  lastError?: string | null;
+}
 export const issues = {
   list: (projectPath: string, provider: string, filter: IssueFilter) => invoke<Issue[]>("issues_list", { projectPath, provider, filter }),
+  jiraStatus: () => invoke<JiraStatus>("jira_status"),
+  /** Kept only once Jira accepts them. */
+  jiraSetCredentials: (site: string, email: string, token: string) => invoke<JiraStatus>("jira_set_credentials", { site, email, token }),
+  jiraClear: () => invoke<JiraStatus>("jira_clear"),
   details: (projectPath: string, provider: string, id: string) => invoke<Issue>("issue_details", { projectPath, provider, id }),
   linearStatus: () => invoke<LinearStatus>("linear_status"),
   linearSetApiKey: (key: string) => invoke<LinearStatus>("linear_set_api_key", { key }),
@@ -3949,7 +3965,7 @@ export interface WorkClaim {
   /** Opaque: one person's one session, the same from each of their machines. Absent from an older server. */
   key?: string | null;
   scope: string;
-  issue: { provider: "github" | "linear"; id: string; identifier: string };
+  issue: { provider: "github" | "linear" | "jira"; id: string; identifier: string };
   person: { name: string; you: boolean };
   device?: { id: string; label: string } | null;
   sessionId?: string | null;
@@ -4154,6 +4170,8 @@ export interface ExperimentalSettings {
   cursor?: boolean;
   /** ACP agents the person adds in Settings → Agents, each run from a program they approve. */
   customAgents?: boolean;
+  /** Jira Cloud as a read-only issue tracker on the Issues page. */
+  jira?: boolean;
   /** Bots, AI employees with standing roles (PRO-459). Off, the app shows nothing of them and `terminalx bots` says so. */
   bots?: boolean;
   /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
@@ -4211,6 +4229,7 @@ export const experimental = {
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
   setCursor: (cursor: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { cursor }),
   setCustomAgents: (customAgents: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { customAgents }),
+  setJira: (jira: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { jira }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
   setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),

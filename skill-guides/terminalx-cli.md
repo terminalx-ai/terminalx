@@ -1500,17 +1500,20 @@ Do not start a context-check helper or an implementation session unless the pers
 authorized that work.
 
 ```text
-terminalx issues list --project <project> [--provider github|linear] \
+terminalx issues list --project <project> [--provider github|linear|jira] \
   [--assigned-to-me] [--team <id>] [--search <text>] --json
 ```
 
 GitHub uses the reader's authenticated `gh` CLI. Linear uses the key configured in TerminalX →
-Settings → Integrations. The default provider is GitHub.
+Settings → Integrations. The default provider is GitHub. Jira, when Settings → Experimental →
+Jira is on and a site is connected in Settings → Integrations, is read only: `--team` names the
+Jira project's key (`--team ENG`), and only `issues list`, `issues view` and
+`sessions create --issue` work with it.
 
 Read and update one issue through the same credentials:
 
 ```text
-terminalx issues view <issue> [--comments] [--provider github|linear] [--project <project>] --json
+terminalx issues view <issue> [--comments] [--provider github|linear|jira] [--project <project>] --json
 terminalx issues comment <issue> --body <text>|--body-file <path> [--project <project>] --json
 terminalx issues status <issue> --to <state> [--reason completed|not_planned] [--project <project>] --json
 terminalx issues assign <issue> (--to <user>... | --me | --none) [--project <project>] --json
@@ -1521,7 +1524,8 @@ terminalx issues create --project <project> [--provider github|linear] --title <
 ```
 
 `<issue>` is what `sessions create --issue` takes: `'#433'` or `433`, `ENG-42`, or the issue's
-GitHub or Linear URL. Without `--project` a GitHub number belongs to the project of the session
+GitHub or Linear URL. A Jira issue is its key with `--provider jira`, or its browse link on the
+connected site. Without `--project` a GitHub number belongs to the project of the session
 the command runs in (or of the working directory). `--body-file -` reads standard input; prefer
 it, or a file, for a comment with quotes, backticks or several lines. `--to`, `--assignee`,
 `--add`, `--remove` and `--label` may be repeated; `--to` and `--assignee` also take
@@ -1562,14 +1566,15 @@ issues, or change other issues, on your own initiative.
 
 ```text
 terminalx sessions create --project <project> --agent <agent> --issue <issue> \
-  [--provider github|linear] [--prompt <text>] \
+  [--provider github|linear|jira] [--prompt <text>] \
   [--auto-merge|--no-auto-merge] [--resolve-conflicts|--no-resolve-conflicts] [--no-pipeline] \
   [--title <text>] [--name <name>] [--model <id>] [--effort <level>] [--mode <mode>] --json
 ```
 
 `<issue>` is a GitHub number (`433`; quote `'#433'`, since an unquoted `#` starts a shell
-comment), a Linear key (`ENG-42`), or the issue's URL. A GitHub URL must point into the
-project's own repository. The issue is read first; if it cannot be, nothing is created. The issue is the prompt, and `--prompt` adds text after it. The session
+comment), a Linear key (`ENG-42`), a Jira key with `--provider jira`, or the issue's URL. A
+GitHub URL must point into the project's own repository. A session started from a Jira issue
+never gets an issue pipeline, and the pipeline switches are refused with it. The issue is read first; if it cannot be, nothing is created. The issue is the prompt, and `--prompt` adds text after it. The session
 title and worktree name come from the issue unless `--title` or `--name` are given.
 
 A session started this way in a worktree gets an issue pipeline: when the agent reports the

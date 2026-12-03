@@ -26,6 +26,15 @@ const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
 const LINEAR_INTEGRATION_RECOVERY: &str =
     "Add an API key in TerminalX Settings → Integrations.";
+/// Why a session started from a Jira issue has no pipeline.
+const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no issue pipeline: TerminalX reads Jira issues only.";
+const JIRA_INTEGRATION_RECOVERY: &str =
+    "Turn on Settings → Experimental → Jira, then connect your site in TerminalX Settings → Integrations.";
+
+/// The Jira credentials to read with, or why there are none.
+fn jira_connection() -> Result<crate::issues::jira::JiraCredentials, ControlError> {
+    crate::issues::jira::connection().map_err(|error| ControlError::new("integration_unavailable", error.to_string(), Some(JIRA_INTEGRATION_RECOVERY.into())))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -2119,6 +2128,9 @@ impl ControlService {
                         return Err(ControlError::new("unsupported", "This runtime cannot start a local issue session.", Some("Start it from the Issues page, or update TerminalX.".into())));
                     }
                     issue = Some(issue_for_session(&project.path, reference, p.provider.as_deref())?);
+                    if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
+                        return Err(ControlError::invalid(format!("{JIRA_NO_PIPELINE} Drop the pipeline switches.")));
+                    }
                 }
                 crate::session_ops::create_named_session_blocking_on(
                     &*self.sink,
@@ -2170,10 +2182,15 @@ impl ControlService {
         };
         let mut pipeline = Value::Null;
         let mut pipeline_note = Value::Null;
+        // The pipeline closes GitHub and Linear issues; a Jira issue's session ends at the code.
+        let jira_issue = issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira");
+        if jira_issue {
+            pipeline_note = json!(JIRA_NO_PIPELINE);
+        }
         // A session not started from an issue gets a pipeline only where the project turned a switch on.
         let pipeline_default = crate::store::projects::issue_pipeline_settings(&entry.project_path).is_ok_and(|settings| settings.enabled && (settings.auto_merge == Some(true) || settings.resolve_conflicts == Some(true)));
         // A worker hands its result to its lead, not to a pipeline of its own.
-        if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report {
+        if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
             match self.start_pipeline(&entry.id, &tab.id, p.auto_merge, p.resolve_conflicts, issue.as_ref().and_then(|issue| issue.body.as_deref())) {
                 Ok((started, brief)) => {
                     prompt = format!("{prompt}\n\n{brief}");
@@ -2856,6 +2873,12 @@ impl ControlService {
                     })?;
                 crate::issues::linear_list(&key, &filter)
             }
+            // The Jira project is named where Linear's team is.
+            "jira" => {
+                let project_key = filter.team_id.clone().ok_or_else(|| ControlError::invalid("A Jira list needs the project's key: pass --team with it, such as --team ENG."))?;
+                let creds = jira_connection()?;
+                crate::issues::jira::jira_list_with(&creds, &project_key, &filter)
+            }
             other => {
                 return Err(ControlError::invalid(format!(
                     "Unknown issue provider {other}."
@@ -2899,14 +2922,27 @@ fn issue_operation(questions: Option<&crate::issue_control::Ask>, command: &str,
                 let (provider, id) = crate::issues::parse_issue_reference(reference, named.as_deref()).map_err(ControlError::invalid)?;
                 (provider, Some(id))
             }
-            None if action == "create" => (if named.as_deref() == Some("linear") { "linear" } else { "github" }, None),
+            None if action == "create" => match named.as_deref() {
+                Some("linear") => ("linear", None),
+                Some("jira") => ("jira", None),
+                _ => ("github", None),
+            },
             None => return Err(ControlError::invalid("Missing issue.")),
         };
+        // Jira is read only, and a write to one of its issues never falls back to GitHub.
+        if provider == "jira" && action != "view" {
+            return Err(crate::issue_control::op_error(crate::issue_ops::IssueOpError::jira_read_only()));
+        }
         let project = issue_project(&params, &caller)?;
         if let Some(reference) = &reference {
             refuse_other_repository(&project.path, reference)?;
         }
-        let target = Target::resolve(Path::new(&project.path), if provider == "linear" { Provider::Linear } else { Provider::Github }).map_err(crate::issue_control::op_error)?;
+        let kind = match provider {
+            "linear" => Provider::Linear,
+            "jira" => Provider::Jira,
+            _ => Provider::Github,
+        };
+        let target = Target::resolve(Path::new(&project.path), kind).map_err(crate::issue_control::op_error)?;
         // Shown in the question as the caller's claim, never trusted.
         let session = caller.session.as_deref().and_then(|session| resolve_session(session).ok());
         let gate = |write: &Write, subject: &str, _issue_repo: Option<&str>| {
@@ -3004,6 +3040,10 @@ fn cloud_issue_start(mut params: Value) -> Result<Value, ControlError> {
         return Err(ControlError::invalid("Only a cloud project with a GitHub repository has issues to start from."));
     }
     let issue = issue_for_session(&project, &reference, optional_string(&params, "provider").as_deref())?;
+    // A cloud workspace carries an issue on into its pipeline, which a Jira issue never enters.
+    if issue.reference.provider == "jira" {
+        return Err(ControlError::invalid("A Jira issue starts a session on this computer only. Start it from a local project."));
+    }
     // From an issue the prompt is the issue itself, with anything the caller added after it.
     let extra = optional_string(&params, "prompt").unwrap_or_default();
     let prompt = if extra.trim().is_empty() { issue.prompt } else { format!("{}\n\n{}", issue.prompt, extra.trim()) };
@@ -3037,6 +3077,8 @@ fn issue_for_session(project_path: &str, reference: &str, provider: Option<&str>
             ControlError::new("integration_unavailable", "Linear is not connected.", Some(LINEAR_INTEGRATION_RECOVERY.into()))
         })?;
         crate::issues::linear_details(&key, &id)
+    } else if provider == "jira" {
+        crate::issues::jira::jira_details_with(&jira_connection()?, &id)
     } else {
         crate::issues::github_details(Path::new(project_path), &id)
     }
@@ -8477,6 +8519,10 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "control_issue_tests.rs"]
 mod issue_tests;
+
+#[cfg(test)]
+#[path = "control_jira_tests.rs"]
+mod jira_tests;
 
 #[cfg(test)]
 #[path = "control_wait_tests.rs"]

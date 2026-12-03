@@ -171,7 +171,7 @@ pub fn session_tool_definitions() -> Vec<Value> {
                     "model": { "type": "string", "description": "The model to use; the agent's default when absent." },
                     "effort": { "type": "string", "description": "The reasoning effort, where the agent has one." },
                     "issue": { "type": "string", "description": "An issue to work on: its number, key or URL." },
-                    "provider": { "type": "string", "enum": ["github", "linear"], "description": "Where the issue lives. Only with `issue`." }
+                    "provider": { "type": "string", "enum": ["github", "linear", "jira"], "description": "Where the issue lives. Only with `issue`. A Jira issue's session has no issue pipeline." }
                 },
                 "additionalProperties": false
             }
@@ -427,7 +427,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "issues_list",
-            "description": "List a project's open issues from GitHub or Linear, as `terminalx issues list` does. Read-only.",
+            "description": "List a project's open issues from GitHub, Linear or Jira, as `terminalx issues list` does. Read-only.",
             "inputSchema": {
                 "type": "object",
                 "required": ["project"],
@@ -438,8 +438,8 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "provider": {
                         "type": "string",
-                        "enum": ["github", "linear"],
-                        "description": "Where the issues live. Defaults to github."
+                        "enum": ["github", "linear", "jira"],
+                        "description": "Where the issues live. Defaults to github. jira needs Settings → Experimental → Jira on, a connected Jira site, and the Jira project's key in `team`."
                     },
                     "assignedToMe": {
                         "type": "boolean",
@@ -447,7 +447,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "team": {
                         "type": "string",
-                        "description": "Linear only: the team's id."
+                        "description": "Linear: the team's id. Jira: the project's key, such as ENG; required."
                     },
                     "search": {
                         "type": "string",
@@ -913,6 +913,21 @@ mod tests {
             forwarded.sort_unstable();
             assert_eq!(offered, forwarded, "{tool}: the arguments it describes are the ones it passes on");
         }
+    }
+
+    #[test]
+    fn jira_is_a_provider_the_issue_tools_name_and_pass_on() {
+        let tools = offered_tools(true);
+        let schema = |tool: &str| tools.iter().find(|defined| defined["name"] == tool).unwrap()["inputSchema"]["properties"]["provider"].clone();
+        for tool in ["issues_list", "sessions_create"] {
+            assert_eq!(schema(tool)["enum"], json!(["github", "linear", "jira"]), "{tool}");
+        }
+        assert!(schema("issues_list")["description"].as_str().unwrap().contains("Jira project's key"));
+        let caller = json!({"session": "s1", "tab": "t1", "cwd": "/work"});
+        assert_eq!(
+            control_request("issues_list", json!({"project": "api", "provider": "jira", "team": "ENG"}), caller),
+            ("issues.list".to_string(), json!({"project": "api", "provider": "jira", "team": "ENG"})),
+        );
     }
 
     fn call(name: &str, arguments: Value) -> String {

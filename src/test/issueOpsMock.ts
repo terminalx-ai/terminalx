@@ -191,8 +191,9 @@ export function createIssueOpsMock(seed: { issues?: IssueDetails[]; comments?: R
 
   const mock: IssueOpsMock = {
     issues,
-    options: { github: githubOptionsFixture(), linear: linearOptionsFixture() },
-    viewer: { github: kim, linear: linearKim },
+    // Jira is read only: nothing to pick from.
+    options: { github: githubOptionsFixture(), linear: linearOptionsFixture(), jira: { provider: "jira", states: [], closeReasons: [], members: [], labels: [], priorities: [], capabilities: { workflowStates: false, closeReasons: false, priority: false, multiAssignee: false, maxAssignees: 0, readOnly: true } } },
+    viewer: { github: kim, linear: linearKim, jira: { id: "jira-kim", name: "Kim" } },
     templates: issueTemplatesFixture(),
     pageSize: 50,
     calls: [],

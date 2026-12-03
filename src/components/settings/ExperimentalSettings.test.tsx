@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   setAgentSessionToolsMcp: vi.fn(),
   setCursor: vi.fn(),
   setCustomAgents: vi.fn(),
+  setJira: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -21,7 +22,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -49,6 +50,7 @@ beforeEach(() => {
   mocks.setAgentSessionToolsMcp.mockReset();
   mocks.setCursor.mockReset();
   mocks.setCustomAgents.mockReset();
+  mocks.setJira.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();
@@ -336,5 +338,33 @@ describe("Settings → Experimental: custom ACP agents", () => {
     fireEvent.click(custom());
     await waitFor(() => expect(screen.getByText("settings are read-only")).toBeTruthy());
     expect(custom().getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+describe("Settings → Experimental: Jira", () => {
+  const jira = () => screen.getByRole("switch", { name: "Jira" });
+
+  it("is off by default, says Jira is read only, and turns on without touching another switch", async () => {
+    mocks.setJira.mockResolvedValue({ nativeCodex: false, jira: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(jira().hasAttribute("disabled")).toBe(false));
+    expect(jira().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("TerminalX reads issues only and never changes them.");
+    fireEvent.click(jira());
+    await waitFor(() => expect(mocks.setJira).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setCursor).not.toHaveBeenCalled();
+    expect(mocks.setCustomAgents).not.toHaveBeenCalled();
+  });
+
+  it("goes back when the change fails, and follows a change made elsewhere", async () => {
+    mocks.setJira.mockRejectedValue(new Error("settings.json is read only"));
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(jira().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(jira());
+    await screen.findByText("settings.json is read only");
+    expect(jira().getAttribute("aria-checked")).toBe("false");
+    mocks.listeners.get("experimental_settings_changed")?.({ payload: { jira: true } });
+    await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));
   });
 });

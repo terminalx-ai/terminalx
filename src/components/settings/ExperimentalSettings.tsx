@@ -25,6 +25,7 @@ export function ExperimentalTab() {
   const [openCode, setOpenCode] = useState<boolean | null>(null);
   const [cursor, setCursor] = useState<boolean | null>(null);
   const [customAgents, setCustomAgents] = useState<boolean | null>(null);
+  const [jira, setJira] = useState<boolean | null>(null);
   const [bots, setBots] = useState<boolean | null>(null);
   const [matrixWorkingIndicator, setMatrixWorkingIndicator] = useState<boolean | null>(null);
   const [agentToolsMcp, setAgentToolsMcp] = useState<boolean | null>(null);
@@ -60,6 +61,7 @@ export function ExperimentalTab() {
         setOpenCode(settings?.opencode ?? false);
         setCursor(settings?.cursor ?? false);
         setCustomAgents(settings?.customAgents ?? false);
+        setJira(settings?.jira ?? false);
         setBots(settings?.bots ?? false);
         setMatrixWorkingIndicator(settings?.matrixWorkingIndicator ?? false);
         setAgentToolsMcp(settings?.agentToolsMcp ?? true);
@@ -74,6 +76,7 @@ export function ExperimentalTab() {
         setLocalVmTasks(false);
         setCursor(false);
         setCustomAgents(false);
+        setJira(false);
         setBots(false);
         setMatrixWorkingIndicator(false);
         setAgentToolsMcp(true);
@@ -89,11 +92,12 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
       if (live && typeof event.payload?.customAgents === "boolean") setCustomAgents(event.payload.customAgents);
+      if (live && typeof event.payload?.jira === "boolean") setJira(event.payload.jira);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
       if (live && typeof event.payload?.sessionCost === "boolean") setSessionCost(event.payload.sessionCost);
       if (live && typeof event.payload?.orchestratorRuns === "boolean") setOrchestratorRuns(event.payload.orchestratorRuns);
@@ -197,6 +201,21 @@ export function ExperimentalTab() {
       await refreshHarnesses();
     } catch (e) {
       setCustomAgents(before);
+      setError(errorMessage(e));
+    }
+  };
+
+  const changeJira = async (on: boolean) => {
+    const before = jira;
+    setJira(on);
+    setError(null);
+    try {
+      const saved = await experimental.setJira(on);
+      setJira(saved.jira ?? false);
+      // The Issues page offers Jira, and Settings → Integrations its connection, or stop, at once.
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setJira(before);
       setError(errorMessage(e));
     }
   };
@@ -311,6 +330,9 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.customAgents"
         control={<Switch aria-label="Custom ACP agents" checked={customAgents ?? false} disabled={customAgents === null} onCheckedChange={(on) => void changeCustomAgents(on)} />}
+      />
+      <RegisteredSetting setting="experimental.jira"
+        control={<Switch aria-label="Jira" checked={jira ?? false} disabled={jira === null} onCheckedChange={(on) => void changeJira(on)} />}
       />
       <RegisteredSetting setting="experimental.bots"
         control={<Switch aria-label="Bots" checked={!botsOff && (bots ?? false)} disabled={!!botsOff || bots === null} onCheckedChange={(on) => void changeBots(on)} />}

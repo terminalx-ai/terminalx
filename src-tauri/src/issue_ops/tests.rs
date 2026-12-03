@@ -197,3 +197,55 @@ fn provider_rules_are_checked_before_any_call() {
     assert_eq!(kind(create(&linear, &IssueCreate::default())), IssueOpErrorKind::Invalid);
     assert_eq!(kind(github::details(&std::env::temp_dir(), "acme/widgets", "not-a-number")), IssueOpErrorKind::Invalid);
 }
+
+#[test]
+fn every_write_to_a_jira_issue_is_refused_before_any_call() {
+    // The site is a closed local port: a write that reached it would fail differently.
+    let jira = Target::Jira { creds: crate::issues::jira::JiraCredentials { site: "https://127.0.0.1:9".into(), email: "kim@example.com".into(), token: "unused".into() } };
+    assert_eq!(jira.provider(), Provider::Jira);
+    let refused = |error: IssueOpError| {
+        assert_eq!(error, IssueOpError { kind: IssueOpErrorKind::Unsupported, message: "Jira issues are read-only in TerminalX.".into() });
+    };
+    refused(set_state(&jira, "ENG-42", &StateChange::Reopen).unwrap_err());
+    refused(set_state(&jira, "ENG-42", &StateChange::WorkflowState { state_id: "s".into() }).unwrap_err());
+    refused(set_assignees(&jira, "ENG-42", &[]).unwrap_err());
+    refused(set_labels(&jira, "ENG-42", &["bug".into()]).unwrap_err());
+    refused(set_priority(&jira, "ENG-42", 9).unwrap_err());
+    refused(set_title(&jira, "ENG-42", " ").unwrap_err());
+    refused(set_description(&jira, "ENG-42", &DescriptionEdit::default()).unwrap_err());
+    refused(create(&jira, &IssueCreate::default()).unwrap_err());
+    refused(comment_add(&jira, "ENG-42", "x").unwrap_err());
+    refused(comment_edit(&jira, "ENG-42", "c", "x").unwrap_err());
+    refused(comment_delete(&jira, "ENG-42", "c").unwrap_err());
+    refused(options(&jira, Some("ENG-42"), None, false).unwrap_err());
+    assert_eq!(comments(&jira, "ENG-42", None).unwrap_err().kind, IssueOpErrorKind::Unsupported);
+}
+
+#[test]
+fn a_jira_issue_is_read_whole_and_says_it_is_read_only() {
+    let capabilities = IssueCapabilities::of(Provider::Jira);
+    assert!(capabilities.read_only && !capabilities.workflow_states && !capabilities.close_reasons && !capabilities.priority && capabilities.max_assignees == 0);
+    assert_eq!(round_trip(&capabilities)["readOnly"], true);
+    // The others say nothing of it, as before.
+    assert!(round_trip(&IssueCapabilities::of(Provider::Github)).get("readOnly").is_none());
+    assert_eq!(round_trip(&Provider::Jira), json!("jira"));
+    for kind in [IssueOpErrorKind::NotSignedIn, IssueOpErrorKind::NotFound, IssueOpErrorKind::Network, IssueOpErrorKind::Other] {
+        let said = message(kind, Provider::Jira);
+        assert!(said.contains("Jira"), "{kind:?}: {said}");
+    }
+
+    let (url, _) = crate::issues::jira::tests::serve(|_, _| (200, include_str!("../fixtures/jira_issue.json").to_string()));
+    let jira = Target::Jira { creds: crate::issues::jira::tests::creds() };
+    let read = crate::issues::jira::with_jira_api(url, || details(&jira, "ENG-42")).unwrap();
+    assert_eq!(read.issue.provider, "jira");
+    assert_eq!(read.capabilities, capabilities);
+    assert!(read.description.starts_with("## What happens"));
+    assert_eq!(read.issue.body.as_deref(), Some(read.description.as_str()));
+    let wire = round_trip(&read);
+    assert_eq!(wire["priorityName"], "High");
+    assert_eq!(wire["url"], "https://acme.atlassian.net/browse/ENG-42");
+
+    let (missing, _) = crate::issues::jira::tests::serve(|_, _| (404, "{}".into()));
+    let error = crate::issues::jira::with_jira_api(missing, || details(&jira, "ENG-404")).unwrap_err();
+    assert_eq!(error, IssueOpError::new(IssueOpErrorKind::NotFound, Provider::Jira));
+}

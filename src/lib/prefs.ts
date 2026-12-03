@@ -190,7 +190,7 @@ export interface Prefs {
    */
   lastMode: string;
   prActivityOrder: "newest" | "oldest";
-  issueProvider: "github" | "linear";
+  issueProvider: "github" | "linear" | "jira";
   /** The cloud project the Issues view shows (`cloud:<orgId>:<identity>`); null for `lastProject`, a project on this computer. */
   issueCloudProject: string | null;
   /** Issue pipeline settings of cloud projects, by project key. Kept here; each issue session started from here takes them to its workspace. */

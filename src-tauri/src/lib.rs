@@ -1550,6 +1550,9 @@ pub fn run() {
             commands::linear_oauth_refresh,
             commands::linear_oauth_cancel,
             commands::linear_teams,
+            commands::jira_status,
+            commands::jira_set_credentials,
+            commands::jira_clear,
             commands::github_repo,
             commands::github_identity,
             commands::github_account_identity,
@@ -1790,6 +1793,9 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "custom_agent_remove"
             | "opencode_connect"
             | "opencode_disconnect"
+            | "jira_status"
+            | "jira_set_credentials"
+            | "jira_clear"
             | "install_cli_tool"
             | "install_cli_skill"
             | "computer_open_permission"
@@ -1861,6 +1867,9 @@ mod navigation_guard_tests {
             "open_local_path",
             "data_privacy_set",
             "configuration_write",
+            "jira_status",
+            "jira_set_credentials",
+            "jira_clear",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }

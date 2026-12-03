@@ -690,6 +690,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.customAgents" },
   }),
   defineSetting({
+    id: "experimental.jira", section: "experimental", title: "Jira",
+    description: "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",
+    searchTerms: ["experimental", "jira", "atlassian", "issues", "tracker"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.jira" },
+  }),
+  defineSetting({
     id: "experimental.localVmTasks", section: "experimental", title: "Local VM tasks",
     description: LOCAL_VM_TASKS_DESCRIPTION,
     searchTerms: ["experimental", "local vm", "vm", "virtual machine", "computer", "desktop", "tasks", "guest", "linux", "macos"], scope: "user",
@@ -1069,6 +1075,12 @@ export const SETTINGS_ROWS = [
     description: "Connect Linear with OAuth or a personal API key for Linear issues.",
     searchTerms: ["integrations", "connections", "linear", "oauth"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#linearApiKey" }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.jira", section: "integrations", title: "Jira",
+    description: "Connect a Jira Cloud site with your e-mail and an API token to read its issues. Shown while Settings → Experimental → Jira is on.",
+    searchTerms: ["integrations", "connections", "jira", "atlassian", "api token"], scope: "user",
+    storage: { kind: "system", location: secretStore }, layout: "content",
   }),
   defineSetting({
     id: "integrations.portForwardingOneAtATime", section: "integrations", title: "One workspace at a time",

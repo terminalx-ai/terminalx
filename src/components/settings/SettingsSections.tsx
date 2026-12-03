@@ -25,6 +25,8 @@ import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
 import { api, errorMessage, gh, USAGE_REFRESH_MINUTES, type AccountGithubIdentity, type BrowserRuntimeStatus, type CliToolStatus, type SkillInstallStatus } from "@/lib/api";
 import { GitHubSignInSheet } from "./GitHubSignInSheet";
 import { LinearAccountRow } from "./LinearManageDialog";
+import { JiraAccountRow } from "./JiraAccountRow";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { PortForwardingSettings } from "./PortForwardingSettings";
 import { ComputerUseRows } from "./ComputerUseSettings";
 import changelog from "../../../CHANGELOG.md?raw";
@@ -522,6 +524,7 @@ export function IntegrationsTab() {
   const activeOrgId = account.state === "signed-in" ? account.identity?.organizationId ?? null : null;
   const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
   const [githubManageOpen, setGithubManageOpen] = useState(false);
+  const jiraOn = useExperimentalSettings()?.jira === true;
 
   const loadGithub = async (refresh = false) => {
     try {
@@ -577,6 +580,13 @@ export function IntegrationsTab() {
             <LinearAccountRow variant="connections" revision={revision} />
           </div>
         </RegisteredSetting>
+        {jiraOn && (
+          <RegisteredSetting setting="integrations.jira">
+            <div>
+              <JiraAccountRow revision={revision} />
+            </div>
+          </RegisteredSetting>
+        )}
       </div>
 
       <PortForwardingSettings revision={revision} />

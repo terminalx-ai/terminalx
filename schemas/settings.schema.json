@@ -153,6 +153,10 @@
           "description": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
           "type": "boolean"
         },
+        "jira": {
+          "description": "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",
+          "type": "boolean"
+        },
         "localVmTasks": {
           "description": "Settings → Local VMs, picking the computer a tab’s agent uses, and Local VM task cards in a conversation.",
           "type": "boolean"

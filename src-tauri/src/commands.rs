@@ -5664,6 +5664,11 @@ pub async fn issues_list(project_path: String, provider: String, filter: crate::
     github_work(move || match provider.as_str() {
         "github" => crate::issues::github_list(Path::new(&project_path), &filter).map_err(err),
         "linear" => crate::issues::linear_list(&linear_key()?, &filter).map_err(err),
+        // The Jira project's key is named where Linear's team is.
+        "jira" => {
+            let project_key = filter.team_id.clone().filter(|key| !key.trim().is_empty()).ok_or_else(|| "Name the Jira project to list, such as ENG.".to_string())?;
+            crate::issues::jira::jira_list(&project_key, &filter).map_err(err)
+        }
         other => Err(format!("unknown issue provider {other}")),
     })
     .await
@@ -5861,6 +5866,35 @@ pub async fn linear_oauth_cancel(window: tauri::WebviewWindow) -> CmdResult<Line
     })
     .await
     .map_err(err)
+}
+
+/// Jira's connection as Settings shows it: the site, the e-mail and who the
+/// token belongs to, never the token.
+#[tauri::command]
+pub async fn jira_status(window: tauri::WebviewWindow) -> CmdResult<crate::issues::jira::JiraStatus> {
+    require_main_window(&window)?;
+    // Off, Jira is not asked.
+    tauri::async_runtime::spawn_blocking(|| crate::issues::jira::status().map_err(err)).await.map_err(err)?
+}
+
+/// Keep Jira credentials once Jira accepts them; nothing is kept otherwise.
+#[tauri::command]
+pub async fn jira_set_credentials(window: tauri::WebviewWindow, site: String, email: String, token: String) -> CmdResult<crate::issues::jira::JiraStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::issues::jira::connect(&crate::keychain::Keychain, &site, &email, &token).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn jira_clear(window: tauri::WebviewWindow) -> CmdResult<crate::issues::jira::JiraStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::issues::jira::clear_credentials_from(&crate::keychain::Keychain).map_err(err)?;
+        Ok(crate::issues::jira::JiraStatus::default())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -7855,6 +7889,7 @@ pub async fn set_experimental_settings(
     opencode: Option<bool>,
     cursor: Option<bool>,
     custom_agents: Option<bool>,
+    jira: Option<bool>,
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
     agent_tools_mcp: Option<bool>,
@@ -7880,6 +7915,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = custom_agents {
         settings.experimental.custom_agents = on;
+    }
+    if let Some(on) = jira {
+        settings.experimental.jira = on;
     }
     if let Some(on) = native_codex {
         settings.experimental.native_codex = on;

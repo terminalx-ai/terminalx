@@ -13,6 +13,8 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 import { createIssueOpsMock, githubIssueFixture, linearIssueFixture, type IssueOpsMock } from "@/test/issueOpsMock";
 import type { IssueDetails, IssueProvider } from "@/lib/issueOps";
+/** The trackers these tests cover; Jira is read only and has no thread or fields to edit. */
+type Tracker = Exclude<IssueProvider, "jira">;
 
 const { invoke, dictation } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -51,7 +53,7 @@ async function load() {
 }
 let modules: Awaited<ReturnType<typeof load>>;
 
-function renderIssue(provider: IssueProvider, extra: { id?: string; onIssue?: (issue: IssueDetails) => void; stateType?: IssueDetails["stateType"]; refreshKey?: number } = {}) {
+function renderIssue(provider: Tracker, extra: { id?: string; onIssue?: (issue: IssueDetails) => void; stateType?: IssueDetails["stateType"]; refreshKey?: number } = {}) {
   const { IssueCommentThread, IssueCommentComposer } = modules;
   const issue = { ...fixtures[provider], id: extra.id ?? fixtures[provider].id, stateType: extra.stateType ?? fixtures[provider].stateType };
   return render(

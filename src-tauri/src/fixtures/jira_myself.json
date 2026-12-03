@@ -1,0 +1,8 @@
+{
+  "self": "https://acme.atlassian.net/rest/api/3/user?accountId=5b10a2844c20165700ede21g",
+  "accountId": "5b10a2844c20165700ede21g",
+  "emailAddress": "kim@example.com",
+  "displayName": "Kim Lee",
+  "active": true,
+  "timeZone": "Europe/London"
+}
