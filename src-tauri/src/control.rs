@@ -2093,6 +2093,7 @@ impl ControlService {
                 Some(if available.install_hint.is_empty() { format!("Install it with its setup guide: {}", available.install_url) } else { available.install_hint }),
             ));
         }
+        refuse_unapproved_custom_agent(&p.agent)?;
         if let Some(mode) = p.mode.as_deref() {
             if !matches!(
                 mode,
@@ -4770,6 +4771,19 @@ fn resolve_lead(sessions: &[SessionEntry], selector: &str) -> Result<Lead, Contr
     }
 }
 
+/// A person-added agent that may not start (not approved as it is, changed
+/// since, or the switch off) is refused before any session or worktree is
+/// made, with the reason the launch would give.
+fn refuse_unapproved_custom_agent(agent: &str) -> Result<(), ControlError> {
+    if !matches!(crate::harness::HarnessId::parse(agent), crate::harness::HarnessId::Custom(_)) {
+        return Ok(());
+    }
+    let settings = crate::store::settings::load();
+    crate::harness::custom::approved(&settings, agent).map(|_| ()).map_err(|why| {
+        ControlError::new("agent_not_approved", why.to_string(), Some("Approve it in Settings → Agents.".into()))
+    })
+}
+
 /// `send` from a tab's agent to that same tab is refused: the prompt would
 /// wait behind the turn that sent it. Who asks is the authenticated tab token,
 /// or where the kernel placed the process, never what the request says. A
@@ -7174,6 +7188,30 @@ mod tests {
         // By its path, from a folder of another name.
         service.execute("projects.remove", json!({"project": gateway}), "r").unwrap();
         assert!(projects::list().unwrap().0.is_empty());
+    }
+
+    /// A person-added agent that was never approved is refused before any
+    /// session exists, with the reason, not after one was made.
+    #[test]
+    fn an_unapproved_custom_agent_is_refused_before_a_session_is_made() {
+        let _home = crate::store::temp_home();
+        let program = crate::paths::canonicalize(std::env::current_exe().unwrap()).unwrap().to_string_lossy().into_owned();
+        let mut settings = crate::store::settings::load();
+        settings.experimental.custom_agents = true;
+        settings.agents.custom = vec![crate::store::settings::CustomAgent {
+            id: "acp:written-by-hand".into(),
+            name: "Written by hand".into(),
+            command: program,
+            args: Vec::new(),
+            env: Default::default(),
+        }];
+        crate::store::settings::save(&settings).unwrap();
+        let (service, _sink) = headless_service();
+        let before = index::load().unwrap().len();
+        let refused = service.execute("sessions.create", json!({"quick": true, "agent": "acp:written-by-hand", "prompt": "hi"}), "r").unwrap_err();
+        assert_eq!(refused.code, "agent_not_approved", "{refused:?}");
+        assert!(refused.message.contains("never approved here"), "{refused:?}");
+        assert_eq!(index::load().unwrap().len(), before, "no session was made");
     }
 
     /// A tab's agent cannot prompt its own tab, by session or by tab: the

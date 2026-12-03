@@ -128,9 +128,16 @@ fn valid_env_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// How text reads in the approval: control and non-ASCII characters escaped.
+/// How text reads in the approval: control and non-ASCII characters escaped,
+/// so no hidden line or look-alike letter passes unseen; backslashes and
+/// quotes as written, so a Windows path reads as it is.
 fn shown(text: &str) -> String {
-    text.chars().flat_map(char::escape_default).collect()
+    text.chars()
+        .flat_map(|c| match c {
+            '\\' | '"' | '\'' => vec![c],
+            _ => c.escape_default().collect(),
+        })
+        .collect()
 }
 
 /// A network path (`\\server\share`, `\\?\UNC\…`, `//server/share`): refused,
@@ -677,6 +684,16 @@ mod tests {
         assert!(!infos(&gone)[0].available);
         gone.agents.custom[0].command = r"\\server\share\agent".into();
         assert!(!infos(&gone)[0].available);
+    }
+
+    /// A Windows path reads as it is written; what could hide a line or a
+    /// look-alike letter is still shown escaped.
+    #[test]
+    fn paths_read_as_written_and_hidden_characters_stay_visible() {
+        assert_eq!(shown(r"C:\Program Files\nodejs\node.exe"), r"C:\Program Files\nodejs\node.exe");
+        assert_eq!(shown(r#"--name="a b""#), r#"--name="a b""#);
+        assert_eq!(shown("a\nb\tc\u{0}"), r"a\nb\tc\u{0}");
+        assert_eq!(shown("p\u{0430}ypal"), r"p\u{430}ypal", "a Cyrillic a is shown as what it is");
     }
 
     #[test]
