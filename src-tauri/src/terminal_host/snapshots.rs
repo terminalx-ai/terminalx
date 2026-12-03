@@ -1,0 +1,694 @@
+//! AES-256-GCM double-buffered encrypted terminal snapshots.
+//!
+//! Each `(session_id, pane_id)` pair alternates writes atomically between two
+//! on-disk slots (`<key>.snap.a` and `<key>.snap.b`) using `fsync` + atomic
+//! rename. Each snapshot carries:
+//! - A random 96-bit AES-GCM nonce generated from `OsRng`.
+//! - Associated Authenticated Data (AAD) bound to `(session_id, pane_id, generation)`.
+//! - A monotonically increasing `generation` counter.
+//!
+//! If a mid-write crash, VM suspend, or disk corruption damages the latest slot,
+//! loading automatically verifies and recovers the previous valid authenticated
+//! generation from the sibling slot.
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use hkdf::Hkdf;
+use rand_core::{OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+const SNAPSHOT_MAGIC: &[u8; 8] = b"TXSNAP01";
+const SNAPSHOT_AAD_DOMAIN: &[u8] = b"terminalx-snapshot-v1";
+const NONCE_LEN: usize = 12;
+const HEADER_LEN: usize = 8 + 8 + NONCE_LEN + 4; // magic + generation + nonce + ciphertext_len
+const MAX_SNAPSHOT_CIPHERTEXT_BYTES: usize = 32 * 1024 * 1024;
+const KEY_HKDF_INFO: &[u8] = b"terminalx-terminal-snapshot-key-v1";
+
+/// 256-bit AES-GCM key for terminal snapshot encryption, zeroized on drop.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct SnapshotKey([u8; 32]);
+
+impl SnapshotKey {
+    /// Wrap a raw 32-byte key.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Generate a fresh random 256-bit key using the OS CSPRNG.
+    pub fn generate() -> Self {
+        let mut bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        Self(bytes)
+    }
+
+    /// Derive a 256-bit snapshot key from input key material and optional salt via HKDF-SHA256.
+    pub fn derive(ikm: &[u8], salt: Option<&[u8]>) -> Self {
+        let hk = Hkdf::<Sha256>::new(salt, ikm);
+        let mut okm = [0u8; 32];
+        hk.expand(KEY_HKDF_INFO, &mut okm)
+            .expect("32-byte HKDF-SHA256 output is always valid");
+        Self(okm)
+    }
+
+    /// Read or initialize an owner-only 32-byte key file on disk.
+    pub fn load_or_create(path: &Path) -> Result<Self, SnapshotError> {
+        if let Ok(bytes) = fs::read(path) {
+            if bytes.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&bytes);
+                return Ok(Self(key));
+            }
+            return Err(SnapshotError::InvalidKeyFile(format!(
+                "expected 32 key bytes at {}, found {}",
+                path.display(),
+                bytes.len()
+            )));
+        }
+        if let Some(parent) = path.parent() {
+            ensure_private_dir(parent)?;
+        }
+        let key = Self::generate();
+        atomic_write_private(path, &key.0)?;
+        Ok(key)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// Errors returned by [`TerminalSnapshotStore`].
+#[derive(Debug, Error)]
+pub enum SnapshotError {
+    #[error("invalid snapshot identifier: {0}")]
+    InvalidId(String),
+    #[error("snapshot I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("snapshot serialization error: {0}")]
+    Serialization(String),
+    #[error("snapshot encryption failed")]
+    EncryptionFailed,
+    #[error("snapshot authentication failed or all slots corrupted")]
+    AuthenticationFailed,
+    #[error("invalid snapshot key file: {0}")]
+    InvalidKeyFile(String),
+}
+
+/// Terminal state captured in an encrypted snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSnapshotPayload {
+    pub schema_version: u32,
+    pub session_id: String,
+    pub pane_id: String,
+    pub generation: u64,
+    pub cols: u16,
+    pub rows: u16,
+    pub cursor_row: u16,
+    pub cursor_col: u16,
+    pub cursor_visible: bool,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub screen_lines: Vec<String>,
+    #[serde(default)]
+    pub scrollback_lines: Vec<String>,
+    #[serde(default)]
+    pub snapshot_ansi: Option<String>,
+    #[serde(default)]
+    pub rehydrate_sequences: Option<String>,
+    pub saved_at_ms: u64,
+}
+
+/// Which double-buffer slot holds a given snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SnapshotSlot {
+    A,
+    B,
+}
+
+impl SnapshotSlot {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::A => "snap.a",
+            Self::B => "snap.b",
+        }
+    }
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+}
+
+/// Summary returned after writing a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSnapshotReceipt {
+    pub session_id: String,
+    pub pane_id: String,
+    pub generation: u64,
+    pub slot: SnapshotSlot,
+    pub bytes_written: usize,
+}
+
+/// Decrypted snapshot paired with the slot it was recovered from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedTerminalSnapshot {
+    pub payload: TerminalSnapshotPayload,
+    pub slot: SnapshotSlot,
+    /// True when the sibling slot existed on disk but failed integrity/auth checks.
+    pub recovered_from_fallback: bool,
+}
+
+/// Double-buffered AES-256-GCM encrypted terminal snapshot store.
+#[derive(Clone)]
+pub struct TerminalSnapshotStore {
+    root: PathBuf,
+    key: SnapshotKey,
+}
+
+impl TerminalSnapshotStore {
+    /// Create a snapshot store rooted at `root` using the provided 256-bit key.
+    pub fn new(root: impl Into<PathBuf>, key: SnapshotKey) -> Result<Self, SnapshotError> {
+        let root = root.into();
+        ensure_private_dir(&root)?;
+        Ok(Self { root, key })
+    }
+
+    /// Return the on-disk paths for slot A and slot B of `(session_id, pane_id)`.
+    pub fn slot_paths(
+        &self,
+        session_id: &str,
+        pane_id: &str,
+    ) -> Result<(PathBuf, PathBuf), SnapshotError> {
+        let stem = snapshot_stem(session_id, pane_id)?;
+        Ok((
+            self.root.join(format!("{stem}.{}", SnapshotSlot::A.extension())),
+            self.root.join(format!("{stem}.{}", SnapshotSlot::B.extension())),
+        ))
+    }
+
+    /// Encrypt and atomically write a new generation into the alternate double-buffer slot.
+    ///
+    /// If `payload.generation` is `0`, the store automatically assigns `latest_valid_generation + 1`.
+    /// The write always targets the slot opposite the currently valid latest generation so that
+    /// an interrupted write can never destroy the previous valid snapshot.
+    pub fn save(
+        &self,
+        mut payload: TerminalSnapshotPayload,
+    ) -> Result<SavedSnapshotReceipt, SnapshotError> {
+        validate_id(&payload.session_id, "session_id")?;
+        validate_id(&payload.pane_id, "pane_id")?;
+
+        let existing = self.probe_valid_slots(&payload.session_id, &payload.pane_id)?;
+        let (next_generation, target_slot) = match existing.latest() {
+            Some((latest_slot, latest_payload)) => {
+                let gen = if payload.generation > latest_payload.generation {
+                    payload.generation
+                } else {
+                    latest_payload.generation.saturating_add(1)
+                };
+                (gen, latest_slot.opposite())
+            }
+            None => {
+                let gen = if payload.generation == 0 {
+                    1
+                } else {
+                    payload.generation
+                };
+                let slot = if gen % 2 == 0 {
+                    SnapshotSlot::A
+                } else {
+                    SnapshotSlot::B
+                };
+                (gen, slot)
+            }
+        };
+        payload.generation = next_generation;
+
+        let envelope = encrypt_envelope(&self.key, &payload)?;
+        let (path_a, path_b) = self.slot_paths(&payload.session_id, &payload.pane_id)?;
+        let target_path = match target_slot {
+            SnapshotSlot::A => path_a,
+            SnapshotSlot::B => path_b,
+        };
+        atomic_write_private(&target_path, &envelope)?;
+
+        Ok(SavedSnapshotReceipt {
+            session_id: payload.session_id,
+            pane_id: payload.pane_id,
+            generation: next_generation,
+            slot: target_slot,
+            bytes_written: envelope.len(),
+        })
+    }
+
+    /// Load and authenticate the highest valid generation across `.snap.a` and `.snap.b`.
+    ///
+    /// - Returns `Ok(None)` when neither slot exists on disk.
+    /// - If both slots exist and one is corrupt/truncated/tampered while the other is valid,
+    ///   recovers the valid slot with `recovered_from_fallback = true`.
+    /// - If slot files exist on disk but every existing slot fails authentication/decryption,
+    ///   returns `Err(SnapshotError::AuthenticationFailed)`.
+    pub fn load(
+        &self,
+        session_id: &str,
+        pane_id: &str,
+    ) -> Result<Option<LoadedTerminalSnapshot>, SnapshotError> {
+        validate_id(session_id, "session_id")?;
+        validate_id(pane_id, "pane_id")?;
+
+        let probe = self.probe_valid_slots(session_id, pane_id)?;
+        match probe.latest() {
+            Some((slot, payload)) => Ok(Some(LoadedTerminalSnapshot {
+                payload: payload.clone(),
+                slot,
+                recovered_from_fallback: probe.had_corrupt_slot,
+            })),
+            None if probe.any_file_existed => Err(SnapshotError::AuthenticationFailed),
+            None => Ok(None),
+        }
+    }
+
+    /// Delete both double-buffered snapshot files (and any stray temp files) for `(session_id, pane_id)`.
+    pub fn delete(&self, session_id: &str, pane_id: &str) -> Result<bool, SnapshotError> {
+        validate_id(session_id, "session_id")?;
+        validate_id(pane_id, "pane_id")?;
+        let (path_a, path_b) = self.slot_paths(session_id, pane_id)?;
+        let mut removed = false;
+        for path in [path_a, path_b] {
+            match fs::remove_file(&path) {
+                Ok(()) => removed = true,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(SnapshotError::Io(err)),
+            }
+        }
+        // Clean up any abandoned `.tmp.` artifacts matching this stem.
+        let stem = snapshot_stem(session_id, pane_id)?;
+        let prefix = format!("{stem}.");
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with(&prefix) && name.contains(".tmp.") {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    fn probe_valid_slots(
+        &self,
+        session_id: &str,
+        pane_id: &str,
+    ) -> Result<SlotProbe, SnapshotError> {
+        let (path_a, path_b) = self.slot_paths(session_id, pane_id)?;
+        let mut probe = SlotProbe::default();
+
+        for (slot, path) in [(SnapshotSlot::A, path_a), (SnapshotSlot::B, path_b)] {
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    probe.any_file_existed = true;
+                    match decrypt_envelope(&self.key, session_id, pane_id, &bytes) {
+                        Ok(payload) => probe.valid.push((slot, payload)),
+                        Err(_) => probe.had_corrupt_slot = true,
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    probe.any_file_existed = true;
+                    probe.had_corrupt_slot = true;
+                }
+            }
+        }
+        Ok(probe)
+    }
+}
+
+#[derive(Default)]
+struct SlotProbe {
+    valid: Vec<(SnapshotSlot, TerminalSnapshotPayload)>,
+    any_file_existed: bool,
+    had_corrupt_slot: bool,
+}
+
+impl SlotProbe {
+    fn latest(&self) -> Option<(SnapshotSlot, &TerminalSnapshotPayload)> {
+        self.valid
+            .iter()
+            .max_by_key(|(_, payload)| payload.generation)
+            .map(|(slot, payload)| (*slot, payload))
+    }
+}
+
+fn validate_id(id: &str, field: &str) -> Result<(), SnapshotError> {
+    if id.is_empty() || id.len() > 256 || id.contains('\0') {
+        return Err(SnapshotError::InvalidId(format!(
+            "{field} must be non-empty, <= 256 bytes, and contain no NUL"
+        )));
+    }
+    Ok(())
+}
+
+/// Deterministic, path-traversal-proof file stem derived via SHA-256 of `(session_id, pane_id)`.
+fn snapshot_stem(session_id: &str, pane_id: &str) -> Result<String, SnapshotError> {
+    validate_id(session_id, "session_id")?;
+    validate_id(pane_id, "pane_id")?;
+    let mut hasher = Sha256::new();
+    hasher.update(SNAPSHOT_AAD_DOMAIN);
+    hasher.update(b"\0");
+    hasher.update(session_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(pane_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn build_aad(session_id: &str, pane_id: &str, generation: u64) -> Vec<u8> {
+    let mut aad =
+        Vec::with_capacity(SNAPSHOT_AAD_DOMAIN.len() + session_id.len() + pane_id.len() + 12);
+    aad.extend_from_slice(SNAPSHOT_AAD_DOMAIN);
+    aad.push(0);
+    aad.extend_from_slice(session_id.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(pane_id.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(&generation.to_be_bytes());
+    aad
+}
+
+fn encrypt_envelope(
+    key: &SnapshotKey,
+    payload: &TerminalSnapshotPayload,
+) -> Result<Vec<u8>, SnapshotError> {
+    let plaintext = serde_json::to_vec(payload)
+        .map_err(|e| SnapshotError::Serialization(e.to_string()))?;
+
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let aad = build_aad(&payload.session_id, &payload.pane_id, payload.generation);
+
+    let cipher = Aes256Gcm::new_from_slice(key.as_bytes())
+        .map_err(|_| SnapshotError::EncryptionFailed)?;
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &plaintext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| SnapshotError::EncryptionFailed)?;
+
+    if ciphertext.len() > MAX_SNAPSHOT_CIPHERTEXT_BYTES {
+        return Err(SnapshotError::EncryptionFailed);
+    }
+
+    let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
+    out.extend_from_slice(SNAPSHOT_MAGIC);
+    out.extend_from_slice(&payload.generation.to_be_bytes());
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&(ciphertext.len() as u32).to_be_bytes());
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+fn decrypt_envelope(
+    key: &SnapshotKey,
+    expected_session_id: &str,
+    expected_pane_id: &str,
+    bytes: &[u8],
+) -> Result<TerminalSnapshotPayload, SnapshotError> {
+    if bytes.len() < HEADER_LEN {
+        return Err(SnapshotError::AuthenticationFailed);
+    }
+    if &bytes[..8] != SNAPSHOT_MAGIC {
+        return Err(SnapshotError::AuthenticationFailed);
+    }
+    let mut gen_bytes = [0u8; 8];
+    gen_bytes.copy_from_slice(&bytes[8..16]);
+    let header_generation = u64::from_be_bytes(gen_bytes);
+
+    let nonce_bytes = &bytes[16..16 + NONCE_LEN];
+    let mut len_bytes = [0u8; 4];
+    len_bytes.copy_from_slice(&bytes[28..32]);
+    let ct_len = u32::from_be_bytes(len_bytes) as usize;
+    if ct_len == 0 || ct_len > MAX_SNAPSHOT_CIPHERTEXT_BYTES || bytes.len() != HEADER_LEN + ct_len {
+        return Err(SnapshotError::AuthenticationFailed);
+    }
+
+    let ciphertext = &bytes[HEADER_LEN..];
+    let aad = build_aad(expected_session_id, expected_pane_id, header_generation);
+    let cipher = Aes256Gcm::new_from_slice(key.as_bytes())
+        .map_err(|_| SnapshotError::AuthenticationFailed)?;
+    let plaintext = cipher
+        .decrypt(
+            Nonce::from_slice(nonce_bytes),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| SnapshotError::AuthenticationFailed)?;
+
+    let payload: TerminalSnapshotPayload = serde_json::from_slice(&plaintext)
+        .map_err(|_| SnapshotError::AuthenticationFailed)?;
+
+    // Defense-in-depth: confirm inner metadata matches the authenticated AAD header.
+    if payload.session_id != expected_session_id
+        || payload.pane_id != expected_pane_id
+        || payload.generation != header_generation
+    {
+        return Err(SnapshotError::AuthenticationFailed);
+    }
+
+    Ok(payload)
+}
+
+fn ensure_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// Write `bytes` to a sibling temp file with owner-only permissions, `fsync` it,
+/// atomically rename into `target`, and best-effort `fsync` the parent directory.
+fn atomic_write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = target.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "snapshot target has no parent")
+    })?;
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid snapshot filename"))?;
+
+    let mut suffix_bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut suffix_bytes);
+    let suffix = u64::from_ne_bytes(suffix_bytes);
+    let tmp_path = parent.join(format!("{file_name}.tmp.{suffix:016x}"));
+
+    let write_result = (|| -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal_host::emulator::{AlacrittyEmulator, TerminalGridEmulator};
+
+    fn make_payload(session: &str, pane: &str, line: &str) -> TerminalSnapshotPayload {
+        TerminalSnapshotPayload {
+            schema_version: 1,
+            session_id: session.to_string(),
+            pane_id: pane.to_string(),
+            generation: 0,
+            cols: 80,
+            rows: 24,
+            cursor_row: 3,
+            cursor_col: 12,
+            cursor_visible: true,
+            cwd: Some("/workspace/app".to_string()),
+            title: Some("cargo test".to_string()),
+            screen_lines: vec![line.to_string()],
+            scrollback_lines: vec!["older line".to_string()],
+            snapshot_ansi: Some(format!("{line}\r\n")),
+            rehydrate_sequences: Some("\x1b[?2004h".to_string()),
+            saved_at_ms: 1_700_000_000_000,
+        }
+    }
+
+    #[test]
+    fn double_buffered_writes_alternate_slots_and_recover_latest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TerminalSnapshotStore::new(dir.path(), SnapshotKey::generate()).unwrap();
+
+        let r1 = store.save(make_payload("sess-1", "pane-1", "gen-1")).unwrap();
+        assert_eq!(r1.generation, 1);
+
+        let r2 = store.save(make_payload("sess-1", "pane-1", "gen-2")).unwrap();
+        assert_eq!(r2.generation, 2);
+        assert_ne!(r1.slot, r2.slot);
+
+        let r3 = store.save(make_payload("sess-1", "pane-1", "gen-3")).unwrap();
+        assert_eq!(r3.generation, 3);
+        assert_eq!(r3.slot, r1.slot);
+
+        let loaded = store.load("sess-1", "pane-1").unwrap().expect("snapshot");
+        assert_eq!(loaded.payload.generation, 3);
+        assert_eq!(loaded.payload.screen_lines, vec!["gen-3"]);
+        assert_eq!(loaded.slot, r3.slot);
+        assert!(!loaded.recovered_from_fallback);
+    }
+
+    #[test]
+    fn corrupt_or_truncated_latest_slot_falls_back_to_previous_valid_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TerminalSnapshotStore::new(dir.path(), SnapshotKey::generate()).unwrap();
+
+        let r1 = store.save(make_payload("sess-fb", "pane-1", "good-gen-1")).unwrap();
+        let r2 = store.save(make_payload("sess-fb", "pane-1", "corrupted-gen-2")).unwrap();
+        let (path_a, path_b) = store.slot_paths("sess-fb", "pane-1").unwrap();
+        let latest_path = match r2.slot {
+            SnapshotSlot::A => path_a,
+            SnapshotSlot::B => path_b,
+        };
+
+        // Simulate mid-write power loss by truncating the latest slot.
+        let raw = fs::read(&latest_path).unwrap();
+        fs::write(&latest_path, &raw[..raw.len() / 2]).unwrap();
+
+        let loaded = store.load("sess-fb", "pane-1").unwrap().expect("fallback");
+        assert_eq!(loaded.payload.generation, 1);
+        assert_eq!(loaded.payload.screen_lines, vec!["good-gen-1"]);
+        assert_eq!(loaded.slot, r1.slot);
+        assert!(loaded.recovered_from_fallback);
+    }
+
+    #[test]
+    fn rejects_ciphertext_tamper_aad_mismatch_and_wrong_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = SnapshotKey::generate();
+        let store = TerminalSnapshotStore::new(dir.path(), key.clone()).unwrap();
+
+        let receipt = store.save(make_payload("sess-sec", "pane-a", "secret-output")).unwrap();
+        let (path_a, path_b) = store.slot_paths("sess-sec", "pane-a").unwrap();
+        let slot_path = match receipt.slot {
+            SnapshotSlot::A => path_a.clone(),
+            SnapshotSlot::B => path_b.clone(),
+        };
+
+        // 1. Plaintext must not appear in ciphertext on disk.
+        let on_disk = fs::read(&slot_path).unwrap();
+        assert!(!on_disk.windows(13).any(|w| w == b"secret-output"));
+
+        // 2. Wrong key fails authentication.
+        let wrong_key_store =
+            TerminalSnapshotStore::new(dir.path(), SnapshotKey::generate()).unwrap();
+        assert!(matches!(
+            wrong_key_store.load("sess-sec", "pane-a"),
+            Err(SnapshotError::AuthenticationFailed)
+        ));
+
+        // 3. Copying valid ciphertext into another (session_id, pane_id) slot fails AAD check.
+        let (other_a, _) = store.slot_paths("sess-other", "pane-a").unwrap();
+        fs::write(&other_a, &on_disk).unwrap();
+        assert!(matches!(
+            store.load("sess-other", "pane-a"),
+            Err(SnapshotError::AuthenticationFailed)
+        ));
+
+        // 4. Flipping a header generation byte fails AAD check.
+        let mut tampered_header = on_disk.clone();
+        tampered_header[15] ^= 0x01;
+        fs::write(&slot_path, &tampered_header).unwrap();
+        assert!(matches!(
+            store.load("sess-sec", "pane-a"),
+            Err(SnapshotError::AuthenticationFailed)
+        ));
+
+        // 5. Flipping a ciphertext/tag byte fails GCM authentication.
+        let mut tampered_ct = on_disk;
+        let last = tampered_ct.len() - 1;
+        tampered_ct[last] ^= 0x80;
+        fs::write(&slot_path, &tampered_ct).unwrap();
+        assert!(matches!(
+            store.load("sess-sec", "pane-a"),
+            Err(SnapshotError::AuthenticationFailed)
+        ));
+    }
+
+    #[test]
+    fn delete_removes_both_slots_and_emulator_roundtrips_through_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TerminalSnapshotStore::new(
+            dir.path(),
+            SnapshotKey::derive(b"workspace-master-secret", Some(b"salt-v1")),
+        )
+        .unwrap();
+
+        let mut emu = AlacrittyEmulator::new(60, 12, Some("/repo".into()));
+        emu.feed(b"\x1b]2;Dev Shell\x07hello encrypted snapshot\r\n$ ");
+        let payload = emu.to_snapshot_payload("sess-emu", "pane-term", 0, Some(50), 1_700_000_001);
+
+        store.save(payload).unwrap();
+        let loaded = store.load("sess-emu", "pane-term").unwrap().unwrap();
+        assert_eq!(loaded.payload.title.as_deref(), Some("Dev Shell"));
+        assert_eq!(loaded.payload.cwd.as_deref(), Some("/repo"));
+        assert_eq!(loaded.payload.screen_lines, vec!["hello encrypted snapshot", "$"]);
+
+        assert!(store.delete("sess-emu", "pane-term").unwrap());
+        assert!(store.load("sess-emu", "pane-term").unwrap().is_none());
+        assert!(!store.delete("sess-emu", "pane-term").unwrap());
+    }
+}

@@ -111,6 +111,8 @@ regex = "1"
 # The screen an agent CLI has drawn, kept as it draws: what is in its input
 # box before a prompt is typed into it (#722).
 vt100 = "0.18"
+# Full-featured headless VT/grid terminal emulator for the terminal host (PRO-613).
+alacritty_terminal = "0.26"
 salsa20 = "0.10"
 ignore = "0.4"
 globset = "0.4"

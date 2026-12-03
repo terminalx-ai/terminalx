@@ -294,6 +294,7 @@ mod recovery_log;
 mod continuation;
 pub mod skills;
 pub mod structured_chat;
+pub mod terminal_host;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -1624,6 +1625,9 @@ pub fn run() {
             commands::structured_chat_capabilities,
             commands::structured_chat_replay,
             commands::structured_chat_command_output,
+            terminal_host::commands::save_terminal_snapshot,
+            terminal_host::commands::load_terminal_snapshot,
+            terminal_host::commands::delete_terminal_snapshot,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
