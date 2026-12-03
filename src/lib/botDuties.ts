@@ -90,11 +90,12 @@ export function wakeOf(duty: Pick<Automation, "eventTrigger">): DutyWake | null 
 
 const PR_EVENT_WORDS: Record<string, string> = { opened: "PR opened", pushed: "PR pushed", reviewRequested: "review requested", checkFailed: "check failed" };
 
-/** Where a wake comes from, for its icon: GitHub, Linear, another bot, a watch, or a kind this app does not know. */
-export function wakeFamily(source: DutyWakeSource): "github" | "linear" | "bot" | "watch" | "unknown" {
+/** Where a wake comes from, for its icon: GitHub, Linear, Slack, another bot, a watch, or a kind this app does not know. */
+export function wakeFamily(source: DutyWakeSource): "github" | "linear" | "slack" | "bot" | "watch" | "unknown" {
   switch (source.kind as string) {
     case "githubPullRequest": case "githubMention": case "githubSecurityAlert": case "githubBranchCheck": return "github";
     case "linearIssue": case "linearMention": return "linear";
+    case "slackMessage": case "slackMention": return "slack";
     case "botMessage": return "bot";
     case "watch": return "watch";
     default: return "unknown";
@@ -115,6 +116,8 @@ export function wakeWords(source: DutyWakeSource, botName: (id: string) => strin
     case "githubBranchCheck": return `GitHub · check failed on ${String(s.branch ?? "a branch")}`;
     case "linearIssue": return "Linear · issue created";
     case "linearMention": return `Linear · @${String(s.handle ?? "").replace(/^@/, "")} mentioned`;
+    case "slackMessage": return "Slack · direct message";
+    case "slackMention": return "Slack · mentioned";
     case "botMessage": {
       const from = ((s.from as string[] | undefined) ?? []).map((id) => botName(id) ?? "a bot");
       return `${from.length ? from.join(", ") : "Another bot"} · ${((s.kinds as string[] | undefined) ?? []).join(", ") || "any message"}`;
