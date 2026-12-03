@@ -541,6 +541,18 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
     recovery.or(open.then_some(RecoveryKind::Disconnected))
 }
 
+/// Claude refreshes a rejected login before its second attempt, and on a dead
+/// login gives up after that. A 401/auth failure still retried at attempt >= 3
+/// is a blind retry loop that will never clear without re-authentication
+/// (PRO-610).
+pub const AUTH_RETRY_LOOP_THRESHOLD: u32 = 3;
+
+/// Whether a provider `ApiRetry` indicates a stuck 401 / auth retry loop that
+/// should be aborted immediately and transitioned to `RecoveryKind::SignedOut`.
+pub fn is_auth_retry_loop(attempt: u32, reason: Option<&str>) -> bool {
+    attempt >= AUTH_RETRY_LOOP_THRESHOLD && reason.is_some_and(sign_in_refused)
+}
+
 /// What ends a turn or stops the agent getting any further. A tool or command
 /// that failed is neither: the agent reads the result and carries on, and a
 /// turn that ends badly says so itself.
@@ -552,7 +564,16 @@ pub fn failure(payload: &Payload) -> Option<RecoveryKind> {
         Payload::TurnCompleted { status: TurnStatus::Error, final_text, .. } => Some(RecoveryKind::classify(final_text.as_deref().unwrap_or(""))),
         // Some providers emit rate-limit warnings while requests still succeed.
         Payload::RateLimited { status, .. } if status.as_deref() == Some("rejected") => Some(RecoveryKind::UsageLimit),
-        Payload::ApiRetry { attempt, max_retries, reason } if attempt >= max_retries => Some(RecoveryKind::classify(reason.as_deref().unwrap_or(""))),
+        // Break Claude's blind 401/auth retry loop at attempt >= 3 instead of
+        // waiting for max_retries exhaustion (PRO-610).
+        Payload::ApiRetry { attempt, reason, .. } if is_auth_retry_loop(*attempt, reason.as_deref()) => Some(RecoveryKind::SignedOut),
+        Payload::ApiRetry { attempt, max_retries, reason } if attempt >= max_retries => Some(
+            if reason.as_deref().is_some_and(sign_in_refused) {
+                RecoveryKind::SignedOut
+            } else {
+                RecoveryKind::classify(reason.as_deref().unwrap_or(""))
+            },
+        ),
         _ => None,
     }
 }
@@ -665,7 +686,12 @@ pub fn sanitize(payload: &mut Payload) {
             result.structured = None;
             result.images.clear();
         }
-        Payload::ApiRetry { reason, .. } => *reason = reason.as_ref().map(|s| RecoveryKind::classify(s).message().into()),
+        Payload::ApiRetry { reason, .. } => {
+            *reason = reason.as_ref().map(|s| {
+                let kind = if sign_in_refused(s) { RecoveryKind::SignedOut } else { RecoveryKind::classify(s) };
+                kind.message().into()
+            });
+        }
         Payload::RateLimited { message, status, window, .. } => {
             let rejected = status.as_deref() == Some("rejected");
             *message = Some(if rejected { RecoveryKind::UsageLimit } else { RecoveryKind::Capacity }.message().into());
@@ -1061,6 +1087,57 @@ mod lifecycle_tests {
         assert_eq!(failure(&payloads[0]), Some(RecoveryKind::Capacity));
         sanitize(&mut payloads[0]);
         assert!(!serde_json::to_string(&payloads[0]).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn claude_401_retry_loop_breaker_aborts_at_attempt_3_and_transitions_to_signed_out() {
+        // Attempts 1 and 2 are allowed so Claude can refresh a rotated token.
+        assert!(!is_auth_retry_loop(1, Some("HTTP 401: Unauthorized")));
+        assert!(!is_auth_retry_loop(2, Some("HTTP 401: Unauthorized")));
+        assert_eq!(
+            failure(&Payload::ApiRetry { attempt: 2, max_retries: 10, reason: Some("HTTP 401: Unauthorized".into()) }),
+            None
+        );
+
+        // Attempt >= 3 on 401 / auth failure breaks the retry loop immediately even with retries left.
+        assert!(is_auth_retry_loop(3, Some("HTTP 401: Unauthorized")));
+        assert!(is_auth_retry_loop(4, Some("authentication_failed")));
+        assert_eq!(
+            failure(&Payload::ApiRetry { attempt: 3, max_retries: 10, reason: Some("HTTP 401: Unauthorized".into()) }),
+            Some(RecoveryKind::SignedOut)
+        );
+
+        // Non-auth retries (e.g. 429 capacity) do NOT trip the auth retry-loop breaker.
+        assert!(!is_auth_retry_loop(3, Some("429 overloaded")));
+        assert_eq!(
+            failure(&Payload::ApiRetry { attempt: 3, max_retries: 10, reason: Some("429 overloaded".into()) }),
+            None
+        );
+
+        // End-to-end Claude stream-json `system/api_retry` decoding -> SignedOut recovery.
+        let mut payloads = Vec::new();
+        crate::harness::claude::transcript::decode_line(
+            r#"{"type":"system","subtype":"api_retry","attempt":3,"error_status":401,"error":"authentication_failed","max_retries":10}"#,
+            &Default::default(),
+            &mut payloads,
+        );
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(failure(&payloads[0]), Some(RecoveryKind::SignedOut));
+        sanitize(&mut payloads[0]);
+        assert!(matches!(
+            &payloads[0],
+            Payload::ApiRetry { reason: Some(reason), .. } if reason == RecoveryKind::SignedOut.message()
+        ));
+
+        // Legacy `system/api_error` with `error.status = 401` and `retryAttempt >= 3` also trips.
+        let mut legacy = Vec::new();
+        crate::harness::claude::transcript::decode_line(
+            r#"{"type":"system","subtype":"api_error","retryAttempt":3,"maxRetries":10,"error":{"status":401,"message":"Invalid bearer token"}}"#,
+            &Default::default(),
+            &mut legacy,
+        );
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(failure(&legacy[0]), Some(RecoveryKind::SignedOut));
     }
 
     #[test]

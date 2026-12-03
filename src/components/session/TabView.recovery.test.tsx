@@ -84,10 +84,20 @@ beforeEach(() => {
     return pane;
   });
   mocks.enterTerminalView.mockReset().mockResolvedValue(undefined);
+  let attemptSeq = 0;
   mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
     if (command === "load_tab_events" || command === "list_workspaces") return [];
     if (command === "check_agent_readiness") return { state: "signed_out", checkedAt: null, version: null };
     if (command === "list_models") return [{ id: "available", harness: "codex", label: "Available model", efforts: [] }];
+    if (command === "agent_accounts_sign_in_again") {
+      const { harness, accountId } = args as { harness: string; accountId: string };
+      const attemptId = `att-${++attemptSeq}`;
+      return harness === "codex"
+        ? { attemptId, agent: "codex", accountId, again: true, flow: "deviceCode", verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-1234", expiresInSeconds: 900 }
+        : { attemptId, agent: harness, accountId, again: true, flow: "browser", verificationUrl: "https://claude.ai/oauth/authorize?code=true&state=test", expiresInSeconds: 930 };
+    }
+    if (command === "agent_accounts_add_finish") return { status: "waiting" };
+    if (command === "agent_accounts_add_cancel" || command === "agent_accounts_open_page") return null;
     if (command === "stop_tab") {
       applyEvent(event({ type: "recovery", kind: null }));
       setTabStatus(session.id, session.tabs[0].id, "idle");
@@ -117,20 +127,25 @@ describe("TabView recovery lifecycle", () => {
     await act(async () => announceReadiness(harness, { state: "ready", checkedAt: new Date().toISOString(), version: null }));
   };
   const sends = () => mocks.invoke.mock.calls.filter(([command]) => command === "send_message");
+  const signIns = () => mocks.invoke.mock.calls.filter(([command]) => command === "agent_accounts_sign_in_again");
 
-  it("opens one login for repeated sign-in and retry clicks, and retries once only after verified authentication", async () => {
+  it("opens one headless login for repeated sign-in and retry clicks, and retries once only after verified authentication", async () => {
     const mounted = render(<Harness />);
     emit({ type: "recovery", kind: "signed_out" });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/After sign-in is verified/);
+    expect(screen.getByTestId("inline-signin-code").textContent).toBe("ABCD-1234");
+    expect(screen.getByTestId("inline-signin-url").textContent).toBe("https://auth.openai.com/codex/device");
     mounted.rerender(<Harness />);
     emit({ type: "recovery", kind: "signed_out" });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await act(async () => {});
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(signIns()[0][1]).toEqual({ harness: "codex", accountId: "local" });
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
     expect(sends()).toHaveLength(0);
     await signedIn("claude");
     expect(sends()).toHaveLength(0);
@@ -158,7 +173,8 @@ describe("TabView recovery lifecycle", () => {
       ? Promise.resolve({ state: "ready", checkedAt: null, version: null }) : original(command, args));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
   it("allows sign-in after opening and dismissing a continuation dialog before login", async () => {
@@ -171,7 +187,8 @@ describe("TabView recovery lifecycle", () => {
     await screen.findByText(/After sign-in is verified/);
     await signedIn();
     await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
   it("preserves the pending login when a continuation dialog is dismissed, without replaying while it is open", async () => {
@@ -189,7 +206,8 @@ describe("TabView recovery lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await signedIn();
     await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
   it("revokes the source's pending retry when the continuation is delivered", async () => {
@@ -216,7 +234,8 @@ describe("TabView recovery lifecycle", () => {
     await waitFor(() => expect(signIn.disabled).toBe(false));
     fireEvent.click(signIn);
     await screen.findByText(/After sign-in is verified/);
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
     expect(sends()).toHaveLength(0);
   });
 
@@ -235,10 +254,11 @@ describe("TabView recovery lifecycle", () => {
       ? Promise.resolve({ state: "ready", checkedAt: null, version: null }) : original(command, args));
     mounted.rerender(<Harness backend={backend} />);
     await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
-  it("types Claude's login command once and waits for verified login before retrying", async () => {
+  it("starts Claude headless OAuth inline with copyable URL without entering terminal or typing /login", async () => {
     session = { ...session, tabs: [{ ...session.tabs[0], harness: "claude" }] };
     upsertSession(session);
     render(<Harness />);
@@ -246,32 +266,52 @@ describe("TabView recovery lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/After sign-in is verified/);
+    expect(screen.getByTestId("inline-signin-url").textContent).toBe("https://claude.ai/oauth/authorize?code=true&state=test");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await act(async () => {});
-    expect(mocks.enterTerminalView).toHaveBeenCalledOnce();
-    await waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === "pty_write").map(([, args]) => args.data)).toEqual(["/login", "\r"]));
+    expect(signIns()).toHaveLength(1);
+    expect(signIns()[0][1]).toEqual({ harness: "claude", accountId: "local" });
+    expect(mocks.enterTerminalView).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "pty_write")).toHaveLength(0);
     expect(mocks.openTerminal).not.toHaveBeenCalled();
     expect(sends()).toHaveLength(0);
     await signedIn("claude");
     await waitFor(() => expect(sends()).toHaveLength(1));
   });
 
-  it("can start Claude sign-in after a continuation dialog interrupts opening its terminal", async () => {
+  it("can start Claude sign-in after a continuation dialog interrupts starting headless OAuth", async () => {
     session = { ...session, tabs: [{ ...session.tabs[0], harness: "claude" }] };
     upsertSession(session);
-    let opened!: () => void;
-    mocks.enterTerminalView.mockImplementationOnce(() => new Promise<void>(resolve => { opened = resolve; }));
+    let resolveFirst!: (value: unknown) => void;
+    const original = mocks.invoke.getMockImplementation()!;
+    let firstStart = true;
+    mocks.invoke.mockImplementation((command: string, args: unknown) => {
+      if (command === "agent_accounts_sign_in_again" && firstStart) {
+        firstStart = false;
+        return new Promise((resolve) => { resolveFirst = resolve; });
+      }
+      return original(command, args);
+    });
     render(<Harness />);
     emit({ type: "recovery", kind: "signed_out" });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue in new session" }));
     await screen.findByRole("dialog", { name: "Continue dialog" });
-    await act(async () => opened());
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === "pty_write")).toHaveLength(0);
+    await act(async () => resolveFirst({
+      attemptId: "att-cancelled",
+      agent: "claude",
+      accountId: "local",
+      again: true,
+      flow: "browser",
+      verificationUrl: "https://claude.ai/oauth/authorize?code=true&state=cancelled",
+      expiresInSeconds: 930,
+    }));
+    expect(mocks.invoke.mock.calls.some(([command, args]) => command === "agent_accounts_add_cancel" && (args as { attemptId: string }).attemptId === "att-cancelled")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss continuation" }));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/After sign-in is verified/);
-    await waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === "pty_write").map(([, args]) => args.data)).toEqual(["/login", "\r"]));
+    expect(signIns()).toHaveLength(2);
+    expect(mocks.enterTerminalView).not.toHaveBeenCalled();
     await signedIn("claude");
     await waitFor(() => expect(sends()).toHaveLength(1));
   });
@@ -349,7 +389,8 @@ describe("TabView recovery lifecycle", () => {
     await screen.findByText(/After sign-in is verified/);
     await signedIn();
     await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("keeps sign-in usable after Stop fails (login already open: %s)", async opened => {
@@ -370,7 +411,8 @@ describe("TabView recovery lifecycle", () => {
     await screen.findByText(/After sign-in is verified/);
     await signedIn();
     await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
   it("retains the login incident when the delivered recovery turn is also signed out", async () => {
@@ -389,13 +431,18 @@ describe("TabView recovery lifecycle", () => {
     await screen.findByText(/After sign-in is verified/);
     await signedIn();
     await waitFor(() => expect(sends()).toHaveLength(2));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("reuses successful login after the terminal exits (prior delivery failed: %s)", async failed => {
+  it.each([false, true])("reuses successful login after the attempt ends (prior delivery failed: %s)", async failed => {
     const original = mocks.invoke.getMockImplementation()!;
-    mocks.invoke.mockImplementation((command: string, args: unknown) => command === "send_message" && failed
-      ? Promise.reject(new Error("Agent is signed out")) : original(command, args));
+    let finishStatus: unknown = { status: "waiting" };
+    mocks.invoke.mockImplementation((command: string, args: unknown) => {
+      if (command === "send_message" && failed) return Promise.reject(new Error("Agent is signed out"));
+      if (command === "agent_accounts_add_finish") return Promise.resolve(finishStatus);
+      return original(command, args);
+    });
     render(<Harness />);
     emit({ type: "recovery", kind: "signed_out" });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -405,33 +452,52 @@ describe("TabView recovery lifecycle", () => {
       await waitFor(() => expect(sends()).toHaveLength(1));
       await act(async () => {});
     }
-    mocks.loginPanes[0].exited = true;
+    finishStatus = { status: "expired" };
     const sending = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation((command: string, args: unknown) => command === "check_agent_readiness"
       ? Promise.resolve({ state: "ready", checkedAt: null, version: null }) : sending(command, args));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(sends()).toHaveLength(failed ? 2 : 1));
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
-  it.each(["closed", "exited"])("reopens a login terminal that %s before sign-in finished", async ended => {
+  it.each(["cancelled", "expired"])("restarts a headless sign-in that %s before sign-in finished", async ended => {
+    const original = mocks.invoke.getMockImplementation()!;
+    let finishResult: unknown = ended === "expired" ? { status: "expired" } : { status: "waiting" };
+    mocks.invoke.mockImplementation((command: string, args: unknown) => {
+      if (command === "agent_accounts_add_finish") return Promise.resolve(finishResult);
+      return original(command, args);
+    });
     render(<Harness />);
     emit({ type: "recovery", kind: "signed_out" });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    await screen.findByText(/After sign-in is verified/);
-    if (ended === "closed") mocks.loginPanes = [];
-    else mocks.loginPanes[0].exited = true;
+    if (ended === "cancelled") {
+      await screen.findByText(/After sign-in is verified/);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    } else {
+      await screen.findByText(/sign-in expired/i);
+    }
+    finishResult = { status: "waiting" };
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(mocks.openTerminal).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(signIns()).toHaveLength(2));
     await screen.findByText(/After sign-in is verified/);
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(mocks.openTerminal).toHaveBeenCalledTimes(2);
+    expect(signIns()).toHaveLength(2);
     await signedIn();
     await waitFor(() => expect(sends()).toHaveLength(1));
   });
 
-  it("allows another explicit attempt when the login terminal failed to open", async () => {
-    mocks.openTerminal.mockRejectedValueOnce(new Error("Could not open terminal"));
+  it("allows another explicit attempt when headless sign-in failed to start", async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    let failFirst = true;
+    mocks.invoke.mockImplementation((command: string, args: unknown) => {
+      if (command === "agent_accounts_sign_in_again" && failFirst) {
+        failFirst = false;
+        return Promise.reject(new Error("Could not start sign-in"));
+      }
+      return original(command, args);
+    });
     render(<Harness />);
     emit({ type: "recovery", kind: "signed_out" });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -439,7 +505,7 @@ describe("TabView recovery lifecycle", () => {
     expect(sends()).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await screen.findByText(/After sign-in is verified/);
-    expect(mocks.openTerminal).toHaveBeenCalledTimes(2);
+    expect(signIns()).toHaveLength(2);
   });
 
   it("does not loop after failed delivery but allows another explicit retry without another login", async () => {
@@ -461,7 +527,8 @@ describe("TabView recovery lifecycle", () => {
     await waitFor(() => expect(sends()).toHaveLength(2));
     await signedIn();
     expect(sends()).toHaveLength(2);
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
   it.each([["allow", "chat"], ["deny", "chat"], ["allow", "terminal"], ["deny", "terminal"]])("keeps %s in %s pending until delivery, then retires duplicate Codex requests (PRO-160)", async (option, mode) => {
@@ -715,8 +782,9 @@ describe("TabView recovery lifecycle", () => {
     fireEvent.click(button);
     fireEvent.click(button);
     await screen.findByText(/After sign-in is verified/);
-    const login = harness === "codex" ? mocks.openTerminal : mocks.enterTerminalView;
-    expect(login).toHaveBeenCalledTimes(pending ? 2 : 1);
+    expect(signIns()).toHaveLength(pending ? 2 : 1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
+    expect(mocks.enterTerminalView).not.toHaveBeenCalled();
     await signedIn(harness);
     await waitFor(() => expect(sends()).toHaveLength(1));
     expect(sends()[0][1].text).toBe(RECOVERY_PROMPT);
@@ -725,10 +793,14 @@ describe("TabView recovery lifecycle", () => {
   });
 
   it("does not revive a cancelled login's delayed completion after explicit sign-in", async () => {
-    let finishOld!: (pane: { id: string; exited: boolean }) => void;
-    mocks.openTerminal.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+    let finishOld!: (started: unknown) => void;
+    let firstStart = true;
     const original = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "agent_accounts_sign_in_again" && firstStart) {
+        firstStart = false;
+        return new Promise(resolve => { finishOld = resolve; });
+      }
       if (command === "stop_tab") { setTabStatus(session.id, session.tabs[0].id, "idle"); return; }
       return original(command, args);
     });
@@ -741,10 +813,19 @@ describe("TabView recovery lifecycle", () => {
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(button);
     await screen.findByText(/After sign-in is verified/);
-    await act(async () => finishOld({ id: "old-login", exited: false }));
+    await act(async () => finishOld({
+      attemptId: "old-login",
+      agent: "codex",
+      accountId: "local",
+      again: true,
+      flow: "deviceCode",
+      verificationUrl: "https://auth.openai.com/codex/device",
+      userCode: "OLD0-0000",
+      expiresInSeconds: 900,
+    }));
     await signedIn();
     await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(mocks.openTerminal).toHaveBeenCalledTimes(2);
+    expect(signIns()).toHaveLength(2);
     await signedIn();
     expect(sends()).toHaveLength(1);
   });
@@ -766,7 +847,8 @@ describe("TabView recovery lifecycle", () => {
     fireEvent.click(button);
     await waitFor(() => expect(sends()).toHaveLength(1));
     expect(sends()[0][1].text).toBe(CONTINUE_PROMPT);
-    expect(mocks.openTerminal).toHaveBeenCalledOnce();
+    expect(signIns()).toHaveLength(1);
+    expect(mocks.openTerminal).not.toHaveBeenCalled();
   });
 
   it("continues the same conversation from the closed session's bar after Stop", async () => {

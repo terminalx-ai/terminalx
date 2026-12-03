@@ -12,6 +12,7 @@ import { inputOf, type ActionInput } from "@/lib/recoveryReports";
 import type { AgentAccount } from "@/lib/agentAccounts";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { OrgLimitActions, orgLimitHint, usageLimitCardText, type OrgLimit } from "./OrgUsageLimitCard";
+import { InlineSignInAction, type InlineSignInState } from "./InlineSignInAction";
 
 /** The plan window a refused request ran out of, and when it refills. */
 export type UsageLimit = { status?: string; resetsAt?: number; window?: string };
@@ -27,7 +28,7 @@ export function usageLimitText(limit: UsageLimit, now: number): string | null {
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }
 
-export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, onResend, onPressed, accounts = null, orgLimit = null }: {
+export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, inlineSignIn = null, onResend, onPressed, accounts = null, orgLimit = null }: {
   /** Above the composer in the chat, or across the top of a terminal. */
   placement?: "top" | "composer";
   transcriptFailure?: string | null;
@@ -55,10 +56,12 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   onContinue?: () => void;
   /** Send "continue" in this same conversation, with no stop first. */
   onSendContinue?: () => void;
-  /** Signed out: sign the agent in again, where it can be (its terminal, or a shell running its login). */
+  /** Signed out: sign the agent in again natively without opening a terminal (PRO-610). */
   onSignIn?: () => void;
   /** One login is open; successful authentication will retry the interrupted turn. */
   signInPending?: boolean;
+  /** Live headless OAuth / device-code state rendered inline with copyable URL (PRO-610). */
+  inlineSignIn?: InlineSignInState | null;
   /** Unsent: send the last prompt the agent never received again, as it was sent. */
   onResend?: () => void;
   /** How a control here was pressed, told before its handler runs, for the tab's recovery incidents (#815). */
@@ -117,8 +120,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   }
   // Above the composer it floats over the transcript's foot, so its ground is solid (the warning tint mixed into the
   // chat's own colour, not laid over what scrolls behind), and it is exactly as wide as the composer under it.
-  const message = signInPending && kind === "signed_out"
-    ? "Finish signing in in the terminal. After sign-in is verified, the interrupted turn will retry once."
+  const message = signInPending && kind === "signed_out" && !inlineSignIn
+    ? "Finish signing in to continue. After sign-in is verified, the interrupted turn will retry once."
     : offer.message;
   const card = (
     <section aria-label="Session recovery" className={placement === "composer"
@@ -127,6 +130,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     <p className="font-medium">{orgText?.title ?? offer.title}</p>
     {(orgText || message !== transcriptFailure) && <p className="mt-1" data-testid={org ? "org-usage-limit" : undefined}>{orgText ? orgText.body : message}</p>}
     {reset && !org && <p className="mt-1 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}
+    {kind === "signed_out" && inlineSignIn && <InlineSignInAction state={inlineSignIn} />}
     {accounts?.error && (kind === "usage_limit" || kind === "signed_out") && <p role="alert" className="mt-1 text-warning" data-testid="account-switch-error">{accounts.error}</p>}
     {asks.map(ask => <div key={ask.requestId} className="mt-2">{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
       ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />

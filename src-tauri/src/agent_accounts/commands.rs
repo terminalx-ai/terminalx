@@ -62,10 +62,11 @@ pub async fn agent_accounts_relabel(harness: String, account_id: String, label: 
     blocking(move || super::relabel(&harness, &account_id, &label)).await
 }
 
-/// Sign one account in again, in its own directory only.
+/// Sign one account in again (including built-in `local` and unified 6-CLI
+/// headless OAuth), with optional `copy_only` `BROWSER=` link capture.
 #[tauri::command]
-pub async fn agent_accounts_sign_in_again(harness: String, account_id: String) -> CmdResult<login::Started> {
-    blocking(move || super::sign_in_again(&harness, &account_id)).await
+pub async fn agent_accounts_sign_in_again(harness: String, account_id: String, copy_only: Option<bool>) -> CmdResult<login::Started> {
+    blocking(move || super::sign_in_again_with_options(&harness, &account_id, copy_only.unwrap_or(false))).await
 }
 
 /// What removing an account did: with tabs still running on it and no

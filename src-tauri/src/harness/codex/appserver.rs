@@ -71,9 +71,8 @@ fn home_stamp(codex_home: Option<&Path>) -> HomeStamp {
 }
 
 struct LiveServer {
-    child: Child,
-    pid: u32,
-    stdin: ChildStdin,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
     rx: std::sync::mpsc::Receiver<String>,
     next_id: u64,
     initialized: bool,
@@ -102,14 +101,10 @@ impl LiveServer {
         if let Some(cwd) = key.cwd.as_deref() {
             cmd.current_dir(cwd);
         }
-        // Its own group, so terminating it takes any helper it forked with it.
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        // Isolate in its own session/group with a clean signal mask so
+        // terminating it takes any helper it forked without risking hangs.
+        crate::process_safety::isolate(&mut cmd);
         let mut child = cmd.spawn().with_context(|| format!("spawn {}", key.program.display()))?;
-        let pid = child.id();
         let stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -121,9 +116,8 @@ impl LiveServer {
             }
         })?;
         Ok(Self {
-            child,
-            pid,
-            stdin,
+            child: Some(child),
+            stdin: Some(stdin),
             rx,
             next_id: 2,
             initialized: false,
@@ -134,20 +128,21 @@ impl LiveServer {
     }
 
     fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
 
     fn call(&mut self, method: &str, params: &Value, timeout: Duration) -> std::result::Result<Value, CallError> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
+        let stdin = self.stdin.as_mut().ok_or(CallError::Closed)?;
         if !self.initialized {
             let hello = json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "raccoon", "title": "TerminalX", "version": env!("CARGO_PKG_VERSION")}}});
-            writeln!(self.stdin, "{hello}").map_err(CallError::Io)?;
-            writeln!(self.stdin, "{}", json!({"method": "initialized", "params": {}})).map_err(CallError::Io)?;
+            writeln!(stdin, "{hello}").map_err(CallError::Io)?;
+            writeln!(stdin, "{}", json!({"method": "initialized", "params": {}})).map_err(CallError::Io)?;
             self.initialized = true;
         }
-        writeln!(self.stdin, "{}", json!({"id": id, "method": method, "params": params})).map_err(CallError::Io)?;
-        self.stdin.flush().map_err(CallError::Io)?;
+        writeln!(stdin, "{}", json!({"id": id, "method": method, "params": params})).map_err(CallError::Io)?;
+        stdin.flush().map_err(CallError::Io)?;
 
         let deadline = Instant::now() + timeout;
         loop {
@@ -182,9 +177,10 @@ impl LiveServer {
 
 impl Drop for LiveServer {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        crate::harness::host::terminate(self.pid);
+        drop(self.stdin.take());
+        if let Some(child) = self.child.take() {
+            crate::process_safety::retire(child);
+        }
     }
 }
 

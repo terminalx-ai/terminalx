@@ -251,6 +251,7 @@ pub mod machine_pair;
 pub mod full_disk_access;
 pub mod keep_awake;
 pub mod power;
+pub mod process_safety;
 mod project_start;
 mod project_templates;
 mod pty;

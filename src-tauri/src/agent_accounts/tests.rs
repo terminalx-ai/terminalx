@@ -373,7 +373,140 @@ fn signing_in_again_runs_in_that_accounts_directory_only() {
     let logins: Vec<String> = std::fs::read_to_string(bin.join("record")).unwrap().lines().filter(|line| line.starts_with("auth login")).map(str::to_string).collect();
     assert_eq!(logins.last().unwrap(), &format!("auth login --claudeai {} none", account_dir(&root, Agent::Claude, &account.id).display()));
     assert_eq!(identity_of(&root, &other).email.as_deref(), Some("cy@example.com"), "the other account was not touched");
-    assert!(login::start_in(&store, Agent::Claude, Some(LOCAL), &programs, Some(&person), &sign_out).is_err(), "This Mac's login signs in with the agent itself");
+
+    // PRO-610: built-in `local` slot is now unblocked for headless re-auth.
+    let local_started = login::start_in(&store, Agent::Claude, Some(LOCAL), &programs, Some(&person), &sign_out).unwrap();
+    assert!(local_started.again && local_started.account_id == LOCAL);
+    assert_eq!(local_started.flow, login::Flow::Browser);
+    let Finished::SignedInAgain { account: local_back } = settle(&store, &local_started.attempt_id, &sign_out, &local) else {
+        panic!("expected local account to finish signing in again")
+    };
+    assert_eq!(local_back.id, LOCAL);
+    assert!(local_back.local);
+    // Built-in local re-auth left added accounts untouched.
+    assert_eq!(identity_of(&root, &other).email.as_deref(), Some("cy@example.com"));
+}
+
+#[cfg(all(unix, feature = "desktop"))]
+#[test]
+fn browser_interceptor_captures_oauth_url_when_cli_prints_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("terminalx");
+    let secrets = MemorySecrets::default();
+    let store = store(&root, &secrets);
+    let person = person(dir.path());
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // Stand-in CLI prints nothing to stdout; it passes the authorize URL only to `$BROWSER`.
+    let script = bin.join("claude-browser-only");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+if [ -n "$BROWSER" ]; then
+  "$BROWSER" "https://claude.ai/oauth/authorize?code=true&state=browser-capture"
+fi
+sleep 0.4
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+  printf '%s' '{{"oauthAccount":{{"emailAddress":"browser@example.com","organizationType":"claude_pro","organizationUuid":"org-b"}}}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
+fi
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let programs = login::Programs { claude: Some(script), path_env: "/usr/bin:/bin".into(), ..Default::default() };
+    let sign_out = Recorded::default();
+    let local = Identity { email: Some("ada@example.com".into()), ..Default::default() };
+
+    let started = login::start_in_with_options(&store, Agent::Claude, Some(LOCAL), &programs, Some(&person), &sign_out, true).unwrap();
+    assert_eq!(
+        started.verification_url.as_deref(),
+        Some("https://claude.ai/oauth/authorize?code=true&state=browser-capture"),
+        "BROWSER= interceptor must capture the URL even when stdout is silent"
+    );
+    assert_eq!(
+        login::page_of(&started.attempt_id).unwrap(),
+        "https://claude.ai/oauth/authorize?code=true&state=browser-capture"
+    );
+    let Finished::SignedInAgain { account } = settle(&store, &started.attempt_id, &sign_out, &local) else {
+        panic!("expected local sign-in to complete")
+    };
+    assert_eq!(account.id, LOCAL);
+    assert_eq!(account.email.as_deref(), Some("ada@example.com"));
+}
+
+#[cfg(all(unix, feature = "desktop"))]
+#[test]
+fn unified_six_cli_headless_login_and_auth_url_allowlist() {
+    use std::os::unix::fs::PermissionsExt;
+    use login::{allowed_auth_page, LoginCli};
+
+    assert_eq!(LoginCli::ALL.len(), 6);
+    for (id, expected) in [
+        ("claude", LoginCli::Claude),
+        ("codex", LoginCli::Codex),
+        ("gemini", LoginCli::Gemini),
+        ("opencode", LoginCli::OpenCode),
+        ("copilot", LoginCli::Copilot),
+        ("kimi", LoginCli::Kimi),
+    ] {
+        assert_eq!(LoginCli::parse(id), Some(expected));
+        assert!(!expected.login_args().is_empty());
+        assert!(!expected.logout_args().is_empty());
+    }
+    assert!(allowed_auth_page(LoginCli::Gemini, "https://accounts.google.com/o/oauth2/v2/auth?client_id=1"));
+    assert!(allowed_auth_page(LoginCli::Copilot, "https://github.com/login/device"));
+    assert!(allowed_auth_page(LoginCli::Kimi, "https://auth.kimi.com/oauth/device"));
+    assert!(allowed_auth_page(LoginCli::OpenCode, "https://opencode.ai/auth/login"));
+    assert!(!allowed_auth_page(LoginCli::Claude, "http://claude.ai/oauth/authorize"));
+    assert!(!allowed_auth_page(LoginCli::Gemini, "https://evil.example/o/oauth2/v2/auth"));
+    assert!(!allowed_auth_page(LoginCli::Copilot, "https://user:pass@github.com/login/device"));
+
+    // End-to-end headless Gemini (`BROWSER=` capture) and Copilot (device-code capture).
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("terminalx");
+    let secrets = MemorySecrets::default();
+    let store = store(&root, &secrets);
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+
+    let gemini = bin.join("gemini");
+    std::fs::write(&gemini, "#!/bin/sh\n\"$BROWSER\" \"https://accounts.google.com/o/oauth2/v2/auth?state=gem\"\nsleep 0.2\n").unwrap();
+    std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let copilot = bin.join("copilot");
+    std::fs::write(&copilot, "#!/bin/sh\necho \"Open https://github.com/login/device and enter code ABCD-1234\"\nsleep 0.2\n").unwrap();
+    std::fs::set_permissions(&copilot, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let programs = login::Programs {
+        gemini: Some(gemini),
+        copilot: Some(copilot),
+        path_env: "/usr/bin:/bin".into(),
+        ..Default::default()
+    };
+    let sign_out = Recorded::default();
+
+    let gem_started = login::start_cli_in(&store, LoginCli::Gemini, LOCAL, &programs, None, &sign_out, true).unwrap();
+    assert_eq!(gem_started.agent, "gemini");
+    assert_eq!(gem_started.flow, login::Flow::Browser);
+    assert_eq!(gem_started.verification_url.as_deref(), Some("https://accounts.google.com/o/oauth2/v2/auth?state=gem"));
+    let Finished::SignedInAgain { account } = settle(&store, &gem_started.attempt_id, &sign_out, &Identity::default()) else {
+        panic!("expected gemini sign-in to complete")
+    };
+    assert_eq!((account.agent, account.id.as_str()), ("gemini", LOCAL));
+
+    let cop_started = login::start_cli_in(&store, LoginCli::Copilot, LOCAL, &programs, None, &sign_out, true).unwrap();
+    assert_eq!(cop_started.agent, "copilot");
+    assert_eq!(cop_started.flow, login::Flow::DeviceCode);
+    assert_eq!(cop_started.verification_url.as_deref(), Some("https://github.com/login/device"));
+    assert_eq!(cop_started.user_code.as_deref(), Some("ABCD-1234"));
+    let Finished::SignedInAgain { account } = settle(&store, &cop_started.attempt_id, &sign_out, &Identity::default()) else {
+        panic!("expected copilot sign-in to complete")
+    };
+    assert_eq!((account.agent, account.id.as_str()), ("copilot", LOCAL));
 }
 
 #[cfg(all(unix, feature = "desktop"))]

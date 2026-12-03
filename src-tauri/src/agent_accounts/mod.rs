@@ -756,12 +756,25 @@ pub fn add_start(harness: &str) -> Result<login::Started> {
 }
 
 #[cfg(feature = "desktop")]
-/// Sign listed account `id` of `harness` in again, in its own directory only.
+#[allow(dead_code)]
+/// Sign listed account `id` of `harness` (including built-in `local` and the
+/// 6 unified headless CLIs: Claude, Codex, Gemini, OpenCode, Copilot, Kimi) in
+/// again without opening a terminal.
 pub fn sign_in_again(harness: &str, id: &str) -> Result<login::Started> {
+    sign_in_again_with_options(harness, id, false)
+}
+
+#[cfg(feature = "desktop")]
+/// Variant of [`sign_in_again`] allowing `copy_only` `BROWSER=` capture mode.
+pub fn sign_in_again_with_options(harness: &str, id: &str, copy_only: bool) -> Result<login::Started> {
     let store = crate::agent_keys::store()?;
-    let agent = crate::agent_keys::agent_of(harness)?;
+    let login_cli = login::LoginCli::parse(harness).with_context(|| format!("{} does not support headless sign-in.", harness))?;
     let cli = cli();
-    login::start_in(&store, agent, Some(id), &cli.programs, person_for(agent)?.as_ref(), &cli)
+    let person = match login_cli.account_agent() {
+        Some(agent) => person_for(agent)?,
+        None => None,
+    };
+    login::start_cli_in(&store, login_cli, id, &cli.programs, person.as_ref(), &cli, copy_only)
 }
 
 #[cfg(feature = "desktop")]

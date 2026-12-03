@@ -1371,6 +1371,9 @@ pub struct TabRuntime {
     /// sign-in (#667). Claude Code says so in a record and still ends the
     /// turn with its `Stop` hook, so the end is told here.
     signed_out_in_turn: bool,
+    /// Set once the 401/auth retry-loop breaker aborts a stuck retry loop
+    /// during the current turn, so one turn is interrupted at most once (PRO-610).
+    auth_retry_loop_aborted: bool,
     /// An unanswered provider error and the diagnostic fingerprints a late Stop may repeat.
     /// Resuming work clears the pending outcome. It cannot make a diagnostic an assistant reply.
     pending_api_error: Option<[u8; 32]>,
@@ -1523,6 +1526,7 @@ impl TabRuntime {
             self.turn_generation = self.turn_generation.saturating_add(1);
             self.turn_by_command = false;
             self.signed_out_in_turn = false;
+            self.auth_retry_loop_aborted = false;
             self.pending_api_error = None;
             self.turn_opener = Some(("session", "prompt"));
             self.compact_completed = false;
@@ -3275,6 +3279,7 @@ impl SessionManager {
             turn_usage: Default::default(),
             turn_by_command: false,
             signed_out_in_turn: false,
+            auth_retry_loop_aborted: false,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: Instant::now(),
@@ -11482,9 +11487,30 @@ impl SessionManager {
             // unclassified one stays in the transcript; an error ending or a stall
             // supplies its own recovery if the turn really stops.
             let nonfatal = rt.turn_open && matches!(&payload, Payload::Error { fatal: false, .. });
+            let auth_retry_loop = matches!(
+                &payload,
+                Payload::ApiRetry { attempt, reason, .. } if recovery::is_auth_retry_loop(*attempt, reason.as_deref())
+            );
             if let Some(kind) = recovery::failure(&payload).filter(|kind| !(nonfatal && *kind == RecoveryKind::Failed)) {
                 rt.signed_out_in_turn |= kind == RecoveryKind::SignedOut && rt.turn_open;
-                self.needs_recovery(rt, kind, crate::recovery_log::source_of(&payload));
+                let source = if auth_retry_loop {
+                    crate::recovery_log::Source::SignIn
+                } else {
+                    crate::recovery_log::source_of(&payload)
+                };
+                self.needs_recovery(rt, kind, source);
+                if auth_retry_loop && !rt.auth_retry_loop_aborted {
+                    rt.auth_retry_loop_aborted = true;
+                    self.sign_in_refused(rt);
+                    // Actively abort the stuck 401 retry loop so the CLI stops
+                    // spinning and the user can re-authenticate inline (PRO-610).
+                    match &rt.engine {
+                        Engine::Cli(p) if self.left_the_terminal(rt).is_none() => {
+                            let _ = self.terminals.write(&p.pane_id, tui::ESCAPE);
+                        }
+                        _ => {}
+                    }
+                }
             }
             self.account_switch_observe(rt, &payload);
         }
@@ -11578,6 +11604,7 @@ impl SessionManager {
 
         if is_boundary {
             rt.turn_open = false;
+            rt.auth_retry_loop_aborted = false;
             if let Engine::Cli(p) = &mut rt.engine {
                 p.awaiting_delivery = None;
                 p.transcript_end_owed = !p.transcript_turn.take().is_some_and(tui::TurnMark::ends);

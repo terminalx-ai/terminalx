@@ -588,7 +588,7 @@ fn start_with(program: &Path, extra_args: &[String], path_env: &str, parent: &Pa
         }
     }
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    crate::process_safety::isolate(&mut command);
     #[cfg(windows)]
     {
         for name in WINDOWS_ENV {
