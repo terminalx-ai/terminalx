@@ -1442,6 +1442,9 @@ pub fn run() {
             commands::set_agent_idle_stop_minutes,
             agent_config_commands::agent_executable,
             agent_config_commands::set_agent_executable,
+            agent_config_commands::custom_agents,
+            agent_config_commands::custom_agent_save,
+            agent_config_commands::custom_agent_remove,
             agent_config_commands::agent_config_file,
             agent_config_commands::open_agent_config_file,
             agent_config_commands::reveal_agent_path,
@@ -1782,6 +1785,9 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "agent_accounts_remove"
             | "agent_accounts_set_default"
             | "set_agent_executable"
+            | "custom_agents"
+            | "custom_agent_save"
+            | "custom_agent_remove"
             | "opencode_connect"
             | "opencode_disconnect"
             | "install_cli_tool"

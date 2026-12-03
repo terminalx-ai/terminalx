@@ -29,6 +29,8 @@ import { AgentLoginToasts } from "./AgentLoginToasts";
 import { useAgentAccountsView } from "./AgentAccounts";
 import { resetAgentSetupFlows } from "@/lib/agentSetupFlow";
 import { forgetAgentLoginNotices } from "@/lib/agentLogins";
+import { resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
+import type { CustomAgent, CustomAgentListed } from "@/lib/api";
 
 const caps = { images: true, steer: false, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true };
 const claude: HarnessInfo = { id: "claude", name: "Claude Code", binary: "claude", available: true, installable: true, path: "/Users/ada/.local/bin/claude",
@@ -55,6 +57,9 @@ let running: Record<string, AgentLoginTab[]>;
 let verification: { ok: boolean; reason?: string };
 let saved: { harness: string; key: string }[];
 let latest: Record<string, string | null>;
+let experimentalSwitches: { customAgents?: boolean };
+let customAgentList: CustomAgentListed[];
+let approval: CustomAgent | null;
 
 function backend(command: string, args: Record<string, unknown> = {}) {
   const harness = args.harness as string;
@@ -111,6 +116,12 @@ function backend(command: string, args: Record<string, unknown> = {}) {
       return harness === "codex"
         ? { path: "/Users/ada/.codex/config.toml", displayPath: "~/.codex/config.toml", exists: true }
         : { path: "/Users/ada/.claude/settings.json", displayPath: "~/.claude/settings.json", exists: true };
+    case "experimental_settings": return experimentalSwitches;
+    case "custom_agents": return customAgentList;
+    case "custom_agent_save": return approval;
+    case "custom_agent_remove":
+      customAgentList = customAgentList.filter((agent) => agent.id !== args.id);
+      return null;
     default: throw new Error(`unexpected command ${command}`);
   }
 }
@@ -145,6 +156,10 @@ beforeEach(() => {
   verification = { ok: true };
   saved = [];
   latest = { claude: "2.3.41", codex: "0.167.0" };
+  experimentalSwitches = {};
+  customAgentList = [];
+  approval = null;
+  resetExperimentalSettingsForTests();
   store.sessions = [
     { id: "s1", tabs: [{ id: "t1", harness: "claude" }] },
     { id: "s2", tabs: [{ id: "t2", harness: "claude" }] },
@@ -512,5 +527,119 @@ describe("Agents · tabs keep their badge and body together (PRO-170)", () => {
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(screen.getByRole("region", { name: "OpenCode setup" })).toBeTruthy();
     expect(calls("agent_login_status").every((args) => (args as { harness: string }).harness !== "opencode")).toBe(true);
+  });
+});
+
+describe("Agents · custom ACP agents", () => {
+  const mine: CustomAgent = { id: "acp:my-agent", name: "My Agent", command: "/opt/agents/my-agent", args: ["acp"], env: { MY_TOKEN: "t", OTHER: "o" } };
+  const myHarness: HarnessInfo = { id: "acp:my-agent", name: "My Agent", binary: "my-agent", available: true, path: "/opt/agents/my-agent", installHint: "", installUrl: "", caps: { ...caps, images: false } };
+  const addButton = () => screen.queryByRole("button", { name: /Add an ACP agent/ });
+  const dialog = () => screen.getByRole("dialog");
+  const type = (label: string, value: string) => fireEvent.change(within(dialog()).getByLabelText(label), { target: { value } });
+  const save = () => fireEvent.click(within(dialog()).getByRole("button", { name: /Save/ }));
+  const alert = () => within(dialog()).getByRole("alert").textContent;
+
+  it("offers to add one only while the Experimental switch is on", async () => {
+    show();
+    await waitFor(() => expect(calls("experimental_settings").length).toBeGreaterThan(0));
+    expect(addButton()).toBeNull();
+    cleanup();
+    resetExperimentalSettingsForTests();
+    experimentalSwitches = { customAgents: true };
+    show();
+    expect(await screen.findByRole("button", { name: /Add an ACP agent/ })).toBeTruthy();
+  });
+
+  it("says what is wrong before asking, then sends the agent as entered", async () => {
+    experimentalSwitches = { customAgents: true };
+    approval = mine;
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /Add an ACP agent/ }));
+    save();
+    expect(alert()).toBe("Give the agent a name.");
+    type("Name", "x".repeat(41));
+    save();
+    expect(alert()).toContain("40 characters");
+    type("Name", " codex ");
+    save();
+    expect(alert()).toContain("built in");
+    type("Name", "My Agent");
+    save();
+    expect(alert()).toContain("full path");
+    type("Command", "my-agent");
+    save();
+    expect(alert()).toBe("my-agent is not a full path.");
+    type("Command", "/opt/agents/my-agent");
+    type("Arguments", "acp\n\n  --verbose  \n");
+    type("Variables", "PATH=/usr/bin");
+    save();
+    expect(alert()).toContain("PATH is set by TerminalX");
+    type("Variables", "1TOKEN=x");
+    save();
+    expect(alert()).toContain("not a variable name");
+    type("Variables", "MY_TOKEN");
+    save();
+    expect(alert()).toContain("NAME=value");
+    type("Variables", "TERMINALX_PORT=1");
+    save();
+    expect(alert()).toContain("set by TerminalX");
+    type("Variables", "My_Var=1\nMY_VAR=2");
+    save();
+    expect(alert()).toContain("given twice");
+    type("Arguments", Array.from({ length: 13 }, (_, i) => `a${i}`).join("\n"));
+    save();
+    expect(alert()).toContain("at most 12 arguments");
+    type("Arguments", "acp\n\n  --verbose  \n");
+    expect(dialog().textContent).toContain("Values are saved in TerminalX's settings file. Don't put secrets here.");
+    expect(calls("custom_agent_save")).toEqual([]);
+    type("Variables", "MY_TOKEN=a=b\n\nOTHER=");
+    save();
+    await waitFor(() => expect(calls("custom_agent_save")).toEqual([{ agent: { name: "My Agent", command: "/opt/agents/my-agent", args: ["acp", "--verbose"], env: { MY_TOKEN: "a=b", OTHER: "" } } }]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(refreshHarnesses).toHaveBeenCalled();
+  });
+
+  it("keeps the dialog open when the agent is not approved", async () => {
+    experimentalSwitches = { customAgents: true };
+    approval = null;
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /Add an ACP agent/ }));
+    type("Name", "My Agent");
+    type("Command", "/opt/agents/my-agent");
+    save();
+    await waitFor(() => expect(alert()).toBe("Not approved, so nothing was saved."));
+    expect(refreshHarnesses).not.toHaveBeenCalled();
+  });
+
+  it("shows the agent's command, arguments and variable names, and removes it", async () => {
+    experimentalSwitches = { customAgents: true };
+    customAgentList = [{ ...mine, approved: true }];
+    readiness["acp:my-agent"] = { state: "ready", checkedAt: "2026-11-11T10:00:00Z", version: null };
+    show([claude, codex, myHarness]);
+    fireEvent.click(screen.getByRole("tab", { name: /My Agent/ }));
+    await waitFor(() => expect(row("Command")).toBe("/opt/agents/my-agent"));
+    expect(row("Arguments")).toBe("acp");
+    expect(row("Variables")).toBe("MY_TOKEN, OTHER");
+    expect(statusLine().textContent).toBe("Program found");
+    expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: /Edit/ })).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: /Remove/ }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(calls("custom_agent_remove")).toEqual([{ id: "acp:my-agent" }]));
+    expect(refreshHarnesses).toHaveBeenCalled();
+  });
+
+  it("shows an agent that is not approved as it is, and approves it again on request", async () => {
+    experimentalSwitches = { customAgents: true };
+    customAgentList = [{ ...mine, approved: false }];
+    approval = mine;
+    readiness["acp:my-agent"] = { state: "ready", checkedAt: "2026-11-11T10:00:00Z", version: null };
+    show([claude, codex, myHarness]);
+    fireEvent.click(screen.getByRole("tab", { name: /My Agent/ }));
+    const note = await screen.findByRole("note");
+    expect(note.textContent).toContain("Not approved — approve it again");
+    fireEvent.click(within(note).getByRole("button", { name: /Approve/ }));
+    await waitFor(() => expect(calls("custom_agent_save")).toEqual([{ agent: { id: "acp:my-agent", name: "My Agent", command: "/opt/agents/my-agent", args: ["acp"], env: { MY_TOKEN: "t", OTHER: "o" } } }]));
+    await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
+    expect(refreshHarnesses).toHaveBeenCalled();
   });
 });

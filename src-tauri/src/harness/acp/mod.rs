@@ -104,12 +104,32 @@ pub(crate) fn write_carried_frame(
 pub struct SpawnPlan {
     pub program: std::path::PathBuf,
     pub args: Vec<String>,
+    /// Variables the agent is given. The app's own for the tab are set after
+    /// them, so they win.
+    pub env: Vec<(String, String)>,
 }
 
 /// The binary a harness id runs, and how it is asked to speak ACP.
 pub fn spawn_plan(binary: &str) -> Option<SpawnPlan> {
     let program = crate::binpath::resolve(binary)?;
-    Some(SpawnPlan { program, args: vec!["acp".into()] })
+    Some(SpawnPlan { program, args: vec!["acp".into()], env: Vec::new() })
+}
+
+/// A custom agent's program, its arguments and its variables, as approved.
+pub fn custom_spawn_plan(agent: &crate::store::settings::CustomAgent) -> SpawnPlan {
+    SpawnPlan { program: agent.command.clone().into(), args: agent.args.clone(), env: agent.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect() }
+}
+
+/// What starts the ACP agent of a tab on `harness`, or why it may not start.
+pub fn launch_plan(harness: &str) -> anyhow::Result<SpawnPlan> {
+    match crate::harness::HarnessId::parse(harness) {
+        crate::harness::HarnessId::Acp(binary) => spawn_plan(&binary).ok_or_else(|| anyhow::anyhow!("{binary} is not installed. Install it and log in, then try again.")),
+        crate::harness::HarnessId::Custom(id) => {
+            let settings = crate::store::settings::load();
+            crate::harness::custom::approved(&settings, &id).map(custom_spawn_plan)
+        }
+        _ => anyhow::bail!("That agent does not speak ACP."),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1291,6 +1311,41 @@ fn write_relative_confined(root: &std::path::Path, relative: &std::path::Path, b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A custom agent starts as approved: its program, its arguments and its
+    /// variables. Off, or changed since, it does not start.
+    #[test]
+    fn a_custom_agent_launches_its_own_program_args_and_env() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("my-agent");
+        std::fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let draft = crate::harness::custom::Draft {
+            name: "My Agent".into(), command: program.to_string_lossy().into_owned(), args: vec!["serve".into(), "--acp".into()],
+            env: std::collections::BTreeMap::from([("MY_TOKEN".into(), "t".into())]), ..Default::default()
+        };
+        let mut settings = crate::store::settings::load();
+        settings.agents.custom.push(crate::harness::custom::validate(&draft, &[]).unwrap());
+        crate::harness::custom::record_approval(&settings.agents.custom[0], &settings.agents.custom).unwrap();
+        crate::store::settings::save(&settings).unwrap();
+        let refusal = |harness: &str| match launch_plan(harness) { Ok(_) => String::new(), Err(error) => error.to_string() };
+        assert!(refusal("acp:my-agent").contains("Settings → Experimental"));
+        settings.experimental.custom_agents = true;
+        crate::store::settings::save(&settings).unwrap();
+        let Ok(plan) = launch_plan("acp:my-agent") else { panic!("{}", refusal("acp:my-agent")) };
+        assert_eq!(plan.program, crate::paths::canonicalize(&program).unwrap());
+        assert_eq!(plan.args, ["serve", "--acp"]);
+        assert_eq!(plan.env, [("MY_TOKEN".to_owned(), "t".to_owned())]);
+        settings.agents.custom[0].args.push("--more".into());
+        crate::store::settings::save(&settings).unwrap();
+        assert!(refusal("acp:my-agent").contains("Approve it again"));
+        assert!(!refusal("claude").is_empty());
+    }
 
     fn writes(actions: &[Action]) -> Vec<Value> {
         actions.iter().filter_map(|a| match a {

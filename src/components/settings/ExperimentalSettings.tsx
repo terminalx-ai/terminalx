@@ -24,6 +24,7 @@ export function ExperimentalTab() {
   const [localVmTasks, setLocalVmTasks] = useState<boolean | null>(null);
   const [openCode, setOpenCode] = useState<boolean | null>(null);
   const [cursor, setCursor] = useState<boolean | null>(null);
+  const [customAgents, setCustomAgents] = useState<boolean | null>(null);
   const [bots, setBots] = useState<boolean | null>(null);
   const [matrixWorkingIndicator, setMatrixWorkingIndicator] = useState<boolean | null>(null);
   const [agentToolsMcp, setAgentToolsMcp] = useState<boolean | null>(null);
@@ -58,6 +59,7 @@ export function ExperimentalTab() {
         setLocalVmTasks(settings?.localVmTasks ?? false);
         setOpenCode(settings?.opencode ?? false);
         setCursor(settings?.cursor ?? false);
+        setCustomAgents(settings?.customAgents ?? false);
         setBots(settings?.bots ?? false);
         setMatrixWorkingIndicator(settings?.matrixWorkingIndicator ?? false);
         setAgentToolsMcp(settings?.agentToolsMcp ?? true);
@@ -71,6 +73,7 @@ export function ExperimentalTab() {
         setOrchestratorRuns(false);
         setLocalVmTasks(false);
         setCursor(false);
+        setCustomAgents(false);
         setBots(false);
         setMatrixWorkingIndicator(false);
         setAgentToolsMcp(true);
@@ -86,10 +89,11 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
+      if (live && typeof event.payload?.customAgents === "boolean") setCustomAgents(event.payload.customAgents);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
       if (live && typeof event.payload?.sessionCost === "boolean") setSessionCost(event.payload.sessionCost);
       if (live && typeof event.payload?.orchestratorRuns === "boolean") setOrchestratorRuns(event.payload.orchestratorRuns);
@@ -177,6 +181,22 @@ export function ExperimentalTab() {
       await Promise.all([refreshHarnesses(), refreshModels()]);
     } catch (e) {
       setCursor(before);
+      setError(errorMessage(e));
+    }
+  };
+
+  const changeCustomAgents = async (on: boolean) => {
+    const before = customAgents;
+    setCustomAgents(on);
+    setError(null);
+    try {
+      const saved = await experimental.setCustomAgents(on);
+      setCustomAgents(saved.customAgents ?? false);
+      noteExperimentalSettings(saved);
+      // Settings → Agents and the agent pickers offer the added agents, or stop offering them, at once.
+      await refreshHarnesses();
+    } catch (e) {
+      setCustomAgents(before);
       setError(errorMessage(e));
     }
   };
@@ -288,6 +308,9 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.cursor"
         control={<Switch aria-label="Cursor" checked={cursor ?? false} disabled={cursor === null} onCheckedChange={(on) => void changeCursor(on)} />}
+      />
+      <RegisteredSetting setting="experimental.customAgents"
+        control={<Switch aria-label="Custom ACP agents" checked={customAgents ?? false} disabled={customAgents === null} onCheckedChange={(on) => void changeCustomAgents(on)} />}
       />
       <RegisteredSetting setting="experimental.bots"
         control={<Switch aria-label="Bots" checked={!botsOff && (bots ?? false)} disabled={!!botsOff || bots === null} onCheckedChange={(on) => void changeBots(on)} />}

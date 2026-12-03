@@ -13,6 +13,7 @@ pub mod acp;
 pub mod by_hand;
 pub mod claude;
 pub mod codex;
+pub mod custom;
 pub mod executables;
 pub mod host;
 pub mod opencode;
@@ -85,6 +86,9 @@ pub enum HarnessId {
     /// An ACP speaker, by the binary that speaks it.
     Acp(String),
     OpenCode,
+    /// An ACP speaker the person added in Settings → Agents, by its id
+    /// (`acp:…`); see `custom`.
+    Custom(String),
     Other(String),
 }
 
@@ -95,6 +99,7 @@ impl HarnessId {
             "codex" => Self::Codex,
             "cursor" => Self::Acp("cursor-agent".into()),
             "opencode" => Self::OpenCode,
+            custom if custom::is_custom(custom) => Self::Custom(custom.to_string()),
             other => Self::Other(other.to_string()),
         }
     }
@@ -116,14 +121,18 @@ impl HarnessId {
 pub const HIDDEN_HARNESSES: &[&str] = &["cursor", "opencode"];
 
 /// Whether the UI offers this harness at all. OpenCode is offered again
-/// while Settings → Experimental → OpenCode is on (PRO-157), and Cursor
-/// while Settings → Experimental → Cursor is.
+/// while Settings → Experimental → OpenCode is on (PRO-157), Cursor while
+/// Settings → Experimental → Cursor is, and the person's own ACP agents
+/// while Settings → Experimental → Custom ACP agents is.
 pub fn visible(harness: &str) -> bool {
     visible_with(harness, &crate::store::settings::load().experimental)
 }
 
 /// [`visible`] against switches already read, for a list asked about many times.
 pub fn visible_with(harness: &str, experimental: &crate::store::settings::ExperimentalSettings) -> bool {
+    if custom::is_custom(harness) {
+        return experimental.custom_agents;
+    }
     !HIDDEN_HARNESSES.contains(&harness)
         || (harness == "opencode" && experimental.opencode)
         || (harness == "cursor" && experimental.cursor)
@@ -325,6 +334,13 @@ const REGISTRY: &[Spec] = &[
 ];
 
 pub fn catalog() -> Vec<HarnessInfo> {
+    catalog_with(&crate::store::settings::load())
+}
+
+/// [`catalog`] against settings already read. The person's own ACP agents
+/// come after the built-in ones, while Settings → Experimental → Custom ACP
+/// agents is on.
+fn catalog_with(settings: &crate::store::settings::Settings) -> Vec<HarnessInfo> {
     REGISTRY
         .iter()
         .map(|spec| {
@@ -341,6 +357,7 @@ pub fn catalog() -> Vec<HarnessInfo> {
                 caps: spec.caps,
             }
         })
+        .chain(custom::infos(settings))
         .collect()
 }
 
@@ -354,6 +371,14 @@ fn install_hint(spec: &Spec) -> &'static str {
 /// What an agent is called in a sentence the reader is shown.
 pub fn display_name(harness: &str) -> &'static str {
     REGISTRY.iter().find(|spec| spec.id == harness).map_or("The agent", |spec| spec.name)
+}
+
+/// [`display_name`], and a custom agent's own name where the id is one.
+pub fn agent_name(harness: &str) -> std::borrow::Cow<'static, str> {
+    match custom::name_of(harness) {
+        Some(name) => name.into(),
+        None => display_name(harness).into(),
+    }
 }
 
 /// The npm package an agent's releases are published as, the first one when it has several.
@@ -425,8 +450,11 @@ fn chosen_spec(program: &str) -> Option<&'static Spec> {
 /// The agents the UI lists. `catalog` keeps the hidden ones so a tab already
 /// running on one still has its name, its binary and its capabilities.
 pub fn offered() -> Vec<HarnessInfo> {
-    let experimental = crate::store::settings::load().experimental;
-    catalog().into_iter().filter(|h| visible_with(&h.id, &experimental)).collect()
+    offered_with(&crate::store::settings::load())
+}
+
+fn offered_with(settings: &crate::store::settings::Settings) -> Vec<HarnessInfo> {
+    catalog_with(settings).into_iter().filter(|h| visible_with(&h.id, &settings.experimental)).collect()
 }
 
 #[cfg(test)]
@@ -453,6 +481,33 @@ mod tests {
         assert!(visible_with("cursor", &on));
         assert!(!visible_with("opencode", &on), "the switch is Cursor's alone");
         assert!(visible_with("claude", &on) && visible_with("codex", &on));
+    }
+
+    /// An `acp:` id is a custom agent, offered only while its switch is on.
+    #[test]
+    fn a_custom_agent_id_is_its_own_harness_and_offered_only_with_its_switch() {
+        assert!(matches!(HarnessId::parse("acp:my-agent"), HarnessId::Custom(id) if id == "acp:my-agent"));
+        assert!(matches!(HarnessId::parse("acpx"), HarnessId::Other(_)));
+        let off = crate::store::settings::ExperimentalSettings::default();
+        let on = crate::store::settings::ExperimentalSettings { custom_agents: true, ..Default::default() };
+        assert!(!visible_with("acp:my-agent", &off));
+        assert!(visible_with("acp:my-agent", &on));
+        assert!(!visible_with("cursor", &on) && !visible_with("opencode", &on), "the switch is the custom agents' alone");
+    }
+
+    #[test]
+    fn the_catalog_and_the_offer_list_custom_agents_only_with_the_switch_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("my-agent");
+        std::fs::write(&program, "").unwrap();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.agents.custom.push(crate::store::settings::CustomAgent { id: "acp:my-agent".into(), name: "My Agent".into(), command: program.to_string_lossy().into_owned(), ..Default::default() });
+        let ids = |list: Vec<HarnessInfo>| list.into_iter().map(|h| h.id).collect::<Vec<_>>();
+        assert!(!ids(catalog_with(&settings)).iter().any(|id| id == "acp:my-agent"));
+        assert!(!ids(offered_with(&settings)).iter().any(|id| id == "acp:my-agent"));
+        settings.experimental.custom_agents = true;
+        assert_eq!(ids(catalog_with(&settings)).last().map(String::as_str), Some("acp:my-agent"));
+        assert_eq!(ids(offered_with(&settings)), ["claude", "codex", "acp:my-agent"]);
     }
 
     /// A chosen program under its own name is still recognised as the agent.

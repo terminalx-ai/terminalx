@@ -644,6 +644,25 @@ pub struct AgentSettings {
     /// the PATH (`binpath`). Each path was checked with `--version` when it
     /// was chosen; one that is gone since is not stood in for.
     pub executables: std::collections::BTreeMap<String, String>,
+    /// Agents the person added in Settings → Agents that speak ACP, as
+    /// Cursor's does, each run from its own program. Offered while
+    /// Settings → Experimental → Custom ACP agents is on.
+    pub custom: Vec<CustomAgent>,
+}
+
+/// An agent the person added: the program that speaks ACP and what it is
+/// given. Whether the person approved it is not kept here but in an
+/// app-owned file (`harness::custom`), so editing this file never approves one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomAgent {
+    /// `acp:` and a slug of the name.
+    pub id: String,
+    pub name: String,
+    /// The program's absolute path.
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The idle limits the settings control offers; 0 is "never".
@@ -698,6 +717,7 @@ impl Default for AgentSettings {
             claude_output_style: DEFAULT_CLAUDE_OUTPUT_STYLE.to_string(),
             codex_personality: DEFAULT_CODEX_PERSONALITY.to_string(),
             executables: Default::default(),
+            custom: Vec::new(),
         }
     }
 }
@@ -783,6 +803,10 @@ pub struct ExperimentalSettings {
     /// `harness::HIDDEN_HARNESSES` has it, and a tab already on it still runs.
     /// TerminalX does not install it; the person installs and signs in.
     pub cursor: bool,
+    /// Agents the person adds in Settings → Agents that speak ACP, each run
+    /// from a program they choose and approve. Off, none is offered and a tab
+    /// on one does not start.
+    pub custom_agents: bool,
     /// Bots (PRO-459): AI employees with standing roles. Off, the app shows
     /// nothing of them, its bot commands refuse, and `terminalx bots` says
     /// the feature is off.
@@ -813,6 +837,7 @@ impl Default for ExperimentalSettings {
             local_vm_tasks: false,
             opencode: false,
             cursor: false,
+            custom_agents: false,
             bots: false,
             matrix_working_indicator: false,
             agent_tools_mcp: true,
@@ -1219,7 +1244,7 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);

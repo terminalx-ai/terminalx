@@ -684,6 +684,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.cursor" },
   }),
   defineSetting({
+    id: "experimental.customAgents", section: "experimental", title: "Custom ACP agents",
+    description: "Add agents that speak ACP in Settings → Agents: a name, the program, its arguments and its variables. Each runs with your permissions, so TerminalX asks you to approve it when you add or change it, and a changed one does not start until you approve it again.",
+    searchTerms: ["experimental", "custom", "acp", "agent client protocol", "agent", "command"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.customAgents" },
+  }),
+  defineSetting({
     id: "experimental.localVmTasks", section: "experimental", title: "Local VM tasks",
     description: LOCAL_VM_TASKS_DESCRIPTION,
     searchTerms: ["experimental", "local vm", "vm", "virtual machine", "computer", "desktop", "tasks", "guest", "linux", "macos"], scope: "user",

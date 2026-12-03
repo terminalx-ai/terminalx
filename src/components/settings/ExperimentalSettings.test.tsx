@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   setGraphiteStacks: vi.fn(),
   setAgentSessionToolsMcp: vi.fn(),
   setCursor: vi.fn(),
+  setCustomAgents: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -20,7 +21,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -47,6 +48,7 @@ beforeEach(() => {
   mocks.setGraphiteStacks.mockReset();
   mocks.setAgentSessionToolsMcp.mockReset();
   mocks.setCursor.mockReset();
+  mocks.setCustomAgents.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();
@@ -308,5 +310,31 @@ describe("Settings → Experimental: Cursor", () => {
     expect(mocks.refreshHarnesses).toHaveBeenCalled();
     expect(mocks.refreshModels).toHaveBeenCalled();
     expect(mocks.setOpenCode).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings → Experimental: custom ACP agents", () => {
+  const custom = () => screen.getByRole("switch", { name: "Custom ACP agents" });
+
+  it("is off by default, says each agent is approved, and refreshes the agent list", async () => {
+    mocks.setCustomAgents.mockResolvedValue({ nativeCodex: false, customAgents: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(custom().hasAttribute("disabled")).toBe(false));
+    expect(custom().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("asks you to approve it when you add or change it");
+    fireEvent.click(custom());
+    await waitFor(() => expect(mocks.setCustomAgents).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(custom().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.refreshHarnesses).toHaveBeenCalled();
+    expect(mocks.setCursor).not.toHaveBeenCalled();
+  });
+
+  it("goes back to off when the change is refused", async () => {
+    mocks.setCustomAgents.mockRejectedValue(new Error("settings are read-only"));
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(custom().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(custom());
+    await waitFor(() => expect(screen.getByText("settings are read-only")).toBeTruthy());
+    expect(custom().getAttribute("aria-checked")).toBe("false");
   });
 });

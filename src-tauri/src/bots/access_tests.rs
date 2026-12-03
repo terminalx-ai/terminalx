@@ -289,6 +289,7 @@ fn no_level_lets_a_bot_change_its_own_record_or_the_settings() {
     let root = crate::store::root().unwrap();
     let bots = root.join("bots.json").to_string_lossy().into_owned();
     let settings = root.join("settings.json").to_string_lossy().into_owned();
+    let trust = root.join("custom-agent-trust.json").to_string_lossy().into_owned();
     let home = root.join("bots").join("some-id");
     std::fs::create_dir_all(&home).unwrap();
     let link = std::env::temp_dir().join(format!("bot-link-{}", std::process::id()));
@@ -297,6 +298,9 @@ fn no_level_lets_a_bot_change_its_own_record_or_the_settings() {
     for access in [BotAccess::Full, BotAccess::AskOutward, BotAccess::ReadReport] {
         assert!(is_refused(&gate(&access, &edit(&bots))), "{access:?}");
         assert!(is_refused(&gate(&access, &tool("Write", json!({"file_path": settings, "content": "{}"})))), "{access:?}");
+        // Nor may it approve a custom ACP agent by writing the approvals file.
+        assert!(is_refused(&gate(&access, &tool("Write", json!({"file_path": trust, "content": "{}"})))), "{access:?}");
+        assert!(is_refused(&gate(&access, &shell(&format!("echo '{{}}' > {trust}"), "/tmp"))), "{access:?}");
         // Relative to its home folder, too.
         let relative = json!({"tool_name": "Edit", "tool_input": {"file_path": "../../bots.json"}, "cwd": home.to_string_lossy()});
         assert!(is_refused(&gate(&access, &relative)), "{access:?}");
@@ -704,6 +708,7 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
     let denied_paths = [
         root.join("settings.json").to_string_lossy().into_owned(),
         root.join("bot-chat-logins.json").to_string_lossy().into_owned(),
+        root.join("custom-agent-trust.json").to_string_lossy().into_owned(),
         root.join("account/session.json").to_string_lossy().into_owned(),
         root.join("run/control.token").to_string_lossy().into_owned(),
         root.join("runtime/abc123/terminalx-serve").to_string_lossy().into_owned(),

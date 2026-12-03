@@ -2054,6 +2054,8 @@ mod tree_tests {
         assert_eq!(export_file_confined_in(&dest, Some(&inside_file), None, &roots).unwrap(), 6);
         let internal_dest = crate::store::root().unwrap().join("settings.json");
         assert!(export_file_confined_in(&internal_dest, None, Some("{}"), &roots).is_err());
+        let approvals = crate::store::root().unwrap().join("custom-agent-trust.json");
+        assert!(export_file_confined_in(&approvals, None, Some("{}"), &roots).is_err());
 
         // Media root confinement rejects out-of-workspace roots and `..` escapes.
         let outside_img = outside.path().join("pic.png");

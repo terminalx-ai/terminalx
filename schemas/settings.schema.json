@@ -30,6 +30,39 @@
           ],
           "type": "string"
         },
+        "custom": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "approved": {
+                "description": "Not read: approvals are kept outside this file."
+              },
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "command": {
+                "type": "string"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
         "executables": {
           "additionalProperties": {
             "type": "string"
@@ -110,6 +143,10 @@
         },
         "cursor": {
           "description": "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
+          "type": "boolean"
+        },
+        "customAgents": {
+          "description": "Add agents that speak ACP in Settings → Agents: a name, the program, its arguments and its variables. Each runs with your permissions, so TerminalX asks you to approve it when you add or change it, and a changed one does not start until you approve it again.",
           "type": "boolean"
         },
         "graphiteStacks": {

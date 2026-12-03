@@ -4152,6 +4152,8 @@ export interface ExperimentalSettings {
   opencode?: boolean;
   /** Offer Cursor's agent (cursor-agent): Settings → Agents, the agent pickers and the model picker. */
   cursor?: boolean;
+  /** ACP agents the person adds in Settings → Agents, each run from a program they approve. */
+  customAgents?: boolean;
   /** Bots, AI employees with standing roles (PRO-459). Off, the app shows nothing of them and `terminalx bots` says so. */
   bots?: boolean;
   /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
@@ -4164,6 +4166,39 @@ export interface ExperimentalSettings {
   graphiteStacks?: boolean;
 }
 
+/** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
+export interface CustomAgent {
+  /** `acp:` and a slug of the name: the agent's harness id. */
+  id: string;
+  name: string;
+  /** The program's full path. */
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/** A saved agent as Settings → Agents lists it: `approved` is false when it changed since the person approved it, or never was. */
+export interface CustomAgentListed extends CustomAgent {
+  approved: boolean;
+}
+
+/** What the Add or Edit dialog sends; `id` names the agent being edited. */
+export interface CustomAgentDraft {
+  id?: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/** Custom ACP agents (Settings → Experimental → Custom ACP agents). Saving asks the person to approve in a native dialog. */
+export const customAgents = {
+  list: () => invoke<CustomAgentListed[]>("custom_agents"),
+  /** The saved agent, or `null` when the person did not approve it and nothing was saved. */
+  save: (agent: CustomAgentDraft) => invoke<CustomAgent | null>("custom_agent_save", { agent }),
+  remove: (id: string) => invoke<void>("custom_agent_remove", { id }),
+};
+
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
 export const experimental = {
   settings: () => invoke<ExperimentalSettings>("experimental_settings"),
@@ -4175,6 +4210,7 @@ export const experimental = {
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
   setCursor: (cursor: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { cursor }),
+  setCustomAgents: (customAgents: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { customAgents }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
   setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
