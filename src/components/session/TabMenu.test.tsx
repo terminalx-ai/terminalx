@@ -387,11 +387,12 @@ describe("a tab's right-click menu", () => {
     await choose("Move to a new pane");
     expect(layout().panes?.map((pane) => pane.id)).toEqual(["left", "right", "third"]);
     expect(layout().panes?.[2].tabs).toEqual(["agent:a3"]);
-    // Three panes: the others by their place, and room for a fourth.
+    // Three panes: the others by their place. The tab is its pane's only one,
+    // so a new pane would only close this one: none is offered.
     expect(offered("Move to pane 1")).toBe(true);
     expect(offered("Move to pane 2")).toBe(true);
     expect(offered("Move to pane 3")).toBe(false);
-    expect(offered("Move to a new pane")).toBe(true);
+    expect(offered("Move to a new pane")).toBe(false);
     await choose("Move to pane 1");
     expect(layout().panes?.map((pane) => pane.id)).toEqual(["left", "right"]);
   });

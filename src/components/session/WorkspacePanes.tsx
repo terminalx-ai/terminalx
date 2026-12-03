@@ -104,7 +104,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   const [dragTarget, setDragTarget] = useState<string | null>(null);
   const target = useRef<typeof dragTarget>(null);
   const [resizing, setResizing] = useState<number[] | null>(null);
-  const sizes = resizing?.length === panes.length ? resizing : paneSizesOf(row.layout, panes.length);
+  const sizes = resizing?.length === panes.length ? resizing : paneSizesOf(row.layout, panes);
   // Where each pane starts, as a share of the width.
   const starts = sizes.map((_, at) => sizes.slice(0, at).reduce((sum, size) => sum + size, 0));
   const canOpenPane = panes.length < MAX_PANES && keys.length > 1;
@@ -144,7 +144,8 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
       if (box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
         const source = panes.find((pane) => pane.tabs.includes(tab.key));
         // The right edge opens a new pane while there is room for one.
-        if (canOpenPane && x >= box.right - Math.min(64, box.width / (4 * panes.length))) next = "new";
+        // Not for a pane's only tab: moving it would close one pane to open another.
+        if (canOpenPane && (source?.tabs.length ?? 0) > 1 && x >= box.right - Math.min(64, box.width / (4 * panes.length))) next = "new";
         else if (split) {
           const share = (x - box.left) / box.width;
           const at = panes[starts.reduce((found, start, index) => (share >= start ? index : found), 0)].id;
@@ -163,7 +164,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
     },
     cancel() { target.current = null; setDragTarget(null); },
   };
-  const saveSizes = (next: number[]) => saveTabLayout(row.workspace, withPaneSizes(row.layout, next));
+  const saveSizes = (next: number[]) => saveTabLayout(row.workspace, withPaneSizes(row.layout, panes, next));
   // The divider after pane `at` moved to `share` of the width: only the two panes beside it change.
   const resized = (at: number, share: number) => {
     const min = minPaneSize(panes.length);

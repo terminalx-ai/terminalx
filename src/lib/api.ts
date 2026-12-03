@@ -353,8 +353,8 @@ export interface TabLayout {
   focusedPane?: TabPane["id"];
   /** Two panes: the first one's share of the width. */
   splitRatio?: number;
-  /** Three or more panes: each one's share of the width, in the order of `panes`. */
-  paneSizes?: number[];
+  /** Three or more panes: each one's share of the width, by pane id. */
+  paneSizes?: Record<string, number>;
 }
 
 /** An agent tab the reader closed, kept with its conversation so it can be reopened. */

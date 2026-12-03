@@ -269,19 +269,40 @@ describe("more than two panes", () => {
     expect(nextPaneId(panesOf(base(), keys), "agent:a")).toBe("right");
   });
 
-  it("sizes: two panes keep the divider, more keep their own, and anything unusable is equal", () => {
-    expect(round(paneSizesOf({ ...base(), splitRatio: 0.62 }, 2))).toEqual([0.62, 0.38]);
-    expect(round(paneSizesOf(three(), 3))).toEqual([0.3333, 0.3333, 0.3333]);
-    const sized = withPaneSizes(three(), [0.5, 0.3, 0.2]);
-    expect(round(paneSizesOf(sized, 3))).toEqual([0.5, 0.3, 0.2]);
-    expect(round(paneSizesOf(JSON.parse(JSON.stringify(sized)), 3))).toEqual([0.5, 0.3, 0.2]);
-    // Sizes saved for another number of panes, or too small to show a pane, are not used.
-    expect(round(paneSizesOf(sized, 4))).toEqual([0.25, 0.25, 0.25, 0.25]);
-    expect(round(paneSizesOf(withPaneSizes(three(), [0.9, 0.05, 0.05]), 3))).toEqual([0.3333, 0.3333, 0.3333]);
+  it("sizes: two panes keep the divider, more keep their own by name, and anything unusable is equal", () => {
+    const panes = (from: TabLayout) => panesOf(from, keys);
+    expect(round(paneSizesOf({ ...base(), splitRatio: 0.62 }, [{ id: "left" }, { id: "right" }]))).toEqual([0.62, 0.38]);
+    expect(round(paneSizesOf(three(), panes(three())))).toEqual([0.3333, 0.3333, 0.3333]);
+    const sized = withPaneSizes(three(), panes(three()), [0.5, 0.3, 0.2]);
+    expect(sized.paneSizes).toEqual({ left: 0.5, right: 0.3, third: 0.2 });
+    expect(round(paneSizesOf(sized, panes(sized)))).toEqual([0.5, 0.3, 0.2]);
+    expect(round(paneSizesOf(JSON.parse(JSON.stringify(sized)), panes(sized)))).toEqual([0.5, 0.3, 0.2]);
+    // Read by name: panes in another order keep their own widths.
+    expect(round(paneSizesOf(sized, [{ id: "third" }, { id: "left" }, { id: "right" }]))).toEqual([0.2, 0.5, 0.3]);
+    // Sizes that name other panes, or are too small to show a pane, are not used.
+    expect(round(paneSizesOf(sized, [{ id: "left" }, { id: "right" }, { id: "fourth" }]))).toEqual([0.3333, 0.3333, 0.3333]);
+    expect(round(paneSizesOf(withPaneSizes(three(), panes(three()), [0.9, 0.05, 0.05]), panes(three())))).toEqual([0.3333, 0.3333, 0.3333]);
     // Two panes are saved as the divider, which every version reads.
-    const two = withPaneSizes(toNew(base(), "agent:b"), [0.7, 0.3]);
+    const twoPanes = toNew(base(), "agent:b");
+    const two = withPaneSizes(twoPanes, panes(twoPanes), [0.7, 0.3]);
     expect(two.splitRatio).toBe(0.7);
     expect(two.paneSizes).toBeUndefined();
     expect(paneRatio(two)).toBe(0.7);
+  });
+
+  it("a pane that opens or closes resets the sizes, so no pane takes another's width", () => {
+    const sized = withPaneSizes(three(), panesOf(three(), keys), [0.6, 0.2, 0.2]);
+    // Closing the first pane by moving its tabs away, then opening a new one that takes its name.
+    const moved = ["agent:a", "agent:d", "agent:e"].reduce((from, key) => moveToPane(from, keys, key, "right"), sized);
+    expect(panesOf(moved, keys).map((pane) => pane.id)).toEqual(["right", "third"]);
+    expect(moved.paneSizes).toBeUndefined();
+    const reopened = toNew(moved, "agent:b");
+    expect(round(paneSizesOf(reopened, panesOf(reopened, keys)))).toEqual([0.3333, 0.3333, 0.3333]);
+    // Closing a pane's last tab does the same.
+    const closed = settleLayout(sized, ["agent:a", "agent:b", "agent:d", "agent:e"], (key) => key === "agent:c");
+    expect(closed.panes).toHaveLength(2);
+    expect(closed.paneSizes).toBeUndefined();
+    // Moving a tab between panes that stay open keeps them.
+    expect(moveToPane(sized, keys, "agent:d", "third").paneSizes).toEqual(sized.paneSizes);
   });
 });

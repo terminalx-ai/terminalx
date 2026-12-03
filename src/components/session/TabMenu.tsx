@@ -673,7 +673,8 @@ function PaneMoveItems({ whole, panes, tab, selected, disabled, shortcut }: {
           {pane.id === next ? shortcut("session.moveTabToOtherPane") : null}
         </ContextMenuItem>
       ))}
-      {panes.length < MAX_PANES ? (
+      {/* A pane's only tab would close one pane to open another. */}
+      {panes.length < MAX_PANES && (panes.find((pane) => pane.tabs.includes(tab.key))?.tabs.length ?? 0) > 1 ? (
         <ContextMenuItem disabled={disabled} onSelect={() => moveTabToNewPane(whole, tab, selected)}>
           <Columns2 /> Move to a new pane
         </ContextMenuItem>
