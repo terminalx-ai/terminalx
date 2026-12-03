@@ -23,6 +23,7 @@ export function ExperimentalTab() {
   const [orchestratorRuns, setOrchestratorRuns] = useState<boolean | null>(null);
   const [localVmTasks, setLocalVmTasks] = useState<boolean | null>(null);
   const [openCode, setOpenCode] = useState<boolean | null>(null);
+  const [cursor, setCursor] = useState<boolean | null>(null);
   const [bots, setBots] = useState<boolean | null>(null);
   const [matrixWorkingIndicator, setMatrixWorkingIndicator] = useState<boolean | null>(null);
   const [agentToolsMcp, setAgentToolsMcp] = useState<boolean | null>(null);
@@ -56,6 +57,7 @@ export function ExperimentalTab() {
         setOrchestratorRuns(settings?.orchestratorRuns ?? false);
         setLocalVmTasks(settings?.localVmTasks ?? false);
         setOpenCode(settings?.opencode ?? false);
+        setCursor(settings?.cursor ?? false);
         setBots(settings?.bots ?? false);
         setMatrixWorkingIndicator(settings?.matrixWorkingIndicator ?? false);
         setAgentToolsMcp(settings?.agentToolsMcp ?? true);
@@ -68,6 +70,7 @@ export function ExperimentalTab() {
         setSessionCost(false);
         setOrchestratorRuns(false);
         setLocalVmTasks(false);
+        setCursor(false);
         setBots(false);
         setMatrixWorkingIndicator(false);
         setAgentToolsMcp(true);
@@ -83,9 +86,10 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
+      if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
       if (live && typeof event.payload?.sessionCost === "boolean") setSessionCost(event.payload.sessionCost);
       if (live && typeof event.payload?.orchestratorRuns === "boolean") setOrchestratorRuns(event.payload.orchestratorRuns);
@@ -157,6 +161,22 @@ export function ExperimentalTab() {
       await Promise.all([refreshHarnesses(), refreshModels()]);
     } catch (e) {
       setOpenCode(before);
+      setError(errorMessage(e));
+    }
+  };
+
+  const changeCursor = async (on: boolean) => {
+    const before = cursor;
+    setCursor(on);
+    setError(null);
+    try {
+      const saved = await experimental.setCursor(on);
+      setCursor(saved.cursor ?? false);
+      noteExperimentalSettings(saved);
+      // The agent pickers, Settings → Agents and the model picker offer Cursor, or stop offering it, at once.
+      await Promise.all([refreshHarnesses(), refreshModels()]);
+    } catch (e) {
+      setCursor(before);
       setError(errorMessage(e));
     }
   };
@@ -265,6 +285,9 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.opencode"
         control={<Switch aria-label="OpenCode" checked={openCode ?? false} disabled={openCode === null} onCheckedChange={(on) => void changeOpenCode(on)} />}
+      />
+      <RegisteredSetting setting="experimental.cursor"
+        control={<Switch aria-label="Cursor" checked={cursor ?? false} disabled={cursor === null} onCheckedChange={(on) => void changeCursor(on)} />}
       />
       <RegisteredSetting setting="experimental.bots"
         control={<Switch aria-label="Bots" checked={!botsOff && (bots ?? false)} disabled={!!botsOff || bots === null} onCheckedChange={(on) => void changeBots(on)} />}

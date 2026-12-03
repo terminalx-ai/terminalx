@@ -91,6 +91,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "experimental.sessionCost",
   "experimental.orchestratorRuns",
   "experimental.opencode",
+  "experimental.cursor",
   "experimental.localVmTasks",
   "experimental.bots",
   "experimental.matrixWorkingIndicator",

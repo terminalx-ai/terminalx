@@ -116,14 +116,17 @@ impl HarnessId {
 pub const HIDDEN_HARNESSES: &[&str] = &["cursor", "opencode"];
 
 /// Whether the UI offers this harness at all. OpenCode is offered again
-/// while Settings → Experimental → OpenCode is on (PRO-157).
+/// while Settings → Experimental → OpenCode is on (PRO-157), and Cursor
+/// while Settings → Experimental → Cursor is.
 pub fn visible(harness: &str) -> bool {
     visible_with(harness, &crate::store::settings::load().experimental)
 }
 
 /// [`visible`] against switches already read, for a list asked about many times.
 pub fn visible_with(harness: &str, experimental: &crate::store::settings::ExperimentalSettings) -> bool {
-    !HIDDEN_HARNESSES.contains(&harness) || (harness == "opencode" && experimental.opencode)
+    !HIDDEN_HARNESSES.contains(&harness)
+        || (harness == "opencode" && experimental.opencode)
+        || (harness == "cursor" && experimental.cursor)
 }
 
 /// The harness whose CLI is called `binary`.
@@ -439,6 +442,17 @@ mod tests {
         assert!(!visible_with("opencode", &off) && !visible_with("cursor", &off));
         assert!(visible_with("opencode", &on));
         assert!(!visible_with("cursor", &on), "the switch is OpenCode's alone");
+    }
+
+    /// Cursor is offered again only while its own Experimental switch is on.
+    #[test]
+    fn cursor_is_offered_only_with_its_experimental_switch() {
+        let off = crate::store::settings::ExperimentalSettings::default();
+        let on = crate::store::settings::ExperimentalSettings { cursor: true, ..Default::default() };
+        assert!(!visible_with("cursor", &off));
+        assert!(visible_with("cursor", &on));
+        assert!(!visible_with("opencode", &on), "the switch is Cursor's alone");
+        assert!(visible_with("claude", &on) && visible_with("codex", &on));
     }
 
     /// A chosen program under its own name is still recognised as the agent.

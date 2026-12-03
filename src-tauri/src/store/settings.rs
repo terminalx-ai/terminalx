@@ -778,6 +778,11 @@ pub struct ExperimentalSettings {
     /// Off, it stays hidden as `harness::HIDDEN_HARNESSES` has it, and a tab
     /// already on it still runs.
     pub opencode: bool,
+    /// Offer Cursor's agent (`cursor-agent`) again: in Settings → Agents, the
+    /// agent pickers and the model picker. Off, it stays hidden as
+    /// `harness::HIDDEN_HARNESSES` has it, and a tab already on it still runs.
+    /// TerminalX does not install it; the person installs and signs in.
+    pub cursor: bool,
     /// Bots (PRO-459): AI employees with standing roles. Off, the app shows
     /// nothing of them, its bot commands refuse, and `terminalx bots` says
     /// the feature is off.
@@ -807,6 +812,7 @@ impl Default for ExperimentalSettings {
             orchestrator_runs: false,
             local_vm_tasks: false,
             opencode: false,
+            cursor: false,
             bots: false,
             matrix_working_indicator: false,
             agent_tools_mcp: true,
@@ -1213,7 +1219,7 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);

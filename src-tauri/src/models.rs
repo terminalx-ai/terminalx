@@ -219,6 +219,19 @@ mod tests {
         assert!(added.iter().all(|m| m.harness == "opencode"));
     }
 
+    /// With Settings → Experimental → Cursor on, the pickers offer Cursor's models, and only then.
+    #[test]
+    fn the_pickers_offer_cursor_only_while_its_switch_is_on() {
+        let _home = crate::store::temp_home();
+        let cursor_models = || offered(Vec::new(), Vec::new()).into_iter().filter(|m| m.harness == "cursor").count();
+        assert_eq!(cursor_models(), 0);
+        let mut settings = crate::store::settings::load();
+        settings.experimental.cursor = true;
+        crate::store::settings::save(&settings).unwrap();
+        assert_eq!(cursor_models(), catalog().iter().filter(|m| m.harness == "cursor").count());
+        assert!(cursor_models() > 0);
+    }
+
     #[test]
     fn the_pickers_are_not_offered_a_hidden_harness() {
         let hidden = crate::harness::HIDDEN_HARNESSES;

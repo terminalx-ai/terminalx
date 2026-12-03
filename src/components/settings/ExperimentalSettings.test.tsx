@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   setMatrixWorkingIndicator: vi.fn(),
   setGraphiteStacks: vi.fn(),
   setAgentSessionToolsMcp: vi.fn(),
+  setCursor: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -19,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -45,6 +46,7 @@ beforeEach(() => {
   mocks.setMatrixWorkingIndicator.mockReset();
   mocks.setGraphiteStacks.mockReset();
   mocks.setAgentSessionToolsMcp.mockReset();
+  mocks.setCursor.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();
@@ -288,5 +290,23 @@ describe("Settings → Experimental: agents start and prompt sessions", () => {
     await waitFor(() => expect(screen.getByRole("switch", { name: "Agent tools over MCP" }).hasAttribute("disabled")).toBe(false));
     expect(sessionTools().hasAttribute("disabled")).toBe(true);
     expect(sessionTools().getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+describe("Settings → Experimental: Cursor", () => {
+  const cursor = () => screen.getByRole("switch", { name: "Cursor" });
+
+  it("is off by default, says the agent is installed outside TerminalX, and refreshes the agent and model lists", async () => {
+    mocks.setCursor.mockResolvedValue({ nativeCodex: false, cursor: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(cursor().hasAttribute("disabled")).toBe(false));
+    expect(cursor().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("Install cursor-agent and sign in to it yourself");
+    fireEvent.click(cursor());
+    await waitFor(() => expect(mocks.setCursor).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(cursor().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.refreshHarnesses).toHaveBeenCalled();
+    expect(mocks.refreshModels).toHaveBeenCalled();
+    expect(mocks.setOpenCode).not.toHaveBeenCalled();
   });
 });

@@ -678,6 +678,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.opencode" },
   }),
   defineSetting({
+    id: "experimental.cursor", section: "experimental", title: "Cursor",
+    description: "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
+    searchTerms: ["experimental", "cursor", "cursor-agent", "acp", "agent"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.cursor" },
+  }),
+  defineSetting({
     id: "experimental.localVmTasks", section: "experimental", title: "Local VM tasks",
     description: LOCAL_VM_TASKS_DESCRIPTION,
     searchTerms: ["experimental", "local vm", "vm", "virtual machine", "computer", "desktop", "tasks", "guest", "linux", "macos"], scope: "user",

@@ -7853,6 +7853,7 @@ pub async fn set_experimental_settings(
     orchestrator_runs: Option<bool>,
     local_vm_tasks: Option<bool>,
     opencode: Option<bool>,
+    cursor: Option<bool>,
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
     agent_tools_mcp: Option<bool>,
@@ -7872,6 +7873,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = opencode {
         settings.experimental.opencode = on;
+    }
+    if let Some(on) = cursor {
+        settings.experimental.cursor = on;
     }
     if let Some(on) = native_codex {
         settings.experimental.native_codex = on;

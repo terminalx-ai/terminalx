@@ -11,6 +11,7 @@
   "experimental.agentSessionToolsMcp": "Add four tools to the built-in MCP tools for new tabs: start a session, send a prompt to another session, rename a session and archive sessions. A tab in plan, manual or accept-edits mode still cannot use them.",
   "experimental.agentToolsMcp": "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
   "experimental.bots": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
+  "experimental.cursor": "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
   "experimental.graphiteStacks": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
   "experimental.localVmTasks": "Settings → Local VMs, picking the computer a tab’s agent uses, and Local VM task cards in a conversation.",
   "experimental.matrixWorkingIndicator": "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
