@@ -7856,6 +7856,7 @@ pub async fn set_experimental_settings(
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
     agent_tools_mcp: Option<bool>,
+    agent_session_tools_mcp: Option<bool>,
     graphite_stacks: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
@@ -7889,6 +7890,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = agent_tools_mcp {
         settings.experimental.agent_tools_mcp = on;
+    }
+    if let Some(on) = agent_session_tools_mcp {
+        settings.experimental.agent_session_tools_mcp = on;
     }
     if let Some(on) = graphite_stacks {
         settings.experimental.graphite_stacks = on;

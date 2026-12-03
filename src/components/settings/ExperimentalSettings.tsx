@@ -26,6 +26,7 @@ export function ExperimentalTab() {
   const [bots, setBots] = useState<boolean | null>(null);
   const [matrixWorkingIndicator, setMatrixWorkingIndicator] = useState<boolean | null>(null);
   const [agentToolsMcp, setAgentToolsMcp] = useState<boolean | null>(null);
+  const [agentSessionToolsMcp, setAgentSessionToolsMcp] = useState<boolean | null>(null);
   const [graphiteStacks, setGraphiteStacks] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState<{ localVmTasks?: string; bots?: string }>({});
@@ -58,6 +59,7 @@ export function ExperimentalTab() {
         setBots(settings?.bots ?? false);
         setMatrixWorkingIndicator(settings?.matrixWorkingIndicator ?? false);
         setAgentToolsMcp(settings?.agentToolsMcp ?? true);
+        setAgentSessionToolsMcp(settings?.agentSessionToolsMcp ?? false);
         setGraphiteStacks(settings?.graphiteStacks ?? false);
       })
       .catch((e: unknown) => {
@@ -69,6 +71,7 @@ export function ExperimentalTab() {
         setBots(false);
         setMatrixWorkingIndicator(false);
         setAgentToolsMcp(true);
+        setAgentSessionToolsMcp(false);
         setGraphiteStacks(false);
         setError(errorMessage(e));
       });
@@ -80,7 +83,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
@@ -89,6 +92,7 @@ export function ExperimentalTab() {
       if (live && typeof event.payload?.localVmTasks === "boolean") setLocalVmTasks(event.payload.localVmTasks);
       if (live && typeof event.payload?.matrixWorkingIndicator === "boolean") setMatrixWorkingIndicator(event.payload.matrixWorkingIndicator);
       if (live && typeof event.payload?.agentToolsMcp === "boolean") setAgentToolsMcp(event.payload.agentToolsMcp);
+      if (live && typeof event.payload?.agentSessionToolsMcp === "boolean") setAgentSessionToolsMcp(event.payload.agentSessionToolsMcp);
       if (live && typeof event.payload?.graphiteStacks === "boolean") setGraphiteStacks(event.payload.graphiteStacks);
     }).catch(() => null);
     return () => {
@@ -214,6 +218,20 @@ export function ExperimentalTab() {
     }
   };
 
+  const changeAgentSessionToolsMcp = async (on: boolean) => {
+    const before = agentSessionToolsMcp;
+    setAgentSessionToolsMcp(on);
+    setError(null);
+    try {
+      const saved = await experimental.setAgentSessionToolsMcp(on);
+      setAgentSessionToolsMcp(saved.agentSessionToolsMcp ?? false);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setAgentSessionToolsMcp(before);
+      setError(errorMessage(e));
+    }
+  };
+
   const changeGraphiteStacks = async (on: boolean) => {
     const before = graphiteStacks;
     setGraphiteStacks(on);
@@ -256,6 +274,10 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.agentToolsMcp"
         control={<Switch aria-label="Agent tools over MCP" checked={agentToolsMcp ?? true} disabled={agentToolsMcp === null} onCheckedChange={(on) => void changeAgentToolsMcp(on)} />}
+      />
+      {/* The session tools are part of the built-in MCP tools: with those off, there is nothing to add them to. */}
+      <RegisteredSetting setting="experimental.agentSessionToolsMcp"
+        control={<Switch aria-label="Let agents start and prompt sessions" checked={(agentToolsMcp ?? true) && (agentSessionToolsMcp ?? false)} disabled={agentSessionToolsMcp === null || agentToolsMcp === false} onCheckedChange={(on) => void changeAgentSessionToolsMcp(on)} />}
       />
       <RegisteredSetting setting="experimental.graphiteStacks"
         control={<Switch aria-label="Graphite stacks" checked={graphiteStacks ?? false} disabled={graphiteStacks === null} onCheckedChange={(on) => void changeGraphiteStacks(on)} />}

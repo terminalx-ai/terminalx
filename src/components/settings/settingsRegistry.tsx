@@ -702,6 +702,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
   }),
   defineSetting({
+    id: "experimental.agentSessionToolsMcp", section: "experimental", title: "Let agents start and prompt sessions",
+    description: "Add four tools to the built-in MCP tools for new tabs: start a session, send a prompt to another session, rename a session and archive sessions. A tab in plan, manual or accept-edits mode still cannot use them.",
+    searchTerms: ["experimental", "mcp", "agent", "tools", "sessions", "start", "prompt", "send", "rename", "archive", "orchestrate"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentSessionToolsMcp" },
+  }),
+  defineSetting({
     id: "experimental.graphiteStacks", section: "experimental", title: "Graphite stacks",
     description: "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
     searchTerms: ["experimental", "graphite", "gt", "stack", "stacked", "pr", "sync"], scope: "user",

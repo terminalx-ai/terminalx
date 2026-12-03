@@ -4,7 +4,9 @@
 //! Claude Code (`--mcp-config`) and Codex (`[mcp_servers.terminalx]`) can invoke
 //! TerminalX directly from their native tool lists: six that act on the calling
 //! tab's own workspace, and five that read what the `terminalx` command line
-//! lists (projects, sessions, worktrees, issues). Every tool call forwards
+//! lists (projects, sessions, worktrees, issues). Four more start, prompt,
+//! rename and archive sessions when the person turns them on
+//! ([`SESSION_TOOLS`]). Every tool call forwards
 //! through the authenticated control API (`crate::control::call`) so it shares
 //! the running app's workspace handlers, session scoping, and permissions.
 
@@ -48,9 +50,59 @@ const LISTING_TOOLS: [(&str, &str, &[&str]); 5] = [
     ("issues_list", "issues.list", &["project", "provider", "assignedToMe", "team", "search"]),
 ];
 
+/// Tools that start, prompt, rename or archive sessions. They are offered only
+/// while Settings › Experimental › "Let agents start and prompt sessions" is
+/// on (`agent_session_tools_mcp`). Like the listing tools, each is one control
+/// command sent under its own name with only the arguments named here, so the
+/// app holds it to the rules it holds `terminalx sessions create` and the rest
+/// to when a tab's agent runs them: a tab in plan, manual or accept-edits mode
+/// runs none of them, and a run's worker cannot start or archive sessions.
+/// Left out on purpose: the permission mode, the account and the folder of a
+/// new session, who started it, and the issue pipeline's merge switches.
+const SESSION_TOOLS: [(&str, &str, &[&str]); 4] = [
+    ("sessions_create", "sessions.create", &["project", "quick", "agent", "prompt", "title", "useWorktree", "model", "effort", "issue", "provider"]),
+    ("send_prompt", "send", &["target", "text"]),
+    ("sessions_rename", "sessions.rename", &["session", "title"]),
+    ("sessions_archive", "sessions.archive", &["sessions"]),
+];
+
+/// What the server reads from the tab's environment: which session and tab
+/// ask, the control socket, the tab's scoped token, and the TerminalX home.
+/// An agent that passes a server only the variables it names (Codex) is
+/// given these names.
+pub const TAB_ENV_VARS: [&str; 5] = [
+    "RACCOON_SESSION_ID",
+    "RACCOON_TAB_ID",
+    crate::hooks::CONTROL_SOCKET_ENV,
+    crate::hooks::CONTROL_TOKEN_ENV,
+    "TERMINALX_HOME",
+];
+
+/// Number of session tools added when the setting is on.
+pub const SESSION_TOOL_COUNT: u32 = 4;
+
+/// The tools `tools/list` offers with the session tools on or off.
+pub fn tool_count(session_tools: bool) -> u32 {
+    TOOL_COUNT + if session_tools { SESSION_TOOL_COUNT } else { 0 }
+}
+
+/// Whether the session tools are offered: the setting is on, and the server
+/// runs with its tab's own scoped control token. Only that token holds a
+/// request to the tab's permission mode and orchestration role; a server that
+/// would fall back to the master token (`control::call`), for instance under an
+/// agent that does not pass the tab's variables on, offers none of them.
+pub fn session_tools_offered(turned_on: bool, control_token: Option<&str>) -> bool {
+    turned_on && control_token.is_some_and(crate::hooks::is_tab_token)
+}
+
+fn is_session_tool(name: &str) -> bool {
+    SESSION_TOOLS.iter().any(|(tool, _, _)| *tool == name)
+}
+
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const QUESTION_CALL_TIMEOUT: Duration = Duration::from_secs(600);
+const CREATE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Build the JSON payload passed to Claude Code via `--mcp-config`.
 pub fn claude_mcp_config_json(exe: &Path) -> Value {
@@ -65,6 +117,19 @@ pub fn claude_mcp_config_json(exe: &Path) -> Value {
     })
 }
 
+/// The same server for an ACP agent's `session/new` and `session/load`, in
+/// ACP's stdio shape. Like the Claude and Codex entries it names no variables:
+/// the server reads the tab's session, tab and control socket from the
+/// environment the agent was started with, as every process it runs does.
+pub fn acp_mcp_servers(exe: &Path) -> Vec<Value> {
+    vec![json!({
+        "name": SERVER_NAME,
+        "command": exe.to_string_lossy(),
+        "args": ["mcp"],
+        "env": [],
+    })]
+}
+
 /// Write (or reuse when unchanged) `$TERMINALX_HOME/run/terminalx-mcp.json` for
 /// Claude Code's `--mcp-config` launch argument.
 pub fn write_claude_mcp_config(exe: &Path) -> anyhow::Result<PathBuf> {
@@ -75,6 +140,81 @@ pub fn write_claude_mcp_config(exe: &Path) -> anyhow::Result<PathBuf> {
         crate::store::write_atomic(&path, &bytes)?;
     }
     Ok(path)
+}
+
+/// Tool descriptors `tools/list` returns: the built-in tools, then the session
+/// tools when they are on.
+pub fn offered_tools(session_tools: bool) -> Vec<Value> {
+    let mut tools = tool_definitions();
+    if session_tools {
+        tools.extend(session_tool_definitions());
+    }
+    tools
+}
+
+/// Descriptors of the session tools ([`SESSION_TOOLS`]).
+pub fn session_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "sessions_create",
+            "description": "Start a new TerminalX session, as `terminalx sessions create` does: an agent working on a prompt in a project, or a quick chat with no project. The new session is recorded as started by this one.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["agent"],
+                "properties": {
+                    "project": { "type": "string", "description": "The project to work in: its id, name or folder. Not with `quick`." },
+                    "quick": { "type": "boolean", "description": "When true, start a quick chat, which has no project." },
+                    "agent": { "type": "string", "description": "The agent to run, such as claude or codex." },
+                    "prompt": { "type": "string", "description": "What the new session should do. Required unless it starts from an issue." },
+                    "title": { "type": "string", "description": "The session's title." },
+                    "useWorktree": { "type": "boolean", "description": "Work in a new git worktree of the project (the default); false works in the project's main checkout. Not with `quick`." },
+                    "model": { "type": "string", "description": "The model to use; the agent's default when absent." },
+                    "effort": { "type": "string", "description": "The reasoning effort, where the agent has one." },
+                    "issue": { "type": "string", "description": "An issue to work on: its number, key or URL." },
+                    "provider": { "type": "string", "enum": ["github", "linear"], "description": "Where the issue lives. Only with `issue`." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "send_prompt",
+            "description": "Send a prompt to another TerminalX session's agent tab, as `terminalx send` does. A tab cannot prompt itself; avoid sessions prompting each other back and forth.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["target", "text"],
+                "properties": {
+                    "target": { "type": "string", "description": "A session's id (its active agent tab) or a tab's id, from sessions_list or sessions_show." },
+                    "text": { "type": "string", "description": "The prompt." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sessions_rename",
+            "description": "Rename a TerminalX session, as `terminalx sessions rename` does.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session", "title"],
+                "properties": {
+                    "session": { "type": "string", "description": "The session's id, or the start of it." },
+                    "title": { "type": "string", "description": "The new title." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sessions_archive",
+            "description": "Archive TerminalX sessions, as `terminalx sessions archive` does. Nothing is deleted; an archived session can be restored.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["sessions"],
+                "properties": {
+                    "sessions": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The sessions' ids, or the start of each." }
+                },
+                "additionalProperties": false
+            }
+        }),
+    ]
 }
 
 /// Tool descriptors returned by MCP `tools/list`.
@@ -330,8 +470,24 @@ fn control_request(name: &str, arguments: Value, caller: Value) -> (String, Valu
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
-    if let Some((_, command, passed)) = LISTING_TOOLS.iter().find(|(tool, _, _)| *tool == name) {
-        let params = given.into_iter().filter(|(key, _)| passed.contains(&key.as_str())).collect();
+    if let Some((_, command, passed)) = LISTING_TOOLS.iter().chain(SESSION_TOOLS.iter()).find(|(tool, _, _)| *tool == name) {
+        let mut params: serde_json::Map<String, Value> = given.into_iter().filter(|(key, _)| passed.contains(&key.as_str())).collect();
+        if name == "sessions_create" {
+            // A project session gets its own worktree unless it asks for the
+            // project's main checkout, as `terminalx sessions create` has it.
+            // A quick chat has neither.
+            let quick = params.get("quick").and_then(Value::as_bool).unwrap_or(false);
+            let worktree = params.remove("useWorktree").and_then(|value| value.as_bool()).unwrap_or(true);
+            if !quick {
+                params.insert("useWorktree".into(), json!(worktree));
+                params.insert("onMain".into(), json!(!worktree));
+            }
+            // A new session records the one that asked for it, as `terminalx
+            // sessions create` run in a tab does (`cli::started_by`).
+            if caller["session"].is_string() {
+                params.insert("caller".into(), json!({"session": caller["session"], "tab": caller["tab"]}));
+            }
+        }
         return (command.to_string(), Value::Object(params));
     }
     let mut params = Value::Object(given);
@@ -390,10 +546,12 @@ impl ControlExecutor {
 
 impl ToolExecutor for ControlExecutor {
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, ToolError> {
-        let timeout = if name == "ask_user_question" {
-            QUESTION_CALL_TIMEOUT
-        } else {
-            DEFAULT_CALL_TIMEOUT
+        let timeout = match name {
+            "ask_user_question" => QUESTION_CALL_TIMEOUT,
+            // As `terminalx sessions create --issue` allows: the tracker is read
+            // and a worktree made before the session exists.
+            "sessions_create" => CREATE_CALL_TIMEOUT,
+            _ => DEFAULT_CALL_TIMEOUT,
         };
         let caller = json!({
             "session": self.session_id,
@@ -435,7 +593,8 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 
 /// Process a single JSON-RPC 2.0 message line. Returns `None` for notifications
 /// (messages without an `id` field) per JSON-RPC 2.0 and MCP stdio transport.
-pub fn handle_message(executor: &dyn ToolExecutor, line: &str) -> Option<Value> {
+/// `session_tools` says whether the session tools are offered.
+pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bool) -> Option<Value> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -483,12 +642,19 @@ pub fn handle_message(executor: &dyn ToolExecutor, line: &str) -> Option<Value> 
             )
         }
         "ping" => jsonrpc_result(id, json!({})),
-        "tools/list" => jsonrpc_result(id, json!({ "tools": tool_definitions() })),
+        "tools/list" => jsonrpc_result(id, json!({ "tools": offered_tools(session_tools) })),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 return Some(jsonrpc_error(id, -32602, "Invalid params: missing tool name"));
             };
-            if !TOOL_NAMES.contains(&name) {
+            if is_session_tool(name) && !session_tools {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    format!("Tool {name} is not enabled in this tab: it needs Settings › Experimental › Let agents start and prompt sessions on, in an agent tab TerminalX started after it was turned on."),
+                ));
+            }
+            if !TOOL_NAMES.contains(&name) && !is_session_tool(name) {
                 return Some(jsonrpc_error(id, -32602, format!("Unknown tool: {name}")));
             }
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -529,6 +695,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
     executor: &dyn ToolExecutor,
+    session_tools: bool,
 ) -> io::Result<()> {
     let mut line = String::new();
     loop {
@@ -537,7 +704,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         if n == 0 {
             break;
         }
-        if let Some(response) = handle_message(executor, &line) {
+        if let Some(response) = handle_message(executor, &line, session_tools) {
             let encoded = serde_json::to_string(&response)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             writeln!(writer, "{encoded}")?;
@@ -555,9 +722,14 @@ pub fn run_mcp_cli() -> Option<i32> {
         return None;
     }
     let executor = ControlExecutor::from_env();
+    // Read once: a tab's tools are settled when the tab starts its server.
+    let session_tools = session_tools_offered(
+        crate::store::settings::load().experimental.agent_session_tools_mcp,
+        std::env::var(crate::hooks::CONTROL_TOKEN_ENV).ok().as_deref(),
+    );
     let stdin = io::stdin();
     let stdout = io::stdout();
-    match serve_stdio(stdin.lock(), stdout.lock(), &executor) {
+    match serve_stdio(stdin.lock(), stdout.lock(), &executor, session_tools) {
         Ok(()) => Some(0),
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
         Err(err) => {
@@ -632,7 +804,7 @@ mod tests {
 
         let exec = RecordingExecutor::new();
         let mut out = Vec::new();
-        serve_stdio(Cursor::new(input.as_bytes()), &mut out, &exec).unwrap();
+        serve_stdio(Cursor::new(input.as_bytes()), &mut out, &exec, false).unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
@@ -681,19 +853,19 @@ mod tests {
         let exec = RecordingExecutor::failing("open_browser_tab");
 
         // Parse error
-        let parse_err = handle_message(&exec, "{not json").unwrap();
+        let parse_err = handle_message(&exec, "{not json", false).unwrap();
         assert_eq!(parse_err["error"]["code"], -32700);
 
         // Unknown method
-        let method_err = handle_message(&exec, r#"{"jsonrpc":"2.0","id":10,"method":"resources/list"}"#).unwrap();
+        let method_err = handle_message(&exec, r#"{"jsonrpc":"2.0","id":10,"method":"resources/list"}"#, false).unwrap();
         assert_eq!(method_err["error"]["code"], -32601);
 
         // Unknown tool
-        let unknown_tool = handle_message(&exec, r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"does_not_exist","arguments":{}}}"#).unwrap();
+        let unknown_tool = handle_message(&exec, r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"does_not_exist","arguments":{}}}"#, false).unwrap();
         assert_eq!(unknown_tool["error"]["code"], -32602);
 
         // Tool execution error returns MCP result with isError: true
-        let tool_err = handle_message(&exec, r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"open_browser_tab","arguments":{"url":"http://localhost:3000"}}}"#).unwrap();
+        let tool_err = handle_message(&exec, r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"open_browser_tab","arguments":{"url":"http://localhost:3000"}}}"#, false).unwrap();
         assert_eq!(tool_err["id"], 12);
         assert_eq!(tool_err["result"]["isError"], true);
         assert!(tool_err["result"]["content"][0]["text"].as_str().unwrap().contains("browser runtime not ready"));
@@ -741,6 +913,121 @@ mod tests {
             forwarded.sort_unstable();
             assert_eq!(offered, forwarded, "{tool}: the arguments it describes are the ones it passes on");
         }
+    }
+
+    fn call(name: &str, arguments: Value) -> String {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string()
+    }
+
+    #[test]
+    fn the_session_tools_are_offered_and_run_only_when_turned_on() {
+        let exec = RecordingExecutor::new();
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let names = |on: bool| -> Vec<String> {
+            handle_message(&exec, list, on).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
+        };
+        // Off: the eleven built-in tools and nothing else.
+        assert_eq!(names(false), TOOL_NAMES.to_vec());
+        assert_eq!(names(false).len() as u32, tool_count(false));
+        // On: the same eleven, then the four session tools.
+        let on = names(true);
+        assert_eq!(on.len() as u32, tool_count(true));
+        assert_eq!(tool_count(true), 15);
+        assert_eq!(&on[..11], &TOOL_NAMES[..]);
+        assert_eq!(&on[11..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
+
+        // Off, a call to one is refused before it reaches the app, and says how to turn it on.
+        for (tool, _, _) in SESSION_TOOLS {
+            let refused = handle_message(&exec, &call(tool, json!({})), false).unwrap();
+            assert_eq!(refused["error"]["code"], -32602, "{tool}");
+            assert!(refused["error"]["message"].as_str().unwrap().contains("Let agents start and prompt sessions"), "{tool}");
+        }
+        assert!(exec.calls.lock().unwrap().is_empty(), "nothing was sent while the tools were off");
+
+        // On, each reaches the app.
+        for (tool, _, _) in SESSION_TOOLS {
+            let ran = handle_message(&exec, &call(tool, json!({})), true).unwrap();
+            assert_eq!(ran["result"]["isError"], false, "{tool}");
+        }
+        assert_eq!(exec.calls.lock().unwrap().len(), SESSION_TOOLS.len());
+    }
+
+    #[test]
+    fn a_session_tool_is_the_command_terminalx_sends_with_only_the_arguments_it_offers() {
+        let caller = json!({"session": "s1", "tab": "t1", "cwd": "/work"});
+        let sent = |name: &str, arguments: Value| control_request(name, arguments, caller.clone());
+        // What the tool offers goes through; a permission mode, an account, a
+        // folder, a claimed parent or caller, and the pipeline's merge switches do not.
+        assert_eq!(
+            sent("sessions_create", json!({
+                "project": "api", "agent": "claude", "prompt": "Fix the build", "title": "Build", "useWorktree": true,
+                "model": "opus", "effort": "high", "issue": "42", "provider": "github",
+                "mode": "bypassPermissions", "account": "work", "cwd": "/elsewhere", "parent": "s9", "noParent": true,
+                "caller": {"session": "s9"}, "autoMerge": true, "resolveConflicts": true, "experimentalCodexStdio": true, "report": true,
+            })),
+            ("sessions.create".to_string(), json!({
+                "project": "api", "agent": "claude", "prompt": "Fix the build", "title": "Build", "useWorktree": true, "onMain": false,
+                "model": "opus", "effort": "high", "issue": "42", "provider": "github",
+                "caller": {"session": "s1", "tab": "t1"},
+            })),
+        );
+        // A project session gets a worktree unless it asks for the main checkout, as the CLI has it.
+        assert_eq!(
+            sent("sessions_create", json!({"project": "api", "agent": "claude", "prompt": "hi"})).1,
+            json!({"project": "api", "agent": "claude", "prompt": "hi", "useWorktree": true, "onMain": false, "caller": {"session": "s1", "tab": "t1"}}),
+        );
+        assert_eq!(
+            sent("sessions_create", json!({"project": "api", "agent": "claude", "prompt": "hi", "useWorktree": false})).1,
+            json!({"project": "api", "agent": "claude", "prompt": "hi", "useWorktree": false, "onMain": true, "caller": {"session": "s1", "tab": "t1"}}),
+        );
+        // Outside a session, no caller is claimed; a quick chat has no worktree switch.
+        assert_eq!(
+            control_request("sessions_create", json!({"quick": true, "agent": "codex", "prompt": "hi", "useWorktree": true}), json!({"session": null, "tab": null, "cwd": "/work"})),
+            ("sessions.create".to_string(), json!({"quick": true, "agent": "codex", "prompt": "hi"})),
+        );
+        assert_eq!(sent("send_prompt", json!({"target": "s2", "text": "go on", "tab": "t9"})), ("send".to_string(), json!({"target": "s2", "text": "go on"})));
+        assert_eq!(sent("sessions_rename", json!({"session": "s2", "title": "New"})), ("sessions.rename".to_string(), json!({"session": "s2", "title": "New"})));
+        assert_eq!(sent("sessions_archive", json!({"sessions": ["s2", "s3"]})), ("sessions.archive".to_string(), json!({"sessions": ["s2", "s3"]})));
+    }
+
+    /// Only the tab's own scoped token holds a request to the tab's permission
+    /// mode: a server without one, which would use the master token, offers no
+    /// session tools whatever the setting says.
+    #[test]
+    fn the_session_tools_need_the_setting_and_the_tabs_own_token() {
+        let tab_token = crate::hooks::mint_tab_token("master", &crate::hooks::TabCapability {
+            session_id: "s1".into(), tab_id: "t1".into(), launch_id: "l1".into(), permission_mode: "auto".into(),
+            bot_id: None, bot_access: None, orchestration_role: "standard".into(),
+        });
+        assert!(session_tools_offered(true, Some(&tab_token)));
+        assert!(!session_tools_offered(false, Some(&tab_token)), "off is off");
+        assert!(!session_tools_offered(true, None), "no token: the master token would be read from disk");
+        assert!(!session_tools_offered(true, Some("0123456789abcdef")), "the master token is not a tab's");
+    }
+
+    #[test]
+    fn every_session_tool_describes_exactly_the_arguments_it_passes_on() {
+        let tools = session_tool_definitions();
+        assert_eq!(tools.len() as u32, SESSION_TOOL_COUNT);
+        for (tool, command, passed) in SESSION_TOOLS {
+            assert!(!crate::control::is_read_only_command(command), "{command} changes something, so it is a session tool, not a listing tool");
+            let schema = &tools.iter().find(|defined| defined["name"] == tool).unwrap_or_else(|| panic!("{tool} is not described"))["inputSchema"];
+            let mut offered: Vec<&str> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+            let mut forwarded = passed.to_vec();
+            offered.sort_unstable();
+            forwarded.sort_unstable();
+            assert_eq!(offered, forwarded, "{tool}: the arguments it describes are the ones it passes on");
+            assert!(!TOOL_NAMES.contains(&tool), "{tool} is not one of the built-in tools");
+        }
+    }
+
+    #[test]
+    fn an_acp_agent_gets_the_same_server_in_acps_stdio_shape() {
+        let servers = acp_mcp_servers(Path::new("/opt/terminalx/raccoon"));
+        assert_eq!(servers, vec![json!({"name": "terminalx", "command": "/opt/terminalx/raccoon", "args": ["mcp"], "env": []})]);
+        // The command and arguments are the ones Claude Code is given.
+        let claude = &claude_mcp_config_json(Path::new("/opt/terminalx/raccoon"))["mcpServers"]["terminalx"];
+        assert_eq!((&servers[0]["command"], &servers[0]["args"]), (&claude["command"], &claude["args"]));
     }
 
     #[test]

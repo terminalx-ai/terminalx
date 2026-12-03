@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   setBots: vi.fn(),
   setMatrixWorkingIndicator: vi.fn(),
   setGraphiteStacks: vi.fn(),
+  setAgentSessionToolsMcp: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -18,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -43,6 +44,7 @@ beforeEach(() => {
   mocks.setBots.mockReset();
   mocks.setMatrixWorkingIndicator.mockReset();
   mocks.setGraphiteStacks.mockReset();
+  mocks.setAgentSessionToolsMcp.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();
@@ -262,5 +264,29 @@ describe("Settings → Experimental: Graphite stacks (PRO-259)", () => {
     await waitFor(() => expect(mocks.setGraphiteStacks).toHaveBeenCalledWith(true));
     await waitFor(() => expect(gtSwitch().getAttribute("aria-checked")).toBe("true"));
     expect(mocks.setNativeCodex).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings → Experimental: agents start and prompt sessions", () => {
+  const sessionTools = () => screen.getByRole("switch", { name: "Let agents start and prompt sessions" });
+
+  it("is off by default and saves only its own switch", async () => {
+    mocks.setAgentSessionToolsMcp.mockResolvedValue({ nativeCodex: false, agentToolsMcp: true, agentSessionToolsMcp: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(sessionTools().hasAttribute("disabled")).toBe(false));
+    expect(sessionTools().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("plan, manual or accept-edits mode still cannot use them");
+    fireEvent.click(sessionTools());
+    await waitFor(() => expect(mocks.setAgentSessionToolsMcp).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(sessionTools().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setNativeCodex).not.toHaveBeenCalled();
+  });
+
+  it("cannot be turned on while the built-in MCP tools are off, and reads as off then", async () => {
+    mocks.settings.mockResolvedValue({ nativeCodex: false, agentToolsMcp: false, agentSessionToolsMcp: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Agent tools over MCP" }).hasAttribute("disabled")).toBe(false));
+    expect(sessionTools().hasAttribute("disabled")).toBe(true);
+    expect(sessionTools().getAttribute("aria-checked")).toBe("false");
   });
 });

@@ -5189,7 +5189,14 @@ impl SessionManager {
             .context("ACP launch Configure policy is changing")).collect::<Result<Vec<_>>>()?;
         let (tab, _privacy) = self.launching(rt, tab)?;
         let plan = acp::spawn_plan(binary).ok_or_else(|| anyhow!("{binary} is not installed. Install it and log in, then try again."))?;
-        rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode));
+        // The built-in TerminalX MCP server, as Claude Code and Codex get it
+        // (Experimental › Agent tools over MCP).
+        let mcp_servers = store::settings::load().experimental.agent_tools_mcp
+            .then(|| std::env::current_exe().ok())
+            .flatten()
+            .map(|exe| crate::mcp_server::acp_mcp_servers(&exe))
+            .unwrap_or_default();
+        rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode).with_mcp_servers(mcp_servers));
         // Leave a remote model pending until the handshake actually asks
         // the provider for it. The next reply rechecks its privacy ticket.
         let _opening = self.prepare_acp_opening_settings(rt)?;

@@ -159,6 +159,9 @@ pub struct Acp {
     pub writing: Option<u64>,
     pub deferred_writes: Vec<(Action, Option<crate::data_privacy::Ticket>)>,
     cwd: String,
+    /// The MCP servers the session opens with, in ACP's stdio shape
+    /// (`mcp_server::acp_mcp_servers`); empty when the tab gets none.
+    mcp_servers: Vec<Value>,
     pub model: Option<String>,
     /// The model the agent last said the session is on, when it says.
     agent_model: Option<String>,
@@ -199,6 +202,12 @@ fn tool_type(kind: &str) -> ToolType {
 impl Acp {
     pub fn new(cwd: &str, resume: Option<String>, model: Option<String>, mode: &str) -> Self {
         Self { cwd: cwd.into(), resume, model, mode: mode.into(), ..Default::default() }
+    }
+
+    /// The MCP servers to open the session with (`session/new`, `session/load`).
+    pub fn with_mcp_servers(mut self, servers: Vec<Value>) -> Self {
+        self.mcp_servers = servers;
+        self
     }
 
     /// A carried opening may not be borrowed by a different queued sender.
@@ -500,9 +509,9 @@ impl Acp {
     fn open_session(&mut self) -> Action {
         if let (Some(id), true) = (self.resume.clone(), self.load_supported) {
             self.loading = true;
-            Action::Write(self.request("session/load", json!({"sessionId": id, "cwd": self.cwd, "mcpServers": []}), Pending::SessionLoad))
+            Action::Write(self.request("session/load", json!({"sessionId": id, "cwd": self.cwd, "mcpServers": self.mcp_servers}), Pending::SessionLoad))
         } else {
-            Action::Write(self.request("session/new", json!({"cwd": self.cwd, "mcpServers": []}), Pending::SessionNew))
+            Action::Write(self.request("session/new", json!({"cwd": self.cwd, "mcpServers": self.mcp_servers}), Pending::SessionNew))
         }
     }
 
@@ -1357,6 +1366,25 @@ mod tests {
         let prompt = w.iter().find(|x| x["method"] == "session/prompt").expect("prompt sent");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "hello");
         assert!(emits(&acts).iter().any(|p| matches!(p, Payload::TurnStarted { .. })));
+    }
+
+    /// The MCP servers a tab is given reach the agent when its session opens,
+    /// new or loaded; a tab given none sends an empty list, as the protocol asks.
+    #[test]
+    fn the_sessions_mcp_servers_are_sent_when_it_opens_new_or_loaded() {
+        let servers = vec![json!({"name": "terminalx", "command": "/bin/raccoon", "args": ["mcp"], "env": [{"name": "RACCOON_TAB_ID", "value": "t1"}]})];
+        let opened_with = |resume: Option<&str>, load: bool, servers: Vec<Value>| {
+            let mut a = Acp::new("/tmp/x", resume.map(String::from), None, "auto").with_mcp_servers(servers);
+            a.start("hi".into(), vec![]);
+            let acts = a.handle(&json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":load}}}).to_string());
+            writes(&acts).into_iter().find(|w| w["method"] == "session/new" || w["method"] == "session/load").expect("session opened")
+        };
+        let new = opened_with(None, false, servers.clone());
+        assert_eq!((new["method"].as_str(), &new["params"]["mcpServers"]), (Some("session/new"), &json!(servers)));
+        let loaded = opened_with(Some("s0"), true, servers.clone());
+        assert_eq!((loaded["method"].as_str(), &loaded["params"]["mcpServers"]), (Some("session/load"), &json!(servers)));
+        let none = opened_with(None, false, Vec::new());
+        assert_eq!(none["params"]["mcpServers"], json!([]));
     }
 
     fn signals(actions: &[Action]) -> Vec<Signal> {

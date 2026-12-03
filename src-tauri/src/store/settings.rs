@@ -789,6 +789,10 @@ pub struct ExperimentalSettings {
     /// to new Claude Code and Codex tabs (PRO-229). Enabled by default.
     #[serde(default = "default_agent_tools_mcp")]
     pub agent_tools_mcp: bool,
+    /// Add four tools to the built-in MCP server that start, prompt, rename and
+    /// archive sessions (`mcp_server::SESSION_TOOLS`), for new tabs. Off by
+    /// default; the agent's permission mode still decides whether they run.
+    pub agent_session_tools_mcp: bool,
     /// Graphite stacks (PRO-259): detect `gt` stacks in the active local workspace
     /// and run `gt stack sync`. Cloud workspaces are unaffected. When off, TerminalX
     /// never runs `gt`.
@@ -806,6 +810,7 @@ impl Default for ExperimentalSettings {
             bots: false,
             matrix_working_indicator: false,
             agent_tools_mcp: true,
+            agent_session_tools_mcp: false,
             graphite_stacks: false,
         }
     }
@@ -1208,13 +1213,16 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"graphiteStacks":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);
         assert!(legacy.experimental.agent_tools_mcp);
         let mcp_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentToolsMcp":false}})).unwrap();
         assert!(!mcp_off.experimental.agent_tools_mcp);
+        assert!(!legacy.experimental.agent_session_tools_mcp, "the session tools start off");
+        let session_tools: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentSessionToolsMcp":true}})).unwrap();
+        assert!(session_tools.experimental.agent_session_tools_mcp && session_tools.experimental.agent_tools_mcp);
         assert!(!legacy.experimental.matrix_working_indicator);
         let matrix: Settings = serde_json::from_value(serde_json::json!({"experimental":{"matrixWorkingIndicator":true}})).unwrap();
         assert!(matrix.experimental.matrix_working_indicator && !matrix.experimental.native_codex);

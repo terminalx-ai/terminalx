@@ -96,6 +96,10 @@
     "experimental": {
       "additionalProperties": false,
       "properties": {
+        "agentSessionToolsMcp": {
+          "description": "Add four tools to the built-in MCP tools for new tabs: start a session, send a prompt to another session, rename a session and archive sessions. A tab in plan, manual or accept-edits mode still cannot use them.",
+          "type": "boolean"
+        },
         "agentToolsMcp": {
           "description": "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
           "type": "boolean"

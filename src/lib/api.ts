@@ -4150,8 +4150,10 @@ export interface ExperimentalSettings {
   bots?: boolean;
   /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
   matrixWorkingIndicator?: boolean;
-  /** Expose TerminalX's built-in workspace tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
+  /** Expose TerminalX's built-in tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
   agentToolsMcp?: boolean;
+  /** Add the tools that start, prompt, rename and archive sessions to that MCP server, for new tabs. Off by default. */
+  agentSessionToolsMcp?: boolean;
   /** Detect gt stacks in the active local workspace and run gt stack sync (PRO-259). */
   graphiteStacks?: boolean;
 }
@@ -4169,6 +4171,7 @@ export const experimental = {
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
   setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
+  setAgentSessionToolsMcp: (agentSessionToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentSessionToolsMcp }),
   setGraphiteStacks: (graphiteStacks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { graphiteStacks }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {

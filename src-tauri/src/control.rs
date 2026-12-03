@@ -512,6 +512,9 @@ impl ControlService {
         let window_proc = self.local_lifetime.as_ref().and_then(|lifetime| self.window_process(lifetime));
         let caller = Caller::of(&self.manager, &params);
         caller.gate_with_window(command, &params, window_proc)?;
+        if command == "send" {
+            refuse_prompting_itself(&caller, &params)?;
+        }
         #[cfg(unix)]
         if command == "local_vm.request" {
             if !self.local_vm_available { return Err(ControlError::new("unsupported","This owner has no Local VM controller; no operation was sent.",None::<String>)); }
@@ -4725,6 +4728,28 @@ fn resolve_lead(sessions: &[SessionEntry], selector: &str) -> Result<Lead, Contr
     }
 }
 
+/// `send` from a tab's agent to that same tab is refused: the prompt would
+/// wait behind the turn that sent it. Who asks is the authenticated tab token,
+/// or where the kernel placed the process, never what the request says. A
+/// target that cannot be resolved is left for `send` to report.
+fn refuse_prompting_itself(caller: &Caller, params: &Value) -> Result<(), ControlError> {
+    let own = match (&caller.cap, &caller.placed) {
+        (Some(cap), _) => Some((cap.session_id.clone(), cap.tab_id.clone())),
+        (None, Some(placed)) => placed.session.clone().zip(placed.tab.clone()),
+        (None, None) => None,
+    };
+    let Some((session, tab)) = own else { return Ok(()) };
+    let Some(selector) = optional_string(params, "target") else { return Ok(()) };
+    match resolve_target(&selector) {
+        Ok(target) if target.session.id == session && target.tab.id == tab => Err(ControlError::new(
+            "forbidden",
+            "A tab cannot send a prompt to itself: it would wait behind the turn that sent it.",
+            Some("Send it to another session's tab, or start a new session.".into()),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn resolve_target(selector: &str) -> Result<Target, ControlError> {
     let sessions = index::load().map_err(ControlError::internal)?;
     if let Some(session) = sessions
@@ -7107,6 +7132,42 @@ mod tests {
         // By its path, from a folder of another name.
         service.execute("projects.remove", json!({"project": gateway}), "r").unwrap();
         assert!(projects::list().unwrap().0.is_empty());
+    }
+
+    /// A tab's agent cannot prompt its own tab, by session or by tab: the
+    /// prompt would wait behind the very turn that sent it. Another tab can be.
+    #[test]
+    fn a_tab_cannot_send_a_prompt_to_itself() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let new = || crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "test", "tab": {"harness": "codex"},
+        })).unwrap()).unwrap();
+        let (own, other) = (new(), new());
+        let (service, _sink) = headless_service();
+        let cap = crate::hooks::TabCapability {
+            session_id: own.id.clone(),
+            tab_id: own.tabs[0].id.clone(),
+            launch_id: "l1".into(),
+            permission_mode: "bypassPermissions".into(),
+            bot_id: None,
+            bot_access: None,
+            orchestration_role: "standard".into(),
+        };
+        crate::hooks::with_caller_capability(Some(cap), || {
+            for target in [own.id.clone(), own.tabs[0].id.clone()] {
+                let refused = service.execute("send", json!({"target": target, "text": "hi"}), "r").unwrap_err();
+                assert_eq!(refused.code, "forbidden", "{refused:?}");
+                assert!(refused.message.contains("itself"), "{refused:?}");
+            }
+            let caller = Caller::of(&service.manager, &json!({}));
+            assert!(refuse_prompting_itself(&caller, &json!({"target": other.id, "text": "hi"})).is_ok(), "another session may be prompted");
+            assert!(refuse_prompting_itself(&caller, &json!({"target": "no-such-session", "text": "hi"})).is_ok(), "an unknown target is reported by send itself");
+        });
+        // Outside any tab (the window, a person's terminal) nothing is refused for this.
+        let anyone = Caller::of(&service.manager, &json!({}));
+        assert!(refuse_prompting_itself(&anyone, &json!({"target": own.id, "text": "hi"})).is_ok());
     }
 
     #[test]
