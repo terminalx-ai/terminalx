@@ -195,14 +195,14 @@ async function boot() {
   }
 }
 
-const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 
 function sameLayout(a: TabLayout, b: TabLayout): boolean {
   const titles = Object.keys(a.titles);
   const panes = a.panes ?? [];
   const other = b.panes ?? [];
   const samePanes = panes.length === other.length && panes.every((pane, index) => pane.id === other[index].id && pane.active === other[index].active && sameList(pane.tabs, other[index].tabs));
-  return samePanes && a.focusedPane === b.focusedPane && a.splitRatio === b.splitRatio && sameList(a.order, b.order) && sameList(a.pinned, b.pinned) && sameList(a.muted, b.muted) && titles.length === Object.keys(b.titles).length && titles.every((key) => a.titles[key] === b.titles[key]);
+  return samePanes && a.focusedPane === b.focusedPane && a.splitRatio === b.splitRatio && sameList(a.paneSizes ?? [], b.paneSizes ?? []) && sameList(a.order, b.order) && sameList(a.pinned, b.pinned) && sameList(a.muted, b.muted) && titles.length === Object.keys(b.titles).length && titles.every((key) => a.titles[key] === b.titles[key]);
 }
 
 /** Save a workspace's layout: shown at once here, then kept for every window and device. */
@@ -289,6 +289,24 @@ export function isTabMuted(session: SessionEntry, tabId: string, chatsPath: stri
 
 // ---------------------------------------------------------------- panes
 
+/** At most this many panes side by side. */
+export const MAX_PANES = 4;
+/** The names new panes take, first free first; the first two are the ones layouts saved before more panes had. */
+const PANE_IDS = ["left", "right", "third", "fourth"] as const;
+
+/** The name a new pane gets, or null when there are already `MAX_PANES`. */
+export function newPaneId(panes: readonly TabPane[]): string | null {
+  if (panes.length >= MAX_PANES) return null;
+  return PANE_IDS.find((id) => !panes.some((pane) => pane.id === id)) ?? null;
+}
+
+/** The pane after the one holding `key`, in turn; a lone pane's is a new one at the right. */
+export function nextPaneId(panes: readonly TabPane[], key: string): string | null {
+  if (panes.length < 2) return newPaneId(panes);
+  const at = panes.findIndex((pane) => pane.tabs.includes(key));
+  return panes[(Math.max(0, at) + 1) % panes.length].id;
+}
+
 /** A projection of the saved panes onto this row. Missing tabs may be another
  * branch's or not loaded yet: reading never deletes them from the saved layout.
  * The row's order (including pins) remains the ordering within each pane. */
@@ -296,7 +314,8 @@ export function panesOf(layout: TabLayout, keys: readonly string[], selected: st
   const seen = new Set<string>();
   const panes: TabPane[] = [];
   for (const saved of layout.panes ?? []) {
-    if ((saved.id !== "left" && saved.id !== "right") || panes.some((pane) => pane.id === saved.id)) continue;
+    // A pane past the limit, or a second one of a name, is read into the focused pane.
+    if (typeof saved.id !== "string" || !saved.id || panes.length >= MAX_PANES || panes.some((pane) => pane.id === saved.id)) continue;
     const tabs = keys.filter((key) => saved.tabs.includes(key) && !seen.has(key));
     tabs.forEach((key) => seen.add(key));
     panes.push({ id: saved.id, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0] ?? null });
@@ -343,6 +362,8 @@ export function moveToPane(layout: TabLayout, keys: readonly string[], key: stri
   if (!source || source.id === target || (panes.length === 1 && source.tabs.length < 2)) return layout;
   let destination = panes.find((pane) => pane.id === target);
   if (!destination) {
+    // A new pane opens at the right, while there is room for one.
+    if (panes.length >= MAX_PANES) return layout;
     destination = { id: target, tabs: [], active: null };
     panes.push(destination);
   }
@@ -351,11 +372,46 @@ export function moveToPane(layout: TabLayout, keys: readonly string[], key: stri
   if (source.active === key) source.active = source.tabs[Math.min(index, source.tabs.length - 1)] ?? null;
   destination.tabs.push(key);
   destination.active = key;
-  return withPanes(layout, keys, panes.filter((pane) => pane.tabs.length).sort((a, b) => a.id.localeCompare(b.id)), target);
+  // The panes keep their places: a new one is at the right, an emptied one closes.
+  const kept = panes.filter((pane) => pane.tabs.length);
+  // Sizes kept for another number of panes no longer fit.
+  const { paneSizes: _sizes, ...rest } = layout;
+  return withPanes(kept.length === panes.length ? layout : rest, keys, kept, target);
 }
 
 export function paneRatio(layout: TabLayout): number {
   return Number.isFinite(layout.splitRatio) ? Math.max(0.2, Math.min(0.8, layout.splitRatio!)) : 0.5;
+}
+
+/** The smallest share of the width a pane is given, by how many there are. */
+export function minPaneSize(count: number): number {
+  return count <= 2 ? 0.2 : 0.1;
+}
+
+/**
+ * Each of `count` panes' share of the width, in order: two panes read the
+ * divider every version saves; more read their own sizes. Sizes saved for
+ * another number of panes, or that would leave a pane too narrow, give way
+ * to equal shares.
+ */
+export function paneSizesOf(layout: TabLayout, count: number): number[] {
+  if (count <= 1) return [1];
+  if (count === 2) {
+    const ratio = paneRatio(layout);
+    return [ratio, 1 - ratio];
+  }
+  const saved = layout.paneSizes;
+  const total = saved?.reduce((sum, size) => sum + size, 0) ?? 0;
+  const fits = saved?.length === count && saved.every((size) => Number.isFinite(size) && size > 0) && total > 0
+    && saved.every((size) => size / total >= minPaneSize(count) - 1e-9);
+  return fits ? saved!.map((size) => size / total) : Array.from({ length: count }, () => 1 / count);
+}
+
+/** `layout` with its panes sized `sizes`: two as the divider every version reads, more as their own sizes. */
+export function withPaneSizes(layout: TabLayout, sizes: readonly number[]): TabLayout {
+  const { paneSizes: _sizes, ...rest } = layout;
+  if (sizes.length === 2) return { ...rest, splitRatio: Math.max(0.2, Math.min(0.8, sizes[0])) };
+  return { ...rest, paneSizes: [...sizes] };
 }
 
 // ---------------------------------------------------------------- closed tabs

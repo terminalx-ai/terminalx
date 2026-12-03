@@ -333,7 +333,8 @@ export interface PaneAgent {
  * `terminal:<pane id>` or `browser:<page id>` (`tabKey` in `@/lib/tabLayouts`).
  */
 export interface TabPane {
-  id: "left" | "right";
+  /** "left" and "right" are the two a layout saved before more panes had; then "third" and "fourth". The order of `panes` is the order on screen. */
+  id: string;
   tabs: string[];
   active: string | null;
 }
@@ -350,7 +351,10 @@ export interface TabLayout {
   /** Optional for layouts saved before split panes. Preserved by the backend's extension fields. */
   panes?: TabPane[];
   focusedPane?: TabPane["id"];
+  /** Two panes: the first one's share of the width. */
   splitRatio?: number;
+  /** Three or more panes: each one's share of the width, in the order of `panes`. */
+  paneSizes?: number[];
 }
 
 /** An agent tab the reader closed, kept with its conversation so it can be reopened. */

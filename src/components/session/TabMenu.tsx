@@ -57,9 +57,9 @@ import { isQuickChat } from "@/lib/quickChats";
 import { archiveSession, forkSession, forkTab, getSessionStore, openSkills, removeTab, selectSession, useSessionStore } from "@/lib/sessions";
 import { showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { useTabRow, activatePeer, closePeer, hasOwnTitle, isShellPeer, peerAgent, peerIsLive, peerLabel, peerShell, peerStatus, sessionOfPeer, type PeerTab, type TabRow } from "@/lib/sessionTabs";
-import { BULK_CLOSE_LABEL, canMoveTab, closeRemoteTab, canReopenTab, canRestartAgent, duplicateTab, moveTabBy, newTab, moveTabToPane, otherPane, planBulkClose, renamePeer, reopenClosedTab, restartTab, setTabMuted, setTabPinned, type BulkClose, type NewTabKind, type TabMove } from "@/lib/tabActions";
+import { BULK_CLOSE_LABEL, canMoveTab, closeRemoteTab, canReopenTab, canRestartAgent, duplicateTab, moveTabBy, newTab, moveTabToNewPane, moveTabToPane, nextPane, planBulkClose, renamePeer, reopenClosedTab, restartTab, setTabMuted, setTabPinned, type BulkClose, type NewTabKind, type TabMove } from "@/lib/tabActions";
 import { tabPaneId, tabViewIn } from "@/lib/tabFront";
-import { panesOf, useTabState } from "@/lib/tabLayouts";
+import { MAX_PANES, panesOf, useTabState } from "@/lib/tabLayouts";
 import { subscribeTabPty, toggleTabView, useTabViews } from "@/lib/tabViews";
 import { getTerminalState, type SelectedSessionTab } from "@/lib/terminal";
 import { listen } from "@tauri-apps/api/event";
@@ -402,9 +402,6 @@ export function TabMenuItems({
   const bulk = BULK.map((action) => ({ action, plan: planBulkClose(action, row.tabs, tab) })).filter(({ plan }) => plan.targets.length + plan.pinned.length > 0);
   const closeOthers = bulk.some(({ action }) => action === "others");
   const open = (what: NewTabKind) => void openTabTelling(row, what, tab);
-  // The other pane: the right one while there is one pane (the tab splits off), else the one it is not in.
-  const toPane = otherPane(wholeRow, tab);
-  const canSplit = !(panes.length === 1 && wholeRow.tabs.length < 2);
   const move = (how: TabMove, text: string, icon: ReactNode, action?: ShortcutId) => (
     <ContextMenuItem disabled={off || !canMoveTab(row, tab, how)} onSelect={() => moveTabBy(row, tab, how)}>
       {icon} {text}
@@ -451,12 +448,7 @@ export function TabMenuItems({
       ) : null}
 
       <ContextMenuSeparator />
-      {!floating ? (
-        <ContextMenuItem disabled={off || !canSplit} onSelect={() => moveTabToPane(row, tab, toPane, selected)}>
-          <Columns2 /> {toPane === "right" ? "Move to the right pane" : "Move to the left pane"}
-          {shortcut("session.moveTabToOtherPane")}
-        </ContextMenuItem>
-      ) : null}
+      {!floating ? <PaneMoveItems whole={wholeRow} panes={panes} tab={tab} selected={selected} disabled={off} shortcut={shortcut} /> : null}
       {tab.kind === "agent" ? (
         <ContextMenuItem disabled={off || !!tabViews.switching[tab.id]} onSelect={() => void toggleTabView(session, tab.tab)}>
           {inTerminalView ? <MessageSquare /> : <SquareTerminal />} {inTerminalView ? "Switch to chat view" : "Switch to terminal view"}
@@ -649,6 +641,48 @@ export function TabMenuItems({
 }
 
 /**
+ * Where a tab can go among the panes: with one pane, a new one at the right;
+ * with two, the other one by its side; with more, each other pane by its place.
+ * While there are fewer than the most panes, a new pane at the right too. The
+ * shortcut is shown on the pane it moves to, the next one in turn.
+ */
+function PaneMoveItems({ whole, panes, tab, selected, disabled, shortcut }: {
+  whole: TabRow;
+  panes: ReturnType<typeof panesOf>;
+  tab: PeerTab;
+  selected: SelectedSessionTab | null;
+  disabled: boolean;
+  shortcut: (action: ShortcutId) => ReactNode;
+}) {
+  const next = nextPane(whole, tab);
+  if (panes.length === 1) {
+    const canSplit = whole.tabs.length > 1;
+    return (
+      <ContextMenuItem disabled={disabled || !canSplit} onSelect={() => { if (next) moveTabToPane(whole, tab, next, selected); }}>
+        <Columns2 /> Move to the right pane
+        {shortcut("session.moveTabToOtherPane")}
+      </ContextMenuItem>
+    );
+  }
+  const name = (at: number) => (panes.length === 2 ? (at === 0 ? "Move to the left pane" : "Move to the right pane") : `Move to pane ${at + 1}`);
+  return (
+    <>
+      {panes.map((pane, at) => pane.tabs.includes(tab.key) ? null : (
+        <ContextMenuItem key={pane.id} disabled={disabled} onSelect={() => moveTabToPane(whole, tab, pane.id, selected)}>
+          <Columns2 /> {name(at)}
+          {pane.id === next ? shortcut("session.moveTabToOtherPane") : null}
+        </ContextMenuItem>
+      ))}
+      {panes.length < MAX_PANES ? (
+        <ContextMenuItem disabled={disabled} onSelect={() => moveTabToNewPane(whole, tab, selected)}>
+          <Columns2 /> Move to a new pane
+        </ContextMenuItem>
+      ) : null}
+    </>
+  );
+}
+
+/**
  * The right-click menu of a remote session's tab (#1325). Its tabs are the
  * runtime's, so the menu holds what is this viewer's (a pin, its place in the
  * row, which pane it is in), its terminal view where the runtime serves one,
@@ -663,8 +697,6 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
   const shown = tab.kind === selected?.kind && tab.id === selected.id;
   const shortcut = (action: ShortcutId) => (shown && keys(action).length ? <MenuShortcut keys={keys(action)} /> : null);
   const off = !!readOnlyReason;
-  const toPane = otherPane(whole, tab);
-  const canSplit = !(panes.length === 1 && whole.tabs.length < 2);
   const toggleView = tab.kind === "agent" ? row.remote!.terminalView(tab.tab) : null;
   const inTerminalView = tab.kind === "agent" && tabViewIn(tabViews.views, tab.tab) === "terminal";
   const label = peerLabel(tab, row.layout, cloudAgentLabel);
@@ -679,12 +711,7 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
       <ContextMenuItem onSelect={() => setTabPinned(whole, tab, !tab.pinned)}>
         {tab.pinned ? <PinOff /> : <Pin />} {tab.pinned ? "Unpin tab" : "Pin tab"}
       </ContextMenuItem>
-      {!isCompactWindow() ? (
-        <ContextMenuItem disabled={!canSplit} onSelect={() => moveTabToPane(whole, tab, toPane, selected)}>
-          <Columns2 /> {toPane === "right" ? "Move to the right pane" : "Move to the left pane"}
-          {shortcut("session.moveTabToOtherPane")}
-        </ContextMenuItem>
-      ) : null}
+      {!isCompactWindow() ? <PaneMoveItems whole={whole} panes={panes} tab={tab} selected={selected} disabled={false} shortcut={shortcut} /> : null}
       {toggleView && tab.kind === "agent" ? (
         <ContextMenuItem disabled={!!tabViews.switching[tab.id]} onSelect={toggleView}>
           {inTerminalView ? <MessageSquare /> : <SquareTerminal />} {inTerminalView ? "Switch to chat view" : "Switch to terminal view"}

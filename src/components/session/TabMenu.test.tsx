@@ -377,6 +377,25 @@ describe("a tab's right-click menu", () => {
     expect(item("Close tab").className ?? "").not.toContain("destructive");
   });
 
+  it("opens a third pane at the right and then names each pane by its place", async () => {
+    const first = render(<Menu tab="agent:a2" />);
+    await choose("Move to the right pane");
+    first.unmount();
+    render(<Menu tab="agent:a3" />);
+    // Two panes: the other one by its side, and a new one.
+    expect(offered("Move to the right pane")).toBe(true);
+    await choose("Move to a new pane");
+    expect(layout().panes?.map((pane) => pane.id)).toEqual(["left", "right", "third"]);
+    expect(layout().panes?.[2].tabs).toEqual(["agent:a3"]);
+    // Three panes: the others by their place, and room for a fourth.
+    expect(offered("Move to pane 1")).toBe(true);
+    expect(offered("Move to pane 2")).toBe(true);
+    expect(offered("Move to pane 3")).toBe(false);
+    expect(offered("Move to a new pane")).toBe(true);
+    await choose("Move to pane 1");
+    expect(layout().panes?.map((pane) => pane.id)).toEqual(["left", "right"]);
+  });
+
   it("shows an empty-chat toast when copying transcript from a tab with no messages (PRO-232)", async () => {
     const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
     for (const toast of [...getErrorToasts()]) dismissError(toast.id);
