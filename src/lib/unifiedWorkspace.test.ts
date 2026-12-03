@@ -1,0 +1,358 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  WorkspaceConnectionState as LegacyState,
+  WorkspaceNotification as LegacyNotification,
+} from "@terminalx/portable/workspace";
+import { createReplicaCache } from "@/lib/replicaCache";
+import {
+  WORKSPACE_RPC_PROTOCOL,
+  WorkspaceRpcClient,
+  createCloudViewBridge,
+  createLocalWorkspaceTransport,
+  createRemoteWorkspaceTransport,
+  mapLegacyConnectionState,
+  mapUnifiedMethodToLegacy,
+  useUnifiedSessionStream,
+  useUnifiedWorkspaceClient,
+  type LegacyCloudClientLike,
+  type WorkspaceRpcStreamFrame,
+  type WorkspaceRpcSubscribeParams,
+  type WorkspaceRpcTarget,
+  type WorkspaceRpcTransport,
+} from "@/lib/unifiedWorkspace";
+
+describe("unifiedWorkspace transports, cloud bridge, and React hooks", () => {
+  it("bridges local desktop requests and resumable subscriptions through createLocalWorkspaceTransport", async () => {
+    const invoked: { command: string; args?: Record<string, unknown> }[] = [];
+    const pushedHandlers: ((event: { payload: unknown }) => void)[] = [];
+
+    const transport = createLocalWorkspaceTransport({
+      target: { kind: "local", workspaceId: "ws-local-1", socketPath: "/tmp/tx.sock" },
+      invoke: async <T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> => {
+        invoked.push({ command, args });
+        if (command === "workspace_rpc_request") {
+          return [{ id: "s1", title: "Local Session", status: "idle" }] as T;
+        }
+        if (command === "workspace_rpc_subscribe") {
+          return {
+            subscriptionId: args?.subscriptionId,
+            latestSequence: 4,
+            replay: [
+              {
+                kind: "event",
+                seq: 4,
+                channel: "sessions:s1",
+                eventType: "session.updated",
+                payload: { title: "Replayed" },
+              },
+            ],
+          } as T;
+        }
+        return undefined as T;
+      },
+      listen: async (_event, handler) => {
+        const fn = handler as (event: { payload: unknown }) => void;
+        pushedHandlers.push(fn);
+        return () => {
+          const idx = pushedHandlers.indexOf(fn);
+          if (idx >= 0) pushedHandlers.splice(idx, 1);
+        };
+      },
+    });
+
+    const client = new WorkspaceRpcClient(transport);
+    const sessions = await client.sessions.list();
+    expect(sessions[0]?.title).toBe("Local Session");
+    expect(invoked[0]).toMatchObject({
+      command: "workspace_rpc_request",
+      args: {
+        protocol: WORKSPACE_RPC_PROTOCOL,
+        workspaceId: "ws-local-1",
+        method: "sessions.list",
+      },
+    });
+
+    const received: number[] = [];
+    const handle = await client.sessions.subscribe({
+      sessionId: "s1",
+      afterSequence: 3,
+      onEvent: (event) => received.push(event.seq),
+    });
+
+    expect(received).toEqual([4]);
+
+    // Push live event via Tauri event listener
+    for (const handler of pushedHandlers) {
+      handler({
+        payload: {
+          channel: "sessions:s1",
+          frame: {
+            kind: "event",
+            seq: 5,
+            channel: "sessions:s1",
+            eventType: "session.updated",
+            payload: { title: "Live" },
+          },
+        },
+      });
+    }
+    expect(received).toEqual([4, 5]);
+    expect(handle.getCursor()).toBe(5);
+
+    handle.unsubscribe();
+    await client.close();
+    expect(invoked.some((entry) => entry.command === "workspace_rpc_unsubscribe")).toBe(true);
+  });
+
+  it("adapts legacy cloud WorkspaceRpcClient via createRemoteWorkspaceTransport and createCloudViewBridge", async () => {
+    const calls: { method: string; params?: Record<string, unknown> }[] = [];
+    const stateListeners = new Set<(state: LegacyState) => void>();
+    const notificationListeners = new Set<(notification: LegacyNotification) => void>();
+    const closeSpy = vi.fn();
+
+    const legacyClient: LegacyCloudClientLike = {
+      async call<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T> {
+        calls.push({ method, params });
+        if (method === "session.list") return [{ id: "cs-1", title: "Cloud", status: "running" }] as T;
+        if (method === "fs.read") return { path: "a.ts", content: "export {}", encoding: "utf8", size: 9 } as T;
+        if (method === "pty.create") return { ptyId: "p-1", cols: 80, rows: 24, exited: false } as T;
+        if (method === "session.send") return { turnId: "t-1", sessionId: "cs-1" } as T;
+        return {} as T;
+      },
+      onState(listener) {
+        stateListeners.add(listener);
+        listener({
+          state: "connected",
+          runtimeGeneration: 7,
+          runtimeVersion: "0.2.45",
+          capabilities: ["session/2", "fs/1", "pty/2"],
+          authority: "manage",
+        });
+        return () => {
+          stateListeners.delete(listener);
+        };
+      },
+      onNotification(listener) {
+        notificationListeners.add(listener);
+        return () => {
+          notificationListeners.delete(listener);
+        };
+      },
+      close: closeSpy,
+    };
+
+    expect(mapUnifiedMethodToLegacy("files.read")).toBe("fs.read");
+    expect(mapUnifiedMethodToLegacy("terminal.create")).toBe("pty.create");
+    expect(mapLegacyConnectionState({ state: "waitingForRuntime" })).toEqual({ status: "connecting" });
+
+    const bridged = createCloudViewBridge(
+      { kind: "cloud", organizationId: "org-1", workspaceId: "ws-cloud-1" },
+      { client: legacyClient },
+    );
+
+    expect(bridged.state).toEqual({
+      status: "connected",
+      protocol: WORKSPACE_RPC_PROTOCOL,
+      generation: 7,
+    });
+
+    const list = await bridged.sessions.list();
+    expect(list[0]?.id).toBe("cs-1");
+    await bridged.files.read({ path: "a.ts" });
+    await bridged.terminal.create({ cols: 80, rows: 24 });
+    await bridged.structuredChat.sendTurn({ sessionId: "cs-1", prompt: "hello" });
+
+    expect(calls.map((c) => c.method)).toEqual(["session.list", "fs.read", "pty.create", "session.send"]);
+
+    const events: string[] = [];
+    const sub = await bridged.sessions.subscribe<{ sessionId: string; status: string }>({
+      sessionId: "cs-1",
+      onEvent: (event) => events.push(`${event.seq}:${event.eventType}`),
+    });
+
+    for (const listener of notificationListeners) {
+      listener({ event: "session.tabs", params: { sessionId: "cs-1", seq: 15 } });
+      listener({ event: "session.tabs", params: { sessionId: "other-session", seq: 16 } });
+    }
+
+    expect(events).toEqual(["15:session.tabs"]);
+    expect(sub.getCursor()).toBe(15);
+
+    sub.unsubscribe();
+    await bridged.close();
+    // Cloud view bridge must NOT tear down the shared legacy lease client.
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
+
+  it("unifies local, ssh, and cloud access in useUnifiedWorkspaceClient with ReplicaCache hydration", async () => {
+    const cache = createReplicaCache({ backend: "memory" });
+    await cache.put({
+      workspaceKey: "ssh:dev@gpu-1:ws-9",
+      sessions: [{ id: "s-gpu", title: "Cached GPU session", status: "idle" }],
+      lastSeq: 22,
+    });
+
+    const createdTargets: string[] = [];
+    const createTransport = (target: WorkspaceRpcTarget): WorkspaceRpcTransport => {
+      createdTargets.push(`${target.kind}:${target.workspaceId}`);
+      if (target.kind === "local") {
+        return createLocalWorkspaceTransport({
+          target,
+          invoke: async () => [] as never,
+          listen: async () => () => {},
+        });
+      }
+      return createRemoteWorkspaceTransport({
+        target,
+        request: async () => ({}) as never,
+        subscribe: () => () => {},
+        onStateChange(listener) {
+          listener({ status: "connecting" });
+          return () => {};
+        },
+      });
+    };
+
+    const sshTarget: WorkspaceRpcTarget = {
+      kind: "ssh",
+      workspaceId: "ws-9",
+      host: "gpu-1",
+      user: "dev",
+    };
+
+    const { result, rerender, unmount } = renderHook(
+      ({ target }) =>
+        useUnifiedWorkspaceClient(target, {
+          createTransport,
+          replicaCache: cache,
+        }),
+      { initialProps: { target: sshTarget as WorkspaceRpcTarget | null } },
+    );
+
+    expect(result.current.client?.target.kind).toBe("ssh");
+    await waitFor(() => {
+      expect(result.current.cachedSnapshot?.lastSeq).toBe(22);
+    });
+    expect(result.current.isStale).toBe(true);
+
+    const firstClient = result.current.client;
+
+    // Switch target to local -> closes old client and opens local client
+    rerender({ target: { kind: "local", workspaceId: "ws-local" } });
+    await waitFor(() => {
+      expect(result.current.client?.target.kind).toBe("local");
+    });
+    expect(firstClient?.isClosed).toBe(true);
+    expect(createdTargets).toEqual(["ssh:ws-9", "local:ws-local"]);
+
+    unmount();
+  });
+
+  it("hydrates useUnifiedSessionStream from ReplicaCache, catches up via afterSequence, and resyncs on cursorGap", async () => {
+    const cache = createReplicaCache({ backend: "memory" });
+    const target: WorkspaceRpcTarget = {
+      kind: "cloud",
+      organizationId: "org-1",
+      workspaceId: "ws-stream",
+    };
+
+    await cache.put({
+      workspaceKey: "cloud:org-1:ws-stream",
+      sessions: [{ id: "s-1", title: "Stream test", status: "running" }],
+      transcripts: {
+        "s-1": {
+          sessionId: "s-1",
+          lastSeq: 10,
+          items: [{ id: "m-1", role: "user", content: "Cached prompt", seq: 10 }],
+        },
+      },
+      lastSeq: 10,
+    });
+
+    const recordedSubs: WorkspaceRpcSubscribeParams[] = [];
+    let emitFrame: ((frame: WorkspaceRpcStreamFrame<{ text: string }>) => void) | null = null;
+
+    const transport = createRemoteWorkspaceTransport({
+      target,
+      async request<TResult = unknown>(method: string): Promise<TResult> {
+        if (method === "structuredChat.getTranscript") {
+          return {
+            sessionId: "s-1",
+            lastSeq: 30,
+            items: [
+              { id: "m-1", role: "user", content: "Cached prompt", seq: 10 },
+              { id: "m-2", role: "assistant", content: "Resynced answer", seq: 30 },
+            ],
+          } as TResult;
+        }
+        return {} as TResult;
+      },
+      subscribe(params, listener) {
+        recordedSubs.push(params);
+        emitFrame = listener as (frame: WorkspaceRpcStreamFrame<{ text: string }>) => void;
+        return () => {
+          emitFrame = null;
+        };
+      },
+    });
+
+    const client = new WorkspaceRpcClient(transport);
+
+    const { result, unmount } = renderHook(() =>
+      useUnifiedSessionStream<{ text: string }>(client, "s-1", {
+        replicaCache: cache,
+      }),
+    );
+
+    // Wait for replica hydration and subscription with afterSequence: 10
+    await waitFor(() => {
+      expect(recordedSubs).toHaveLength(1);
+    });
+    expect(recordedSubs[0]?.afterSequence).toBe(10);
+    expect(result.current.cachedTranscript[0]?.content).toBe("Cached prompt");
+    expect(result.current.cursor).toBe(10);
+
+    // Deliver live event seq 11
+    act(() => {
+      emitFrame?.({
+        kind: "event",
+        seq: 11,
+        channel: "structuredChat:s-1",
+        eventType: "delta",
+        payload: { text: "token-11" },
+      });
+    });
+
+    expect(result.current.events).toHaveLength(1);
+    expect(result.current.cursor).toBe(11);
+    expect(result.current.isStale).toBe(false);
+
+    // Trigger cursorGap -> automatically calls structuredChat.getTranscript -> cursor jumps to 30
+    act(() => {
+      emitFrame?.({
+        kind: "cursorGap",
+        channel: "structuredChat:s-1",
+        requestedAfterSequence: 11,
+        oldestAvailableSequence: 25,
+        latestSequence: 30,
+        reason: "evicted",
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.resyncCount).toBe(1);
+    });
+    expect(result.current.gapCount).toBe(1);
+    expect(result.current.cursor).toBe(30);
+    expect(result.current.cachedTranscript).toHaveLength(2);
+    expect(result.current.cachedTranscript[1]?.content).toBe("Resynced answer");
+
+    // Verify ReplicaCache watermark persisted to 30
+    const updatedCache = await cache.get("cloud:org-1:ws-stream");
+    expect(updatedCache?.lastSeq).toBe(30);
+
+    unmount();
+    await client.close();
+  });
+});

@@ -1,0 +1,857 @@
+/**
+ * Unified desktop workspace RPC transports, React hooks, and cloud migration bridge.
+ *
+ * Converges local desktop workspaces, SSH workspaces, and cloud workspaces onto
+ * a single `WorkspaceRpcClient` (`terminalx-workspace-rpc/1`) + `ReplicaCache`
+ * stale-while-revalidate architecture (ADR-007 / PRO-614), while offering a
+ * drop-in adapter for existing `src/components/cloud/*` views.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import type {
+  WorkspaceConnectionState as LegacyWorkspaceConnectionState,
+  WorkspaceNotification as LegacyWorkspaceNotification,
+  WorkspaceRpcClient as LegacyWorkspaceRpcClient,
+} from "@terminalx/portable/workspace";
+import {
+  WORKSPACE_RPC_PROTOCOL,
+  WorkspaceRpcClient,
+  WorkspaceRpcClientError,
+  workspaceRpcTargetKey,
+  type ResumableStreamHandle,
+  type SnapshotResyncResult,
+  type StructuredChatTranscriptItem,
+  type WorkspaceRpcClientOptions,
+  type WorkspaceRpcConnectionState,
+  type WorkspaceRpcCursorGapFrame,
+  type WorkspaceRpcEventFrame,
+  type WorkspaceRpcRequestOptions,
+  type WorkspaceRpcStreamFrame,
+  type WorkspaceRpcSubscribeParams,
+  type WorkspaceRpcTarget,
+  type WorkspaceRpcTransport,
+} from "../../packages/portable/src/workspaceRpcClient";
+import type { ReplicaCache, WorkspaceReplicaSnapshot } from "@/lib/replicaCache";
+
+export {
+  WORKSPACE_RPC_PROTOCOL,
+  WorkspaceRpcClient,
+  WorkspaceRpcClientError,
+  workspaceRpcTargetKey,
+};
+export type {
+  ResumableStreamHandle,
+  WorkspaceRpcClientOptions,
+  WorkspaceRpcConnectionState,
+  WorkspaceRpcCursorGapFrame,
+  WorkspaceRpcEventFrame,
+  WorkspaceRpcRequestOptions,
+  WorkspaceRpcStreamFrame,
+  WorkspaceRpcSubscribeParams,
+  WorkspaceRpcTarget,
+  WorkspaceRpcTransport,
+};
+
+// ---------------------------------------------------------------------------
+// Local workspace transport (UDS / Tauri IPC bridge)
+// ---------------------------------------------------------------------------
+
+export type LocalInvokeFn = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+export type LocalListenFn = <T = unknown>(
+  event: string,
+  handler: (event: { payload: T }) => void,
+) => Promise<() => void>;
+
+export interface LocalWorkspaceTransportOptions {
+  target?: Extract<WorkspaceRpcTarget, { kind: "local" }>;
+  /** Custom Tauri invoke implementation (defaults to `@tauri-apps/api/core` invoke). */
+  invoke?: LocalInvokeFn;
+  /** Custom Tauri event listener (defaults to `@tauri-apps/api/event` listen). */
+  listen?: LocalListenFn;
+  /** Tauri command name for JSON-RPC request dispatch (default: `workspace_rpc_request`). */
+  requestCommand?: string;
+  /** Tauri command name for stream subscription (default: `workspace_rpc_subscribe`). */
+  subscribeCommand?: string;
+  /** Tauri command name for stream unsubscribe (default: `workspace_rpc_unsubscribe`). */
+  unsubscribeCommand?: string;
+  /** Tauri event topic carrying pushed `WorkspaceRpcStreamFrame` payloads. */
+  eventTopic?: string;
+}
+
+interface LocalEventEnvelope<TPayload = unknown> {
+  subscriptionId?: string;
+  channel: string;
+  frame: WorkspaceRpcStreamFrame<TPayload>;
+}
+
+/**
+ * Creates a `WorkspaceRpcTransport` backed by the local desktop runtime
+ * (Tauri IPC -> local Rust UDS `terminalx-workspace-rpc/1` dispatcher).
+ */
+export function createLocalWorkspaceTransport(
+  options: LocalWorkspaceTransportOptions = {},
+): WorkspaceRpcTransport {
+  const target: Extract<WorkspaceRpcTarget, { kind: "local" }> = options.target ?? {
+    kind: "local",
+    workspaceId: "local",
+  };
+  const invokeFn: LocalInvokeFn =
+    options.invoke ?? ((cmd, args) => tauriInvoke(cmd, args));
+  const listenFn: LocalListenFn =
+    options.listen ?? ((event, handler) => tauriListen(event, handler));
+
+  const requestCommand = options.requestCommand ?? "workspace_rpc_request";
+  const subscribeCommand = options.subscribeCommand ?? "workspace_rpc_subscribe";
+  const unsubscribeCommand = options.unsubscribeCommand ?? "workspace_rpc_unsubscribe";
+  const eventTopic = options.eventTopic ?? "workspace_rpc_event";
+
+  const stateListeners = new Set<(state: WorkspaceRpcConnectionState) => void>();
+  let currentState: WorkspaceRpcConnectionState = {
+    status: "connected",
+    protocol: WORKSPACE_RPC_PROTOCOL,
+    generation: 1,
+  };
+  let closed = false;
+  let nextSubId = 0;
+
+  const setState = (next: WorkspaceRpcConnectionState) => {
+    currentState = next;
+    for (const listener of stateListeners) {
+      listener(next);
+    }
+  };
+
+  return {
+    target,
+
+    async request<TResult = unknown, TParams = Record<string, unknown>>(
+      method: string,
+      params?: TParams,
+      reqOptions?: WorkspaceRpcRequestOptions,
+    ): Promise<TResult> {
+      if (closed) {
+        throw new WorkspaceRpcClientError("transport_closed", "Local workspace transport is closed", method);
+      }
+      return invokeFn<TResult>(requestCommand, {
+        protocol: WORKSPACE_RPC_PROTOCOL,
+        workspaceId: target.workspaceId,
+        socketPath: target.socketPath,
+        projectPath: target.projectPath,
+        method,
+        params: params ?? {},
+        clientRequestId: reqOptions?.clientRequestId,
+      });
+    },
+
+    async subscribe<TPayload = unknown>(
+      params: WorkspaceRpcSubscribeParams,
+      listener: (frame: WorkspaceRpcStreamFrame<TPayload>) => void,
+    ): Promise<() => void> {
+      if (closed) {
+        throw new WorkspaceRpcClientError(
+          "transport_closed",
+          "Local workspace transport is closed",
+          `subscribe:${params.channel}`,
+        );
+      }
+      const subscriptionId = `local-sub-${++nextSubId}`;
+      const unlisten = await listenFn<LocalEventEnvelope<TPayload>>(eventTopic, ({ payload }) => {
+        if (!payload) return;
+        if (payload.subscriptionId && payload.subscriptionId !== subscriptionId) return;
+        if (!payload.subscriptionId && payload.channel !== params.channel) return;
+        listener(payload.frame);
+      });
+
+      try {
+        const reply = await invokeFn<{
+          subscriptionId?: string;
+          replay?: WorkspaceRpcStreamFrame<TPayload>[];
+          cursorGap?: WorkspaceRpcCursorGapFrame;
+          latestSequence?: number;
+        } | null>(subscribeCommand, {
+          protocol: WORKSPACE_RPC_PROTOCOL,
+          workspaceId: target.workspaceId,
+          subscriptionId,
+          channel: params.channel,
+          afterSequence: params.afterSequence ?? 0,
+          sessionId: params.sessionId,
+          ptyId: params.ptyId,
+          filter: params.filter,
+        });
+
+        if (reply?.cursorGap) {
+          listener(reply.cursorGap);
+        }
+        if (reply?.replay) {
+          for (const frame of reply.replay) {
+            listener(frame);
+          }
+        }
+        if (typeof reply?.latestSequence === "number") {
+          listener({
+            kind: "replayComplete",
+            channel: params.channel,
+            latestSequence: reply.latestSequence,
+          });
+        }
+      } catch (error) {
+        unlisten();
+        throw error;
+      }
+
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        unlisten();
+        void invokeFn(unsubscribeCommand, {
+          workspaceId: target.workspaceId,
+          subscriptionId,
+          channel: params.channel,
+        }).catch(() => {});
+      };
+    },
+
+    onStateChange(listener) {
+      stateListeners.add(listener);
+      listener(currentState);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    },
+
+    close() {
+      if (closed) return;
+      closed = true;
+      setState({ status: "disconnected", reason: "closed" });
+      stateListeners.clear();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Remote workspace transport (SSH + Cloud) & legacy Cloud bridge adapter
+// ---------------------------------------------------------------------------
+
+/** Minimal structural slice of legacy `@terminalx/portable/workspace` `WorkspaceRpcClient`. */
+export type LegacyCloudClientLike = Pick<
+  LegacyWorkspaceRpcClient,
+  "call" | "onState" | "onNotification"
+> & {
+  close?: () => void;
+};
+
+export interface LegacyCloudConnectionLike {
+  client: LegacyCloudClientLike;
+  close?: () => void;
+}
+
+export interface DirectRemoteTransportOptions {
+  target: Extract<WorkspaceRpcTarget, { kind: "ssh" | "cloud" }>;
+  request: WorkspaceRpcTransport["request"];
+  subscribe: WorkspaceRpcTransport["subscribe"];
+  onStateChange?: WorkspaceRpcTransport["onStateChange"];
+  close?: WorkspaceRpcTransport["close"];
+}
+
+export interface LegacyCloudRemoteTransportOptions {
+  target: Extract<WorkspaceRpcTarget, { kind: "ssh" | "cloud" }>;
+  /** Existing `@terminalx/portable/workspace` `WorkspaceRpcClient` or `CloudWorkspaceConnection`. */
+  legacyClient: LegacyCloudClientLike;
+  /** Whether closing the unified transport should also close `legacyClient` (default: false). */
+  closeLegacyOnClose?: boolean;
+}
+
+export type RemoteWorkspaceTransportOptions =
+  | DirectRemoteTransportOptions
+  | LegacyCloudRemoteTransportOptions;
+
+const UNIFIED_TO_LEGACY_METHOD: Readonly<Record<string, string>> = {
+  "sessions.list": "session.list",
+  "sessions.get": "session.get",
+  "sessions.create": "session.create",
+  "sessions.update": "session.update",
+  "sessions.delete": "session.delete",
+  "sessions.tabs": "session.tabs",
+  "sessions.send": "session.send",
+  "sessions.steer": "session.steer",
+  "sessions.stop": "session.stop",
+  "sessions.interrupt": "session.interrupt",
+  "files.list": "fs.list",
+  "files.read": "fs.read",
+  "files.write": "fs.write",
+  "files.stat": "fs.stat",
+  "files.search": "fs.search",
+  "terminal.list": "pty.list",
+  "terminal.create": "pty.create",
+  "terminal.write": "pty.write",
+  "terminal.resize": "pty.resize",
+  "terminal.kill": "pty.kill",
+  "terminal.snapshot": "pty.snapshot",
+  "structuredChat.sendTurn": "session.send",
+  "structuredChat.cancelTurn": "session.stop",
+  "structuredChat.decideTool": "session.decide",
+  "structuredChat.queueFollowUp": "session.followUp",
+  "structuredChat.getTranscript": "session.transcript",
+};
+
+export function mapUnifiedMethodToLegacy(method: string): string {
+  return UNIFIED_TO_LEGACY_METHOD[method] ?? method;
+}
+
+export function mapLegacyConnectionState(
+  state: LegacyWorkspaceConnectionState,
+): WorkspaceRpcConnectionState {
+  switch (state.state) {
+    case "idle":
+      return { status: "idle" };
+    case "opening":
+    case "waitingForRuntime":
+    case "connecting":
+      return { status: "connecting" };
+    case "connected":
+      return {
+        status: "connected",
+        protocol: WORKSPACE_RPC_PROTOCOL,
+        generation: state.runtimeGeneration,
+      };
+    case "reconnecting":
+      return {
+        status: "reconnecting",
+        attempt: state.attempt,
+        reason: state.reason,
+      };
+    case "unavailable":
+      return {
+        status: "error",
+        message: state.reason,
+      };
+    case "suspended":
+    case "updateRequired":
+    case "stopped":
+      return {
+        status: "disconnected",
+        reason: state.state,
+      };
+  }
+}
+
+function notificationMatchesChannel(
+  notification: LegacyWorkspaceNotification,
+  params: WorkspaceRpcSubscribeParams,
+): boolean {
+  const { channel, sessionId, ptyId } = params;
+  const eventName = notification.event;
+  const payload = (notification.params ?? {}) as Record<string, unknown>;
+
+  if (channel === "sessions" || channel.startsWith("sessions:")) {
+    if (!eventName.startsWith("session.")) return false;
+    if (sessionId && payload.sessionId !== undefined && payload.sessionId !== sessionId) {
+      return false;
+    }
+    return true;
+  }
+
+  if (channel === "structuredChat" || channel.startsWith("structuredChat:")) {
+    if (!eventName.startsWith("session.") && !eventName.startsWith("structuredChat.")) return false;
+    if (sessionId && payload.sessionId !== undefined && payload.sessionId !== sessionId) {
+      return false;
+    }
+    return true;
+  }
+
+  if (channel.startsWith("terminal:")) {
+    if (!eventName.startsWith("pty.")) return false;
+    if (ptyId && payload.ptyId !== undefined && payload.ptyId !== ptyId) {
+      return false;
+    }
+    return true;
+  }
+
+  if (channel === "files.watch") {
+    return eventName.startsWith("fs.");
+  }
+
+  return eventName === channel || eventName.startsWith(`${channel}.`);
+}
+
+function isLegacyOptions(
+  options: RemoteWorkspaceTransportOptions,
+): options is LegacyCloudRemoteTransportOptions {
+  return "legacyClient" in options;
+}
+
+/**
+ * Creates a `WorkspaceRpcTransport` for `ssh` or `cloud` targets.
+ * Accepts either a direct remote RPC handler pair (`request` + `subscribe`)
+ * or a legacy `@terminalx/portable/workspace` `WorkspaceRpcClient` so existing
+ * `src/components/cloud/*` views can migrate incrementally without breakage.
+ */
+export function createRemoteWorkspaceTransport(
+  options: RemoteWorkspaceTransportOptions,
+): WorkspaceRpcTransport {
+  if (!isLegacyOptions(options)) {
+    return {
+      target: options.target,
+      request: options.request,
+      subscribe: options.subscribe,
+      onStateChange: options.onStateChange,
+      close: options.close,
+    };
+  }
+
+  const { target, legacyClient, closeLegacyOnClose = false } = options;
+  let syntheticSeq = 0;
+
+  return {
+    target,
+
+    async request<TResult = unknown, TParams = Record<string, unknown>>(
+      method: string,
+      params?: TParams,
+      reqOptions?: WorkspaceRpcRequestOptions,
+    ): Promise<TResult> {
+      const legacyMethod = mapUnifiedMethodToLegacy(method);
+      const wireParams: Record<string, unknown> = {
+        ...((params as Record<string, unknown> | undefined) ?? {}),
+        ...(reqOptions?.clientRequestId ? { clientRequestId: reqOptions.clientRequestId } : {}),
+      };
+      return legacyClient.call<TResult>(legacyMethod, wireParams);
+    },
+
+    subscribe<TPayload = unknown>(
+      params: WorkspaceRpcSubscribeParams,
+      listener: (frame: WorkspaceRpcStreamFrame<TPayload>) => void,
+    ): () => void {
+      const detach = legacyClient.onNotification((notification) => {
+        if (!notificationMatchesChannel(notification, params)) return;
+        const payload = (notification.params ?? {}) as Record<string, unknown>;
+        const rawSeq = typeof payload.seq === "number" ? payload.seq : ++syntheticSeq;
+        syntheticSeq = Math.max(syntheticSeq, rawSeq);
+
+        listener({
+          kind: "event",
+          seq: rawSeq,
+          channel: params.channel,
+          eventType: notification.event,
+          payload: notification.params as TPayload,
+          timestampMs: Date.now(),
+        });
+      });
+
+      listener({
+        kind: "replayComplete",
+        channel: params.channel,
+        latestSequence: Math.max(syntheticSeq, params.afterSequence ?? 0),
+      });
+
+      return detach;
+    },
+
+    onStateChange(listener) {
+      return legacyClient.onState((legacyState) => {
+        listener(mapLegacyConnectionState(legacyState));
+      });
+    },
+
+    close() {
+      if (closeLegacyOnClose) {
+        legacyClient.close?.();
+      }
+    },
+  };
+}
+
+/**
+ * Migration helper for `src/components/cloud/*` views: wraps an existing
+ * `CloudWorkspaceConnection` (or legacy `WorkspaceRpcClient`) in a unified
+ * `WorkspaceRpcClient` without altering or owning the underlying lease lifecycle.
+ */
+export function createCloudViewBridge(
+  target: Extract<WorkspaceRpcTarget, { kind: "ssh" | "cloud" }>,
+  connection: LegacyCloudConnectionLike | LegacyCloudClientLike,
+  clientOptions?: WorkspaceRpcClientOptions,
+): WorkspaceRpcClient {
+  const legacyClient = "client" in connection ? connection.client : connection;
+  const transport = createRemoteWorkspaceTransport({
+    target,
+    legacyClient,
+    closeLegacyOnClose: false,
+  });
+  return new WorkspaceRpcClient(transport, clientOptions);
+}
+
+// ---------------------------------------------------------------------------
+// React hooks: useUnifiedWorkspaceClient & useUnifiedSessionStream
+// ---------------------------------------------------------------------------
+
+export interface UseUnifiedWorkspaceClientOptions {
+  /** Custom transport factory overriding default local/remote creation. */
+  createTransport?: (target: WorkspaceRpcTarget) => WorkspaceRpcTransport;
+  /** Optional existing legacy cloud client for `cloud`/`ssh` migration views. */
+  legacyClient?: LegacyCloudClientLike | null;
+  /** Optional local Tauri/UDS transport options when target.kind === "local". */
+  localOptions?: Omit<LocalWorkspaceTransportOptions, "target">;
+  /** Optional `ReplicaCache` for instant cached snapshot hydration. */
+  replicaCache?: ReplicaCache | null;
+  clientOptions?: WorkspaceRpcClientOptions;
+}
+
+export interface UseUnifiedWorkspaceClientResult {
+  client: WorkspaceRpcClient | null;
+  target: WorkspaceRpcTarget | null;
+  targetKey: string | null;
+  state: WorkspaceRpcConnectionState;
+  cachedSnapshot: WorkspaceReplicaSnapshot | null;
+  isStale: boolean;
+  error: Error | null;
+  reconnect: () => Promise<void>;
+}
+
+/**
+ * Unified React hook returning a single `WorkspaceRpcClient` for `local`, `ssh`,
+ * or `cloud` targets, with optional instant `ReplicaCache` hydration.
+ */
+export function useUnifiedWorkspaceClient(
+  target: WorkspaceRpcTarget | null,
+  options: UseUnifiedWorkspaceClientOptions = {},
+): UseUnifiedWorkspaceClientResult {
+  const { createTransport, legacyClient, localOptions, replicaCache, clientOptions } = options;
+
+  const targetKey = target ? workspaceRpcTargetKey(target) : null;
+  const targetRef = useRef(target);
+  targetRef.current = target;
+
+  const createTransportRef = useRef(createTransport);
+  createTransportRef.current = createTransport;
+  const localOptionsRef = useRef(localOptions);
+  localOptionsRef.current = localOptions;
+  const clientOptionsRef = useRef(clientOptions);
+  clientOptionsRef.current = clientOptions;
+
+  const [state, setState] = useState<WorkspaceRpcConnectionState>({ status: "idle" });
+  const [cachedSnapshot, setCachedSnapshot] = useState<WorkspaceReplicaSnapshot | null>(null);
+  const [isStale, setIsStale] = useState<boolean>(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const client = useMemo(() => {
+    const activeTarget = targetRef.current;
+    if (!activeTarget || !targetKey) return null;
+
+    let transport: WorkspaceRpcTransport;
+    if (createTransportRef.current) {
+      transport = createTransportRef.current(activeTarget);
+    } else if (activeTarget.kind === "local") {
+      transport = createLocalWorkspaceTransport({
+        ...localOptionsRef.current,
+        target: activeTarget,
+      });
+    } else if (legacyClient) {
+      transport = createRemoteWorkspaceTransport({
+        target: activeTarget,
+        legacyClient,
+        closeLegacyOnClose: false,
+      });
+    } else {
+      return null;
+    }
+
+    return new WorkspaceRpcClient(transport, clientOptionsRef.current);
+  }, [targetKey, legacyClient]);
+
+  // Subscribe to transport connection state and clean up client on unmount/target change.
+  useEffect(() => {
+    if (!client) {
+      setState({ status: "idle" });
+      return;
+    }
+
+    setError(null);
+    const detach = client.onStateChange((next) => {
+      setState(next);
+      if (next.status === "connected") {
+        setIsStale(false);
+      } else if (next.status === "error") {
+        setError(new Error(next.message));
+      }
+    });
+
+    return () => {
+      detach();
+      void client.close();
+    };
+  }, [client]);
+
+  // Instant replica cache hydration on target switch.
+  useEffect(() => {
+    let cancelled = false;
+    if (!targetKey || !replicaCache) {
+      setCachedSnapshot(null);
+      setIsStale(false);
+      return;
+    }
+
+    void replicaCache.get(targetKey).then((snapshot) => {
+      if (cancelled) return;
+      setCachedSnapshot(snapshot);
+      setIsStale(snapshot !== null);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [targetKey, replicaCache]);
+
+  const reconnect = useCallback(async () => {
+    if (!client) return;
+    await client.reconnectAllStreams();
+  }, [client]);
+
+  return {
+    client,
+    target,
+    targetKey,
+    state,
+    cachedSnapshot,
+    isStale,
+    error,
+    reconnect,
+  };
+}
+
+export interface UseUnifiedSessionStreamOptions<TPayload = unknown> {
+  channelKind?: "sessions" | "structuredChat";
+  tabId?: string;
+  initialAfterSequence?: number;
+  strictContiguousSequence?: boolean;
+  replicaCache?: ReplicaCache | null;
+  /** Optional explicit snapshot loader invoked automatically on `cursorGap`. */
+  fetchSnapshot?: (
+    gap: WorkspaceRpcCursorGapFrame,
+  ) => Promise<{ snapshotSeq: number; events?: WorkspaceRpcEventFrame<TPayload>[] }>;
+  onEvent?: (event: WorkspaceRpcEventFrame<TPayload>) => void;
+  onCursorGap?: (gap: WorkspaceRpcCursorGapFrame) => void;
+}
+
+export interface UseUnifiedSessionStreamResult<TPayload = unknown> {
+  events: WorkspaceRpcEventFrame<TPayload>[];
+  cachedTranscript: StructuredChatTranscriptItem[];
+  cursor: number;
+  status: "idle" | "hydrating" | "streaming" | "resyncing" | "error";
+  isStale: boolean;
+  gapCount: number;
+  resyncCount: number;
+  error: Error | null;
+  reconnect: () => Promise<void>;
+}
+
+/**
+ * React hook subscribing to a resumable `afterSequence` session event stream
+ * across local, SSH, and cloud workspaces. Supports instant stale-while-revalidate
+ * hydration from `ReplicaCache` before catch-up completes, automatic `cursorGap`
+ * snapshot resync, and reconnect deduplication.
+ */
+export function useUnifiedSessionStream<TPayload = unknown>(
+  client: WorkspaceRpcClient | null,
+  sessionId: string | null,
+  options: UseUnifiedSessionStreamOptions<TPayload> = {},
+): UseUnifiedSessionStreamResult<TPayload> {
+  const {
+    channelKind = "structuredChat",
+    tabId,
+    initialAfterSequence = 0,
+    strictContiguousSequence = false,
+    replicaCache = null,
+    fetchSnapshot,
+    onEvent,
+    onCursorGap,
+  } = options;
+
+  const [events, setEvents] = useState<WorkspaceRpcEventFrame<TPayload>[]>([]);
+  const [cachedTranscript, setCachedTranscript] = useState<StructuredChatTranscriptItem[]>([]);
+  const [cursor, setCursor] = useState<number>(initialAfterSequence);
+  const [status, setStatus] = useState<UseUnifiedSessionStreamResult<TPayload>["status"]>("idle");
+  const [isStale, setIsStale] = useState<boolean>(false);
+  const [gapCount, setGapCount] = useState<number>(0);
+  const [resyncCount, setResyncCount] = useState<number>(0);
+  const [error, setError] = useState<Error | null>(null);
+
+  const handleRef = useRef<ResumableStreamHandle | null>(null);
+  const fetchSnapshotRef = useRef(fetchSnapshot);
+  fetchSnapshotRef.current = fetchSnapshot;
+  const onEventRef = useRef(onEvent);
+  onEventRef.current = onEvent;
+  const onCursorGapRef = useRef(onCursorGap);
+  onCursorGapRef.current = onCursorGap;
+
+  useEffect(() => {
+    if (!client || !sessionId) {
+      setEvents([]);
+      setCachedTranscript([]);
+      setCursor(initialAfterSequence);
+      setStatus("idle");
+      setIsStale(false);
+      setError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setEvents([]);
+    setError(null);
+    setGapCount(0);
+    setResyncCount(0);
+    setStatus("hydrating");
+
+    const workspaceKey = client.targetKey;
+    const transcriptKey = tabId ? `${sessionId}:${tabId}` : sessionId;
+
+    const start = async () => {
+      let startCursor = initialAfterSequence;
+
+      if (replicaCache) {
+        const snapshot = await replicaCache.get(workspaceKey);
+        if (cancelled) return;
+        const transcript = snapshot?.transcripts[transcriptKey] ?? snapshot?.transcripts[sessionId];
+        if (transcript) {
+          setCachedTranscript(transcript.items);
+          setIsStale(true);
+          startCursor = Math.max(startCursor, transcript.lastSeq, snapshot?.lastSeq ?? 0);
+          setCursor(startCursor);
+        } else if (snapshot) {
+          setIsStale(true);
+          startCursor = Math.max(startCursor, snapshot.lastSeq);
+          setCursor(startCursor);
+        }
+      }
+
+      const subscribeOptions = {
+        sessionId,
+        afterSequence: startCursor,
+        strictContiguousSequence,
+        onEvent: (event: WorkspaceRpcEventFrame<TPayload>) => {
+          if (cancelled) return;
+          setEvents((prev) => [...prev, event]);
+          setCursor(event.seq);
+          setIsStale(false);
+          setStatus("streaming");
+          onEventRef.current?.(event);
+
+          if (replicaCache) {
+            void replicaCache.patch(workspaceKey, {
+              lastSeq: event.seq,
+            });
+          }
+        },
+        onCursorGap: (gap: WorkspaceRpcCursorGapFrame) => {
+          if (cancelled) return;
+          setGapCount((c) => c + 1);
+          setStatus("resyncing");
+          onCursorGapRef.current?.(gap);
+        },
+        onSnapshotResync: async (gap: WorkspaceRpcCursorGapFrame): Promise<SnapshotResyncResult> => {
+          if (fetchSnapshotRef.current) {
+            const snap = await fetchSnapshotRef.current(gap);
+            if (!cancelled) {
+              if (snap.events) {
+                setEvents(snap.events);
+              }
+              setCursor(snap.snapshotSeq);
+              setResyncCount((c) => c + 1);
+              setIsStale(false);
+              setStatus("streaming");
+            }
+            if (replicaCache) {
+              await replicaCache.patch(workspaceKey, { lastSeq: snap.snapshotSeq });
+            }
+            return { snapshotSeq: snap.snapshotSeq };
+          }
+
+          // Default resync via unified structuredChat.getTranscript
+          const transcript = await client.structuredChat.getTranscript({ sessionId, tabId });
+          if (!cancelled) {
+            setCachedTranscript(transcript.items);
+            setEvents([]);
+            setCursor(transcript.lastSeq);
+            setResyncCount((c) => c + 1);
+            setIsStale(false);
+            setStatus("streaming");
+          }
+          if (replicaCache) {
+            await replicaCache.patch(workspaceKey, {
+              lastSeq: transcript.lastSeq,
+              transcripts: {
+                [transcriptKey]: {
+                  sessionId,
+                  tabId,
+                  items: transcript.items,
+                  lastSeq: transcript.lastSeq,
+                },
+              },
+            });
+          }
+          return { snapshotSeq: transcript.lastSeq };
+        },
+        onReplayComplete: (latestSequence: number) => {
+          if (cancelled) return;
+          setCursor((prev) => Math.max(prev, latestSequence));
+          setIsStale(false);
+          setStatus("streaming");
+        },
+        onError: (err: Error) => {
+          if (cancelled) return;
+          setError(err);
+          setStatus("error");
+        },
+      };
+
+      const handle =
+        channelKind === "sessions"
+          ? await client.sessions.subscribe<TPayload>(subscribeOptions)
+          : await client.structuredChat.streamTurn<TPayload>({
+              ...subscribeOptions,
+              tabId,
+            });
+
+      if (cancelled) {
+        handle.unsubscribe();
+        return;
+      }
+
+      handleRef.current = handle;
+      setStatus("streaming");
+    };
+
+    void start().catch((err: unknown) => {
+      if (cancelled) return;
+      setError(err instanceof Error ? err : new Error(String(err)));
+      setStatus("error");
+    });
+
+    return () => {
+      cancelled = true;
+      if (handleRef.current) {
+        handleRef.current.unsubscribe();
+        handleRef.current = null;
+      }
+    };
+  }, [client, sessionId, channelKind, tabId, initialAfterSequence, strictContiguousSequence, replicaCache]);
+
+  const reconnect = useCallback(async () => {
+    if (!handleRef.current) return;
+    await handleRef.current.reconnect();
+  }, []);
+
+  return {
+    events,
+    cachedTranscript,
+    cursor,
+    status,
+    isStale,
+    gapCount,
+    resyncCount,
+    error,
+    reconnect,
+  };
+}
