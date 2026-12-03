@@ -152,6 +152,8 @@ mod media;
 mod media_types;
 mod attachments;
 pub mod artifacts;
+pub mod artifact_preview;
+pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
 mod artifacts_commands;
 mod branch_overview;
@@ -527,6 +529,11 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| account::focus_main_window(app)));
     builder
         .manage(media::MediaServer::default())
+        .manage(artifact_preview::ArtifactPreviewRegistry::new())
+        .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
+            let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
+            artifact_preview::handle_tauri_request(&registry, &request)
+        })
         .plugin(navigation_guard_plugin())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -1629,6 +1636,8 @@ pub fn run() {
             terminal_host::commands::save_terminal_snapshot,
             terminal_host::commands::load_terminal_snapshot,
             terminal_host::commands::delete_terminal_snapshot,
+            artifact_preview::register_artifact_preview,
+            artifact_preview::unregister_artifact_preview,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
