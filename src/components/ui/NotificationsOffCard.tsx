@@ -1,7 +1,8 @@
-import { useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { getIdentifier } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { BellSlash, X } from "@/icons";
+import { Bell, BellSlash, Moon, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { familyNow, profileFor, type PlatformFamily } from "@/lib/platform";
 
@@ -66,6 +67,42 @@ export type OpenNotificationSettingsResult =
   | { ok: true }
   | { ok: false; message: string };
 
+export type NotificationPermissionState = "granted" | "denied" | "ask" | "unknown";
+
+export interface NotificationOsStatus {
+  permission: NotificationPermissionState;
+  doNotDisturb: boolean;
+  settingsDeepLinkSupported: boolean;
+}
+
+/** Query the native OS notification status (falling back to `notification_permission`). */
+export async function fetchNotificationOsStatus(
+  family: PlatformFamily | null = familyNow(),
+): Promise<NotificationOsStatus> {
+  try {
+    const status = await invoke<NotificationOsStatus>("notification_os_status");
+    if (status && typeof status.permission === "string") return status;
+  } catch {
+    /* fall back to legacy permission command */
+  }
+  try {
+    const raw = await invoke<string>("notification_permission");
+    const permission: NotificationPermissionState =
+      raw === "granted" || raw === "denied" || raw === "ask" ? raw : "unknown";
+    return {
+      permission,
+      doNotDisturb: false,
+      settingsDeepLinkSupported: family === "macos" || family === "windows",
+    };
+  } catch {
+    return {
+      permission: "unknown",
+      doNotDisturb: false,
+      settingsDeepLinkSupported: family === "macos" || family === "windows",
+    };
+  }
+}
+
 /** Open the OS notification settings pane for TerminalX, or return guidance when the OS has no direct URL scheme. */
 export async function openNotificationSettings(family: PlatformFamily | null = familyNow()): Promise<OpenNotificationSettingsResult> {
   if (family === "macos") {
@@ -80,7 +117,12 @@ export async function openNotificationSettings(family: PlatformFamily | null = f
       await openUrl(url);
       return { ok: true };
     } catch {
-      return { ok: false, message: "Could not open System Settings. Open System Settings › Notifications › TerminalX manually." };
+      try {
+        await invoke("open_notification_settings");
+        return { ok: true };
+      } catch {
+        return { ok: false, message: "Could not open System Settings. Open System Settings › Notifications › TerminalX manually." };
+      }
     }
   }
   if (family === "windows") {
@@ -88,13 +130,23 @@ export async function openNotificationSettings(family: PlatformFamily | null = f
       await openUrl("ms-settings:notifications");
       return { ok: true };
     } catch {
-      return { ok: false, message: "Could not open Windows Settings. Open Settings › System › Notifications manually." };
+      try {
+        await invoke("open_notification_settings");
+        return { ok: true };
+      } catch {
+        return { ok: false, message: "Could not open Windows Settings. Open Settings › System › Notifications manually." };
+      }
     }
   }
-  return {
-    ok: false,
-    message: "Open your desktop environment’s Settings › Notifications and allow notifications for TerminalX.",
-  };
+  try {
+    await invoke("open_notification_settings");
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      message: "Open your desktop environment’s Settings › Notifications and allow notifications for TerminalX.",
+    };
+  }
 }
 
 export function NotificationsOffCard() {
@@ -155,6 +207,112 @@ export function NotificationsOffCard() {
       >
         <X className="size-3.5" />
       </button>
+    </div>
+  );
+}
+
+/**
+ * Settings → Notifications status card (PRO-607).
+ * Shows real OS permission state (including macOS alertStyle/alertSetting and
+ * Focus/Do Not Disturb) with a 1-click "Open System Notification Settings" button.
+ */
+export function NotificationSettingsStatusCard({
+  status: statusOverride,
+}: {
+  status?: NotificationOsStatus | null;
+} = {}) {
+  const [loadedStatus, setLoadedStatus] = useState<NotificationOsStatus | null>(statusOverride ?? null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const family = familyNow();
+  const currentProfile = profileFor(family);
+
+  const refresh = useCallback(async () => {
+    if (statusOverride !== undefined) return;
+    const next = await fetchNotificationOsStatus(family);
+    setLoadedStatus(next);
+  }, [family, statusOverride]);
+
+  useEffect(() => {
+    if (statusOverride !== undefined) {
+      setLoadedStatus(statusOverride);
+      return;
+    }
+    void refresh();
+    const onFocus = () => void refresh();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refresh, statusOverride]);
+
+  const status = statusOverride !== undefined ? statusOverride : loadedStatus;
+  if (!status) return null;
+  if (status.permission === "unknown" && !status.doNotDisturb && !status.settingsDeepLinkSupported) {
+    return null;
+  }
+
+  const isDenied = status.permission === "denied";
+  const isAsk = status.permission === "ask";
+  const isDnd = status.doNotDisturb;
+
+  const headline = isDenied
+    ? "System notifications are off for TerminalX"
+    : isAsk
+      ? "System notification permission not set"
+      : isDnd
+        ? "Focus / Do Not Disturb is active"
+        : status.permission === "granted"
+          ? "System notifications are allowed"
+          : "System notification settings";
+
+  const detail = isDenied
+    ? `${currentProfile.osName} is blocking TerminalX alerts or banners. Turn them on in System Notification Settings.`
+    : isAsk
+      ? `TerminalX has not been authorized in ${currentProfile.osName} Notification Settings yet.`
+      : isDnd
+        ? "Banners are paused while Focus / Do Not Disturb is enabled on this device."
+        : status.permission === "granted"
+          ? "Click any desktop banner to jump directly to the session and pane that raised it."
+          : `Manage TerminalX banner and alert preferences in ${currentProfile.osName} Notification Settings.`;
+
+  const handleOpenSettings = async () => {
+    setFeedback(null);
+    const result = await openNotificationSettings(family);
+    if (!result.ok) setFeedback(result.message);
+  };
+
+  return (
+    <div
+      data-notification-settings-status={status.permission}
+      data-notification-dnd={isDnd ? "true" : "false"}
+      role={isDenied ? "alert" : "status"}
+      className="mb-3 flex items-start justify-between gap-3 rounded-lg bg-muted/40 px-3 py-2.5 text-xs hairline"
+    >
+      <div className="flex min-w-0 items-start gap-2">
+        {isDenied ? (
+          <BellSlash className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+        ) : isDnd ? (
+          <Moon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        ) : (
+          <Bell className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        )}
+        <div className="min-w-0">
+          <div className="font-medium text-foreground">{headline}</div>
+          <div className="mt-0.5 text-muted-foreground [overflow-wrap:anywhere]">{detail}</div>
+          {feedback && (
+            <p className="mt-1 text-destructive [overflow-wrap:anywhere]">{feedback}</p>
+          )}
+        </div>
+      </div>
+      {(status.settingsDeepLinkSupported || family === "macos" || family === "windows") && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0 border"
+          onClick={() => void handleOpenSettings()}
+        >
+          Open System Notification Settings
+        </Button>
+      )}
     </div>
   );
 }

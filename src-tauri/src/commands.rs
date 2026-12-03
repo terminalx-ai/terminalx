@@ -5479,6 +5479,35 @@ pub async fn notification_permission() -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(|| crate::notification_permission::permission().to_string()).await.map_err(err)
 }
 
+/// Combined OS notification status: real permission (`alertSetting` + `alertStyle` on macOS),
+/// Focus / Do Not Disturb state, and whether 1-click OS Notification Settings deep-linking is available (PRO-607).
+#[tauri::command]
+pub async fn notification_os_status() -> CmdResult<crate::notifications_native::NotificationOsStatus> {
+    tauri::async_runtime::spawn_blocking(crate::notifications_native::os_status).await.map_err(err)
+}
+
+/// Dispatch a native OS notification carrying `{ sessionId, tabId, paneId }` for click-to-focus (PRO-607).
+/// Returns `true` when delivered natively, or `false` when running in a non-bundled dev binary / fallback OS.
+#[tauri::command]
+pub async fn show_native_notification(
+    app: AppHandle,
+    request: crate::notifications_native::NativeNotificationRequest,
+) -> CmdResult<bool> {
+    crate::notifications_native::show_native(&app, request).await
+}
+
+/// Open the OS notification settings pane for TerminalX (PRO-607).
+#[tauri::command]
+pub fn open_notification_settings(app: AppHandle) -> CmdResult<()> {
+    crate::notifications_native::open_notification_settings(Some(&app.config().identifier))
+}
+
+/// Clear delivered native OS notifications belonging to `session_id` (PRO-607).
+#[tauri::command]
+pub fn dismiss_session_notifications(session_id: String) {
+    crate::notifications_native::dismiss_session_notifications(&session_id);
+}
+
 /// Whether TerminalX desktop notifications are enabled (`settings.json#notifications`, PRO-147).
 #[tauri::command]
 pub fn get_notifications_enabled() -> bool {

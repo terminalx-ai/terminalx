@@ -132,6 +132,7 @@ pub(crate) mod platform_profile;
 #[cfg(feature = "desktop")]
 mod dictation;
 mod notification_permission;
+pub mod notifications_native;
 #[cfg(feature = "desktop")]
 mod transparency;
 #[cfg(feature = "desktop")]
@@ -589,6 +590,8 @@ pub fn run() {
             // A runtime that cannot verify this window is relaunched by it (PRO-486).
             #[cfg(target_os = "macos")]
             local_runtime::window_consent::install_for(app.handle());
+            #[cfg(target_os = "macos")]
+            notifications_native::install_delegate(app.handle());
             machines.configure(Arc::new(app.handle().clone()), &app.config().identifier)?;
             machine_connections.watch(app.handle().clone());
             #[cfg(desktop)]
@@ -1394,6 +1397,10 @@ pub fn run() {
             commands::fork_turn,
             commands::dictation_available,
             commands::notification_permission,
+            commands::notification_os_status,
+            commands::show_native_notification,
+            commands::open_notification_settings,
+            commands::dismiss_session_notifications,
             commands::dictation_start,
             commands::dictation_stop,
             commands::update_project,

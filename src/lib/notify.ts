@@ -19,9 +19,19 @@ import type { DutyReportEvent } from "@/types/botDuties";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import { noticesDeferred, subscribeNoticeDeferral } from "./noticeDeferral";
 import { isMac } from "./shortcuts";
-import { completionSoundNotes, resolveCompletionSound, type CompletionSoundId, type ToneNote } from "@/lib/completionSounds";
+import { completionSoundNotes, resolveCompletionSound, type CompletionSoundId } from "@/lib/completionSounds";
 import { bootDesktopNotifications, desktopNotificationsEnabled } from "@/lib/desktopNotifications";
 import { clearNotificationsOff, notificationsOffHidden, showNotificationsOff } from "@/components/ui/NotificationsOffCard";
+import {
+  DISMISSAL_STORAGE_KEY,
+  emitCrossDeviceDismissal,
+  parseCrossDeviceDismissal,
+  systemWakeGrace,
+  type AttentionFocusTarget,
+} from "@/lib/attentionPolicy";
+import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
+import { flashNotificationTarget } from "@/lib/paneFlash";
+import { selectSessionTab, setActiveTerminal } from "@/lib/terminal";
 
 /**
  * Attention, graded by where the reader is. A turn finishing or an agent
@@ -100,14 +110,59 @@ export function dismissNotice(id: string) {
   emit();
 }
 
-export function openNotice(n: Notice) {
+function dismissSessionNotices(sessionId: string, tabId?: string | null) {
+  const next = notices.filter(
+    (n) => !(n.sessionId === sessionId && (!tabId || !n.tabId || n.tabId === tabId)),
+  );
+  if (next.length === notices.length) return;
+  notices = next;
+  emit();
+}
+
+function navigateToSessionTarget(sessionId: string, tabId?: string | null, paneId?: string | null) {
   // A cloud session opens on the tab that asked, and only looks: nothing wakes its workspace.
-  if (isCloudKey(n.sessionId)) openCloudSession(n.sessionId, n.tabId);
+  if (isCloudKey(sessionId)) openCloudSession(sessionId, tabId ?? undefined);
   // A session on a paired machine opens in its machine's view (PRO-346).
-  else if (isMachineKey(n.sessionId)) openMachineSession(n.sessionId);
-  else selectSession(n.sessionId);
+  else if (isMachineKey(sessionId)) openMachineSession(sessionId);
+  else {
+    selectSession(sessionId);
+    if (paneId) {
+      selectSessionTab(sessionId, { kind: "terminal", id: paneId });
+      setActiveTerminal(sessionId, paneId);
+    } else if (tabId) {
+      selectSessionTab(sessionId, { kind: "agent", id: tabId });
+    }
+  }
+}
+
+/**
+ * Handle clicking a native OS notification (PRO-607): switch directly to
+ * `(sessionId, tabId, paneId)`, briefly flash the target pane, and broadcast
+ * cross-device dismissal so stale alerts clear on sibling devices.
+ */
+export function focusFromNotification(target: AttentionFocusTarget) {
+  if (!target.sessionId) return;
+  navigateToSessionTarget(target.sessionId, target.tabId, target.paneId);
+  dismissSessionNotices(target.sessionId, target.tabId);
+  flashNotificationTarget(target);
+  emitCrossDeviceDismissal({
+    sessionId: target.sessionId,
+    tabId: target.tabId ?? null,
+    paneId: target.paneId ?? null,
+    sourceDevice: "desktop",
+  });
+}
+
+export function openNotice(n: Notice) {
+  navigateToSessionTarget(n.sessionId, n.tabId || null, null);
   if (n.opens === "share") openSessionShare(n.sessionId);
   dismissNotice(n.id);
+  flashNotificationTarget({ sessionId: n.sessionId, tabId: n.tabId || null });
+  emitCrossDeviceDismissal({
+    sessionId: n.sessionId,
+    tabId: n.tabId || null,
+    sourceDevice: "desktop",
+  });
 }
 
 /** An issue started here: acknowledge it without moving the reader or raising a desktop banner. */
@@ -183,10 +238,19 @@ function presenceElsewhere(): Presence | null {
 let raised: { sessionId: string; tabId: string } | null = null;
 
 function onReturn() {
+  systemWakeGrace.observeTick();
   recheckNotifications();
   const wasAway = !looking() && !presenceElsewhere()?.focused;
   focused = true;
   publishPresence();
+  try {
+    const currentSessionId = getSessions().selectedSessionId;
+    if (currentSessionId) {
+      emitCrossDeviceDismissal({ sessionId: currentSessionId, sourceDevice: "desktop" });
+    }
+  } catch {
+    /* sessions store unavailable */
+  }
   const target = raised;
   raised = null;
   if (!wasAway || !target || appWindow() !== "main") return;
@@ -211,6 +275,11 @@ if (typeof window !== "undefined") {
   });
   // The reader came back through the other window: what was raised has been answered there.
   window.addEventListener("storage", (event) => {
+    if (event.key === DISMISSAL_STORAGE_KEY && event.storageArea === localStorage) {
+      const dismissal = parseCrossDeviceDismissal(event.newValue);
+      if (dismissal) dismissSessionNotices(dismissal.sessionId, dismissal.tabId);
+      return;
+    }
     if (event.key?.startsWith(PRESENCE_PREFIX) && event.key !== presenceKey(appWindow()) && event.storageArea === localStorage && presenceElsewhere()?.focused) raised = null;
   });
 }
@@ -220,66 +289,28 @@ function sendsBanner(): boolean {
   return desktopNotificationsEnabled() && !looking() && !presenceElsewhere()?.focused && appWindow() === "main";
 }
 
-// ---- sounds, synthesised so there is nothing to ship
-
-let audio: { ctx: AudioContext; pending: number } | null = null;
-
-function closeAudio(current: NonNullable<typeof audio>) {
-  if (audio !== current) return;
-  // Detach immediately: a chime arriving while close() settles needs a new context.
-  audio = null;
-  void current.ctx.close().catch(() => {});
-}
-function tone(notes: ToneNote[], gain = 0.06) {
-  let current: typeof audio = null;
-  try {
-    current = audio ??= { ctx: new AudioContext(), pending: 0 };
-    const { ctx } = current;
-    const playing = current;
-    if (ctx.state === "suspended") void ctx.resume().catch(() => closeAudio(playing));
-    const t0 = ctx.currentTime;
-    for (const n of notes) {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = n.type ?? "sine";
-      o.frequency.value = n.f;
-      const peak = n.gain ?? gain;
-      g.gain.setValueAtTime(0, t0 + n.at);
-      g.gain.linearRampToValueAtTime(peak, t0 + n.at + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + n.at + n.len);
-      o.connect(g).connect(ctx.destination);
-      // Count all scheduled notes, including overlapping chimes and their tails.
-      playing.pending++;
-      o.onended = () => {
-        o.disconnect();
-        g.disconnect();
-        if (--playing.pending === 0) closeAudio(playing);
-      };
-      o.start(t0 + n.at);
-      o.stop(t0 + n.at + n.len + 0.05);
-    }
-  } catch {
-    if (current) closeAudio(current);
-    /* no audio device */
-  }
-}
+// ---- sounds, synthesised and coalesced per slot so rapid bursts never clip
 
 /** Play a specific bundled completion sound through WebAudio (used by Settings → General → Test and at turn end). */
-export function playCompletionSound(id: CompletionSoundId) {
+export function playCompletionSound(id: CompletionSoundId, options?: CoalescedChimeOptions): boolean {
   const recipe = completionSoundNotes(id);
-  if (!recipe) return;
-  tone(recipe.notes, recipe.gain);
+  if (!recipe) return false;
+  return playCoalescedTone("done", recipe.notes, recipe.gain, options);
 }
 
-export function playSound(kind: AttentionKind) {
+/**
+ * Play the attention chime for `kind`. Returns `true` when audio is playing (so an
+ * accompanying OS notification can pass `silent: true` to avoid double-dinging).
+ */
+export function playSound(kind: AttentionKind, options?: CoalescedChimeOptions): boolean {
   const prefs = getPrefs();
-  if (!prefs.sounds) return;
+  if (!prefs.sounds) return false;
   if (kind === "done") {
-    playCompletionSound(resolveCompletionSound(prefs));
+    return playCompletionSound(resolveCompletionSound(prefs), options);
   } else if (kind === "waiting") {
-    tone([{ f: 880, at: 0, len: 0.16 }, { f: 880, at: 0.22, len: 0.24 }]);
+    return playCoalescedTone("waiting", [{ f: 880, at: 0, len: 0.16 }, { f: 880, at: 0.22, len: 0.24 }], 0.06, options);
   } else {
-    tone([{ f: 440, at: 0, len: 0.3 }, { f: 349.2, at: 0.2, len: 0.4 }]);
+    return playCoalescedTone("failed", [{ f: 440, at: 0, len: 0.3 }, { f: 349.2, at: 0.2, len: 0.4 }], 0.06, options);
   }
 }
 
@@ -295,6 +326,51 @@ async function canNotify(): Promise<boolean> {
     permission = false;
   }
   return permission;
+}
+
+interface DesktopBannerOptions {
+  title: string;
+  subtitle?: string;
+  body: string;
+  target?: AttentionFocusTarget;
+  kind?: AttentionKind;
+}
+
+/**
+ * Dispatch a click-to-focus native OS notification via Rust (`show_native_notification`),
+ * passing `silent: true` when our coalesced Web Audio chime plays to prevent double-dinging.
+ * Falls back cleanly to `tauri-plugin-notification` in bare dev binaries or unsupported platforms.
+ */
+async function dispatchDesktopBanner({ title, subtitle, body, target, kind }: DesktopBannerOptions): Promise<void> {
+  if (systemWakeGrace.isSuppressed()) return;
+  let chimePlayed = false;
+  try {
+    const delivered = await invoke<boolean>("show_native_notification", {
+      request: {
+        title,
+        subtitle: subtitle ?? null,
+        body,
+        silent: kind ? getPrefs().sounds : false,
+        target: target
+          ? {
+              sessionId: target.sessionId,
+              tabId: target.tabId ?? null,
+              paneId: target.paneId ?? null,
+            }
+          : null,
+      },
+    });
+    if (delivered === true) {
+      if (kind && getPrefs().sounds) chimePlayed = playSound(kind);
+      void chimePlayed;
+      return;
+    }
+  } catch {
+    /* fall back to tauri-plugin-notification */
+  }
+  if (await canNotify()) {
+    sendNotification({ title, body });
+  }
 }
 
 /** Organization inbox events use generic copy because banners can appear on the lock screen. */
@@ -385,9 +461,16 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
     // The other window has the reader, or this is not the window that sends banners.
     if (!sendsBanner()) return;
     raised = { sessionId: session.id, tabId: tab.id };
-    void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    void dispatchDesktopBanner({
+      title,
+      subtitle: session.title,
+      body,
+      kind,
+      target: { sessionId: session.id, tabId: tab.id, paneId: tab.pane ?? null },
+    });
     return;
   }
+  if (systemWakeGrace.isSuppressed()) return;
   playSound(kind);
   if (onScreen) return;
   const id = `${session.id}:${tab.id}:${Date.now()}`;
@@ -425,7 +508,11 @@ export function noteAccountSwitch(notice: AccountSwitchNotice) {
   if (!looking()) {
     if (!sendsBanner()) return;
     raised = { sessionId: session.id, tabId: notice.tabId };
-    void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    void dispatchDesktopBanner({
+      title,
+      body,
+      target: { sessionId: session.id, tabId: notice.tabId },
+    });
     return;
   }
   const kind: NoticeKind = notice.outcome === "switched" ? "done" : "waiting";
@@ -446,7 +533,12 @@ export function noteDutyReport(report: DutyReportEvent) {
   if (!looking()) {
     if (!sendsBanner()) return;
     if (report.sessionId && report.tabId) raised = { sessionId: report.sessionId, tabId: report.tabId };
-    void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    void dispatchDesktopBanner({
+      title,
+      body,
+      kind: report.failed ? "failed" : report.urgent ? "waiting" : "done",
+      target: report.sessionId ? { sessionId: report.sessionId, tabId: report.tabId ?? null } : undefined,
+    });
     return;
   }
   playSound(report.failed ? "failed" : report.urgent ? "waiting" : "done");
@@ -464,7 +556,14 @@ export function noteAutomationFailure(name: string, run: AutomationRun) {
   const title = `${name} failed`;
   const body = run.error ?? `Run ${run.runNumber} did not finish.`;
   if (!focused) {
-    if (sendsBanner()) void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    if (sendsBanner()) {
+      void dispatchDesktopBanner({
+        title,
+        body,
+        kind: "failed",
+        target: run.sessionId ? { sessionId: run.sessionId, tabId: run.tabId ?? null } : undefined,
+      });
+    }
     return;
   }
   playSound("failed");
@@ -498,7 +597,12 @@ export function notePipelineState(pipeline: IssuePipeline) {
   if (!looking()) {
     if (!sendsBanner()) return;
     raised = { sessionId, tabId };
-    void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    void dispatchDesktopBanner({
+      title,
+      body,
+      kind,
+      target: { sessionId, tabId },
+    });
     return;
   }
   playSound(kind);
@@ -521,7 +625,14 @@ export function noteShareRequest({ sessionId, person }: JoinRequest) {
   const title = `${who} asked to join`;
   const body = `${session?.title ? `${session.title}. ` : ""}Open Share to admit or decline them.`;
   if (!looking()) {
-    if (sendsBanner()) void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    if (sendsBanner()) {
+      void dispatchDesktopBanner({
+        title,
+        body,
+        kind: "waiting",
+        target: { sessionId },
+      });
+    }
     return;
   }
   playSound("waiting");
@@ -549,7 +660,14 @@ export function raiseCloudAttention({ kind, session, tab }: CloudAttention) {
   const body = kind === "waiting" ? `${where}. Open the session to review its pending request.` : kind === "failed" ? `${where}. Open the session to review its recovery actions.` : `${where}. Open the session to review the conversation.`;
   if (kind === "waiting") noteNeedsReader(session.key, session.title);
   if (!focused) {
-    if (sendsBanner()) void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    if (sendsBanner()) {
+      void dispatchDesktopBanner({
+        title,
+        body,
+        kind,
+        target: { sessionId: session.key, tabId: tab.tabId },
+      });
+    }
     return;
   }
   playSound(kind);
@@ -580,7 +698,12 @@ export function raiseMachineAttention({ kind, session, tab }: MachineAttention) 
   if (!looking()) {
     if (!sendsBanner()) return;
     raised = { sessionId: session.key, tabId: tab.tabId };
-    void canNotify().then((ok) => ok && sendNotification({ title, body }));
+    void dispatchDesktopBanner({
+      title,
+      body,
+      kind,
+      target: { sessionId: session.key, tabId: tab.tabId },
+    });
     return;
   }
   playSound(kind);
@@ -646,6 +769,10 @@ export function startNotifications() {
     if (now === shown) return;
     shown = now;
     publishPresence();
+    if (now && looking()) {
+      dismissSessionNotices(now);
+      emitCrossDeviceDismissal({ sessionId: now, sourceDevice: "desktop" });
+    }
   });
   subscribeFloating(publishPresence);
   // Each window hears each switch and decides for itself, as for a status change.
@@ -654,6 +781,7 @@ export function startNotifications() {
   void Promise.resolve().then(() => listen<DutyReportEvent>("bot_duty_report", ({ payload }) => noteDutyReport(payload))).catch(() => {});
   // Cloud and machine sessions and the badge are the main window's: the floating window shows none of them.
   if (appWindow() !== "main") return;
+  void Promise.resolve().then(() => listen<AttentionFocusTarget>("notification_clicked", ({ payload }) => focusFromNotification(payload))).catch(() => {});
   // Secondary windows are made by this run. Discard presence from a previous
   // run before any can be created.
   try {

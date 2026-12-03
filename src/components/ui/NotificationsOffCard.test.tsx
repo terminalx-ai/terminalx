@@ -1,16 +1,28 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ openUrl: vi.fn(async () => undefined), getIdentifier: vi.fn(async () => "com.terminalx.next") }));
+const mocks = vi.hoisted(() => ({
+  openUrl: vi.fn(async () => undefined),
+  getIdentifier: vi.fn(async () => "com.terminalx.next"),
+  invoke: vi.fn<(cmd: string) => Promise<unknown>>(async () => { throw new Error("not mocked"); }),
+}));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
 vi.mock("@tauri-apps/api/app", () => ({ getIdentifier: mocks.getIdentifier }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
-const { NotificationsOffCard, showNotificationsOff, notificationsOffHidden, resetNotificationsOffForTest } = await import("./NotificationsOffCard");
+const {
+  NotificationsOffCard,
+  NotificationSettingsStatusCard,
+  showNotificationsOff,
+  notificationsOffHidden,
+  resetNotificationsOffForTest,
+} = await import("./NotificationsOffCard");
 
 afterEach(() => {
   cleanup();
   act(() => resetNotificationsOffForTest());
   mocks.openUrl.mockReset().mockResolvedValue(undefined);
+  mocks.invoke.mockReset().mockRejectedValue(new Error("not mocked"));
   delete window.__TERMINALX_PLATFORM__;
 });
 
@@ -82,5 +94,55 @@ describe("Notifications are off for TerminalX", () => {
     render(<NotificationsOffCard />);
     raise("  ");
     expect(screen.getByRole("alert").textContent).toContain("“A session” needs your approval");
+  });
+});
+
+describe("NotificationSettingsStatusCard (PRO-607 Settings → Notifications)", () => {
+  it("shows real OS denied permission status with a 1-click Open System Notification Settings button", async () => {
+    window.__TERMINALX_PLATFORM__ = "macos";
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "notification_os_status") {
+        return { permission: "denied", doNotDisturb: false, settingsDeepLinkSupported: true };
+      }
+      return undefined;
+    });
+
+    render(<NotificationSettingsStatusCard />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-notification-settings-status")).toBe("denied");
+    expect(alert.textContent).toContain("System notifications are off for TerminalX");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open System Notification Settings" }));
+    });
+    expect(mocks.openUrl).toHaveBeenCalledWith(
+      "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.terminalx.next",
+    );
+  });
+
+  it("shows Focus / Do Not Disturb status when active", async () => {
+    window.__TERMINALX_PLATFORM__ = "macos";
+    render(
+      <NotificationSettingsStatusCard
+        status={{ permission: "granted", doNotDisturb: true, settingsDeepLinkSupported: true }}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("data-notification-dnd")).toBe("true");
+    expect(status.textContent).toContain("Focus / Do Not Disturb is active");
+  });
+
+  it("invokes Rust open_notification_settings on Linux when deep-link launcher is supported", async () => {
+    window.__TERMINALX_PLATFORM__ = "linux";
+    mocks.invoke.mockResolvedValue(undefined);
+    render(
+      <NotificationSettingsStatusCard
+        status={{ permission: "granted", doNotDisturb: false, settingsDeepLinkSupported: true }}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open System Notification Settings" }));
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("open_notification_settings");
   });
 });

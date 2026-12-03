@@ -6,6 +6,7 @@ import { RegisteredSetting, type SettingId } from "./settingsRegistry";
 import { COMPLETION_SOUND_GROUPS, resolveCompletionSound, type CompletionSoundId } from "@/lib/completionSounds";
 import { loadDesktopNotifications, setDesktopNotifications, useDesktopNotifications } from "@/lib/desktopNotifications";
 import { playCompletionSound } from "@/lib/notify";
+import { NotificationSettingsStatusCard } from "@/components/ui/NotificationsOffCard";
 import { errorMessage } from "@/lib/api";
 import { isMac } from "@/lib/platform";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -127,6 +128,7 @@ export function DesktopNotificationsRow() {
         }
       />
       {error && <div className="-mt-2 mb-3 text-xs text-destructive" role="alert">{error}</div>}
+      <NotificationSettingsStatusCard />
     </>
   );
 }
@@ -167,7 +169,7 @@ export function CompletionSoundRow() {
             size="sm"
             variant="outline"
             disabled={selected === "none"}
-            onClick={() => playCompletionSound(selected)}
+            onClick={() => playCompletionSound(selected, { force: true })}
           >
             <Volume2 className="size-3.5" aria-hidden /> Test
           </Button>
