@@ -300,6 +300,7 @@ pub mod skills;
 pub mod structured_chat;
 pub mod swarm_board;
 pub mod terminal_host;
+pub mod voice_duplex;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -1664,6 +1665,8 @@ pub fn run() {
             swarm_board::commands::swarm_update_plan,
             swarm_board::commands::swarm_update_member_state,
             swarm_board::commands::swarm_kill_worker,
+            voice_duplex::commands::voice_model_status,
+            voice_duplex::commands::format_voice_speak_output,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
