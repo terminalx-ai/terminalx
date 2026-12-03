@@ -8,9 +8,11 @@ import { changeRange, type ChangeRange } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/controls";
 import { ArrowDown, ArrowLeft, CircleDot, GitCommitHorizontal, Layers, Loader2, MessageSquare } from "@/icons";
 import type { AgentEvent } from "@/types/events";
 import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
+import { CombinedDiffView } from "./CombinedDiffView";
 import { FileDiff } from "./FileDiff";
 import { useDiffOptions } from "@/lib/diffOptions";
 import { ReviewFileList } from "./ReviewFileList";
@@ -56,11 +58,12 @@ export const ChangesPanel = memo(function ChangesPanel(props: {
   return props.reviewTabId ? <ReviewCommentsProvider key={source.key} source={source} active={props.active} tabId={props.reviewTabId}>{panel}</ReviewCommentsProvider> : panel;
 });
 
-function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, version, active, live, workingTree, editor, sessionId }: {
+function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, version, active, live, workingTree, editor, sessionId, reviewTabId }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   editor?: { root: string; sessionId: string };
   /** The session whose agent tab the merge card asks; none for a checkout without one. */
   sessionId?: string;
+  reviewTabId?: string | null;
   source: GitSource;
   events: AgentEvent[];
   version: number;
@@ -98,6 +101,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   const [workStatus, setWorkStatus] = useState<WorkStatus | null>(null);
   const [pulling, setPulling] = useState(false);
   const [pullNotice, setPullNotice] = useState<string | null>(null);
+  const [diffViewMode, setDiffViewMode] = useState<"single" | "combined">("single");
   const agentTab = useAgentTab(sessionId);
   // History is the repository's view, which reads for itself. Uncommitted is too, except while a
   // merge is in progress (#736): then the merge's own view (what is the base's, what was changed
@@ -390,6 +394,18 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
         {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
           branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
+        {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && (
+          <Segmented<"single" | "combined">
+            aria-label="Diff view mode"
+            value={diffViewMode}
+            onChange={setDiffViewMode}
+            className="ml-auto h-6"
+            options={[
+              { value: "single", label: "Single", title: "Single-file diff view" },
+              { value: "combined", label: "Combined", title: "Combined multi-file diff view" },
+            ]}
+          />
+        )}
         {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
       </div>
       {behindTotal > 0 && source.canWrite && (
@@ -416,9 +432,24 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       </div>}
       {result?.mergeError && <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">Whether a merge is in progress could not be read: {result.mergeError}</div>}
       {!mergeOnly && <div className="min-h-0 flex-1">
-        {repo ? <RepoPanel openFileAction={openFileAction} onOpenDiff={onOpenDiff} source={source} active={active} revision={tick} view={repo} onViewChange={(view) => choose({ ...choice, scope: view })} onReviewCommit={(commit) => choose({ ...choice, scope: "commit", commit })} embedded /> : <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}
-          allowDiscard={choice.scope !== "commit" && choice.scope !== "checkpoint"}
-          empty={emptyState} unavailable={unavailable} onChanged={() => setTick((t) => t + 1)} />}
+        {repo ? (
+          <RepoPanel openFileAction={openFileAction} onOpenDiff={onOpenDiff} source={source} active={active} revision={tick} view={repo} onViewChange={(view) => choose({ ...choice, scope: view })} onReviewCommit={(commit) => choose({ ...choice, scope: "commit", commit })} embedded />
+        ) : diffViewMode === "combined" && result?.range && result.files.length > 0 ? (
+          <CombinedDiffView
+            key={`combined:${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`}
+            workspaceKey={source.key}
+            source={source}
+            changedFiles={result.files}
+            base={result.range.base}
+            head={result.range.head}
+            hideWhitespace={hideWhitespace}
+            reviewTabId={reviewTabId}
+          />
+        ) : (
+          <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}
+            allowDiscard={choice.scope !== "commit" && choice.scope !== "checkpoint"}
+            empty={emptyState} unavailable={unavailable} onChanged={() => setTick((t) => t + 1)} />
+        )}
       </div>}
       {threads?.snapshot && <ReviewThreadsFooter view={threads} />}
     </div>
