@@ -8,6 +8,7 @@ import { paneRatio, panesOf, saveTabLayout, selectPaneTab, tabKey } from "@/lib/
 import { tabViewIn } from "@/lib/tabFront";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
 import { isTerminalTab } from "@/lib/tabFront";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useShortcutKeys } from "@/lib/hotkeys";
 import { Kbd } from "@/components/ui/tooltip";
 import { MessageSquare, SquareTerminal } from "@/icons";
@@ -37,9 +38,11 @@ const ReviewTab = lazy(() => import("@/components/editor/EditorSplit").then((m) 
 export function TerminalViewSwitch({ session, tab, onToggle }: { session: SessionEntry; tab: TabEntry; /** A remote tab's switch, through its runtime (`RemoteTabs.terminalView`); a local tab's is `toggleTabView`. */ onToggle?: () => void }) {
   const views = useTabViews();
   const keys = useShortcutKeys("session.toggleTerminalView");
+  const chatTerminalHandoffEnabled = useExperimentalSettings(!onToggle)?.experimentalChatTerminalHandoff === true;
   const terminal = isTerminalTab(tab);
   if (terminal && !tab.providerSessionId && !tab.history?.length) return null;
   const on = tabViewIn(views.views, tab) === "terminal";
+  if (!chatTerminalHandoffEnabled && !on) return null;
   const label = terminal ? (on ? "Show the last conversation" : "Back to the terminal") : on ? "Back to chat" : "Show terminal view";
   return (
     <button type="button" data-testid="strip-terminal-view" aria-label={label} title={label} aria-pressed={on} disabled={!!views.switching[tab.id]}

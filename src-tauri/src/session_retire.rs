@@ -102,7 +102,7 @@ impl SessionManager {
             }
             match &tab.engine {
                 Engine::Cli(cli) => { settled_panes.insert(cli.pane_id.clone(), Work::of(WorkKind::Processes, &tab)); }
-                Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => {
+                Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => {
                     if let Some(pid) = tab.child_pid { roots.push((pid, Work::of(WorkKind::Processes, &tab))); }
                 }
                 Engine::None => {}

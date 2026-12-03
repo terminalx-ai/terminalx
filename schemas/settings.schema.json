@@ -104,6 +104,14 @@
           "description": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
           "type": "boolean"
         },
+        "experimentalChatTerminalHandoff": {
+          "description": "Show the Chat↔Terminal (--resume) handoff toggle on agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+          "type": "boolean"
+        },
+        "experimentalLegacyPtyAgent": {
+          "description": "Launch new Claude, Codex, and ACP chat tabs in the legacy PTY-first agent engine instead of structured stdio. Off by default.",
+          "type": "boolean"
+        },
         "graphiteStacks": {
           "description": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
           "type": "boolean"

@@ -399,7 +399,7 @@ impl SessionManager {
             // itself is its business.
             Engine::Cli(p) if p.by_hand.is_none() && self.terminals.is_running(&p.pane_id) => return Ok(()),
             // A headless tab's hand-off terminal.
-            Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => return Ok(()),
+            Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => return Ok(()),
             Engine::Cli(_) => self.became_terminal(&mut rt, Gone::Replaced, None),
             Engine::None => {}
         }

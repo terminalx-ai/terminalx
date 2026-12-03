@@ -10,6 +10,8 @@
   "diagnostics.recoveryIncidents": "When a session warns that it needs attention, TerminalX notes on this Mac when the warning was raised, how long it was on screen, what you pressed and what became of the turn, so a false warning can be reported with evidence. Only labels, counts and times are kept: never a message, code, a command's output or a file path. Export it to attach to a report; sessions are named by codes that change with every export.",
   "experimental.agentToolsMcp": "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
   "experimental.bots": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
+  "experimental.experimentalChatTerminalHandoff": "Show the Chat↔Terminal (--resume) handoff toggle on agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+  "experimental.experimentalLegacyPtyAgent": "Launch new Claude, Codex, and ACP chat tabs in the legacy PTY-first agent engine instead of structured stdio. Off by default.",
   "experimental.graphiteStacks": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
   "experimental.localVmTasks": "Settings → Local VMs, picking the computer a tab’s agent uses, and Local VM task cards in a conversation.",
   "experimental.matrixWorkingIndicator": "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",

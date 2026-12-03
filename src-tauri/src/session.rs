@@ -1263,6 +1263,7 @@ impl CliTab {
 pub enum Engine {
     Cli(CliTab),
     CodexStdio(codex::stdio::Stdio),
+    StructuredStdio(crate::structured_chat::TabStructuredState),
     Acp(acp::Acp),
     OpenCode(opencode::OpenCode),
     None,
@@ -1573,6 +1574,7 @@ impl TabRuntime {
         let (engine, connection) = match &self.engine {
             Engine::Cli(_) => ("cli", None),
             Engine::CodexStdio(e) => ("codex_stdio", Some(if e.failed() { "failed" } else if e.exited || e.blocked { "exited" } else if e.ready { "ready" } else { "starting" })),
+            Engine::StructuredStdio(_) => ("structured_stdio", None),
             Engine::Acp(_) => ("acp", None),
             Engine::OpenCode(_) => ("opencode", None),
             Engine::None => ("none", None),
@@ -1596,7 +1598,11 @@ impl TabRuntime {
     fn incident_agent(&mut self) {
         let Some(tab) = index::get(&self.session_id).ok().and_then(|entry| entry.tab(&self.tab_id).cloned()) else { return };
         use crate::store::index::AgentTransport;
-        let transport = match tab.transport { AgentTransport::Pty => "pty", AgentTransport::ExperimentalCodexStdio => "codex_stdio" };
+        let transport = match tab.transport {
+            AgentTransport::Pty => "pty",
+            AgentTransport::ExperimentalCodexStdio => "codex_stdio",
+            AgentTransport::StructuredStdio => "structured_stdio",
+        };
         self.incidents.set_agent(crate::recovery_log::Agent::new(&tab.harness, transport, Some(&tab.model), tab.effort.as_deref()));
     }
 
@@ -1675,6 +1681,8 @@ pub struct SessionManager {
     codex_models: Arc<codex::models::Cache>,
     status: Arc<crate::status::StatusState>,
     control: crate::hooks::ControlEndpoint,
+    /// Unified pure-Rust structured chat engine (PRO-606).
+    structured_chat: Arc<crate::structured_chat::StructuredChatEngine>,
     tabs: Arc<Mutex<HashMap<String, Arc<Mutex<TabRuntime>>>>>,
     /// Per-key creation gates so `SessionManager::runtime` drops `self.tabs`
     /// before doing disk I/O while still ensuring a single runtime per key.
@@ -2282,6 +2290,134 @@ impl SessionManager {
         self.codex_models.clone()
     }
 
+    /// Unified pure-Rust structured chat engine (PRO-606).
+    pub fn structured_chat(&self) -> &Arc<crate::structured_chat::StructuredChatEngine> {
+        &self.structured_chat
+    }
+
+    /// Dispatch a prompt on a `StructuredStdio` tab through `structured_chat`
+    /// without spawning any PTY or scraping terminal output (PRO-606).
+    fn send_structured_stdio(
+        &self,
+        rt: &mut TabRuntime,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        entry: &index::SessionEntry,
+        tab: &TabEntry,
+        prompt: PromptText,
+        refs: Vec<ImageRef>,
+    ) -> Result<SendOutcome> {
+        use crate::structured_chat::provider::{ProviderKind, StructuredEvent, StructuredSessionConfig};
+        use crate::structured_chat::{structured_event_to_payloads, TabStructuredState};
+
+        let provider = ProviderKind::from_harness(&tab.harness);
+        let session_id = entry.id.clone();
+        let tab_id = tab.id.clone();
+        let session_key = crate::structured_chat::tab_key(&session_id, &tab_id);
+
+        if !matches!(rt.engine, Engine::StructuredStdio(_))
+            || !self.structured_chat.is_alive(&session_id, &tab_id)
+        {
+            let mgr = self.clone();
+            let rt_cb = Arc::clone(rt_arc);
+            let sid_cb = session_id.clone();
+            let tid_cb = tab_id.clone();
+            let on_event = Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
+                let payloads = structured_event_to_payloads(&spooled.event);
+                if payloads.is_empty() {
+                    return;
+                }
+                let mut rt = rt_cb.lock().unwrap();
+                if let StructuredEvent::TurnStarted {
+                    provider_session_id: Some(psid),
+                    ..
+                } = &spooled.event
+                {
+                    if let Engine::StructuredStdio(state) = &mut rt.engine {
+                        state.provider_session_id = Some(psid.clone());
+                    }
+                    let _ = index::update_tab(&sid_cb, &tid_cb, |t| {
+                        t.provider_session_id = Some(psid.clone());
+                        Ok(())
+                    });
+                }
+                if let StructuredEvent::RuntimeRequest { request } = &spooled.event {
+                    rt.pending.insert(
+                        request.request_id.clone(),
+                        PendingAsk {
+                            tool_use_id: request
+                                .tool_use_id
+                                .clone()
+                                .unwrap_or_else(|| request.request_id.clone()),
+                            tool_name: request
+                                .tool_name
+                                .clone()
+                                .unwrap_or_else(|| "Tool".to_string()),
+                            input: request.input.clone(),
+                            suggestions: Vec::new(),
+                        },
+                    );
+                    mgr.set_status(&mut rt, TabStatus::Waiting);
+                }
+                for payload in payloads {
+                    let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
+                    mgr.publish(&mut rt, payload, None);
+                    if closes_turn {
+                        rt.turn_open = false;
+                        rt.pending.clear();
+                        mgr.set_status(&mut rt, TabStatus::Completed);
+                    }
+                }
+            });
+
+            let config = StructuredSessionConfig {
+                session_id: session_id.clone(),
+                tab_id: tab_id.clone(),
+                provider: provider.clone(),
+                cwd: PathBuf::from(&entry.cwd),
+                binary: None,
+                model: (!tab.model.is_empty()).then(|| tab.model.clone()),
+                effort: tab.effort.clone(),
+                permission_mode: Some(tab.permission_mode.clone()),
+                provider_session_id: tab.provider_session_id.clone(),
+                account_key: "local".to_string(),
+                env: Default::default(),
+                extra_args: Vec::new(),
+                ollama: None,
+            };
+            let info = self.structured_chat.start_session(config, Some(on_event))?;
+            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                session_key,
+                provider,
+                provider_session_id: info.provider_session_id,
+            });
+        }
+
+        let user_ev = self.publish_prompt(
+            rt,
+            Payload::UserMessage {
+                author: prompt.author.clone(),
+                bot: prompt.bot.clone(),
+                text: prompt.display,
+                images: refs,
+                files: prompt.files.clone(),
+                baseline: None,
+                queued: false,
+                cwd: Some(entry.cwd.clone()),
+            },
+            prompt.request_id,
+        );
+        self.structured_chat
+            .send_prompt(&session_id, &tab_id, &prompt.agent)?;
+        rt.open_turn();
+        rt.turn_started_at = Some(Instant::now());
+        self.set_status(rt, TabStatus::InProgress);
+        Ok(SendOutcome {
+            queued: false,
+            events: vec![user_ev],
+            in_input: false,
+        })
+    }
+
     pub fn new(
         sink: Arc<dyn EventSink>,
         observer: Arc<dyn SessionObserver>,
@@ -2303,6 +2439,7 @@ impl SessionManager {
             codex_models,
             status,
             control,
+            structured_chat: Arc::new(crate::structured_chat::StructuredChatEngine::new()),
             tabs: Arc::new(Mutex::new(HashMap::new())),
             tab_inits: Arc::default(),
             cli_panes: Arc::default(),
@@ -4089,7 +4226,7 @@ impl SessionManager {
         let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
         let rt = runtime.lock().unwrap();
         rt.status == TabStatus::Waiting && rt.recovery.is_some() && !rt.turn_open && rt.pending.is_empty() && !rt.stopping && rt.stdio_retiring.is_none()
-            && matches!(rt.engine, Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_))
+            && matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_))
     }
 
     pub fn running_tabs(&self) -> Vec<RunningTab> {
@@ -4144,7 +4281,7 @@ impl SessionManager {
                     }
                     agent_panes.insert(cli.pane_id.clone());
                 }
-                Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => roots.extend(tab.child_pid),
+                Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => roots.extend(tab.child_pid),
                 Engine::None => {}
             }
         }
@@ -5002,6 +5139,10 @@ impl SessionManager {
             return self.send_codex_stdio(&mut rt, &rt_arc, &entry, prompt, refs, wire_images, receipt);
         }
 
+        if tab.transport == index::AgentTransport::StructuredStdio {
+            return self.send_structured_stdio(&mut rt, &rt_arc, &entry, &tab, prompt, refs);
+        }
+
         if receipt.is_some() && (pty_first(&tab.harness).is_none() || rt.turn_open || !rt.pending.is_empty()) {
             bail!("Continuation delivery requires an idle Claude Code or Codex destination.");
         }
@@ -5111,7 +5252,7 @@ impl SessionManager {
                 };
                 self.apply_actions_with_mobile(&mut rt, actions, prompt.mobile.as_ref());
             }
-            Engine::CodexStdio(_) | Engine::Cli(_) | Engine::None => bail!("no engine"),
+            Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Cli(_) | Engine::None => bail!("no engine"),
         }
         }
         // ACP records delivery only at its admitted physical prompt write.
@@ -5619,6 +5760,7 @@ impl SessionManager {
         let busy = rt.turn_open || !rt.pending.is_empty() || matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting);
         let running = match &rt.engine {
             Engine::Cli(p) => self.terminals.is_running(&p.pane_id),
+            Engine::StructuredStdio(_) => self.structured_chat.is_alive(session_id, tab_id) || rt.turn_open,
             Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child.is_some() && rt.turn_open,
             Engine::None => false,
         };
@@ -5725,6 +5867,9 @@ impl SessionManager {
                 self.apply_codex_actions(&mut rt, actions)?;
                 true
             }
+            Engine::StructuredStdio(_) => {
+                self.structured_chat.cancel_turn(session_id, tab_id)?
+            }
             Engine::None => false,
         };
         if sent {
@@ -5752,6 +5897,16 @@ impl SessionManager {
                 Engine::CodexStdio(engine) => {
                     let writes = engine.cancel_asks();
                     if let Err(error) = self.apply_codex_actions(rt, writes) { log::warn!("Cancel Codex approvals: {error:#}"); }
+                }
+                Engine::StructuredStdio(_) => {
+                    let _ = self.structured_chat.respond_request(
+                        &rt.session_id,
+                        &rt.tab_id,
+                        request_id,
+                        crate::structured_chat::provider::StructuredDecision::Deny {
+                            message: Some("Turn interrupted".into()),
+                        },
+                    );
                 }
                 Engine::None => {}
             }
@@ -5924,7 +6079,7 @@ impl SessionManager {
             let leader = match &rt.engine {
                 Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
                 Engine::None => None,
-                Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
+                Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
             };
             (rt.background.clone(), leader)
         };
@@ -6032,6 +6187,8 @@ impl SessionManager {
                 self.terminals.last_output(&cli.pane_id)
             }
             Engine::None => return None,
+            Engine::StructuredStdio(_) if !self.structured_chat.is_alive(&rt.session_id, &rt.tab_id) => return None,
+            Engine::StructuredStdio(_) => None,
             // A headless agent is running while it has its process.
             Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) if rt.child.is_none() => return None,
             Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => None,
@@ -6106,6 +6263,18 @@ impl SessionManager {
         self.pause_held_for_stop(&mut rt_arc.lock().unwrap());
         if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
             return self.stop_codex_stdio(&rt_arc, keep_unread);
+        }
+        if matches!(&rt_arc.lock().unwrap().engine, Engine::StructuredStdio(_)) {
+            let _ = self.structured_chat.stop_session(session_id, tab_id);
+            let mut rt = rt_arc.lock().unwrap();
+            rt.engine = Engine::None;
+            rt.turn_open = false;
+            rt.pending.clear();
+            rt.queued.clear();
+            if !keep_unread {
+                self.set_status(&mut rt, TabStatus::Idle);
+            }
+            return Ok(());
         }
         if matches!(&rt_arc.lock().unwrap().engine, Engine::Cli(p) if p.by_hand.is_some()) {
             return self.stop_by_hand(&rt_arc);
@@ -6528,6 +6697,16 @@ impl SessionManager {
                 // Enqueueing is not delivery. A revoked unsent reply is retryable.
                 return Ok(());
             }
+            Engine::StructuredStdio(_) => {
+                use crate::structured_chat::provider::StructuredDecision;
+                let (decision, allow, label) = match option_id {
+                    "allow_session" | "allow_always" => (StructuredDecision::AllowSession, true, "Allowed for this session".to_string()),
+                    "allow" | "allow_once" => (StructuredDecision::AllowOnce, true, "Allowed".to_string()),
+                    _ => (StructuredDecision::Deny { message: None }, false, "Denied".to_string()),
+                };
+                self.structured_chat.respond_request(session_id, tab_id, request_id, decision)?;
+                (allow, label)
+            }
             Engine::None => bail!("no engine"),
         };
         // Only remember a grant after the waiting hook accepted its answer.
@@ -6588,6 +6767,14 @@ impl SessionManager {
                     return Ok(());
                 }
                 tx.send(Decision::Answers(input)).map_err(|_| anyhow!("the agent stopped waiting for that question"))?;
+            }
+            Engine::StructuredStdio(_) => {
+                self.structured_chat.respond_request(
+                    session_id,
+                    tab_id,
+                    request_id,
+                    crate::structured_chat::provider::StructuredDecision::Answers { answers },
+                )?;
             }
             _ => bail!("that agent does not ask questions this way"),
         }
@@ -7609,7 +7796,10 @@ impl SessionManager {
             entry = index::get(session_id)?;
             tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
         }
-        if codex_stdio::selected(&tab) || pty_first(&tab.harness).is_none() {
+        if tab.transport == index::AgentTransport::StructuredStdio
+            || codex_stdio::selected(&tab)
+            || pty_first(&tab.harness).is_none()
+        {
             return Ok(());
         }
         let mut rt = rt_arc.lock().unwrap();
@@ -11098,7 +11288,7 @@ impl SessionManager {
         let actions = match &mut rt.engine {
             Engine::Acp(a) => a.handle(line),
             Engine::OpenCode(o) => o.handle(line),
-            Engine::CodexStdio(_) | Engine::Cli(_) | Engine::None => return,
+            Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Cli(_) | Engine::None => return,
         };
         rt.incidents.progress("agent_output");
         self.stall_disproved(&mut rt);
@@ -11335,7 +11525,7 @@ impl SessionManager {
                 },
                 // A PTY tab never queues here: the CLI holds typed input
                 // itself, so the message went in when it was written.
-                Engine::CodexStdio(_) | Engine::Cli(_) | Engine::None => Vec::new(),
+                Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Cli(_) | Engine::None => Vec::new(),
             };
             // ACP may retain this local follow-up until its handshake
             // completes. It owns the next turn even before it has writes.

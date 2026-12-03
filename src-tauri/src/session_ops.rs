@@ -172,6 +172,31 @@ pub(crate) fn prefer_native_codex_session(req: &mut NewSession) {
     if let Some(tab) = &mut req.tab { prefer_native_codex(tab, background) }
 }
 
+/// Phase 1 structured-default transport selector (PRO-606): new user Chat tabs
+/// (Claude, Codex, ACP) route through `AgentTransport::StructuredStdio` by
+/// default unless `Settings → Experimental → Legacy PTY agent mode` is on.
+pub(crate) fn select_default_chat_transport(tab: &mut NewTab, background: bool) {
+    let experimental = crate::store::settings::load().experimental;
+    if !background
+        && tab.transport == index::AgentTransport::Pty
+        && crate::structured_chat::should_use_structured_default(&tab.harness, &experimental)
+    {
+        tab.transport = index::AgentTransport::StructuredStdio;
+        return;
+    }
+    if experimental.native_codex {
+        native_codex(tab, background);
+    }
+}
+
+/// [`select_default_chat_transport`] for a session's first tab.
+pub(crate) fn select_default_chat_transport_session(req: &mut NewSession) {
+    let background = req.issue.is_some() || req.automation.is_some();
+    if let Some(tab) = &mut req.tab {
+        select_default_chat_transport(tab, background);
+    }
+}
+
 fn validate_transport(tab: &NewTab) -> Result<()> {
     if tab.transport == index::AgentTransport::ExperimentalCodexStdio {
         if tab.harness != "codex" { return Err("Experimental stdio is available only for new Codex sessions.".into()); }

@@ -290,6 +290,7 @@ mod reply_block;
 mod recovery_log;
 mod continuation;
 pub mod skills;
+pub mod structured_chat;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -345,6 +346,8 @@ pub struct AppState {
     pub computer: Arc<computer::ComputerService>,
     /// The built-in browser: agent-browser sessions, pages and profiles.
     pub browser: Arc<browser::BrowserRuntime>,
+    /// Unified pure-Rust structured chat engine (PRO-606).
+    pub structured_chat: Arc<structured_chat::StructuredChatEngine>,
     manager: std::sync::Mutex<Option<session::SessionManager>>,
     runtime: std::sync::Mutex<Option<Arc<local_runtime::desktop::Desktop>>>,
     runtime_error: std::sync::Mutex<String>,
@@ -501,6 +504,7 @@ pub fn run() {
         stats_usage: Arc::new(stats::StatsUsageStore::default()),
         computer: computer.clone(),
         browser: browser.clone(),
+        structured_chat: Arc::new(structured_chat::StructuredChatEngine::new()),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
         runtime_error: std::sync::Mutex::new("The background runtime is not attached.".into()),
@@ -1609,6 +1613,14 @@ pub fn run() {
             ssh_fleet::commands::rank_machine_routes,
             ssh_fleet::commands::select_fleet_host,
             ssh_fleet::commands::prepare_thread_handoff,
+            commands::structured_chat_start,
+            commands::structured_chat_send,
+            commands::structured_chat_approve,
+            commands::structured_chat_cancel,
+            commands::structured_chat_stop,
+            commands::structured_chat_capabilities,
+            commands::structured_chat_replay,
+            commands::structured_chat_command_output,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -1711,6 +1723,7 @@ pub fn run() {
                 state.keep_awake.stop();
                 if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                 state.browser.shutdown();
+                state.structured_chat.shutdown_all();
             }
         });
 }

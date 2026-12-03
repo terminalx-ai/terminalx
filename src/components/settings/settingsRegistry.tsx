@@ -708,6 +708,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.graphiteStacks" },
   }),
   defineSetting({
+    id: "experimental.experimentalChatTerminalHandoff", section: "experimental", title: "Chat↔Terminal handoff",
+    description: "Show the Chat↔Terminal (--resume) handoff toggle on agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+    searchTerms: ["experimental", "chat", "terminal", "handoff", "resume", "pty", "terminal view"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.experimentalChatTerminalHandoff" },
+  }),
+  defineSetting({
+    id: "experimental.experimentalLegacyPtyAgent", section: "experimental", title: "Legacy PTY agent mode",
+    description: "Launch new Claude, Codex, and ACP chat tabs in the legacy PTY-first agent engine instead of structured stdio. Off by default.",
+    searchTerms: ["experimental", "legacy", "pty", "structured", "stdio", "agent", "claude", "codex", "acp"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.experimentalLegacyPtyAgent" },
+  }),
+  defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
     description: "A short tour beside sign-in on a first run, and Help › Show intro.",
     searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",

@@ -1,0 +1,635 @@
+//! Unified pure-Rust structured provider trait, event stream, and stdio transport.
+//!
+//! Usable in both the desktop `raccoon` app and the headless `terminalx-serve`
+//! runtime with zero WebView/GUI dependencies.
+//!
+//! Portions of the stdio write-timeout and process isolation design are adapted
+//! from MonoCode (MIT License) and t3code ProviderAdapterV2 (MIT License).
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::structured_chat::runtime_request::{RuntimeRequest, RuntimeRequestResolution};
+
+/// Default write deadline on a provider child's stdin pipe so a wedged child
+/// cannot deadlock a worker thread.
+pub const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum stderr tail kept in memory per provider child for diagnostics.
+pub const STDERR_TAIL_BYTES: usize = 16 * 1024;
+
+/// Supported structured providers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    Claude,
+    Codex,
+    OpenCode,
+    Gemini,
+    Pi,
+    Acp(String),
+}
+
+impl ProviderKind {
+    /// Parse a Raccoon harness identifier into a structured provider kind.
+    pub fn from_harness(harness: &str) -> Self {
+        match harness.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" => Self::Claude,
+            "codex" => Self::Codex,
+            "opencode" | "open-code" => Self::OpenCode,
+            "gemini" | "gemini-cli" => Self::Gemini,
+            "pi" | "pi-coding-agent" => Self::Pi,
+            other => Self::Acp(other.to_string()),
+        }
+    }
+
+    /// Canonical lowercase provider identifier.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Pi => "pi",
+            Self::Acp(name) => name.as_str(),
+        }
+    }
+
+    /// Default executable name for this provider.
+    pub fn default_binary(&self) -> &str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Pi => "pi",
+            Self::Acp(name) => name.as_str(),
+        }
+    }
+}
+
+/// Optional local Ollama / OpenAI-compatible endpoint override.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaOverrideConfig {
+    /// Base host URL, e.g. `http://127.0.0.1:11434`.
+    pub host: String,
+    /// Optional API key injected as `OPENAI_API_KEY` (defaults to `"ollama"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Optional model name override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Launch configuration for a structured chat session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredSessionConfig {
+    pub session_id: String,
+    pub tab_id: String,
+    pub provider: ProviderKind,
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session_id: Option<String>,
+    /// Logical account slot key used for pool partitioning (e.g. `"local"` or account id).
+    #[serde(default = "default_account_key")]
+    pub account_key: String,
+    /// Additional environment variables injected into the structured child.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Extra CLI arguments appended before transport-specific flags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+    /// Optional local Ollama endpoint override for ACP / OpenCode / Gemini / Pi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ollama: Option<OllamaOverrideConfig>,
+}
+
+fn default_account_key() -> String {
+    "local".to_string()
+}
+
+/// Lifecycle state of an active or finished tool invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Terminal disposition of a completed turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StructuredTurnStatus {
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+/// Token & context usage reported by a structured provider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+/// Unified event vocabulary emitted by every structured stdio provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum StructuredEvent {
+    /// Real-time assistant text token delta.
+    TokenDelta {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block_id: Option<String>,
+    },
+    /// Real-time reasoning / thinking delta.
+    ThinkingDelta {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block_id: Option<String>,
+    },
+    /// Tool invocation started or updated.
+    ToolUse {
+        call_id: String,
+        name: String,
+        input: Value,
+        status: ToolCallStatus,
+    },
+    /// Final result of a tool invocation.
+    ToolResult {
+        call_id: String,
+        output: String,
+        is_error: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
+    /// Unpersisted live stdout/stderr chunk for a running command tool.
+    CommandOutputDelta {
+        call_id: String,
+        chunk: String,
+    },
+    /// Approval, user question, or secret prompt requiring a structured reply.
+    RuntimeRequest {
+        request: RuntimeRequest,
+    },
+    /// A pending runtime request was resolved or cancelled by the provider.
+    RuntimeRequestResolved {
+        request_id: String,
+        reason: Option<String>,
+    },
+    /// Turn began executing on the provider.
+    TurnStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// Turn finished cleanly or via structured interruption.
+    TurnCompleted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        status: StructuredTurnStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        final_text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<StructuredUsage>,
+    },
+    /// Turn failed with an error.
+    TurnFailed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        message: String,
+        recoverable: bool,
+    },
+    /// Authentication expired, logged out, or repeated 401 retry loop tripped.
+    AuthRequired {
+        provider: String,
+        message: String,
+        retry_attempts: u32,
+    },
+    /// Non-fatal informational status update (e.g. compaction, reconnect).
+    Status {
+        text: String,
+    },
+}
+
+/// Capabilities exposed by a structured provider driver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCapabilities {
+    pub provider: String,
+    pub transport: String,
+    pub token_streaming: bool,
+    pub thinking_streaming: bool,
+    pub structured_approvals: bool,
+    pub structured_questions: bool,
+    pub structured_cancel: bool,
+    pub pooled_server: bool,
+    pub ollama_override: bool,
+    pub uses_pty: bool,
+}
+
+/// User-supplied decision for a pending approval or question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum StructuredDecision {
+    AllowOnce,
+    AllowSession,
+    Deny {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    Answers {
+        answers: HashMap<String, String>,
+    },
+}
+
+impl From<StructuredDecision> for RuntimeRequestResolution {
+    fn from(value: StructuredDecision) -> Self {
+        match value {
+            StructuredDecision::AllowOnce => Self::AllowOnce,
+            StructuredDecision::AllowSession => Self::AllowSession,
+            StructuredDecision::Deny { message } => Self::Deny { message },
+            StructuredDecision::Answers { answers } => Self::Answers { answers },
+        }
+    }
+}
+
+/// Core trait implemented by every structured stdio provider driver.
+pub trait StructuredProvider: Send + Sync {
+    /// Which provider this driver serves.
+    fn kind(&self) -> ProviderKind;
+
+    /// Static/runtime capability metadata for UI & RPC introspection.
+    fn capabilities(&self) -> ProviderCapabilities;
+
+    /// Send a user prompt on an active structured session.
+    fn send_prompt(&self, prompt: &str) -> anyhow::Result<()>;
+
+    /// Deliver an approval or question resolution over the live structured wire.
+    fn respond_request(
+        &self,
+        request_id: &str,
+        resolution: &RuntimeRequestResolution,
+    ) -> anyhow::Result<()>;
+
+    /// Cancel the currently running turn cleanly without PTY keystroke stuffing.
+    fn cancel_turn(&self) -> anyhow::Result<bool>;
+
+    /// Gracefully shut down or release the underlying structured process/lease.
+    fn close(&self) -> anyhow::Result<()>;
+
+    /// Current provider-assigned session/thread identifier if established.
+    fn provider_session_id(&self) -> Option<String>;
+
+    /// Whether the underlying process/transport is still alive.
+    fn is_alive(&self) -> bool;
+}
+
+/// Compute the non-duplicate suffix when a provider sends a full snapshot after
+/// streaming incremental deltas (adapted from MonoCode MIT).
+pub fn snapshot_remainder<'a>(already_emitted: &str, snapshot: &'a str) -> &'a str {
+    if already_emitted.is_empty() {
+        return snapshot;
+    }
+    if let Some(rest) = snapshot.strip_prefix(already_emitted) {
+        return rest;
+    }
+    if already_emitted.ends_with(snapshot) || snapshot.len() <= already_emitted.len() {
+        return "";
+    }
+    snapshot
+}
+
+/// Classify whether an error text indicates an authentication failure.
+pub fn looks_like_auth_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("401")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication_error")
+        || lower.contains("authentication_failed")
+        || lower.contains("invalid api key")
+        || lower.contains("invalid_api_key")
+        || lower.contains("not logged in")
+        || lower.contains("please run /login")
+        || lower.contains("claude auth login")
+        || lower.contains("codex login")
+        || lower.contains("token expired")
+        || lower.contains("oauth token")
+}
+
+/// Write a single newline-delimited JSON frame to a `Write` sink.
+pub fn write_ndjson_frame(out: &mut impl Write, frame: &Value) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec(frame)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    bytes.push(b'\n');
+    out.write_all(&bytes)?;
+    out.flush()
+}
+
+type WriteRequest = (Vec<u8>, mpsc::Sender<std::io::Result<()>>);
+
+/// Stdin handle backed by a dedicated writer thread with a bounded write
+/// deadline so a wedged child pipe never deadlocks callers.
+#[derive(Clone)]
+pub struct TimeoutStdin {
+    sender: Arc<Mutex<Option<mpsc::Sender<WriteRequest>>>>,
+    timeout: Duration,
+}
+
+impl TimeoutStdin {
+    pub fn new(sender: mpsc::Sender<WriteRequest>, timeout: Duration) -> Self {
+        Self {
+            sender: Arc::new(Mutex::new(Some(sender))),
+            timeout,
+        }
+    }
+
+    pub fn write_json(&self, frame: &Value) -> std::io::Result<()> {
+        let mut bytes = serde_json::to_vec(frame)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        bytes.push(b'\n');
+        self.write_bytes(bytes)
+    }
+
+    pub fn write_bytes(&self, bytes: Vec<u8>) -> std::io::Result<()> {
+        let tx = self
+            .sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
+            })?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send((bytes, reply_tx)).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
+        })?;
+        reply_rx.recv_timeout(self.timeout).map_err(|err| {
+            std::io::Error::new(
+                if err == mpsc::RecvTimeoutError::Timeout {
+                    std::io::ErrorKind::TimedOut
+                } else {
+                    std::io::ErrorKind::BrokenPipe
+                },
+                "Provider stdin write timed out or closed",
+            )
+        })?
+    }
+
+    pub fn close(&self) {
+        self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// Spawn a child process with retry on Unix `ETXTBSY`.
+#[cfg(unix)]
+pub fn spawn_command_resilient(command: &mut Command) -> std::io::Result<Child> {
+    const ATTEMPTS: u32 = 5;
+    for attempt in 1..ATTEMPTS {
+        match command.spawn() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                thread::sleep(Duration::from_millis(25 * attempt as u64));
+            }
+            settled => return settled,
+        }
+    }
+    command.spawn()
+}
+
+#[cfg(not(unix))]
+pub fn spawn_command_resilient(command: &mut Command) -> std::io::Result<Child> {
+    command.spawn()
+}
+
+/// Managed stdio child process with non-blocking NDJSON stdout line channel,
+/// bounded stderr tail, and timeout-protected stdin writer.
+pub struct StdioChild {
+    pub pid: u32,
+    pub stdin: TimeoutStdin,
+    pub stderr_tail: Arc<Mutex<Vec<u8>>>,
+    child: Arc<Mutex<Child>>,
+}
+
+impl StdioChild {
+    /// Spawn `command` with piped stdin/stdout/stderr and deliver stdout lines
+    /// to `on_line`, calling `on_exit` when stdout reaches EOF.
+    pub fn spawn<F, E>(
+        command: &mut Command,
+        mut on_line: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: FnMut(String) + Send + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Reset any blocked signal mask inherited from the parent runtime
+            // so child processes never hang with blocked SIGCHLD/SIGINT.
+            unsafe {
+                command.pre_exec(|| {
+                    let mut empty: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut empty);
+                    libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+                    Ok(())
+                });
+            }
+        }
+
+        let mut child = spawn_command_resilient(command)?;
+        let pid = child.id();
+        let mut raw_stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("failed to capture provider stdin"))?;
+        let raw_stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("failed to capture provider stdout"))?;
+        let raw_stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("failed to capture provider stderr"))?;
+
+        let (write_tx, write_rx) = mpsc::channel::<WriteRequest>();
+        thread::Builder::new()
+            .name(format!("tx-structured-stdin-{pid}"))
+            .spawn(move || {
+                while let Ok((bytes, reply)) = write_rx.recv() {
+                    let res = raw_stdin.write_all(&bytes).and_then(|_| raw_stdin.flush());
+                    let failed = res.is_err();
+                    let _ = reply.send(res);
+                    if failed {
+                        break;
+                    }
+                }
+            })?;
+
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        let stderr_tail_writer = Arc::clone(&stderr_tail);
+        thread::Builder::new()
+            .name(format!("tx-structured-stderr-{pid}"))
+            .spawn(move || {
+                let mut reader = BufReader::new(raw_stderr);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut tail = stderr_tail_writer.lock().unwrap_or_else(|e| e.into_inner());
+                    tail.extend_from_slice(&buf[..n]);
+                    let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+                    if excess > 0 {
+                        tail.drain(..excess);
+                    }
+                }
+            })?;
+
+        let child_arc = Arc::new(Mutex::new(child));
+        let child_for_reader = Arc::clone(&child_arc);
+        let tail_for_exit = Arc::clone(&stderr_tail);
+        thread::Builder::new()
+            .name(format!("tx-structured-stdout-{pid}"))
+            .spawn(move || {
+                let mut reader = BufReader::new(raw_stdout);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let line = String::from_utf8_lossy(&buf)
+                                .trim_end_matches(['\r', '\n'])
+                                .to_string();
+                            if !line.is_empty() {
+                                on_line(line);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let exit_code = child_for_reader
+                    .lock()
+                    .ok()
+                    .and_then(|mut c| c.wait().ok())
+                    .and_then(|s| s.code());
+                let stderr_text = {
+                    let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
+                    String::from_utf8_lossy(&tail).trim().to_string()
+                };
+                on_exit(exit_code, stderr_text);
+            })?;
+
+        Ok(Self {
+            pid,
+            stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
+            stderr_tail,
+            child: child_arc,
+        })
+    }
+
+    /// Send a graceful `SIGINT` on Unix to cancel an active turn if protocol
+    /// interrupt is unsupported or unresponsive.
+    pub fn send_interrupt_signal(&self) -> bool {
+        #[cfg(unix)]
+        {
+            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGINT) == 0 }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = self;
+            false
+        }
+    }
+
+    /// Check whether the child process is still running.
+    pub fn is_alive(&self) -> bool {
+        let Ok(mut guard) = self.child.try_lock() else {
+            return true;
+        };
+        matches!(guard.try_wait(), Ok(None))
+    }
+
+    /// Gracefully retire the child: close stdin first, then wait briefly, then
+    /// SIGTERM / kill on a background thread so callers never stall.
+    pub fn retire(&self) {
+        self.stdin.close();
+        let child = Arc::clone(&self.child);
+        let pid = self.pid;
+        let _ = thread::Builder::new()
+            .name(format!("tx-structured-retire-{pid}"))
+            .spawn(move || {
+                // Give the process 1.5s to exit cleanly on stdin EOF before signaling.
+                for _ in 0..15 {
+                    if let Ok(mut guard) = child.try_lock() {
+                        if matches!(guard.try_wait(), Ok(Some(_))) {
+                            return;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+                #[cfg(unix)]
+                {
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                    }
+                    for _ in 0..20 {
+                        if let Ok(mut guard) = child.try_lock() {
+                            if matches!(guard.try_wait(), Ok(Some(_))) {
+                                return;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                if let Ok(mut guard) = child.try_lock() {
+                    let _ = guard.kill();
+                    let _ = guard.wait();
+                }
+            });
+    }
+}
