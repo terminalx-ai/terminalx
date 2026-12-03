@@ -1,0 +1,465 @@
+/**
+ * Swarm Board & Hive `@mention` state model, selectors, and reducers (PRO-616).
+ *
+ * Pure TypeScript module powering `SwarmBoardView`:
+ * - Worker roster metadata (model, live state, owned slice, Phase 1 fleet machine target)
+ * - Chronological hive message board with `@mention` extraction and `#seq` reference parsing
+ * - Goal-based thread grouping, status/unread counters, and worker/mention search & filtering
+ */
+
+export type SwarmWorkerState = "working" | "waiting" | "blocked" | "stopped" | "done" | "killed";
+
+export type SwarmMachineKind = "local" | "ssh" | "cloud-vm";
+
+/** Cross-machine execution target aligned with TerminalX Phase 1 fleet host IDs. */
+export interface SwarmMachineTarget {
+  kind: SwarmMachineKind;
+  hostId: string;
+  label?: string;
+}
+
+export interface SwarmWorker {
+  id: string;
+  /** Handle used in `@mentions` (e.g. `coordinator`, `p3-rpc`, `verifier`). */
+  name: string;
+  model: string;
+  state: SwarmWorkerState;
+  ownedSlice: string;
+  machineTarget: SwarmMachineTarget;
+  role?: string;
+  lastActiveAt?: string;
+  activeThreadId?: string;
+}
+
+export type SwarmThreadStatus = "active" | "blocked" | "completed";
+
+export interface SwarmGoalThread {
+  id: string;
+  title: string;
+  goal?: string;
+  status: SwarmThreadStatus;
+  ownerWorker?: string;
+  createdAt: string;
+}
+
+export interface SwarmMessage {
+  seq: number;
+  sender: string;
+  text: string;
+  createdAt: string;
+  threadId?: string;
+  /** Normalized lowercase handles mentioned in `text` (without leading `@`). */
+  mentions?: string[];
+  replyToSeq?: number;
+  isDone?: boolean;
+  tags?: string[];
+}
+
+export interface SwarmBoardState {
+  swarmId: string;
+  title: string;
+  workers: SwarmWorker[];
+  threads: SwarmGoalThread[];
+  messages: SwarmMessage[];
+  /** Highest board sequence number already seen by the current viewer. */
+  lastReadSeq: number;
+}
+
+export interface SwarmBoardFilter {
+  query?: string;
+  /** Match messages sent by OR mentioning this worker handle. */
+  worker?: string;
+  /** Match messages explicitly mentioning this handle (or `@all`). */
+  mention?: string;
+  /** Restrict to a specific goal thread ID (`"general"` for unthreaded). */
+  threadId?: string;
+  onlyUnread?: boolean;
+}
+
+export interface SwarmStatusCounts {
+  totalWorkers: number;
+  working: number;
+  waiting: number;
+  blocked: number;
+  stopped: number;
+  done: number;
+  killed: number;
+  totalMessages: number;
+  unreadMessages: number;
+}
+
+export interface SwarmThreadGroup {
+  thread: SwarmGoalThread;
+  messages: SwarmMessage[];
+  participants: string[];
+  unreadCount: number;
+  latestSeq: number | null;
+  latestAt: string | null;
+}
+
+export type MessageSegment =
+  | { kind: "text"; value: string }
+  | { kind: "mention"; value: string; handle: string }
+  | { kind: "seqRef"; value: string; seq: number };
+
+export const GENERAL_THREAD_ID = "general";
+
+const MENTION_BOUNDARY_RE = /(^|[\s(\[{:,;"'`])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
+const TOKEN_RE = /(^|[\s(\[{:,;"'`])(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|#[1-9][0-9]*\b)/g;
+const DONE_MARKER_RE = /(?:^|\s)\[done\](?:\s|$)/i;
+
+/** Normalize a worker handle by trimming whitespace, stripping leading `@`, and lowercasing. */
+export function normalizeHandle(raw: string): string {
+  return raw.trim().replace(/^@+/, "").toLowerCase();
+}
+
+/**
+ * Extract unique normalized `@mention` handles from a board message.
+ * Avoids matching email addresses (e.g. `dev@example.com`).
+ */
+export function extractMentions(text: string): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  MENTION_BOUNDARY_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_BOUNDARY_RE.exec(text)) !== null) {
+    const handle = match[2].toLowerCase();
+    if (!seen.has(handle)) {
+      seen.add(handle);
+      ordered.push(handle);
+    }
+  }
+  return ordered;
+}
+
+/** Return the normalized mention handles for a message (falling back to parsing `text`). */
+export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mentions">): string[] {
+  if (message.mentions && message.mentions.length > 0) {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of message.mentions) {
+      const normalized = normalizeHandle(raw);
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        out.push(normalized);
+      }
+    }
+    return out;
+  }
+  return extractMentions(message.text);
+}
+
+/** Whether a message carries a `[done]` completion marker. */
+export function parseDoneMarker(text: string): boolean {
+  return DONE_MARKER_RE.test(text);
+}
+
+/**
+ * Split message text into renderable segments (`text`, `@mention`, and `#seq` references)
+ * without losing whitespace or punctuation.
+ */
+export function tokenizeMessageContent(text: string): MessageSegment[] {
+  const segments: MessageSegment[] = [];
+  let cursor = 0;
+  TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = TOKEN_RE.exec(text)) !== null) {
+    const prefix = match[1];
+    const token = match[2];
+    const tokenStart = match.index + prefix.length;
+
+    if (tokenStart > cursor) {
+      segments.push({ kind: "text", value: text.slice(cursor, tokenStart) });
+    }
+
+    if (token.startsWith("@")) {
+      segments.push({
+        kind: "mention",
+        value: token,
+        handle: token.slice(1).toLowerCase(),
+      });
+    } else if (token.startsWith("#")) {
+      const seq = Number.parseInt(token.slice(1), 10);
+      if (Number.isFinite(seq) && seq > 0) {
+        segments.push({ kind: "seqRef", value: token, seq });
+      } else {
+        segments.push({ kind: "text", value: token });
+      }
+    }
+
+    cursor = tokenStart + token.length;
+  }
+
+  if (cursor < text.length) {
+    segments.push({ kind: "text", value: text.slice(cursor) });
+  }
+
+  return segments;
+}
+
+/** Whether a message addresses `workerHandle` directly or via `@all`. */
+export function messageMentionsWorker(
+  message: Pick<SwarmMessage, "text" | "mentions">,
+  workerHandle: string,
+  includeAll = true,
+): boolean {
+  const target = normalizeHandle(workerHandle);
+  if (!target) return false;
+  const mentions = getMessageMentions(message);
+  if (mentions.includes(target)) return true;
+  if (includeAll && mentions.includes("all")) return true;
+  return false;
+}
+
+/** Count unread messages on the board, optionally scoped to messages mentioning a specific worker. */
+export function getUnreadCount(state: SwarmBoardState, forWorker?: string): number {
+  let count = 0;
+  const target = forWorker ? normalizeHandle(forWorker) : null;
+  for (const msg of state.messages) {
+    if (msg.seq <= state.lastReadSeq) continue;
+    if (target) {
+      if (normalizeHandle(msg.sender) === target) continue;
+      if (!messageMentionsWorker(msg, target, true)) continue;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/** Aggregate live worker roster and unread message counters. */
+export function getSwarmStatusCounts(state: SwarmBoardState): SwarmStatusCounts {
+  const counts: SwarmStatusCounts = {
+    totalWorkers: state.workers.length,
+    working: 0,
+    waiting: 0,
+    blocked: 0,
+    stopped: 0,
+    done: 0,
+    killed: 0,
+    totalMessages: state.messages.length,
+    unreadMessages: getUnreadCount(state),
+  };
+
+  for (const worker of state.workers) {
+    counts[worker.state] += 1;
+  }
+
+  return counts;
+}
+
+/** Group board messages chronologically into goal threads (plus a General bucket if unthreaded messages exist). */
+export function groupMessagesByThread(state: SwarmBoardState): SwarmThreadGroup[] {
+  const threadMap = new Map<string, SwarmGoalThread>();
+  for (const thread of state.threads) {
+    threadMap.set(thread.id, thread);
+  }
+
+  const bucket = new Map<string, SwarmMessage[]>();
+  for (const thread of state.threads) {
+    bucket.set(thread.id, []);
+  }
+
+  const sortedMessages = [...state.messages].sort((a, b) => a.seq - b.seq);
+  for (const msg of sortedMessages) {
+    const tid = msg.threadId && threadMap.has(msg.threadId) ? msg.threadId : GENERAL_THREAD_ID;
+    let list = bucket.get(tid);
+    if (!list) {
+      list = [];
+      bucket.set(tid, list);
+    }
+    list.push(msg);
+  }
+
+  const groups: SwarmThreadGroup[] = [];
+
+  for (const thread of state.threads) {
+    const messages = bucket.get(thread.id) ?? [];
+    groups.push(buildThreadGroup(thread, messages, state.lastReadSeq));
+  }
+
+  const generalMessages = bucket.get(GENERAL_THREAD_ID);
+  if (generalMessages && generalMessages.length > 0 && !threadMap.has(GENERAL_THREAD_ID)) {
+    const generalThread: SwarmGoalThread = {
+      id: GENERAL_THREAD_ID,
+      title: "General Hive Feed",
+      goal: "Unthreaded coordination messages",
+      status: "active",
+      createdAt: generalMessages[0].createdAt,
+    };
+    groups.push(buildThreadGroup(generalThread, generalMessages, state.lastReadSeq));
+  }
+
+  return groups;
+}
+
+function buildThreadGroup(
+  thread: SwarmGoalThread,
+  messages: SwarmMessage[],
+  lastReadSeq: number,
+): SwarmThreadGroup {
+  const participantsSet = new Set<string>();
+  let unreadCount = 0;
+
+  for (const msg of messages) {
+    participantsSet.add(normalizeHandle(msg.sender));
+    for (const mention of getMessageMentions(msg)) {
+      if (mention !== "all") participantsSet.add(mention);
+    }
+    if (msg.seq > lastReadSeq) unreadCount += 1;
+  }
+
+  const latest = messages.length > 0 ? messages[messages.length - 1] : null;
+  return {
+    thread,
+    messages,
+    participants: [...participantsSet],
+    unreadCount,
+    latestSeq: latest?.seq ?? null,
+    latestAt: latest?.createdAt ?? null,
+  };
+}
+
+/** Filter chronological swarm board messages by worker, `@mention`, thread, unread state, or search query. */
+export function filterSwarmMessages(
+  state: SwarmBoardState,
+  filter: SwarmBoardFilter = {},
+): SwarmMessage[] {
+  const workerFilter = filter.worker ? normalizeHandle(filter.worker) : null;
+  const mentionFilter = filter.mention ? normalizeHandle(filter.mention) : null;
+  const threadFilter = filter.threadId?.trim() || null;
+  const query = filter.query?.trim().toLowerCase() || null;
+
+  const knownThreadIds = new Set(state.threads.map((t) => t.id));
+
+  return [...state.messages]
+    .sort((a, b) => a.seq - b.seq)
+    .filter((msg) => {
+      if (filter.onlyUnread && msg.seq <= state.lastReadSeq) {
+        return false;
+      }
+
+      if (threadFilter) {
+        const effectiveThreadId =
+          msg.threadId && knownThreadIds.has(msg.threadId) ? msg.threadId : GENERAL_THREAD_ID;
+        if (effectiveThreadId !== threadFilter) return false;
+      }
+
+      if (workerFilter) {
+        const isSender = normalizeHandle(msg.sender) === workerFilter;
+        const isMentioned = messageMentionsWorker(msg, workerFilter, true);
+        if (!isSender && !isMentioned) return false;
+      }
+
+      if (mentionFilter) {
+        const includeAll = mentionFilter !== "all";
+        if (!messageMentionsWorker(msg, mentionFilter, includeAll)) return false;
+      }
+
+      if (query) {
+        const seqNeedle = `#${msg.seq}`;
+        const mentions = getMessageMentions(msg);
+        const haystack = [
+          seqNeedle,
+          msg.sender.toLowerCase(),
+          msg.text.toLowerCase(),
+          ...mentions.map((m) => `@${m}`),
+          ...(msg.tags ?? []).map((t) => t.toLowerCase()),
+        ].join(" ");
+        if (!haystack.includes(query)) return false;
+      }
+
+      return true;
+    });
+}
+
+/** Filter worker roster cards by query against name, model, owned slice, role, or machine host. */
+export function filterSwarmWorkers(
+  workers: readonly SwarmWorker[],
+  query: string,
+): SwarmWorker[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [...workers];
+  return workers.filter((worker) => {
+    const haystack = [
+      worker.name,
+      worker.model,
+      worker.state,
+      worker.ownedSlice,
+      worker.role ?? "",
+      worker.machineTarget.kind,
+      worker.machineTarget.hostId,
+      worker.machineTarget.label ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  });
+}
+
+/** Format a human-readable machine target badge label (consistent with Phase 1 fleet). */
+export function formatMachineTargetLabel(target: SwarmMachineTarget): string {
+  if (target.label?.trim()) return target.label.trim();
+  if (target.kind === "local") return target.hostId || "local";
+  if (target.kind === "ssh") return `ssh:${target.hostId}`;
+  return `vm:${target.hostId}`;
+}
+
+/** Build a quick-reply mention prefix for the composer. */
+export function formatMentionReplyPrefix(targetWorker: string, replyToSeq?: number): string {
+  const handle = normalizeHandle(targetWorker);
+  if (!handle) return "";
+  if (typeof replyToSeq === "number" && replyToSeq > 0) {
+    return `@${handle} (re #${replyToSeq}) `;
+  }
+  return `@${handle} `;
+}
+
+export interface AppendSwarmMessageInput {
+  sender: string;
+  text: string;
+  createdAt?: string;
+  threadId?: string;
+  replyToSeq?: number;
+  tags?: string[];
+}
+
+/** Append a message to the board state with auto-assigned `seq`, parsed `@mentions`, and `[done]` detection. */
+export function appendSwarmMessage(
+  state: SwarmBoardState,
+  input: AppendSwarmMessageInput,
+): { state: SwarmBoardState; message: SwarmMessage } {
+  const maxSeq = state.messages.reduce((max, msg) => Math.max(max, msg.seq), 0);
+  const nextSeq = maxSeq + 1;
+  const text = input.text.trim();
+  const message: SwarmMessage = {
+    seq: nextSeq,
+    sender: normalizeHandle(input.sender) || input.sender.trim(),
+    text,
+    createdAt: input.createdAt ?? new Date().toISOString(),
+    ...(input.threadId ? { threadId: input.threadId } : {}),
+    mentions: extractMentions(text),
+    ...(typeof input.replyToSeq === "number" ? { replyToSeq: input.replyToSeq } : {}),
+    isDone: parseDoneMarker(text),
+    ...(input.tags && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
+  };
+
+  return {
+    message,
+    state: {
+      ...state,
+      messages: [...state.messages, message],
+    },
+  };
+}
+
+/** Mark board messages as read up to `upToSeq` (defaults to the current highest message sequence). */
+export function markSwarmBoardRead(state: SwarmBoardState, upToSeq?: number): SwarmBoardState {
+  const headSeq = state.messages.reduce((max, msg) => Math.max(max, msg.seq), state.lastReadSeq);
+  const targetSeq = typeof upToSeq === "number" ? Math.max(state.lastReadSeq, upToSeq) : headSeq;
+  if (targetSeq === state.lastReadSeq) return state;
+  return {
+    ...state,
+    lastReadSeq: targetSeq,
+  };
+}

@@ -295,6 +295,7 @@ mod recovery;
 mod reply_block;
 mod recovery_log;
 mod continuation;
+pub mod resident_agents;
 pub mod skills;
 pub mod structured_chat;
 pub mod terminal_host;
@@ -1638,6 +1639,9 @@ pub fn run() {
             terminal_host::commands::delete_terminal_snapshot,
             artifact_preview::register_artifact_preview,
             artifact_preview::unregister_artifact_preview,
+            resident_agents::commands::list_resident_personas,
+            resident_agents::commands::evaluate_resident_rotation,
+            resident_agents::commands::next_habit_occurrences,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
