@@ -296,6 +296,7 @@ mod recovery;
 mod reply_block;
 mod recovery_log;
 mod continuation;
+pub mod release_hardening;
 pub mod resident_agents;
 pub mod skills;
 pub mod structured_chat;
@@ -1670,6 +1671,8 @@ pub fn run() {
             voice_duplex::commands::format_voice_speak_output,
             enterprise_secrets::parse_op_secret_ref,
             enterprise_secrets::evaluate_dpop_scope_narrowing,
+            release_hardening::commands::evaluate_release_rollout,
+            release_hardening::commands::plan_remote_update,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
