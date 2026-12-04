@@ -511,6 +511,35 @@
           "minimum": 1,
           "type": "integer"
         },
+        "swarmCoordinatorModel": {
+          "description": "Leave empty to inherit the active tab's model when starting a /swarm.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarmMaxMembers": {
+          "description": "Maximum coordinator plus workers allowed in a single swarm (2 to 16, default 6).",
+          "maximum": 16,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "swarmWorkerModel": {
+          "description": "Leave empty so new swarm workers inherit the coordinator's model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarmWorkspaceMode": {
+          "description": "Where new swarm workers edit files: shared checkout, isolated git worktree, or branch clone.",
+          "enum": [
+            "inherit",
+            "share",
+            "branch"
+          ],
+          "type": "string"
+        },
         "triesPerPiece": {
           "description": "Retry, raise effort, then move up a model. From 1 to 6.",
           "maximum": 6,

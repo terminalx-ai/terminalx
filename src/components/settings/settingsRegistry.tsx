@@ -869,6 +869,30 @@ export const SETTINGS_ROWS = [
     searchTerms: ["orchestrator", "routing", "table", "model", "effort", "tier", "kind", "haiku", "sonnet", "opus", "fable", "luna", "terra", "sol", "astra", "escalate", "retry"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.routing" }, layout: "content",
   }),
+  defineSetting({
+    id: "orchestrator.swarmCoordinatorModel", section: "orchestrator", title: "Default coordinator model",
+    description: "Leave empty to inherit the active tab's model when starting a /swarm.",
+    searchTerms: ["orchestrator", "swarm", "coordinator", "model", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmCoordinatorModel" },
+  }),
+  defineSetting({
+    id: "orchestrator.swarmWorkerModel", section: "orchestrator", title: "Default worker model",
+    description: "Leave empty so new swarm workers inherit the coordinator's model.",
+    searchTerms: ["orchestrator", "swarm", "worker", "model", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkerModel" },
+  }),
+  defineSetting({
+    id: "orchestrator.swarmWorkspaceMode", section: "orchestrator", title: "Default worker workspace",
+    description: "Where new swarm workers edit files: shared checkout, isolated git worktree, or branch clone.",
+    searchTerms: ["orchestrator", "swarm", "workspace", "worktree", "inherit", "share", "branch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkspaceMode" },
+  }),
+  defineSetting({
+    id: "orchestrator.swarmMaxMembers", section: "orchestrator", title: "Max swarm members",
+    description: "Maximum coordinator plus workers allowed in a single swarm (2 to 16, default 6).",
+    searchTerms: ["orchestrator", "swarm", "members", "workers", "limit", "max"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmMaxMembers" },
+  }),
   // PRO-375: data privacy mode moved from General to Account; links to its old id still open it (MOVED_ROWS).
   defineSetting({
     id: "account.dataPrivacy", section: "account", title: "Data privacy mode",

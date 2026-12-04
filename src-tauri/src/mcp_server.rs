@@ -19,11 +19,19 @@ use serde_json::{json, Value};
 /// Registered MCP server name shown in Claude Code, Codex, and the MCP popover.
 pub const SERVER_NAME: &str = "terminalx";
 
-/// Number of built-in tools exposed by `raccoon mcp`.
-pub const TOOL_COUNT: u32 = 11;
+/// Number of built-in tools exposed by `raccoon mcp` (11 core + 4 swarm).
+pub const TOOL_COUNT: u32 = 15;
 
-/// Canonical names of the 11 built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 11] = [
+/// Canonical names of the 4 AntiMatter V2 Swarm MCP tools.
+pub const SWARM_TOOL_NAMES: [&str; 4] = [
+    "manage_swarm",
+    "post_message",
+    "read_board",
+    "swarm_wait",
+];
+
+/// Canonical names of the 15 built-in TerminalX MCP tools.
+pub const TOOL_NAMES: [&str; 15] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -35,6 +43,10 @@ pub const TOOL_NAMES: [&str; 11] = [
     "sessions_show",
     "worktrees_list",
     "issues_list",
+    "manage_swarm",
+    "post_message",
+    "read_board",
+    "swarm_wait",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -457,6 +469,146 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "manage_swarm",
+            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), or publish a validated structured overview (`publish_overview`, coordinator only).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "add", "kill", "publish_overview"],
+                        "description": "Swarm management action to execute."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Worker handle (lowercase alphanumeric, '-', '_'; required for `add` and `kill`)."
+                    },
+                    "brief": {
+                        "type": "string",
+                        "description": "Public assignment brief posted on the board and dispatched to the new worker tab (required for `add`)."
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": "Optional display role label for a newly added worker."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model override for `add`. Omit to inherit the coordinator's active model or configured default worker model."
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "enum": ["inherit", "share", "branch"],
+                        "description": "Workspace isolation mode for `add` (defaults to orchestrator.swarmWorkspaceMode)."
+                    },
+                    "workspace_mode": {
+                        "type": "string",
+                        "enum": ["inherit", "share", "branch"],
+                        "description": "Alias for `workspace`."
+                    },
+                    "owned_slice": {
+                        "type": "string",
+                        "description": "Optional concise summary of the files/paths owned by the worker."
+                    },
+                    "thread_id": {
+                        "type": "string",
+                        "description": "Optional goal thread id for the worker's brief."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional swarm title when auto-registering this tab as @coordinator."
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": "Optional swarm goal when auto-registering this tab as @coordinator."
+                    },
+                    "overview": {
+                        "type": "object",
+                        "description": "Structured overview payload (version 1) for `publish_overview`."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "post_message",
+            "description": "Post a message to the shared swarm message board. Author identity is assigned by the host from your tab token. Mention @name, @prefix, @#channel, or @all to wake parked members.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "Message text to post to the swarm board."
+                    },
+                    "thread_id": {
+                        "type": "string",
+                        "description": "Optional goal thread id to associate with this message."
+                    },
+                    "reply_to_seq": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional sequence number of an earlier board message being replied to."
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Optional named channel for this message."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional short tags attached to this message."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "read_board",
+            "description": "Read visible messages from the shared swarm message board after `since`, advancing your read cursor through the current head and returning `{ messages, head, roster, swarmUrl }`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Return messages with sequence number strictly greater than `since` (default 0)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 500,
+                        "description": "Optional maximum number of messages to return."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "swarm_wait",
+            "description": "Park this swarm member until relevant board messages arrive, then end your turn immediately so the host resumes you automatically without polling.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Highest sequence number you have read (defaults to your current read cursor)."
+                    },
+                    "mentions_only": {
+                        "type": "boolean",
+                        "description": "When true (default), wake only for @mentions/@prefix/@#channel/@all; when false, wake for any visible board post."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["mentions", "anything"],
+                        "description": "Optional explicit wake mode (`mentions` or `anything`)."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -550,7 +702,7 @@ impl ToolExecutor for ControlExecutor {
             "ask_user_question" => QUESTION_CALL_TIMEOUT,
             // As `terminalx sessions create --issue` allows: the tracker is read
             // and a worktree made before the session exists.
-            "sessions_create" => CREATE_CALL_TIMEOUT,
+            "sessions_create" | "manage_swarm" => CREATE_CALL_TIMEOUT,
             _ => DEFAULT_CALL_TIMEOUT,
         };
         let caller = json!({
@@ -798,6 +950,10 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "sessions_show", "arguments": {"session": "0198"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "worktrees_list", "arguments": {}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "issues_list", "arguments": {"project": "terminalx", "provider": "linear"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "manage_swarm", "arguments": {"action": "status"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -812,8 +968,8 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
 
-        // Notification produces no line, so 14 responses total.
-        assert_eq!(lines.len(), 14);
+        // Notification produces no line, so 18 responses total.
+        assert_eq!(lines.len(), 18);
 
         // 1. initialize
         assert_eq!(lines[0]["id"], 1);
@@ -941,15 +1097,16 @@ mod tests {
         let names = |on: bool| -> Vec<String> {
             handle_message(&exec, list, on).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
         };
-        // Off: the eleven built-in tools and nothing else.
+        // Off: the fifteen built-in tools (11 core + 4 swarm) and nothing else.
         assert_eq!(names(false), TOOL_NAMES.to_vec());
         assert_eq!(names(false).len() as u32, tool_count(false));
-        // On: the same eleven, then the four session tools.
+        assert_eq!(tool_count(false), 15);
+        // On: the same fifteen, then the four session tools.
         let on = names(true);
         assert_eq!(on.len() as u32, tool_count(true));
-        assert_eq!(tool_count(true), 15);
-        assert_eq!(&on[..11], &TOOL_NAMES[..]);
-        assert_eq!(&on[11..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
+        assert_eq!(tool_count(true), 19);
+        assert_eq!(&on[..15], &TOOL_NAMES[..]);
+        assert_eq!(&on[15..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
 
         // Off, a call to one is refused before it reaches the app, and says how to turn it on.
         for (tool, _, _) in SESSION_TOOLS {
@@ -1052,5 +1209,16 @@ mod tests {
         assert_eq!(server["type"], "stdio");
         assert_eq!(server["command"], "/Applications/TerminalX.app/Contents/MacOS/raccoon");
         assert_eq!(server["args"], json!(["mcp"]));
+    }
+
+    #[test]
+    fn swarm_tools_forward_to_mcp_control_handlers_with_caller() {
+        let caller = json!({"session": "s1", "tab": "t1", "cwd": "/work"});
+        for name in SWARM_TOOL_NAMES {
+            assert!(TOOL_NAMES.contains(&name), "{name} missing from TOOL_NAMES");
+            let (command, params) = control_request(name, json!({"action": "status"}), caller.clone());
+            assert_eq!(command, format!("mcp.{name}"));
+            assert_eq!(params["caller"], caller);
+        }
     }
 }

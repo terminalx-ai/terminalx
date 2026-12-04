@@ -84,6 +84,10 @@ impl ControlService {
             "mcp.update_progress" => self.mcp_update_progress(params),
             "mcp.open_browser_tab" => self.mcp_open_browser_tab(params, request_id),
             "mcp.ask_user_question" => self.mcp_ask_user_question(params),
+            "mcp.manage_swarm" => self.mcp_manage_swarm(params),
+            "mcp.post_message" => self.mcp_post_message(params),
+            "mcp.read_board" => self.mcp_read_board(params),
+            "mcp.swarm_wait" => self.mcp_swarm_wait(params),
             other => Err(ControlError::invalid(format!("Unknown MCP tool command {other}."))),
         }
     }
@@ -409,5 +413,672 @@ impl ControlService {
             "answers": answers,
             "answered": true,
         }))
+    }
+
+    fn verified_swarm_caller<'a>(params: &'a Value) -> Result<(&'a str, &'a str), ControlError> {
+        let session = params
+            .get("verifiedCaller")
+            .and_then(|c| c.get("session"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let tab = params
+            .get("verifiedCaller")
+            .and_then(|c| c.get("tab"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        session.zip(tab).ok_or_else(|| {
+            ControlError::new(
+                "unauthorized",
+                "Swarm MCP tools require an authenticated TerminalX tab capability token.",
+                Some("Invoke swarm tools from inside an agent tab started by TerminalX.".into()),
+            )
+        })
+    }
+
+    fn mcp_manage_swarm(&self, params: Value) -> Result<Value, ControlError> {
+        let (session_id, tab_id) = Self::verified_swarm_caller(&params)?;
+        let action = params
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ControlError::invalid("action is required (status, add, kill, or publish_overview)."))?;
+
+        let host = self.manager.swarm_host();
+        let mgr = host.manager();
+
+        let (swarm_id, member_name) = match mgr.lookup_member_by_tab(session_id, tab_id) {
+            Some(found) => found,
+            None => {
+                let title = params.get("title").and_then(Value::as_str);
+                let goal = params.get("goal").and_then(Value::as_str);
+                let (snap, name) = host
+                    .ensure_coordinator(session_id, tab_id, title, goal)
+                    .map_err(ControlError::internal)?;
+                (snap.swarm_id, name)
+            }
+        };
+        let url = crate::swarm_host::swarm_url(&swarm_id);
+
+        match action {
+            "status" => {
+                let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(|err| {
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&format!("manage_swarm(status): {err:#}")));
+                    ControlError::internal(err)
+                })?;
+                let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                let head = snap.messages.last().map_or(0, |m| m.seq);
+                Ok(json!({
+                    "swarmId": swarm_id,
+                    "member": member_name,
+                    "role": if member_name == "coordinator" { "coordinator" } else { "worker" },
+                    "head": head,
+                    "roster": snap.workers,
+                    "overview": snap.overview,
+                    "hostStats": snap.host_stats,
+                    "swarmUrl": url,
+                }))
+            }
+            "add" => {
+                if member_name != "coordinator" {
+                    let msg = format!("Only @coordinator may add workers (caller is @{member_name}).");
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                    return Err(ControlError::new("forbidden", msg, None::<String>));
+                }
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some("manage_swarm(add): missing name"));
+                        ControlError::invalid("name is required for manage_swarm(action='add').")
+                    })?
+                    .to_string();
+                let brief = params
+                    .get("brief")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some("manage_swarm(add): missing brief"));
+                        ControlError::invalid("brief is required for manage_swarm(action='add').")
+                    })?
+                    .to_string();
+                let ws_raw = params
+                    .get("workspace")
+                    .or_else(|| params.get("workspace_mode"))
+                    .or_else(|| params.get("workspaceMode"))
+                    .and_then(Value::as_str);
+                let workspace_mode = match ws_raw {
+                    Some(raw) => Some(crate::swarm_host::parse_workspace_mode(Some(raw)).map_err(|err| {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        ControlError::invalid(msg)
+                    })?),
+                    None => None,
+                };
+                let input = crate::swarm_host::SpawnWorkerInput {
+                    name,
+                    role: params.get("role").and_then(Value::as_str).map(str::to_owned),
+                    model: params.get("model").and_then(Value::as_str).map(str::to_owned),
+                    workspace_mode,
+                    brief,
+                    machine_target: None,
+                    owned_slice: params
+                        .get("owned_slice")
+                        .or_else(|| params.get("ownedSlice"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    thread_id: params
+                        .get("thread_id")
+                        .or_else(|| params.get("threadId"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    max_members: None,
+                    session_id: None,
+                    tab_id: None,
+                };
+                match host.spawn_worker(&swarm_id, input) {
+                    Ok(member) => {
+                        let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                        Ok(json!({
+                            "swarmId": swarm_id,
+                            "member": member,
+                            "swarmUrl": url,
+                        }))
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        Err(ControlError::invalid(msg))
+                    }
+                }
+            }
+            "kill" => {
+                if member_name != "coordinator" {
+                    let msg = format!("Only @coordinator may kill workers (caller is @{member_name}).");
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                    return Err(ControlError::new("forbidden", msg, None::<String>));
+                }
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some("manage_swarm(kill): missing name"));
+                        ControlError::invalid("name is required for manage_swarm(action='kill').")
+                    })?;
+                if crate::swarm_board::normalize_handle(name) == "coordinator" {
+                    let msg = "Cannot kill @coordinator.";
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(msg));
+                    return Err(ControlError::invalid(msg));
+                }
+                match host.kill_worker(&swarm_id, name) {
+                    Ok(member) => {
+                        let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                        Ok(json!({
+                            "swarmId": swarm_id,
+                            "member": member,
+                            "swarmUrl": url,
+                        }))
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        Err(ControlError::invalid(msg))
+                    }
+                }
+            }
+            "publish_overview" => {
+                if member_name != "coordinator" {
+                    let msg = format!("Only @coordinator may publish an overview (caller is @{member_name}).");
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                    return Err(ControlError::new("forbidden", msg, None::<String>));
+                }
+                let raw_overview = params.get("overview").cloned().ok_or_else(|| {
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some("manage_swarm(publish_overview): missing overview"));
+                    ControlError::invalid("overview object is required for manage_swarm(action='publish_overview').")
+                })?;
+                let input: crate::swarm_board::SwarmOverviewInput =
+                    serde_json::from_value(raw_overview).map_err(|err| {
+                        let msg = format!("Invalid overview payload: {err}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        ControlError::invalid(msg)
+                    })?;
+                match mgr.publish_overview(&swarm_id, input) {
+                    Ok(overview) => {
+                        let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                        Ok(json!({
+                            "swarmId": swarm_id,
+                            "overview": overview,
+                            "swarmUrl": url,
+                        }))
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        Err(ControlError::invalid(msg))
+                    }
+                }
+            }
+            other => {
+                let msg = format!("Unsupported manage_swarm action '{other}'. Use status, add, kill, or publish_overview.");
+                let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                Err(ControlError::invalid(msg))
+            }
+        }
+    }
+
+    fn mcp_post_message(&self, params: Value) -> Result<Value, ControlError> {
+        let (session_id, tab_id) = Self::verified_swarm_caller(&params)?;
+        let host = self.manager.swarm_host();
+        let mgr = host.manager();
+        let (swarm_id, member_name) = mgr
+            .lookup_member_by_tab(session_id, tab_id)
+            .ok_or_else(|| {
+                ControlError::not_found(
+                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
+                )
+            })?;
+        let text = params
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                let _ = mgr.record_host_tool_event(&swarm_id, true, Some("post_message: text is required"));
+                ControlError::invalid("text is required.")
+            })?
+            .to_string();
+        let tags: Vec<String> = params
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let opts = crate::swarm_board::PostMessageOptions {
+            thread_id: params
+                .get("thread_id")
+                .or_else(|| params.get("threadId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            reply_to_seq: params
+                .get("reply_to_seq")
+                .or_else(|| params.get("replyToSeq"))
+                .and_then(Value::as_u64),
+            tags,
+            channel: params.get("channel").and_then(Value::as_str).map(str::to_owned),
+            is_control: false,
+        };
+
+        // Author is strictly assigned by the host from the verified tab binding.
+        match host.post_message_and_pump(&swarm_id, &member_name, text, opts) {
+            Ok(message) => {
+                let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                Ok(json!({
+                    "swarmId": swarm_id,
+                    "seq": message.seq,
+                    "message": message,
+                    "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
+                }))
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                Err(ControlError::invalid(msg))
+            }
+        }
+    }
+
+    fn mcp_read_board(&self, params: Value) -> Result<Value, ControlError> {
+        let (session_id, tab_id) = Self::verified_swarm_caller(&params)?;
+        let host = self.manager.swarm_host();
+        let mgr = host.manager();
+        let (swarm_id, member_name) = mgr
+            .lookup_member_by_tab(session_id, tab_id)
+            .ok_or_else(|| {
+                ControlError::not_found(
+                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
+                )
+            })?;
+        let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(1, 500));
+
+        match mgr.read_for_member(&swarm_id, &member_name, since, limit) {
+            Ok(read) => {
+                let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                Ok(json!({
+                    "swarmId": swarm_id,
+                    "messages": read.messages,
+                    "head": read.head,
+                    "roster": read.roster,
+                    "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
+                }))
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                Err(ControlError::internal(msg))
+            }
+        }
+    }
+
+    fn mcp_swarm_wait(&self, params: Value) -> Result<Value, ControlError> {
+        let (session_id, tab_id) = Self::verified_swarm_caller(&params)?;
+        let host = self.manager.swarm_host();
+        let mgr = host.manager();
+        let (swarm_id, member_name) = mgr
+            .lookup_member_by_tab(session_id, tab_id)
+            .ok_or_else(|| {
+                ControlError::not_found(
+                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
+                )
+            })?;
+
+        let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(ControlError::internal)?;
+        let current_last_read = snap
+            .workers
+            .iter()
+            .find(|m| m.name == member_name)
+            .map_or(0, |m| m.last_read_seq);
+        let since = params
+            .get("since")
+            .and_then(Value::as_u64)
+            .unwrap_or(current_last_read);
+
+        let mode = match params.get("mode").and_then(Value::as_str).map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("mentions") => crate::swarm_board::SwarmWakeMode::Mentions,
+            Some(s) if s.eq_ignore_ascii_case("anything") => crate::swarm_board::SwarmWakeMode::Anything,
+            Some(other) => {
+                let msg = format!("Unsupported swarm_wait mode '{other}'. Use 'mentions' or 'anything'.");
+                let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                return Err(ControlError::invalid(msg));
+            }
+            None => {
+                let mentions_only = params
+                    .get("mentions_only")
+                    .or_else(|| params.get("mentionsOnly"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if mentions_only {
+                    crate::swarm_board::SwarmWakeMode::Mentions
+                } else {
+                    crate::swarm_board::SwarmWakeMode::Anything
+                }
+            }
+        };
+
+        match host.park_and_pump(&swarm_id, &member_name, since, mode) {
+            Ok(member) => {
+                let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                Ok(json!({
+                    "swarmId": swarm_id,
+                    "parked": true,
+                    "mode": member.wake_mode,
+                    "waitSince": member.wait_since,
+                    "instruction": "End this turn now. The host will resume you for relevant board messages.",
+                    "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
+                }))
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                Err(ControlError::invalid(msg))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod swarm_mcp_tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+
+    use crate::control::ControlService;
+    use crate::harness::host::Host;
+    use crate::pty::Terminals;
+    use crate::session::SessionManager;
+    use crate::sink::{BroadcastSink, NoObserver};
+    use crate::swarm_board::SwarmManager;
+    use crate::swarm_host::{SpawnWorkerTabRequest, SwarmHost, SwarmSessionDriver, TabMeta};
+
+    struct TestDriver {
+        tabs: Mutex<HashMap<(String, String), TabMeta>>,
+        busy: Mutex<HashMap<(String, String), bool>>,
+        dispatched: Mutex<Vec<(String, String, String)>>,
+        cancelled: Mutex<Vec<(String, String)>>,
+        next_id: AtomicU64,
+    }
+
+    impl TestDriver {
+        fn new() -> Self {
+            Self {
+                tabs: Mutex::new(HashMap::new()),
+                busy: Mutex::new(HashMap::new()),
+                dispatched: Mutex::new(Vec::new()),
+                cancelled: Mutex::new(Vec::new()),
+                next_id: AtomicU64::new(1),
+            }
+        }
+
+        fn insert_tab(&self, meta: TabMeta, busy: bool) {
+            let key = (meta.session_id.clone(), meta.tab_id.clone());
+            self.tabs.lock().unwrap().insert(key.clone(), meta);
+            self.busy.lock().unwrap().insert(key, busy);
+        }
+    }
+
+    impl SwarmSessionDriver for TestDriver {
+        fn tab_meta(&self, session_id: &str, tab_id: &str) -> anyhow::Result<TabMeta> {
+            self.tabs
+                .lock()
+                .unwrap()
+                .get(&(session_id.to_string(), tab_id.to_string()))
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("tab {session_id}/{tab_id} not found"))
+        }
+
+        fn create_worker_tab(&self, req: &SpawnWorkerTabRequest) -> anyhow::Result<String> {
+            let id = format!("tab-w-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
+            self.insert_tab(
+                TabMeta {
+                    session_id: req.session_id.clone(),
+                    tab_id: id.clone(),
+                    harness: req.harness.clone(),
+                    model: req.model.clone(),
+                    cwd: req.worktree_path.clone().unwrap_or_default(),
+                    permission_mode: req.permission_mode.clone(),
+                    transport: req.transport,
+                    title: Some(format!("@{}", req.worker_name)),
+                },
+                false,
+            );
+            Ok(id)
+        }
+
+        fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: String) -> anyhow::Result<()> {
+            self.dispatched
+                .lock()
+                .unwrap()
+                .push((session_id.to_string(), tab_id.to_string(), prompt));
+            self.busy
+                .lock()
+                .unwrap()
+                .insert((session_id.to_string(), tab_id.to_string()), true);
+            Ok(())
+        }
+
+        fn cancel_turn(&self, session_id: &str, tab_id: &str) -> anyhow::Result<()> {
+            self.cancelled
+                .lock()
+                .unwrap()
+                .push((session_id.to_string(), tab_id.to_string()));
+            self.busy
+                .lock()
+                .unwrap()
+                .insert((session_id.to_string(), tab_id.to_string()), false);
+            Ok(())
+        }
+
+        fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
+            self.busy
+                .lock()
+                .unwrap()
+                .get(&(session_id.to_string(), tab_id.to_string()))
+                .copied()
+                .unwrap_or(false)
+        }
+    }
+
+    #[test]
+    fn mcp_swarm_tools_enforce_identity_coordinator_gates_wake_pump_and_stats() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-a".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr.clone(), driver.clone()));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        // 1. Auto-register coordinator via manage_swarm(status).
+        let status = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "status",
+                    "title": "MCP Swarm",
+                    "goal": "Ship PRO-622",
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let swarm_id = status["swarmId"].as_str().unwrap().to_string();
+        assert_eq!(status["member"], "coordinator");
+        assert_eq!(status["swarmUrl"], format!("terminalx://swarm/{swarm_id}"));
+
+        // 2. Coordinator adds worker -> creates real child tab & dispatches brief.
+        let added = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker-1",
+                    "brief": "Implement mcp_control handlers",
+                    "workspace": "inherit",
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let worker_tab = added["member"]["tabId"].as_str().unwrap().to_string();
+        assert_eq!(added["member"]["name"], "worker-1");
+        assert_eq!(added["member"]["model"], "coord-m1");
+
+        // 3. Worker cannot invoke coordinator-only actions (add, kill, publish_overview).
+        for action in ["add", "kill", "publish_overview"] {
+            let err = service
+                .execute_for_tests(
+                    "mcp.manage_swarm",
+                    json!({
+                        "action": action,
+                        "name": "x",
+                        "brief": "nope",
+                        "overview": {"version": 1},
+                        "caller": {"session": "sess-a", "tab": worker_tab}
+                    }),
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "forbidden", "action={action}");
+        }
+
+        // 4. Coordinator parks via swarm_wait.
+        let waited = service
+            .execute_for_tests(
+                "mcp.swarm_wait",
+                json!({
+                    "mentions_only": true,
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(waited["parked"], true);
+        assert_eq!(
+            waited["instruction"],
+            "End this turn now. The host will resume you for relevant board messages."
+        );
+
+        // 5. Worker posts message (spoofed author is ignored) -> host assigns `worker-1` & wakes coordinator.
+        let posted = service
+            .execute_for_tests(
+                "mcp.post_message",
+                json!({
+                    "author": "coordinator",
+                    "text": "@coordinator [done] handlers wired",
+                    "caller": {"session": "sess-a", "tab": worker_tab}
+                }),
+            )
+            .unwrap();
+        assert_eq!(posted["message"]["sender"], "worker-1");
+        let seq = posted["seq"].as_u64().unwrap();
+        assert_eq!(driver.dispatched.lock().unwrap().len(), 2);
+
+        // 6. Coordinator attempting swarm_wait BEFORE reading board is refused (last_read_seq < last_nudged_seq).
+        let blocked = service
+            .execute_for_tests(
+                "mcp.swarm_wait",
+                json!({
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert!(blocked.message.contains("read_board is required"), "{blocked:?}");
+
+        // 7. Coordinator reads board -> advances last_read_seq, then publish_overview & kill succeed.
+        let read = service
+            .execute_for_tests(
+                "mcp.read_board",
+                json!({
+                    "since": 0,
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(read["head"], seq);
+        assert!(read["messages"].as_array().unwrap().len() >= 2);
+
+        let overview = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "publish_overview",
+                    "overview": {
+                        "version": 1,
+                        "goal": {"title": "PRO-622", "line": "MCP Swarm Tools"},
+                        "tasks": [{"id": "t1", "title": "Handlers", "owners": ["worker-1"], "state": "done"}],
+                        "threads": [{"id": "th1", "title": "Core", "tasks": ["t1"]}]
+                    },
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(overview["overview"]["revision"], 1);
+
+        let killed = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "kill",
+                    "name": "worker-1",
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(killed["member"]["state"], "killed");
+        assert_eq!(
+            driver.cancelled.lock().unwrap().as_slice(),
+            &[("sess-a".to_string(), worker_tab)]
+        );
+
+        // 8. Verify host.json telemetry recorded tool_events and tool_failures.
+        let stats = mgr.get_host_stats(&swarm_id).unwrap();
+        assert!(stats.tool_events >= 10, "expected >=10 tool events, got {}", stats.tool_events);
+        assert_eq!(stats.tool_failures, 4, "3 forbidden + 1 blocked park");
     }
 }

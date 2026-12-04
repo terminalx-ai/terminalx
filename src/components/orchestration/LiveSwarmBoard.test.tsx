@@ -202,4 +202,101 @@ describe("LiveSwarmBoard", () => {
       expect(screen.getByTestId("swarm-board-view")).toBeTruthy();
     });
   });
+
+  it("handles live overviewPublished events and invokes switch_model and kill_worker IPC", async () => {
+    const snapshotWithWorker: SwarmSnapshot = {
+      ...initialSnapshot,
+      workers: [
+        ...initialSnapshot.workers,
+        {
+          id: "m-w2",
+          name: "worker-ui",
+          role: "Worker",
+          model: "model-a",
+          state: "working",
+          ownedSlice: "UI",
+          workspaceMode: "share",
+          machineTarget: { kind: "local", hostId: "local" },
+          lastPostSeq: 0,
+        },
+      ],
+    };
+
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "swarm_get_snapshot") return snapshotWithWorker;
+      if (cmd === "swarm_switch_model") {
+        return {
+          ...snapshotWithWorker.workers[1],
+          model: String(args?.model ?? ""),
+          desiredModel: String(args?.model ?? ""),
+        };
+      }
+      if (cmd === "swarm_kill_worker") {
+        return {
+          ...snapshotWithWorker.workers[1],
+          state: "killed",
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    render(<LiveSwarmBoard swarmId="swarm-live-42" />);
+    await waitFor(() => expect(screen.getByTestId("swarm-board-view")).toBeTruthy());
+
+    // Push live overviewPublished event
+    const overviewEvent: SwarmBoardEvent = {
+      kind: "overviewPublished",
+      swarmId: "swarm-live-42",
+      overview: {
+        revision: 2,
+        source: "coordinator",
+        updatedAt: "2026-12-04T05:10:00Z",
+        overview: {
+          version: 1,
+          goal: { title: "Live Overview Goal", line: "Synced over IPC" },
+          tasks: [
+            {
+              id: "t1",
+              title: "Wire LiveSwarmBoard",
+              owners: ["worker-ui"],
+              state: "done",
+              progress: { done: 1, total: 1 },
+            },
+          ],
+          threads: [],
+        },
+      },
+    };
+    act(() => {
+      mocks.eventHandler?.({ payload: overviewEvent });
+    });
+
+    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+    expect(screen.getByTestId("swarm-overview-revision").textContent).toContain("rev #2");
+    expect(screen.getByTestId("swarm-overview-task-t1").textContent).toContain("Wire LiveSwarmBoard");
+
+    // Switch model via IPC
+    fireEvent.click(screen.getByTestId("swarm-switch-model-btn-worker-ui"));
+    fireEvent.change(screen.getByTestId("swarm-switch-model-input-worker-ui"), {
+      target: { value: "model-b" },
+    });
+    fireEvent.click(screen.getByTestId("swarm-switch-model-save-worker-ui"));
+
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("swarm_switch_model", {
+        swarmId: "swarm-live-42",
+        name: "worker-ui",
+        model: "model-b",
+      });
+    });
+
+    // Kill worker via IPC
+    fireEvent.click(screen.getByTestId("swarm-kill-worker-btn-worker-ui"));
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("swarm_kill_worker", {
+        swarmId: "swarm-live-42",
+        name: "worker-ui",
+      });
+    });
+  });
 });

@@ -33,6 +33,19 @@ use crate::structured_chat::runtime_request::{
 /// Consecutive 401/auth retry attempts before tripping the retry-loop breaker.
 pub const CLAUDE_AUTH_RETRY_BREAKER_THRESHOLD: u32 = 3;
 
+/// Return `true` when `tool_name` is one of TerminalX's built-in swarm coordination
+/// MCP tools (`mcp__terminalx__manage_swarm`, `post_message`, `read_board`, `swarm_wait`).
+///
+/// These tools are already authenticated and scoped by the tab's capability token and
+/// bounded by host policy, so auto-allowing them prevents autonomous coordinator/worker
+/// tabs from deadlocking on interactive approval prompts.
+pub fn is_builtin_swarm_mcp_tool(tool_name: &str) -> bool {
+    let prefix = format!("mcp__{}__", crate::mcp_server::SERVER_NAME);
+    tool_name
+        .strip_prefix(&prefix)
+        .is_some_and(|tool| crate::mcp_server::SWARM_TOOL_NAMES.contains(&tool))
+}
+
 /// Build the non-interactive `claude` command line for structured `stream-json`
 /// stdio operation.
 pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
@@ -490,6 +503,15 @@ impl ClaudeStreamParser {
                 if subtype == "can_use_tool" {
                     let tool_name = req["tool_name"].as_str().unwrap_or("Tool").to_string();
                     let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
+                    if is_builtin_swarm_mcp_tool(&tool_name) {
+                        out.immediate_responses.push(build_control_response(
+                            &request_id,
+                            &input,
+                            None,
+                            &RuntimeRequestResolution::AllowOnce,
+                        ));
+                        return out;
+                    }
                     let suggestions = req.get("permission_suggestions").cloned();
                     self.pending_controls.insert(
                         request_id.clone(),
@@ -1100,5 +1122,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn claude_auto_allows_builtin_swarm_mcp_tools_without_blocking() {
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__manage_swarm"));
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__post_message"));
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__read_board"));
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__swarm_wait"));
+        assert!(!is_builtin_swarm_mcp_tool("Bash"));
+        assert!(!is_builtin_swarm_mcp_tool("mcp__terminalx__workspace_diff"));
+        assert!(!is_builtin_swarm_mcp_tool("mcp__other__manage_swarm"));
+
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let swarm_req = parser.parse_line(
+            r#"{"type":"control_request","request_id":"req-swarm","request":{"subtype":"can_use_tool","tool_name":"mcp__terminalx__manage_swarm","tool_use_id":"tu_swarm","input":{"action":"status"}}}"#,
+            10,
+        );
+        assert!(swarm_req.events.is_empty(), "should not emit blocking RuntimeRequest");
+        assert_eq!(swarm_req.immediate_responses.len(), 1);
+        assert_eq!(
+            swarm_req.immediate_responses[0]["response"]["response"]["behavior"],
+            "allow"
+        );
+        assert_eq!(
+            swarm_req.immediate_responses[0]["response"]["request_id"],
+            "req-swarm"
+        );
+        assert!(parser.take_pending_control("req-swarm").is_none());
     }
 }

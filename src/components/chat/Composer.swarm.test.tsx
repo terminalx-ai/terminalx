@@ -29,6 +29,7 @@ import {
   setActiveSwarmId,
   SWARM_LAUNCHED_EVENT,
 } from "@/lib/swarmCommand";
+import { onPanelTab, resetPanelTabs } from "@/lib/panelTab";
 
 const tab: TabEntry = {
   id: "tab-swarm-1",
@@ -102,12 +103,14 @@ beforeEach(() => {
   mockInvoke.mockResolvedValue(null);
   setActiveSwarmId(null);
   consumePendingSwarmOpen();
+  resetPanelTabs();
 });
 
 afterEach(() => {
   cleanup();
   setActiveSwarmId(null);
   consumePendingSwarmOpen();
+  resetPanelTabs();
 });
 
 describe("Composer /swarm slash command wiring (PRO-616)", () => {
@@ -146,48 +149,62 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it("bootstraps a live swarm via swarm_create, emits callback + window event, and clears draft", async () => {
+  it("creates a host-backed swarm, opens RightPanel on 'swarm', and dispatches the @coordinator prompt via onSend", async () => {
     const snapshot = makeSnapshot("swarm-99", "Ship Phase 3");
     mockInvoke.mockImplementation(async (command: string) => {
       if (command === "swarm_create") return snapshot;
-      if (command === "swarm_add_worker") return snapshot.workers[0];
-      if (command === "swarm_get_snapshot") return snapshot;
       return [];
     });
 
     const onSend = vi.fn();
     const onSwarmCreated = vi.fn();
     const launchedEvents: SwarmSnapshot[] = [];
+    const openedPanelTabs: string[] = [];
     const listener = (e: Event) => launchedEvents.push((e as CustomEvent<SwarmSnapshot>).detail);
+    const stopPanelListener = onPanelTab((panelTab) => openedPanelTabs.push(panelTab));
     window.addEventListener(SWARM_LAUNCHED_EVENT, listener);
 
     try {
       render(<SwarmComposerHarness onSend={onSend} onSwarmCreated={onSwarmCreated} />);
       const box = screen.getByRole("textbox") as HTMLTextAreaElement;
-      fireEvent.change(box, { target: { value: "/swarm Ship Phase 3 --workers 2", selectionStart: 29 } });
+      fireEvent.change(box, {
+        target: {
+          value: "/swarm Ship Phase 3 --workers 2 --model worker-x --workspace branch --target ssh:gpu-1",
+          selectionStart: 85,
+        },
+      });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
       await waitFor(() => expect(onSwarmCreated).toHaveBeenCalledWith(snapshot));
-      expect(mockInvoke).toHaveBeenCalledWith("swarm_create", {
-        title: "Ship Phase 3",
-        goal: "Ship Phase 3",
-        rootDir: "/repo",
-      });
       expect(mockInvoke).toHaveBeenCalledWith(
-        "swarm_add_worker",
-        expect.objectContaining({ swarmId: "swarm-99", name: "worker-1" }),
+        "swarm_create",
+        expect.objectContaining({
+          title: "Ship Phase 3",
+          goal: "Ship Phase 3",
+          rootDir: "/repo",
+          coordinatorModel: "claude-sonnet-4-6",
+          tabId: "tab-swarm-1",
+        }),
       );
-      expect(mockInvoke).toHaveBeenCalledWith(
-        "swarm_add_worker",
-        expect.objectContaining({ swarmId: "swarm-99", name: "worker-2" }),
-      );
-      expect(onSend).not.toHaveBeenCalled();
+      expect(openedPanelTabs).toContain("swarm");
+      expect(onSend).toHaveBeenCalledTimes(1);
+      const [dispatchedPrompt] = onSend.mock.calls[0] as [string];
+      expect(dispatchedPrompt).toContain("@coordinator");
+      expect(dispatchedPrompt).toContain("swarm-99");
+      expect(dispatchedPrompt).toContain("manage_swarm");
+      expect(dispatchedPrompt).toContain("publish_overview");
+      expect(dispatchedPrompt).toContain("[Open Swarm](terminalx://swarm/swarm-99)");
+      expect(dispatchedPrompt).toContain("Target worker count: 2");
+      expect(dispatchedPrompt).toContain("worker-x");
+      expect(dispatchedPrompt).toContain("branch");
+      expect(dispatchedPrompt).toContain("ssh:gpu-1");
       expect(box.value).toBe("");
       expect(getActiveSwarmId()).toBe("swarm-99");
       expect(launchedEvents).toHaveLength(1);
       expect(launchedEvents[0]?.swarmId).toBe("swarm-99");
     } finally {
       window.removeEventListener(SWARM_LAUNCHED_EVENT, listener);
+      stopPanelListener();
     }
   });
 });

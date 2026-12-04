@@ -252,6 +252,20 @@ pub struct OrchestratorSettings {
     /// here is the built-in one (`orchestration::routing::default_route`).
     #[serde(skip_serializing_if = "RoutingOverrides::is_empty")]
     pub routing: RoutingOverrides,
+    /// Optional default model for a swarm coordinator (PRO-624); absent/null
+    /// inherits the active tab's model.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    pub swarm_coordinator_model: Option<String>,
+    /// Optional default model for spawned swarm workers (PRO-624); absent/null
+    /// inherits the coordinator's model.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    pub swarm_worker_model: Option<String>,
+    /// Default workspace mode for spawned swarm workers (`inherit`, `share`, or `branch`).
+    #[serde(deserialize_with = "swarm_workspace_mode")]
+    pub swarm_workspace_mode: String,
+    /// Maximum number of live members (coordinator + workers) in one swarm (2..=16, default 6).
+    #[serde(deserialize_with = "swarm_max_members")]
+    pub swarm_max_members: u32,
     /// One project's own answers, by its path. A project without one, or
     /// without a value for a setting, follows the app-wide value.
     pub projects: std::collections::BTreeMap<String, ProjectOrchestratorSettings>,
@@ -414,6 +428,17 @@ impl<'de> Deserialize<'de> for Cap {
 }
 pub const MAX_STALL_MINUTES: u32 = 240;
 
+/// Swarm defaults and bounds (PRO-624).
+pub const SWARM_WORKSPACE_MODES: [&str; 3] = ["inherit", "share", "branch"];
+pub const DEFAULT_SWARM_WORKSPACE_MODE: &str = "inherit";
+pub const MIN_SWARM_MAX_MEMBERS: u32 = 2;
+pub const MAX_SWARM_MAX_MEMBERS: u32 = 16;
+pub const DEFAULT_SWARM_MAX_MEMBERS: u32 = 6;
+
+pub fn valid_swarm_max_members(value: u32) -> bool {
+    (MIN_SWARM_MAX_MEMBERS..=MAX_SWARM_MAX_MEMBERS).contains(&value)
+}
+
 /// A limit typed in Settings or a hand-edited file, when it is one.
 pub fn valid_workers(value: u32) -> bool {
     (1..=MAX_WORKERS).contains(&value)
@@ -518,6 +543,25 @@ fn project_worker_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std
     Ok(valid_worker_mode(&serde_json::Value::deserialize(deserializer)?))
 }
 
+fn optional_swarm_model<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
+}
+
+fn swarm_workspace_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let val = serde_json::Value::deserialize(deserializer)?;
+    Ok(val
+        .as_str()
+        .filter(|mode| SWARM_WORKSPACE_MODES.contains(mode))
+        .unwrap_or(DEFAULT_SWARM_WORKSPACE_MODE)
+        .to_owned())
+}
+
+bounded!(swarm_max_members, u32, read_u32, valid_swarm_max_members, DEFAULT_SWARM_MAX_MEMBERS);
+
 impl Default for OrchestratorSettings {
     fn default() -> Self {
         Self {
@@ -539,6 +583,10 @@ impl Default for OrchestratorSettings {
             resume_after_reset: true,
             lead_takes_over: true,
             routing: Default::default(),
+            swarm_coordinator_model: None,
+            swarm_worker_model: None,
+            swarm_workspace_mode: DEFAULT_SWARM_WORKSPACE_MODE.into(),
+            swarm_max_members: DEFAULT_SWARM_MAX_MEMBERS,
             projects: Default::default(),
         }
     }
@@ -1671,5 +1719,43 @@ mod tests {
         reenabled.notifications = true;
         save(&reenabled).unwrap();
         assert!(load().notifications, "turning desktop notifications back on persists immediately");
+    }
+
+    #[test]
+    fn swarm_orchestrator_defaults_validate_bounds_and_round_trip() {
+        let def = OrchestratorSettings::default();
+        assert_eq!(def.swarm_coordinator_model, None);
+        assert_eq!(def.swarm_worker_model, None);
+        assert_eq!(def.swarm_workspace_mode, "inherit");
+        assert_eq!(def.swarm_max_members, 6);
+
+        let parsed: OrchestratorSettings = serde_json::from_value(serde_json::json!({
+            "swarmCoordinatorModel": "  custom-coord  ",
+            "swarmWorkerModel": "   ",
+            "swarmWorkspaceMode": "branch",
+            "swarmMaxMembers": 12
+        }))
+        .unwrap();
+        assert_eq!(parsed.swarm_coordinator_model.as_deref(), Some("custom-coord"));
+        assert_eq!(parsed.swarm_worker_model, None);
+        assert_eq!(parsed.swarm_workspace_mode, "branch");
+        assert_eq!(parsed.swarm_max_members, 12);
+
+        let written = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(written["swarmCoordinatorModel"], "custom-coord");
+        assert!(written.get("swarmWorkerModel").is_none());
+        assert_eq!(written["swarmWorkspaceMode"], "branch");
+        assert_eq!(written["swarmMaxMembers"], 12);
+
+        // Out-of-bounds or invalid values fall back to safe defaults.
+        for bad_max in [0, 1, 17, 999] {
+            let damaged: OrchestratorSettings = serde_json::from_value(serde_json::json!({
+                "swarmMaxMembers": bad_max,
+                "swarmWorkspaceMode": "invalid-mode"
+            }))
+            .unwrap();
+            assert_eq!(damaged.swarm_max_members, DEFAULT_SWARM_MAX_MEMBERS);
+            assert_eq!(damaged.swarm_workspace_mode, DEFAULT_SWARM_WORKSPACE_MODE);
+        }
     }
 }

@@ -502,7 +502,16 @@ impl ControlService {
 
     fn execute(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
         // PRO-158: who publishes is settled here, never taken from what the command says.
-        let params = if command == "artifacts.publish" { self.with_proved_caller(params) } else { params };
+        let params = if command == "artifacts.publish" {
+            self.with_proved_caller(params)
+        } else if matches!(
+            command,
+            "mcp.manage_swarm" | "mcp.post_message" | "mcp.read_board" | "mcp.swarm_wait"
+        ) {
+            self.with_verified_swarm_caller(params)
+        } else {
+            params
+        };
         #[cfg(unix)]
         if let Some(guest) = &self.guest {
             if command != "local_vm.guest" {
@@ -1768,6 +1777,38 @@ impl ControlService {
                 None => { object.remove("caller"); }
             }
             object.insert("provedCaller".into(), proved.map_or(Value::Null, |(session, tab)| json!({"session": session, "tab": tab})));
+        }
+        params
+    }
+
+    /// Resolve the authenticated `(session, tab)` identity for Swarm MCP tools strictly
+    /// from the tab's scoped capability token (or OS peer-PID placement), preventing
+    /// any agent from spoofing another member's handle or tab identity (PRO-622).
+    fn with_verified_swarm_caller(&self, mut params: Value) -> Value {
+        let verified = if let Some(cap) = crate::hooks::caller_capability() {
+            Some((cap.session_id, cap.tab_id))
+        } else {
+            match crate::hooks::caller() {
+                #[cfg(unix)]
+                crate::hooks::Peer::Pid(pid) => match self.manager.session_of_process(pid).ok().flatten() {
+                    Some(crate::session::Placed { session: Some(s), tab: Some(t) }) => Some((s, t)),
+                    _ => None,
+                },
+                crate::hooks::Peer::InProcess => {
+                    let s = params["caller"]["session"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let t = params["caller"]["tab"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    s.zip(t).map(|(s, t)| (s.to_string(), t.to_string()))
+                }
+                _ => None,
+            }
+        };
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert(
+                "verifiedCaller".into(),
+                verified.map_or(Value::Null, |(session, tab)| {
+                    json!({ "session": session, "tab": tab })
+                }),
+            );
         }
         params
     }
@@ -3836,6 +3877,10 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "mcp.update_progress",
     "mcp.open_browser_tab",
     "mcp.ask_user_question",
+    "mcp.manage_swarm",
+    "mcp.post_message",
+    "mcp.read_board",
+    "mcp.swarm_wait",
     "artifacts.list",
     "issues.list",
     "issues.view",

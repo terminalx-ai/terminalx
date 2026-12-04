@@ -74,8 +74,18 @@ export interface ParsedSwarmCommand {
   goal: string;
   workerCount?: number;
   model?: string;
+  coordinatorModel?: string;
+  workspaceMode?: SwarmWorkspaceMode;
   machineTarget?: SwarmMachineTarget;
   title?: string;
+}
+
+function parseWorkspaceModeToken(raw: string): SwarmWorkspaceMode | undefined {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "inherit" || lower === "share" || lower === "branch") {
+    return lower;
+  }
+  return undefined;
 }
 
 /**
@@ -164,7 +174,9 @@ function tokenizeArgs(raw: string): string[] {
  *
  * Supported optional flags (in `--flag value` or `--flag=value` form):
  * - `--workers <N>` / `-w <N>` (integer worker count)
- * - `--model <id>` / `-m <id>`
+ * - `--model <id>` / `-m <id>` (default worker model hint)
+ * - `--coordinator-model <id>` (explicit coordinator model override)
+ * - `--workspace <inherit|share|branch>` (worker workspace mode hint)
  * - `--target <local|ssh:host|vm:host|cloud-vm:host>` / `--machine <...>` / `-t <...>`
  * - `--title <text>`
  */
@@ -181,6 +193,8 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
   const goalParts: string[] = [];
   let workerCount: number | undefined;
   let model: string | undefined;
+  let coordinatorModel: string | undefined;
+  let workspaceMode: SwarmWorkspaceMode | undefined;
   let machineTarget: SwarmMachineTarget | undefined;
   let title: string | undefined;
 
@@ -214,6 +228,21 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
       continue;
     }
 
+    if (flag === "--coordinator-model") {
+      const rawVal = takeValue()?.trim();
+      if (rawVal) coordinatorModel = rawVal;
+      continue;
+    }
+
+    if (flag === "--workspace") {
+      const rawVal = takeValue();
+      if (rawVal) {
+        const parsed = parseWorkspaceModeToken(rawVal);
+        if (parsed) workspaceMode = parsed;
+      }
+      continue;
+    }
+
     if (flag === "--target" || flag === "--machine" || flag === "-t") {
       const rawVal = takeValue();
       if (rawVal) {
@@ -237,6 +266,8 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
   };
   if (workerCount !== undefined) result.workerCount = workerCount;
   if (model !== undefined) result.model = model;
+  if (coordinatorModel !== undefined) result.coordinatorModel = coordinatorModel;
+  if (workspaceMode !== undefined) result.workspaceMode = workspaceMode;
   if (machineTarget !== undefined) result.machineTarget = machineTarget;
   if (title !== undefined) result.title = title;
   return result;
@@ -272,10 +303,74 @@ export function deriveSwarmTitle(goal: string, explicitTitle?: string): string {
   return `${singleLine.slice(0, 55).trimEnd()}…`;
 }
 
+export interface SwarmCoordinatorPromptContext {
+  swarmId: string;
+  tabModel?: string | null;
+  title?: string;
+  rootDir?: string;
+}
+
+/**
+ * Build the host-backed `@coordinator` prompt dispatched to the active agent tab
+ * when the user launches `/swarm <goal>` (AntiMatter V2 coordinator policy).
+ */
+export function buildSwarmCoordinatorPrompt(
+  parsed: ParsedSwarmCommand,
+  context: SwarmCoordinatorPromptContext,
+): string {
+  const title = deriveSwarmTitle(parsed.goal, parsed.title ?? context.title);
+  const swarmLink = `[Open Swarm](terminalx://swarm/${context.swarmId})`;
+  const coordinatorModel = parsed.coordinatorModel ?? context.tabModel?.trim() ?? "";
+
+  const hints: string[] = [];
+  if (parsed.workerCount !== undefined) {
+    hints.push(`- Target worker count: ${parsed.workerCount}`);
+  }
+  if (parsed.model) {
+    hints.push(`- Requested worker model: \`${parsed.model}\``);
+  }
+  if (coordinatorModel) {
+    hints.push(`- Coordinator model: \`${coordinatorModel}\``);
+  }
+  if (parsed.workspaceMode) {
+    hints.push(`- Requested worker workspace mode: \`${parsed.workspaceMode}\``);
+  }
+  if (parsed.machineTarget) {
+    const targetLabel =
+      parsed.machineTarget.kind === "local"
+        ? parsed.machineTarget.hostId || "local"
+        : `${parsed.machineTarget.kind}:${parsed.machineTarget.hostId}`;
+    hints.push(`- Requested machine target: \`${targetLabel}\``);
+  }
+  if (context.rootDir) {
+    hints.push(`- Repository root: \`${context.rootDir}\``);
+  }
+
+  const lines = [
+    `You are \`@coordinator\` for swarm \`${context.swarmId}\` (${title}). ${swarmLink}`,
+    "",
+    `Goal: ${parsed.goal || "(see attached context)"}`,
+    ...(hints.length > 0 ? ["", "Launch configuration:", ...hints] : []),
+    "",
+    "Coordinator policy:",
+    "1. Inspect the project structure, relevant files, and tests before creating workers so the work splits cleanly.",
+    "2. Manage the swarm exclusively with the swarm tools: `manage_swarm`, `post_message`, `read_board`, and `swarm_wait`. Never spawn raw agent CLIs, ad-hoc subprocesses, or standalone sessions outside `manage_swarm`.",
+    "3. Spawn focused workers with `manage_swarm(action: \"add\", ...)` using clear role names and strictly non-overlapping file ownership plus concrete verification criteria in each brief.",
+    "4. Publish structured goal, task, and thread facts to the live board via `manage_swarm(action: \"publish_overview\", overview: { version: 1, goal, tasks, threads })` and update task states (`queued` | `active` | `blocked` | `review` | `done` | `failed`) as verified progress occurs.",
+    "5. Coordinate on the board via `post_message`, read updates via `read_board`, and park with `swarm_wait` while waiting for workers instead of polling.",
+    `6. Include the live board link (${swarmLink}) when summarizing status or final results for the user.`,
+  ];
+
+  return lines.join("\n");
+}
+
 export interface BootstrapSwarmOptions {
   rootDir: string;
   title?: string;
   defaultModel?: string;
+  coordinatorModel?: string;
+  sessionId?: string;
+  tabId?: string;
   workspaceMode?: SwarmWorkspaceMode;
   workerBriefs?: string[];
 }
@@ -302,10 +397,14 @@ export async function bootstrapSwarmFromCommand(
   }
 
   const title = deriveSwarmTitle(parsed.goal, parsed.title ?? options.title);
+  const resolvedCoordinatorModel = parsed.coordinatorModel ?? options.coordinatorModel;
   const created = await createSwarm({
     title,
     goal: parsed.goal,
     rootDir: options.rootDir,
+    ...(resolvedCoordinatorModel ? { coordinatorModel: resolvedCoordinatorModel } : {}),
+    ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+    ...(options.tabId ? { tabId: options.tabId } : {}),
   });
 
   const briefs = options.workerBriefs ?? [];
@@ -315,7 +414,7 @@ export async function bootstrapSwarmFromCommand(
   }
 
   const model = parsed.model ?? options.defaultModel;
-  const workspaceMode = options.workspaceMode ?? "share";
+  const workspaceMode = parsed.workspaceMode ?? options.workspaceMode ?? "share";
 
   for (let i = 0; i < count; i += 1) {
     const workerName = `worker-${i + 1}`;

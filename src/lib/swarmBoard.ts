@@ -9,6 +9,66 @@
 
 export type SwarmWorkerState = "working" | "waiting" | "blocked" | "stopped" | "done" | "killed";
 
+export type SwarmWakeMode = "working" | "mentions" | "anything";
+
+export type SwarmOverviewTaskState =
+  | "queued"
+  | "active"
+  | "blocked"
+  | "review"
+  | "done"
+  | "failed";
+
+export interface SwarmOverviewGoal {
+  title: string;
+  line?: string;
+}
+
+export interface SwarmOverviewTaskProgress {
+  done: number;
+  total: number;
+}
+
+export interface SwarmOverviewTask {
+  id: string;
+  title: string;
+  owners: string[];
+  state?: SwarmOverviewTaskState;
+  progress?: SwarmOverviewTaskProgress;
+  note?: string;
+}
+
+export interface SwarmOverviewThread {
+  id: string;
+  title: string;
+  goal?: string;
+  tasks: string[];
+}
+
+export interface SwarmOverview {
+  version: 1;
+  goal?: SwarmOverviewGoal;
+  tasks: SwarmOverviewTask[];
+  threads: SwarmOverviewThread[];
+}
+
+export interface PublishedSwarmOverview {
+  overview: SwarmOverview;
+  revision: number;
+  source: string;
+  updatedAt: string;
+}
+
+export interface SwarmHostStats {
+  adapter?: string;
+  model?: string;
+  modelProvider?: string;
+  busy: boolean;
+  toolEvents: number;
+  toolFailures: number;
+  errors: number | string[];
+}
+
 export type SwarmMachineKind = "local" | "ssh" | "cloud-vm";
 
 /** Cross-machine execution target aligned with TerminalX Phase 1 fleet host IDs. */
@@ -27,6 +87,15 @@ export interface SwarmWorker {
   ownedSlice: string;
   machineTarget: SwarmMachineTarget;
   role?: string;
+  workspaceMode?: "inherit" | "share" | "branch";
+  desiredModel?: string;
+  appliedModel?: string;
+  wakeMode?: SwarmWakeMode;
+  lastReadSeq?: number;
+  lastNudgedSeq?: number;
+  sessionId?: string;
+  tabId?: string;
+  channels?: string[];
   lastActiveAt?: string;
   activeThreadId?: string;
 }
@@ -63,6 +132,10 @@ export interface SwarmBoardState {
   messages: SwarmMessage[];
   /** Highest board sequence number already seen by the current viewer. */
   lastReadSeq: number;
+  /** Structured coordinator-published overview, when present. */
+  overview?: PublishedSwarmOverview | null;
+  /** Live agent-host telemetry for the swarm, when present. */
+  hostStats?: SwarmHostStats | null;
 }
 
 export interface SwarmBoardFilter {
@@ -100,16 +173,20 @@ export interface SwarmThreadGroup {
 export type MessageSegment =
   | { kind: "text"; value: string }
   | { kind: "mention"; value: string; handle: string }
+  | { kind: "channel"; value: string; channel: string }
   | { kind: "seqRef"; value: string; seq: number };
 
 export const GENERAL_THREAD_ID = "general";
 
 const MENTION_BOUNDARY_RE = /(^|[\s(\[{:,;"'`])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
-const TOKEN_RE = /(^|[\s(\[{:,;"'`])(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|#[1-9][0-9]*\b)/g;
+const CHANNEL_MENTION_RE = /(^|[\s(\[{:,;"'`])@#([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
+const TOKEN_RE =
+  /(^|[\s(\[{:,;"'`])(@#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|#[1-9][0-9]*\b)/g;
 const DONE_MARKER_RE = /(?:^|\s)\[done\](?:\s|$)/i;
 
 /** Normalize a worker handle by trimming whitespace, stripping leading `@`, and lowercasing. */
 export function normalizeHandle(raw: string): string {
+  if (typeof raw !== "string") return "";
   return raw.trim().replace(/^@+/, "").toLowerCase();
 }
 
@@ -154,8 +231,35 @@ export function parseDoneMarker(text: string): boolean {
   return DONE_MARKER_RE.test(text);
 }
 
+/** Extract unique normalized `@#channel` mentions from a board message. */
+export function extractChannelMentions(text: string): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  CHANNEL_MENTION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CHANNEL_MENTION_RE.exec(text)) !== null) {
+    const channel = match[2].toLowerCase();
+    if (!seen.has(channel)) {
+      seen.add(channel);
+      ordered.push(channel);
+    }
+  }
+  return ordered;
+}
+
+/** Return the effective model label for a worker (`appliedModel || desiredModel || model`). */
+export function getWorkerEffectiveModel(
+  worker: Pick<SwarmWorker, "model" | "desiredModel" | "appliedModel">,
+): string {
+  const applied = worker.appliedModel?.trim();
+  if (applied) return applied;
+  const desired = worker.desiredModel?.trim();
+  if (desired) return desired;
+  return worker.model?.trim() || "";
+}
+
 /**
- * Split message text into renderable segments (`text`, `@mention`, and `#seq` references)
+ * Split message text into renderable segments (`text`, `@mention`, `@#channel`, and `#seq` references)
  * without losing whitespace or punctuation.
  */
 export function tokenizeMessageContent(text: string): MessageSegment[] {
@@ -173,7 +277,13 @@ export function tokenizeMessageContent(text: string): MessageSegment[] {
       segments.push({ kind: "text", value: text.slice(cursor, tokenStart) });
     }
 
-    if (token.startsWith("@")) {
+    if (token.startsWith("@#")) {
+      segments.push({
+        kind: "channel",
+        value: token,
+        channel: token.slice(2).toLowerCase(),
+      });
+    } else if (token.startsWith("@")) {
       segments.push({
         kind: "mention",
         value: token,

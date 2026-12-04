@@ -305,6 +305,7 @@ pub mod skills;
 mod skill_install;
 pub mod structured_chat;
 pub mod swarm_board;
+pub mod swarm_host;
 pub mod terminal_host;
 pub mod voice_duplex;
 mod store;
@@ -1691,12 +1692,18 @@ pub fn run() {
             swarm_board::commands::swarm_create,
             swarm_board::commands::swarm_list,
             swarm_board::commands::swarm_get_snapshot,
+            swarm_board::commands::swarm_get,
             swarm_board::commands::swarm_add_worker,
+            swarm_board::commands::swarm_switch_model,
             swarm_board::commands::swarm_post_message,
             swarm_board::commands::swarm_read_board,
+            swarm_board::commands::swarm_mark_read,
             swarm_board::commands::swarm_update_plan,
             swarm_board::commands::swarm_update_member_state,
             swarm_board::commands::swarm_kill_worker,
+            swarm_board::commands::swarm_publish_overview,
+            swarm_board::commands::swarm_get_overview,
+            swarm_board::commands::swarm_host_stats,
             voice_duplex::commands::voice_model_status,
             voice_duplex::commands::format_voice_speak_output,
             enterprise_secrets::parse_op_secret_ref,
