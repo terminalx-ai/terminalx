@@ -2545,27 +2545,55 @@ impl SessionManager {
                 }
             });
 
-            let (env, extra_args) = self.build_structured_stdio_env_and_args(
+            let resolved_binary = match &provider {
+                ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi => {
+                    crate::binpath::resolve(provider.default_binary())
+                }
+                _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
+            };
+            let (mut env, extra_args) = self.build_structured_stdio_env_and_args(
                 &provider,
                 &session_id,
                 &tab_id,
                 &entry.cwd,
                 &tab.permission_mode,
             );
+            if !env.contains_key("PATH") {
+                env.insert("PATH".to_string(), crate::binpath::login_path());
+            }
+            let account_key = "local".to_string();
+            let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
+                let agy_cfg =
+                    crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
+                (
+                    Some(agy_cfg.auth_method.as_str().to_string()),
+                    agy_cfg.gcp_project,
+                    agy_cfg.gcp_location,
+                )
+            } else {
+                (None, None, None)
+            };
+
             let config = StructuredSessionConfig {
                 session_id: session_id.clone(),
                 tab_id: tab_id.clone(),
                 provider: provider.clone(),
                 cwd: PathBuf::from(&entry.cwd),
-                binary: None,
+                binary: resolved_binary,
                 model: (!tab.model.is_empty()).then(|| tab.model.clone()),
                 effort: tab.effort.clone(),
                 permission_mode: Some(tab.permission_mode.clone()),
                 provider_session_id: tab.provider_session_id.clone(),
-                account_key: "local".to_string(),
+                account_key,
                 env,
                 extra_args,
                 ollama: None,
+                custom_route: None,
+                auth_method,
+                api_key: None,
+                gcp_project,
+                gcp_location,
+                system_prompt_append: None,
             };
             let info = self.structured_chat.start_session(config, Some(on_event))?;
             rt.engine = Engine::StructuredStdio(TabStructuredState {

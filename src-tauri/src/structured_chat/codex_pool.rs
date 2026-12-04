@@ -21,9 +21,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::structured_chat::provider::{
-    looks_like_auth_error, snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild,
-    StructuredEvent, StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
-    StructuredUsage, ToolCallStatus,
+    apply_login_path, looks_like_auth_error, resolve_command_binary, snapshot_remainder,
+    ProviderCapabilities, ProviderKind, StdioChild, StructuredEvent, StructuredProvider,
+    StructuredSessionConfig, StructuredTurnStatus, StructuredUsage, ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::{
     ResponseCapability, RuntimeQuestionItem, RuntimeQuestionOption, RuntimeRequest,
@@ -127,11 +127,8 @@ pub fn recoverable_codex_resume(error_message: &str) -> bool {
 
 /// Build the `codex app-server` command for structured JSON-RPC stdio.
 pub fn build_codex_app_server_command(config: &StructuredSessionConfig) -> Command {
-    let binary = config
-        .binary
-        .clone()
-        .unwrap_or_else(|| config.provider.default_binary().into());
-    let mut cmd = Command::new(binary);
+    let binary = resolve_command_binary(config.binary.as_ref(), config.provider.default_binary());
+    let mut cmd = Command::new(&binary);
     cmd.current_dir(&config.cwd);
     for arg in &config.extra_args {
         cmd.arg(arg);
@@ -140,6 +137,7 @@ pub fn build_codex_app_server_command(config: &StructuredSessionConfig) -> Comma
     for (k, v) in &config.env {
         cmd.env(k, v);
     }
+    apply_login_path(&mut cmd, &binary, &config.env);
     cmd
 }
 
@@ -1101,8 +1099,15 @@ impl PooledCodexDriver {
             structured_questions: true,
             structured_cancel: true,
             pooled_server: true,
-            ollama_override: false,
+            ollama_override: true,
             uses_pty: false,
+            supports_steering: true,
+            supports_thinking_levels: true,
+            supports_elicitation_forms: false,
+            supports_subagents: false,
+            supports_reactive_wakeups: false,
+            supports_dynamic_models: true,
+            supports_openrouter: true,
         }
     }
 }
@@ -1341,6 +1346,12 @@ mod tests {
             env: Default::default(),
             extra_args: Vec::new(),
             ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
         };
         let mut proto = CodexProtocol::new(&cfg);
         let init = proto.build_initialize();

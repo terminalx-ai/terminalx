@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { secretStoreShort, secretStoreWord } from "@/lib/platform";
 import { invoke } from "@tauri-apps/api/core";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { Check, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, Loader2, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
+import { Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, Loader2, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,8 @@ import type { HarnessInfo } from "@/types/session";
 import { addedAccounts, AgentAccountsSection, useAgentAccountsView } from "./AgentAccounts";
 import { AgentConfigFileRow, AgentExecutableRow, shortPath } from "./AgentExecutable";
 import { OpenCodeAgent } from "./OpenCodeAgent";
-import { AddAcpAgentButton, CustomAgentDetails, isCustomAgent } from "./CustomAcpAgents";
+import { AntigravityAgent } from "./AntigravityAgent";
+import { AcpRegistryButton, AddAcpAgentButton, CustomAgentDetails, isCustomAgent } from "./CustomAcpAgents";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -100,22 +101,94 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
   const [selected, setSelected] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<Record<string, { value: AgentReadiness | null; checking: boolean; refresh: () => Promise<unknown> }>>({});
   const [logins, setLogins] = useState<Record<string, AgentLoginStatus | null>>({});
+  const [scrollEdge, setScrollEdge] = useState({ left: false, right: false });
+  const tabListRef = useRef<HTMLDivElement | null>(null);
   const heard = useCallback((id: string, value: AgentReadiness | null, checking: boolean, refresh: () => Promise<unknown>) => {
     setReadiness((before) => before[id]?.value === value && before[id]?.checking === checking && before[id]?.refresh === refresh ? before : { ...before, [id]: { value, checking, refresh } });
   }, []);
   const loginHeard = useCallback((id: string, status: AgentLoginStatus | null) => setLogins((before) => before[id] === status ? before : { ...before, [id]: status }), []);
   const customOn = useExperimentalSettings()?.customAgents === true;
   const current = harnesses.find((harness) => harness.id === selected) ?? harnesses[0];
+
+  const syncScrollEdge = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setScrollEdge((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    syncScrollEdge();
+    const el = tabListRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncScrollEdge);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [syncScrollEdge, harnesses.length]);
+
+  const scrollTabsBy = useCallback((delta: number) => {
+    const el = tabListRef.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: "smooth" });
+  }, []);
+
+  const selectHarness = useCallback((id: string) => {
+    setSelected(id);
+    requestAnimationFrame(() => {
+      const btn = tabListRef.current?.querySelector<HTMLElement>(`[data-harness-tab="${CSS.escape(id)}"]`);
+      btn?.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    });
+  }, []);
+
   if (!current) return <p className="text-xs text-faint">Looking for agents…</p>;
+  const maskStyle = scrollEdge.left && scrollEdge.right
+    ? { maskImage: "linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent)", WebkitMaskImage: "linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent)" }
+    : scrollEdge.right
+      ? { maskImage: "linear-gradient(to right, black calc(100% - 28px), transparent)", WebkitMaskImage: "linear-gradient(to right, black calc(100% - 28px), transparent)" }
+      : scrollEdge.left
+        ? { maskImage: "linear-gradient(to right, transparent, black 24px)", WebkitMaskImage: "linear-gradient(to right, transparent, black 24px)" }
+        : undefined;
+
   return <div>
     {harnesses.map((harness) => <Probe key={`${harness.id}:${checkRun}`} id={harness.id} onChange={heard} />)}
     <div className="mt-3 flex items-center border-b border-hairline">
-      <div role="tablist" aria-label="Agents" className="flex min-w-0 items-center overflow-x-auto">
+      {scrollEdge.left && (
+        <Button
+          size="xs"
+          variant="ghost"
+          aria-label="Scroll agents left"
+          className="mr-1 h-7 w-6 shrink-0 px-0 text-muted-foreground"
+          onClick={() => scrollTabsBy(-220)}
+        >
+          <ChevronLeft className="size-3.5" />
+        </Button>
+      )}
+      <div
+        ref={tabListRef}
+        role="tablist"
+        aria-label="Agents"
+        onScroll={syncScrollEdge}
+        style={maskStyle}
+        className="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {harnesses.map((harness) => <AgentTabButton key={harness.id} harness={harness} selected={harness.id === current.id}
-          readiness={readiness[harness.id]} login={logins[harness.id] ?? null} onSelect={() => setSelected(harness.id)} />)}
+          readiness={readiness[harness.id]} login={logins[harness.id] ?? null} onSelect={() => selectHarness(harness.id)} />)}
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1 pb-1 pl-3">
-        {customOn && <AddAcpAgentButton onAdded={setSelected} />}
+      {scrollEdge.right && (
+        <Button
+          size="xs"
+          variant="ghost"
+          aria-label="Scroll agents right"
+          className="ml-1 h-7 w-6 shrink-0 px-0 text-muted-foreground"
+          onClick={() => scrollTabsBy(220)}
+        >
+          <ChevronRight className="size-3.5" />
+        </Button>
+      )}
+      <div className="ml-2 flex shrink-0 items-center gap-1 border-l border-hairline pb-1 pl-2.5">
+        <AcpRegistryButton onSelectBuiltIn={selectHarness} />
+        {customOn && <AddAcpAgentButton onAdded={selectHarness} />}
         <Button size="xs" variant="ghost" className="text-xs" disabled={busy} onClick={onRecheck}>
           {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Re-check
         </Button>
@@ -147,7 +220,7 @@ function AgentTabButton({ harness, selected, readiness, login, onSelect }: {
   const ready = !run && (usingKey ? login.verified?.ok !== false && !login.problem : readiness?.value?.state === "ready");
   const busy = readiness?.checking || run?.phase === "running" || run?.phase === "checking";
   const state = run ? runBadge(run) : busy ? "Checking…" : usingKey ? "Using an API key" : (isCustomAgent(harness.id) ? CUSTOM_BADGES : BADGES)[readiness?.value?.state ?? "unknown"];
-  return <button type="button" role="tab" aria-selected={selected} aria-label={`${harness.name}: ${state}`} title={state} onClick={onSelect}
+  return <button type="button" role="tab" data-harness-tab={harness.id} aria-selected={selected} aria-label={`${harness.name}: ${state}`} title={state} onClick={onSelect}
     className={cn("mr-5 flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
       selected ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
     <AgentMark id={harness.id} className="size-3.5" decorative />
@@ -166,6 +239,7 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
   const checking = readiness?.checking ?? true;
   const recheck = () => { void refreshHarnesses().then(() => readiness?.refresh()).catch(() => readiness?.refresh()); };
   if (harness.id === "opencode") return <OpenCodeAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />;
+  if (harness.id === "antigravity") return <AntigravityAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />;
   if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} checkRun={checkRun} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
   const custom = isCustomAgent(harness.id);
   return <div>

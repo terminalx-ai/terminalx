@@ -1,0 +1,861 @@
+//! Pure, unit-testable JSON-RPC 2.0 ACP v1/v2 state machine parameterized by
+//! an [`AcpDialect`].
+//!
+//! Lifecycle:
+//! `Initialize (v2 -> v1 fallback)` -> optional `Authenticate` ->
+//! `SessionResume` (if resuming & supported, fallback `SessionLoad`, fallback `SessionNew`) ->
+//! `SetConfigOption` (model / thinking_level / mode) ->
+//! `Prompt` (with concurrent mid-turn steering when supported) ->
+//! `PostSettleReactive` (when `reactive_wakeups` is enabled).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::structured_chat::acp::dialect::{
+    build_runtime_request, encode_request_response, extract_thinking_config, AcpDialect,
+    DialectNotification, DialectRequest, PermissionDisposition, SessionLossDisposition,
+};
+use crate::structured_chat::acp::dialects::dialect_for;
+use crate::structured_chat::provider::{
+    looks_like_auth_error, DiscoveredModel, ProviderKind, StructuredEvent, StructuredSessionConfig,
+    StructuredTurnStatus, StructuredUsage, ToolCallStatus,
+};
+use crate::structured_chat::runtime_request::RuntimeRequestResolution;
+
+/// Output from [`AcpProtocol::parse_frame`].
+#[derive(Debug, Default)]
+pub struct AcpParseOutput {
+    pub events: Vec<StructuredEvent>,
+    pub outbound_frames: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenAttempt {
+    Resume,
+    Load,
+    New,
+}
+
+/// Pure JSON-RPC 2.0 ACP v1/v2 protocol machine.
+pub struct AcpProtocol {
+    session_key: String,
+    config: StructuredSessionConfig,
+    dialect: Arc<dyn AcpDialect>,
+    session_id: Option<String>,
+    next_id: u64,
+    pending_init_id: Option<u64>,
+    pending_auth_id: Option<u64>,
+    pending_open_id: Option<(u64, OpenAttempt)>,
+    pending_config_ids: VecDeque<u64>,
+    pending_prompt_id: Option<u64>,
+    queued_prompts: VecDeque<String>,
+    pending_requests: HashMap<String, (Value, DialectRequest)>,
+    initialized: bool,
+    init_result: Value,
+    supports_load_session: bool,
+    supports_resume_session: bool,
+    advertised_modes: Vec<String>,
+    discovered_models: Vec<DiscoveredModel>,
+    last_assistant_text: String,
+    turn_usage: Option<StructuredUsage>,
+}
+
+impl AcpProtocol {
+    pub fn new(config: &StructuredSessionConfig) -> Self {
+        let dialect = dialect_for(&config.provider);
+        Self {
+            session_key: format!("{}:{}", config.session_id, config.tab_id),
+            config: config.clone(),
+            dialect,
+            session_id: config.provider_session_id.clone(),
+            next_id: 1,
+            pending_init_id: None,
+            pending_auth_id: None,
+            pending_open_id: None,
+            pending_config_ids: VecDeque::new(),
+            pending_prompt_id: None,
+            queued_prompts: VecDeque::new(),
+            pending_requests: HashMap::new(),
+            initialized: false,
+            init_result: Value::Null,
+            supports_load_session: false,
+            supports_resume_session: false,
+            advertised_modes: Vec::new(),
+            discovered_models: Vec::new(),
+            last_assistant_text: String::new(),
+            turn_usage: None,
+        }
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub fn discovered_models(&self) -> &[DiscoveredModel] {
+        &self.discovered_models
+    }
+
+    pub fn dialect(&self) -> &Arc<dyn AcpDialect> {
+        &self.dialect
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Build the ACP `initialize` handshake request.
+    pub fn build_initialize(&mut self) -> Value {
+        let id = self.alloc_id();
+        self.pending_init_id = Some(id);
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": self.dialect.protocol_version(),
+                "clientInfo": {
+                    "name": "terminalx",
+                    "title": "TerminalX",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "clientCapabilities": self.dialect.client_capabilities(),
+            }
+        })
+    }
+
+    fn build_authenticate(&mut self, method_id: &str) -> Value {
+        let id = self.alloc_id();
+        self.pending_auth_id = Some(id);
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "authenticate",
+            "params": {
+                "methodId": method_id,
+            }
+        })
+    }
+
+    /// Build `session/resume`, `session/load`, or `session/new` according to
+    /// saved `session_id`, dialect preference, and agent capabilities.
+    pub fn build_open_session(&mut self) -> Value {
+        let spec = self.dialect.launch_spec();
+        if let Some(sid) = self
+            .session_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        {
+            if spec.prefer_resume && self.supports_resume_session {
+                return self.build_open_attempt(OpenAttempt::Resume, Some(&sid));
+            }
+            if self.supports_load_session {
+                return self.build_open_attempt(OpenAttempt::Load, Some(&sid));
+            }
+        }
+        self.build_open_attempt(OpenAttempt::New, None)
+    }
+
+    fn build_open_attempt(&mut self, attempt: OpenAttempt, sid: Option<&str>) -> Value {
+        let id = self.alloc_id();
+        self.pending_open_id = Some((id, attempt));
+        let cwd = self.config.cwd.to_string_lossy().into_owned();
+        let meta = self.dialect.session_meta(&self.init_result, &self.config);
+        let mut params = match (attempt, sid) {
+            (OpenAttempt::Resume, Some(s)) => json!({
+                "sessionId": s,
+                "cwd": cwd,
+                "mcpServers": [],
+            }),
+            (OpenAttempt::Load, Some(s)) => json!({
+                "sessionId": s,
+                "cwd": cwd,
+                "mcpServers": [],
+            }),
+            _ => json!({
+                "cwd": cwd,
+                "mcpServers": [],
+            }),
+        };
+        if let Some(m) = meta {
+            params["_meta"] = m;
+        }
+        let method = match attempt {
+            OpenAttempt::Resume => "session/resume",
+            OpenAttempt::Load => "session/load",
+            OpenAttempt::New => "session/new",
+        };
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        })
+    }
+
+    fn build_set_config_option(&mut self, config_id: &str, value: &str) -> Option<Value> {
+        let sid = self.session_id.clone()?;
+        let id = self.alloc_id();
+        self.pending_config_ids.push_back(id);
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/set_config_option",
+            "params": {
+                "sessionId": sid,
+                "configId": config_id,
+                "value": value,
+            }
+        }))
+    }
+
+    fn build_set_mode(&mut self, mode_id: &str) -> Option<Value> {
+        let sid = self.session_id.clone()?;
+        let id = self.alloc_id();
+        self.pending_config_ids.push_back(id);
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/set_mode",
+            "params": {
+                "sessionId": sid,
+                "modeId": mode_id,
+            }
+        }))
+    }
+
+    /// Build a `session/prompt` request (or queue until handshake/config settles).
+    /// When a prompt is already active and the dialect supports concurrent steering
+    /// (e.g. `agy acp >= 1.5.0`), sends the concurrent `session/prompt` immediately!
+    pub fn build_prompt(&mut self, prompt: &str) -> Option<Value> {
+        let Some(sid) = self.session_id.clone() else {
+            self.queued_prompts.push_back(prompt.to_string());
+            return None;
+        };
+        if !self.pending_config_ids.is_empty() {
+            self.queued_prompts.push_back(prompt.to_string());
+            return None;
+        }
+        if self.pending_prompt_id.is_some() && !self.dialect.launch_spec().prompt_steers {
+            self.queued_prompts.push_back(prompt.to_string());
+            return None;
+        }
+        let id = self.alloc_id();
+        self.pending_prompt_id = Some(id);
+        self.last_assistant_text.clear();
+        self.turn_usage = None;
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": prompt }],
+            }
+        }))
+    }
+
+    /// Build a clean structured cancellation notification (`session/cancel`),
+    /// also cancelling any pending permission/elicitation requests cleanly.
+    pub fn build_cancel(&mut self) -> Option<Value> {
+        let sid = self.session_id.as_deref()?;
+        Some(json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": sid },
+        }))
+    }
+
+    /// Build cancel replies for any open pending requests when cancelling a turn
+    /// (required by Antigravity & Devin so the child does not stay blocked).
+    pub fn drain_cancelled_requests(&mut self) -> Vec<Value> {
+        self.pending_requests
+            .drain()
+            .map(|(_, (wire_id, req))| {
+                encode_request_response(
+                    wire_id,
+                    &req,
+                    &RuntimeRequestResolution::Deny {
+                        message: Some("Cancelled by user".into()),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Build the JSON-RPC response for a pending approval, `interaction_*`
+    /// question, or `elicitation/create` form.
+    pub fn build_permission_response(
+        &mut self,
+        request_id: &str,
+        resolution: &RuntimeRequestResolution,
+    ) -> Option<Value> {
+        let (wire_id, req) = self.pending_requests.remove(request_id)?;
+        Some(encode_request_response(wire_id, &req, resolution))
+    }
+
+    fn flush_queued_prompt(&mut self, out: &mut AcpParseOutput) {
+        if self.pending_config_ids.is_empty() && self.pending_prompt_id.is_none() {
+            if let Some(prompt) = self.queued_prompts.pop_front() {
+                if let Some(frame) = self.build_prompt(&prompt) {
+                    out.outbound_frames.push(frame);
+                }
+            }
+        }
+    }
+
+    /// Parse one decoded JSON frame from stdout.
+    pub fn parse_frame(&mut self, v: &Value, now_ms: u64) -> AcpParseOutput {
+        let mut out = AcpParseOutput::default();
+
+        // 1. JSON-RPC error responses
+        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            let code = err["code"].as_i64().unwrap_or(-32603);
+            let msg = err["message"]
+                .as_str()
+                .unwrap_or("ACP request failed")
+                .to_string();
+            let data = err.get("data");
+            let id = v["id"].as_u64();
+
+            // Fallback chain on `session/resume` -> `session/load` -> `session/new`
+            if let Some((open_id, attempt)) = self.pending_open_id {
+                if id == Some(open_id) {
+                    self.pending_open_id = None;
+                    match attempt {
+                        OpenAttempt::Resume if self.supports_load_session => {
+                            if let Some(sid) = self.session_id.clone() {
+                                out.outbound_frames
+                                    .push(self.build_open_attempt(OpenAttempt::Load, Some(&sid)));
+                                return out;
+                            }
+                        }
+                        OpenAttempt::Resume | OpenAttempt::Load => {
+                            self.session_id = None;
+                            out.outbound_frames
+                                .push(self.build_open_attempt(OpenAttempt::New, None));
+                            return out;
+                        }
+                        OpenAttempt::New => {}
+                    }
+                }
+            }
+
+            // Config option failures are non-fatal: continue flushing any queued prompt.
+            if let Some(req_id) = id {
+                if let Some(pos) = self.pending_config_ids.iter().position(|x| *x == req_id) {
+                    self.pending_config_ids.remove(pos);
+                    out.events.push(StructuredEvent::Status {
+                        text: format!("Skipped unsupported provider option: {msg}"),
+                    });
+                    self.flush_queued_prompt(&mut out);
+                    return out;
+                }
+            }
+
+            if id.is_some() && id == self.pending_prompt_id {
+                self.pending_prompt_id = None;
+            }
+            if id.is_some() && id == self.pending_auth_id {
+                self.pending_auth_id = None;
+            }
+
+            // Check for poisoned / lost session (e.g. Antigravity Corrupted thought signature).
+            if self.dialect.classify_session_loss(code, &msg, data)
+                == SessionLossDisposition::RebuildSession
+            {
+                self.session_id = None;
+            }
+
+            if code == -32000 || looks_like_auth_error(&msg) {
+                out.events.push(StructuredEvent::AuthRequired {
+                    provider: self.config.provider.as_str().to_string(),
+                    message: msg,
+                    retry_attempts: 1,
+                });
+            } else {
+                out.events.push(StructuredEvent::TurnFailed {
+                    turn_id: None,
+                    message: msg,
+                    recoverable: true,
+                });
+            }
+            return out;
+        }
+
+        // 2. JSON-RPC result responses
+        if let Some(id) = v["id"].as_u64() {
+            if let Some(result) = v.get("result") {
+                if v.get("method").is_none() {
+                    if Some(id) == self.pending_init_id {
+                        self.pending_init_id = None;
+                        self.initialized = true;
+                        self.init_result = result.clone();
+                        self.supports_load_session = result["agentCapabilities"]["loadSession"]
+                            .as_bool()
+                            .unwrap_or(false);
+                        self.supports_resume_session = result["agentCapabilities"]
+                            ["sessionCapabilities"]["resume"]
+                            .is_object()
+                            || result["agentCapabilities"]["sessionCapabilities"]["resume"]
+                                .as_bool()
+                                .unwrap_or(false);
+
+                        if let Some(compat_warning) = self
+                            .dialect
+                            .check_version_compatibility(result["agentInfo"]["version"].as_str())
+                        {
+                            out.events.push(StructuredEvent::Status {
+                                text: compat_warning,
+                            });
+                        }
+
+                        let advertised_auth: Vec<String> = result["authMethods"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                            .collect();
+
+                        if let Some(auth_id) =
+                            self.dialect.select_auth_method(&advertised_auth, &self.config)
+                        {
+                            out.outbound_frames.push(self.build_authenticate(&auth_id));
+                        } else {
+                            out.outbound_frames.push(self.build_open_session());
+                        }
+                        return out;
+                    }
+
+                    if Some(id) == self.pending_auth_id {
+                        self.pending_auth_id = None;
+                        out.outbound_frames.push(self.build_open_session());
+                        return out;
+                    }
+
+                    if let Some((open_id, _)) = self.pending_open_id {
+                        if id == open_id {
+                            self.pending_open_id = None;
+                            if let Some(sid) = result["sessionId"].as_str() {
+                                self.session_id = Some(sid.to_string());
+                            }
+                            self.advertised_modes = result["modes"]["availableModes"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                                .collect();
+
+                            let models = self.dialect.extract_models(result);
+                            let cfg_opts = result["configOptions"]
+                                .as_array()
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let (thinking_levels, current_thinking) =
+                                extract_thinking_config(cfg_opts);
+                            let current_model = models
+                                .iter()
+                                .find(|m| m.is_default)
+                                .map(|m| m.id.clone());
+                            self.discovered_models = models.clone();
+
+                            if !models.is_empty()
+                                || !thinking_levels.is_empty()
+                                || !self.advertised_modes.is_empty()
+                            {
+                                out.events.push(StructuredEvent::ConfigOptionsUpdated {
+                                    models,
+                                    current_model: current_model.clone(),
+                                    thinking_levels,
+                                    current_thinking,
+                                    modes: self.advertised_modes.clone(),
+                                });
+                            }
+
+                            out.events.push(StructuredEvent::TurnStarted {
+                                turn_id: None,
+                                provider_session_id: self.session_id.clone(),
+                                model: self.config.model.clone().or(current_model),
+                            });
+
+                            // Apply desired model, effort/thinking level, and permission mode.
+                            if let Some(model) = self
+                                .config
+                                .model
+                                .clone()
+                                .filter(|m| !m.trim().is_empty() && m != "default")
+                            {
+                                if let Some(frame) = self.build_set_config_option("model", &model) {
+                                    out.outbound_frames.push(frame);
+                                }
+                            }
+                            if let Some(effort) = self
+                                .config
+                                .effort
+                                .clone()
+                                .filter(|e| !e.trim().is_empty())
+                            {
+                                let thought_id = cfg_opts
+                                    .iter()
+                                    .find(|o| o["category"].as_str() == Some("thought_level"))
+                                    .and_then(|o| o["id"].as_str())
+                                    .unwrap_or("thinking_level");
+                                if let Some(frame) =
+                                    self.build_set_config_option(thought_id, &effort)
+                                {
+                                    out.outbound_frames.push(frame);
+                                }
+                            }
+                            if let Some(desired_mode) = self
+                                .config
+                                .permission_mode
+                                .clone()
+                                .filter(|m| !m.trim().is_empty())
+                            {
+                                if let Some(native_mode) = self
+                                    .dialect
+                                    .map_permission_mode(&desired_mode, &self.advertised_modes)
+                                {
+                                    if let Some(frame) = self.build_set_mode(&native_mode) {
+                                        out.outbound_frames.push(frame);
+                                    }
+                                }
+                            }
+
+                            self.flush_queued_prompt(&mut out);
+                            return out;
+                        }
+                    }
+
+                    if let Some(pos) = self.pending_config_ids.iter().position(|x| *x == id) {
+                        self.pending_config_ids.remove(pos);
+                        if result.get("configOptions").is_some() {
+                            let models = self.dialect.extract_models(result);
+                            let cfg_opts = result["configOptions"]
+                                .as_array()
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let (thinking_levels, current_thinking) =
+                                extract_thinking_config(cfg_opts);
+                            let current_model = models
+                                .iter()
+                                .find(|m| m.is_default)
+                                .map(|m| m.id.clone());
+                            if !models.is_empty() {
+                                self.discovered_models = models.clone();
+                            }
+                            out.events.push(StructuredEvent::ConfigOptionsUpdated {
+                                models,
+                                current_model,
+                                thinking_levels,
+                                current_thinking,
+                                modes: self.advertised_modes.clone(),
+                            });
+                        }
+                        self.flush_queued_prompt(&mut out);
+                        return out;
+                    }
+
+                    if Some(id) == self.pending_prompt_id {
+                        self.pending_prompt_id = None;
+                        let stop_reason = result["stopReason"].as_str().unwrap_or("end_turn");
+                        if let Some(failure_msg) = self
+                            .dialect
+                            .detect_turn_failure_notice(&self.last_assistant_text, stop_reason)
+                        {
+                            if failure_msg.contains("Corrupted thought signature")
+                                || failure_msg.contains("Failed to rebuild agent:")
+                            {
+                                self.session_id = None;
+                            }
+                            out.events.push(StructuredEvent::TurnFailed {
+                                turn_id: None,
+                                message: failure_msg,
+                                recoverable: true,
+                            });
+                        } else {
+                            let status = if matches!(
+                                stop_reason,
+                                "cancelled" | "canceled" | "interrupted"
+                            ) {
+                                StructuredTurnStatus::Interrupted
+                            } else {
+                                StructuredTurnStatus::Completed
+                            };
+                            out.events.push(StructuredEvent::TurnCompleted {
+                                turn_id: None,
+                                status,
+                                final_text: None,
+                                usage: self.turn_usage.take(),
+                            });
+                        }
+                        self.flush_queued_prompt(&mut out);
+                        return out;
+                    }
+                }
+            }
+        }
+
+        // 3. Notifications & provider-to-client requests
+        let method = v["method"].as_str().unwrap_or("");
+        let params = &v["params"];
+
+        // Check dialect custom notification mapping first (e.g. antigravity/session/child_update).
+        if v.get("id").is_none() {
+            if let Some(mapped) = self.dialect.map_notification(method, params) {
+                match mapped {
+                    DialectNotification::Ignore => return out,
+                    DialectNotification::Events(events) => {
+                        out.events.extend(events);
+                        return out;
+                    }
+                }
+            }
+        }
+
+        match method {
+            "session/update" => {
+                let mut update = params["update"].clone();
+                match update["sessionUpdate"].as_str().unwrap_or("") {
+                    "agent_message_chunk" => {
+                        if let Some(text) = update["content"]["text"]
+                            .as_str()
+                            .filter(|t| !t.is_empty())
+                        {
+                            if let Some(cause) = self.dialect.detect_retry_notice(text) {
+                                out.events.push(StructuredEvent::RetryNotice { cause });
+                            } else {
+                                self.last_assistant_text.push_str(text);
+                                out.events.push(StructuredEvent::TokenDelta {
+                                    text: text.to_string(),
+                                    block_id: None,
+                                });
+                            }
+                        }
+                    }
+                    "agent_thought_chunk" => {
+                        if let Some(text) = update["content"]["text"]
+                            .as_str()
+                            .filter(|t| !t.is_empty())
+                        {
+                            out.events.push(StructuredEvent::ThinkingDelta {
+                                text: text.to_string(),
+                                block_id: None,
+                            });
+                        }
+                    }
+                    "tool_call" => {
+                        self.dialect.normalize_tool_update(&mut update);
+                        let call_id = update["toolCallId"].as_str().unwrap_or("").to_string();
+                        let raw_input =
+                            update.get("rawInput").cloned().unwrap_or_else(|| json!({}));
+                        if !self.dialect.include_tool_call(&call_id, &raw_input) {
+                            return out;
+                        }
+                        let name = if update["kind"].as_str() == Some("execute") {
+                            "execute".to_string()
+                        } else {
+                            update["title"]
+                                .as_str()
+                                .or_else(|| update["kind"].as_str())
+                                .unwrap_or("Tool")
+                                .to_string()
+                        };
+                        out.events.push(StructuredEvent::ToolUse {
+                            call_id,
+                            name,
+                            input: raw_input,
+                            status: ToolCallStatus::Running,
+                        });
+                    }
+                    "tool_call_update" => {
+                        self.dialect.normalize_tool_update(&mut update);
+                        let call_id = update["toolCallId"].as_str().unwrap_or("").to_string();
+                        let raw_input =
+                            update.get("rawInput").cloned().unwrap_or_else(|| json!({}));
+                        if !self.dialect.include_tool_call(&call_id, &raw_input) {
+                            return out;
+                        }
+                        let status = update["status"].as_str().unwrap_or("");
+                        if matches!(status, "completed" | "failed" | "error") {
+                            let exit_code = update["rawOutput"]["exitCode"]
+                                .as_i64()
+                                .and_then(|c| i32::try_from(c).ok());
+                            let output = update["rawOutput"]["stdout"]
+                                .as_str()
+                                .or_else(|| update["rawOutput"].as_str())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    update["content"]
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter_map(|c| c["content"]["text"].as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                });
+                            out.events.push(StructuredEvent::ToolResult {
+                                call_id,
+                                output,
+                                is_error: status != "completed",
+                                exit_code,
+                            });
+                        }
+                    }
+                    "available_commands_update" => {
+                        let commands: Vec<String> = update["availableCommands"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|c| c["name"].as_str().map(str::to_owned))
+                            .collect();
+                        if !commands.is_empty() {
+                            out.events
+                                .push(StructuredEvent::SlashCommandsUpdated { commands });
+                        }
+                    }
+                    "config_option_update" => {
+                        let models = self.dialect.extract_models(&update);
+                        let cfg_opts = update["configOptions"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let (thinking_levels, current_thinking) = extract_thinking_config(cfg_opts);
+                        let current_model =
+                            models.iter().find(|m| m.is_default).map(|m| m.id.clone());
+                        if !models.is_empty() {
+                            self.discovered_models = models.clone();
+                        }
+                        out.events.push(StructuredEvent::ConfigOptionsUpdated {
+                            models,
+                            current_model,
+                            thinking_levels,
+                            current_thinking,
+                            modes: self.advertised_modes.clone(),
+                        });
+                    }
+                    "usage_update" => {
+                        let usage = StructuredUsage {
+                            input_tokens: update["inputTokens"]
+                                .as_u64()
+                                .or_else(|| update["usage"]["inputTokens"].as_u64()),
+                            output_tokens: update["outputTokens"]
+                                .as_u64()
+                                .or_else(|| update["usage"]["outputTokens"].as_u64()),
+                            cache_read_tokens: update["cacheReadTokens"]
+                                .as_u64()
+                                .or_else(|| update["usage"]["cacheReadTokens"].as_u64()),
+                            cache_write_tokens: update["cacheWriteTokens"]
+                                .as_u64()
+                                .or_else(|| update["usage"]["cacheWriteTokens"].as_u64()),
+                            context_used: update["used"]
+                                .as_u64()
+                                .or_else(|| update["contextUsed"].as_u64()),
+                            context_window: update["size"]
+                                .as_u64()
+                                .or_else(|| update["contextWindow"].as_u64()),
+                            cost_usd: update["cost"]["amount"].as_f64(),
+                        };
+                        self.turn_usage = Some(usage);
+                    }
+                    _ => {}
+                }
+            }
+            "session/request_permission" | "elicitation/create" if v.get("id").is_some() => {
+                let wire_id = v["id"].clone();
+                let req_id = wire_id
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| wire_id.to_string());
+
+                let dialect_req = self.dialect.classify_request(method, params).unwrap_or_else(|| {
+                    let options = params["options"].as_array().cloned().unwrap_or_default();
+                    let tool_name = params["toolCall"]["title"]
+                        .as_str()
+                        .or_else(|| params["toolCall"]["kind"].as_str())
+                        .unwrap_or("tool action")
+                        .to_string();
+                    DialectRequest::Approval {
+                        title: format!("Allow {tool_name}?"),
+                        tool_name,
+                        tool_use_id: params["toolCall"]["toolCallId"].as_str().map(str::to_owned),
+                        input: params["toolCall"]
+                            .get("rawInput")
+                            .cloned()
+                            .unwrap_or_else(|| json!({})),
+                        options,
+                        allow_always_warning: None,
+                    }
+                });
+
+                // Apply client-side auto-approval policy for non-question approvals.
+                if matches!(dialect_req, DialectRequest::Approval { .. }) {
+                    let desired_mode = self
+                        .config
+                        .permission_mode
+                        .as_deref()
+                        .unwrap_or("default");
+                    match self
+                        .dialect
+                        .permission_auto_disposition(desired_mode, params)
+                    {
+                        PermissionDisposition::AllowOnce => {
+                            out.outbound_frames.push(encode_request_response(
+                                wire_id,
+                                &dialect_req,
+                                &RuntimeRequestResolution::AllowOnce,
+                            ));
+                            return out;
+                        }
+                        PermissionDisposition::Deny => {
+                            out.outbound_frames.push(encode_request_response(
+                                wire_id,
+                                &dialect_req,
+                                &RuntimeRequestResolution::Deny {
+                                    message: Some("Denied by permission policy".into()),
+                                },
+                            ));
+                            return out;
+                        }
+                        PermissionDisposition::Ask => {}
+                    }
+                }
+
+                let runtime_req = build_runtime_request(
+                    req_id.clone(),
+                    self.session_key.clone(),
+                    self.session_id
+                        .clone()
+                        .unwrap_or_else(|| self.session_key.clone()),
+                    &dialect_req,
+                    now_ms,
+                );
+                self.pending_requests.insert(req_id, (wire_id, dialect_req));
+                out.events.push(StructuredEvent::RuntimeRequest {
+                    request: runtime_req,
+                });
+            }
+            m if v.get("id").is_some() && !m.is_empty() => {
+                out.outbound_frames.push(json!({
+                    "jsonrpc": "2.0",
+                    "id": v["id"],
+                    "error": {
+                        "code": -32601,
+                        "message": format!("Unsupported ACP client method: {m}"),
+                    }
+                }));
+            }
+            _ => {}
+        }
+
+        out
+    }
+
+    pub fn provider_kind(&self) -> &ProviderKind {
+        &self.config.provider
+    }
+}

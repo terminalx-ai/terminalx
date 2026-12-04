@@ -1,9 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2, Pencil, Plus, Trash2 } from "@/icons";
+import { BookOpen, Globe, Loader2, Pencil, Plus, Search, Trash2 } from "@/icons";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { customAgents, errorMessage, type CustomAgent, type CustomAgentDraft, type CustomAgentListed } from "@/lib/api";
+import {
+  acpRegistry,
+  customAgents,
+  errorMessage,
+  type AcpRegistryEntry,
+  type CustomAgent,
+  type CustomAgentDraft,
+  type CustomAgentListed,
+} from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { refreshHarnesses } from "@/lib/sessions";
 import type { HarnessInfo } from "@/types/session";
@@ -18,7 +27,12 @@ export function isCustomAgent(id: string): boolean {
 /** The variables TerminalX sets for every tab itself; an agent cannot set them. */
 const RESERVED_VARIABLES = ["RACCOON_SESSION_ID", "RACCOON_TAB_ID", "TERMINALX_NEXT_SOCKET", "TERMINALX_NEXT_TOKEN", "RACCOON_HOOK_TOKEN", "TERMINALX_HOME", "RACCOON_HOME", "PATH", "TERMINALX_PORT", "TERMINALX_PORTS"];
 /** The agents TerminalX has built in: a custom agent cannot take their names. */
-const BUILT_IN_NAMES = ["Claude Code", "Codex", "Cursor", "OpenCode"];
+const BUILT_IN_NAMES = [
+  "Claude Code", "Codex", "Antigravity", "Cursor", "OpenCode", "Pi", "omp",
+  "Grok Build", "Gemini CLI", "GitHub Copilot", "Kiro", "Hermes Agent",
+  "Goose", "Cline", "Devin", "Kimi", "Kilo Code", "Qwen Code", "Droid",
+  "Auggie", "MiMo", "CodeBuddy", "dsh", "fx",
+];
 const MAX_NAME = 40;
 // The approval shows every argument in full, so there are at most 12, each at most 200 characters.
 const MAX_ARGS = 12;
@@ -227,4 +241,130 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
     <dt className="text-muted-foreground">{label}</dt>
     <dd className="break-all">{children}</dd>
   </div>;
+}
+
+/** Settings → Agents: browse built-in & official ACP Registry harnesses (including OpenRouter-capable agents). */
+export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [entries, setEntries] = useState<AcpRegistryEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setLoading(true);
+    setError(null);
+    acpRegistry
+      .list(true)
+      .then((list) => {
+        if (live) setEntries(list);
+      })
+      .catch((e) => {
+        if (live) setError(errorMessage(e));
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [open]);
+
+  const q = query.trim().toLowerCase();
+  const filtered = entries.filter(
+    (e) =>
+      !q ||
+      e.name.toLowerCase().includes(q) ||
+      e.id.toLowerCase().includes(q) ||
+      e.description.toLowerCase().includes(q) ||
+      (q.includes("openrouter") && e.supportsOpenrouter),
+  );
+
+  return (
+    <>
+      <Button size="xs" variant="ghost" className="text-xs" onClick={() => setOpen(true)}>
+        <Globe /> ACP Registry
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent width="max-w-[38rem]" className="p-0">
+          <div className="px-5 pt-5">
+            <DialogTitle className="text-sm font-semibold">ACP Harness Registry</DialogTitle>
+            <DialogDescription className="mt-1 text-xs text-muted-foreground">
+              Built-in Multi-harness dialects (Antigravity, OpenCode, Pi, Grok, Gemini CLI, Copilot, Hermes, Goose, Cline, Devin) and official ACP Registry agents.
+            </DialogDescription>
+            <div className="relative mt-3">
+              <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+              <input
+                aria-label="Search ACP harnesses"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search harnesses or type 'openrouter'…"
+                className="h-8 w-full rounded-md border border-hairline bg-background pl-8 pr-2.5 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+              />
+            </div>
+          </div>
+          <div className="mt-3 max-h-[24rem] overflow-y-auto border-t border-hairline px-5 py-2">
+            {loading && (
+              <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" /> Loading ACP Registry…
+              </div>
+            )}
+            {error && <p className="py-2 text-xs text-destructive">{error}</p>}
+            {!loading && filtered.length === 0 && (
+              <p className="py-4 text-xs text-muted-foreground">No matching ACP harnesses found.</p>
+            )}
+            <div className="divide-y divide-hairline">
+              {filtered.map((entry) => (
+                <div key={entry.id} className="flex items-start gap-3 py-2.5 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-medium">{entry.name}</span>
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        {entry.command} {entry.args.join(" ")}
+                      </span>
+                      {entry.supportsOpenrouter && (
+                        <span className="rounded bg-accent/12 px-1.5 py-0.5 text-2xs font-medium text-accent">
+                          OpenRouter
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-2xs text-muted-foreground">{entry.description}</p>
+                    {entry.installHint && (
+                      <p className="mt-1 truncate font-mono text-2xs text-faint">{entry.installHint}</p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {entry.homepage && (
+                      <Button size="xs" variant="ghost" onClick={() => void openExternalWebUrl(entry.homepage!)}>
+                        <BookOpen />
+                      </Button>
+                    )}
+                    {entry.builtIn && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => {
+                          onSelectBuiltIn(entry.id);
+                          setOpen(false);
+                        }}
+                      >
+                        Open
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="flex justify-end border-t border-hairline px-5 py-3">
+            <Button size="sm" variant="outline" onClick={() => setOpen(false)}>
+              Close
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }
