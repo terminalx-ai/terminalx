@@ -15,6 +15,7 @@ import {
   evaluateChannelDowngrade,
   invokeEvaluateReleaseRollout,
   invokePlanRemoteUpdate,
+  normalizeVersion,
   sha256Bytes,
 } from "./releaseSafety";
 
@@ -251,5 +252,15 @@ describe("PRO-618 releaseSafety helpers", () => {
       "plan_remote_update",
       expect.objectContaining({ request: expect.objectContaining({ applyImmediately: true }) }),
     );
+  });
+
+  it("coerces non-string version and installId inputs safely without throwing", () => {
+    expect(normalizeVersion(" v0.2.47 ")).toBe("0.2.47");
+    expect(normalizeVersion(14 as unknown as string)).toBe("14");
+    expect(normalizeVersion(null as unknown as string)).toBe("");
+    expect(normalizeVersion(undefined as unknown as string)).toBe("");
+    expect(() =>
+      computeCanaryBucket(42 as unknown as string, 14 as unknown as string),
+    ).not.toThrow();
   });
 });

@@ -130,6 +130,9 @@ fn read_keychain_token() -> Result<String, CredentialError> {
 /// as Claude Code writes it. Read only: `security -w` prints the item.
 #[cfg(target_os = "macos")]
 pub(super) fn read_keychain_service(service: &str) -> Result<String, CredentialError> {
+    if crate::keychain::is_ephemeral_dev_store() {
+        return Err(CredentialError::NotFound);
+    }
     let account = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).map_err(|_| CredentialError::NotFound)?;
     let mut command = Command::new("/usr/bin/security");
     command.args(["find-generic-password", "-s", service, "-a", &account, "-w"]);
