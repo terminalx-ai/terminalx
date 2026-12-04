@@ -94,6 +94,10 @@ export function toolVerb(name: string, done: boolean): string {
     shell: ["Running", "Ran"],
     apply_patch: ["Editing", "Edited"],
     web_search: ["Searching", "Searched"],
+    manage_swarm: ["Updating swarm", "Updated swarm"],
+    post_message: ["Posting to board", "Posted to board"],
+    read_board: ["Reading swarm board", "Read swarm board"],
+    swarm_wait: ["Waiting on swarm board", "Waited on swarm board"],
   };
   const t = table[name];
   if (t) return done ? t[1] : t[0];
@@ -338,7 +342,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
           )}
           {rawInputJson && (
             <div className="mt-1 space-y-1">
-              <div className="flex items-center gap-2 text-2xs text-faint">
+              <div className="flex items-center gap-2 text-xs text-faint">
                 <span className="rounded-control bg-veil-raised px-1.5 py-0.5 font-mono uppercase">raw call</span>
                 <span>This tool has no card yet, so its input and output are shown as sent.</span>
               </div>

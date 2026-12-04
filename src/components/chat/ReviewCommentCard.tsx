@@ -41,7 +41,7 @@ export function ReviewCommentCard({ call, comment, linkContext }: { call: ToolCa
       <div className="mt-1 whitespace-pre-wrap break-words select-text">{failed ? call.result?.text : comment.note}</div>
       {comment.lineText && <details className="mt-2 text-xs text-muted-foreground" onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary className="cursor-pointer">Quoted lines{truncated ? ` (preview of ${count} ${count === 1 ? "line" : "lines"})` : ""}</summary>
-        {expanded && <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono select-text">{quote}</pre>}
+        {expanded && <pre className="mt-1 max-h-48 overflow-auto scrollbar-thin whitespace-pre-wrap break-words font-mono select-text">{quote}</pre>}
       </details>}
     </div>
   );

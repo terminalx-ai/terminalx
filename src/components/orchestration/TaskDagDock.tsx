@@ -223,7 +223,7 @@ export function TaskDagDock({
       aria-label="Task DAG orchestration dock"
       data-testid="task-dag-dock"
       className={cn(
-        "flex flex-col overflow-hidden rounded-xl border border-hairline bg-card text-foreground shadow-card",
+        "flex flex-col overflow-hidden rounded-xl border border-hairline bg-card text-foreground shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
         className,
       )}
     >
@@ -292,7 +292,7 @@ export function TaskDagDock({
               aria-pressed={highlightCriticalOnly}
               onClick={() => setHighlightCriticalOnly((prev) => !prev)}
               className={cn(
-                "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                 highlightCriticalOnly
                   ? "border-accent bg-accent/15 text-accent"
                   : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -305,7 +305,7 @@ export function TaskDagDock({
 
           {/* Segmented machine target filter */}
           <div
-            className="inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-well p-0.5"
+            className="inline-flex items-center gap-0.5 rounded-full border border-hairline bg-well p-0.5"
             role="group"
             aria-label="Filter by machine target"
           >
@@ -319,7 +319,7 @@ export function TaskDagDock({
                   aria-pressed={active}
                   onClick={() => setMachineFilter(kind)}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                     active
                       ? "bg-card text-foreground shadow-surface"
                       : "text-muted-foreground hover:text-foreground",

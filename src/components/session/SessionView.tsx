@@ -866,7 +866,7 @@ export const SessionView = memo(function SessionView({
         ) : (
         <header
           data-tauri-drag-region="deep"
-          className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline pl-2"
+          className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline bg-card/80 pl-2"
           style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && !compact && <AppMenu />}

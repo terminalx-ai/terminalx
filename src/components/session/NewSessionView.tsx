@@ -7,7 +7,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, Check, ChevronDown, CircleDot, Cloud, FileCode2, FolderOpen, FolderGit2, GitBranch, Github, GitPullRequest, Loader2, LogoLinear, MessageCircle, X } from "@/icons";
+import { AtSign, Check, ChevronDown, CircleDot, Cloud, FileCode2, FolderOpen, FolderGit2, GitBranch, Github, GitPullRequest, Loader2, LogoLinear, MessageCircle, Plus, SlashSquare, X } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,7 +23,6 @@ import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDi
 import { insertNewLine } from "@/components/chat/Composer";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
-import { RaccoonScene } from "@/components/raccoon/Raccoon";
 import { isRoleRefusal, refreshAccountRoles } from "@/lib/accountRoles";
 import { useAccount } from "@/lib/account";
 import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest } from "@/lib/api";
@@ -83,6 +82,11 @@ function setupScriptSummary(script: string | undefined): string | null {
   const lines = (script ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
   return lines.length ? lines[0] + (lines.length > 1 ? " …" : "") : null;
 }
+
+/** Subtle top-center radial backdrop glow for the full-screen New Session / Home view. */
+const HOME_GLOW_STYLE = {
+  background: "var(--home-glow, radial-gradient(62% 48% at 50% 0%, color-mix(in oklab, var(--accent) 11%, transparent) 0%, transparent 100%))",
+} as const;
 
 /** The dialog's unsent prompt (see `modal`). */
 let dialogDraft = "";
@@ -726,8 +730,8 @@ export function NewSessionView({
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-veil-raised";
-  const chip = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
+  const projectButton = "flex h-8 min-w-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-foreground transition-colors hover:bg-veil-raised";
+  const chip = "flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : placement.readyHere ? "Create in cloud" : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
   const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
@@ -760,18 +764,32 @@ export function NewSessionView({
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
   return (
-    <div className={cn("flex min-h-0 flex-col", !modal && "h-full")} data-quick-start={quick ? "" : undefined}>
-      <div className={cn("flex min-h-0 flex-1 flex-col items-center justify-center", !modal && "overflow-y-auto", modal ? "" : compact ? "p-3" : "px-6 py-8")}>
-        <div className="w-full max-w-[720px]">
-          {/* The scene needs room a small window does not have. */}
-          {!compact && !modal && <RaccoonScene className="mb-1" />}
+    <div className={cn("relative flex min-h-0 flex-col", !modal && "h-full overflow-hidden")} data-quick-start={quick ? "" : undefined}>
+      {!modal && (
+        <div
+          aria-hidden
+          data-testid="home-radial-glow"
+          className="pointer-events-none absolute inset-x-0 top-0 h-80"
+          style={HOME_GLOW_STYLE}
+        />
+      )}
+      <div className={cn("relative flex min-h-0 flex-1 flex-col items-center justify-center", !modal && "overflow-y-auto", modal ? "" : compact ? "p-3" : "px-6 py-10")}>
+        <div className="w-full max-w-[740px]">
+          {/* Calm centered heading in the full-screen Home / New Session composer. */}
+          {!compact && !modal && (
+            <header className="mb-7 text-center" data-testid="new-session-heading">
+              <h1 className="text-2xl font-medium tracking-tight text-foreground">
+                What should we work on?
+              </h1>
+            </header>
+          )}
           <DictationStatus dictation={dictation} />
 
           {/* Everything the form says is drawn inside this box: over a dimmed session there is nothing behind it to read text against. */}
-          <div className={cn("relative overflow-hidden rounded-[12px] bg-composer shadow-surface hairline focus-within:ring-2 focus-within:ring-ring/40", modal && "border border-border shadow-2xl", attach.dragging && "ring-2 ring-accent/60")} data-composer-box {...attach.dropZoneProps}>
+          <div className={cn("relative overflow-hidden rounded-[20px] border border-hairline-strong bg-composer shadow-surface focus-within:ring-2 focus-within:ring-ring/40", modal && "border-border shadow-2xl", attach.dragging && "ring-2 ring-accent/60")} data-composer-box {...attach.dropZoneProps}>
             <DropHint dragging={attach.dragging} />
 
-            <div className={cn("flex items-center gap-1 border-b border-hairline px-3", placement.ready.length ? "min-h-11 flex-wrap py-1.5" : "h-11")} data-testid="new-session-header">
+            <div className={cn("flex items-center gap-1 border-b border-hairline px-3.5", placement.ready.length ? "min-h-12 flex-wrap py-1.5" : "h-12")} data-testid="new-session-header">
               {machine ? (
                 <>
                   {whereMenu}
@@ -932,7 +950,7 @@ export function NewSessionView({
               )}
             </div>
 
-            <div className="relative px-4 pb-4 pt-4">
+            <div className="relative px-5 pb-3 pt-4">
               {prMention.menu}
               {picker.menu}
               <AttachmentChips attach={attach} />
@@ -993,25 +1011,65 @@ export function NewSessionView({
               )}
             </div>
 
-            <div className="flex items-center gap-1 px-2.5 pb-2.5">
+            <div className="flex flex-wrap items-center gap-1 px-3.5 pb-3 pt-1">
+              {!remote && (
+                <>
+                  <AttachButton attach={attach} disabled={busy} hideButton />
+                  <WithTooltip label="Add context" side="top">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Attach files"
+                      data-testid="new-session-add-context"
+                      className="shrink-0 rounded-full"
+                      disabled={busy}
+                      onClick={() => void attach.chooseFiles()}
+                    >
+                      <Plus />
+                    </Button>
+                  </WithTooltip>
+                </>
+              )}
+              {!remote && (
+                <WithTooltip label="Slash commands" side="top">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Slash commands"
+                    data-testid="new-session-slash-trigger"
+                    className="shrink-0 rounded-full"
+                    disabled={busy}
+                    onClick={picker.startSlash}
+                  >
+                    <SlashSquare />
+                  </Button>
+                </WithTooltip>
+              )}
+              {!remote && (projectless ? !!quickCwd : !!project) && (
+                <WithTooltip label="Mention a file" side="top">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Mention a file"
+                    data-testid="new-session-mention-trigger"
+                    className="shrink-0 rounded-full"
+                    disabled={busy}
+                    onClick={picker.startMention}
+                  >
+                    <AtSign />
+                  </Button>
+                </WithTooltip>
+              )}
               <AgentMenu split selection={menuSelection} disabled={busy} onSetup={remote ? undefined : setSetupPick} />
               {!remote && harness && !available && (
                 <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
                   {harness.name} isn't installed
                 </span>
               )}
-              <div className="ml-auto flex shrink-0 items-center gap-0.5">
-                {!remote && (projectless ? !!quickCwd : !!project) && (
-                  <WithTooltip label="Mention a file" side="top">
-                    <Button variant="ghost" size="icon-sm" aria-label="Mention a file" disabled={busy} onClick={picker.startMention}>
-                      <AtSign />
-                    </Button>
-                  </WithTooltip>
-                )}
-                {!remote && <AttachButton attach={attach} disabled={busy} />}
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 <MicButton dictation={dictation} disabled={busy} />
                 {/* One button in two parts: Create, and the other ways to start behind the chevron. */}
-                <div className={cn("ml-1.5 flex h-8 items-stretch overflow-hidden rounded-md", canSend ? "bg-accent text-accent-foreground shadow-button" : "bg-veil-strong text-muted-foreground")} data-testid="create-button">
+                <div className={cn("ml-1 flex h-8 items-stretch overflow-hidden rounded-full", canSend ? "bg-accent text-accent-foreground shadow-button" : "bg-veil-strong text-muted-foreground")} data-testid="create-button">
                   <button
                     type="button"
                     disabled={!canSend}
@@ -1019,27 +1077,27 @@ export function NewSessionView({
                     aria-label={createLabel}
                     data-testid="new-session-create"
                     title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
-                    className="flex items-center gap-2 px-3 text-xs font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
+                    className="flex items-center gap-2 px-3.5 text-xs font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
                   >
                     {busy && !orchestrating ? <Loader2 className="animate-spin" /> : null}
                     {createLabel}
-                    {sendKeys && !busy && <span className="rounded border border-current/30 px-1 font-sans text-2xs font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
+                    {sendKeys && !busy && <span className="rounded-full border border-current/30 px-1.5 font-sans text-xs font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
                   </button>
                   {orchestrateShown && (
                     <DropdownMenu {...createMenu.root}>
                       <DropdownMenuTrigger asChild {...createMenu.trigger}>
-                        <button type="button" disabled={!canSend} aria-label="More ways to create" className="flex items-center border-l border-black/15 px-1.5 transition-colors enabled:hover:bg-black/10">
+                        <button type="button" disabled={!canSend} aria-label="More ways to create" className="flex items-center border-l border-black/15 px-2 transition-colors enabled:hover:bg-black/10">
                           {busy && orchestrating ? <Loader2 className="size-[13px] animate-spin" /> : <ChevronDown className="size-[13px]" aria-hidden />}
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="max-w-[20rem]">
                         <DropdownMenuItem onSelect={() => void create()}>
                           <span>Create</span>
-                          {sendKeys && <span className="ml-auto pl-3 text-2xs text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
+                          {sendKeys && <span className="ml-auto pl-3 text-xs text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => void create(true)} className="flex-col items-start gap-0">
                           <span>Orchestrate</span>
-                          <span className="whitespace-normal text-2xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
+                          <span className="whitespace-normal text-xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>

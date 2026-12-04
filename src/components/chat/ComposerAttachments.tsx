@@ -37,7 +37,7 @@ export function AttachmentChips({ attach, className }: { attach: Attachments; cl
         ))}
       </div>
       {attachments.length > 0 && (
-        <div className="flex max-h-[min(40vh,240px)] min-w-0 flex-wrap items-end gap-2 overflow-y-auto pt-1.5 pr-1.5" role="list" aria-label="Attached files" data-testid="attachment-list">
+        <div className="flex max-h-[min(40vh,240px)] min-w-0 flex-wrap items-end gap-2 overflow-y-auto scrollbar-thin pt-1.5 pr-1.5" role="list" aria-label="Attached files" data-testid="attachment-list">
           {attachments.map((a) => (
             <span key={a.id} role="listitem" className="min-w-0 max-w-full">
               {a.refused ? (

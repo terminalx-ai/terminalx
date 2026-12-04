@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { useMemo, useState, type ReactNode } from "react";
-import { Bot as BotIcon, CalendarClock, CircleDot, Folder, Home, Search, SquarePen } from "@/icons";
+import { Bot as BotIcon, CalendarClock, CircleDot, Folder, Home, Search, Sliders, SquarePen } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -29,6 +29,44 @@ import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { SessionSidebar } from "./SessionSidebar";
 import { ChatListSidebar } from "./ChatListSidebar";
 
+/**
+ * Visibility switches for sidebar navigation entries and behaviors.
+ *
+ * Features hidden from the default streamlined sidebar (Overview, Issues, Bots,
+ * top-level worker sessions, project-header overview navigation) stay intact in
+ * code and can be re-enabled through this config at any time.
+ */
+export interface SidebarVisibilityConfig {
+  showOverview: boolean;
+  showIssues: boolean;
+  showBots: boolean;
+  showCustomizations: boolean;
+  showWorkerSessions: boolean;
+  projectHeaderOpensOverview: boolean;
+}
+
+export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
+  showOverview: false,
+  showIssues: false,
+  showBots: false,
+  showCustomizations: true,
+  showWorkerSessions: false,
+  projectHeaderOpensOverview: false,
+};
+
+const LEGACY_DESTINATION_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
+  showOverview: true,
+  showIssues: true,
+  showBots: true,
+  showCustomizations: false,
+  showWorkerSessions: true,
+  projectHeaderOpensOverview: true,
+};
+
+export function resolveSidebarVisibility(overrides?: Partial<SidebarVisibilityConfig>): SidebarVisibilityConfig {
+  return overrides ? { ...DEFAULT_SIDEBAR_VISIBILITY, ...overrides } : { ...DEFAULT_SIDEBAR_VISIBILITY };
+}
+
 export interface RailProps {
   /** Hide the sidebar; its button leads the titlebar, so the window's own controls, then it, then the sidebar's. */
   onHide: () => void;
@@ -41,6 +79,8 @@ export interface RailProps {
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
+  /** Optional visibility overrides for gated/hidden sidebar surfaces. */
+  visibility?: Partial<SidebarVisibilityConfig>;
 }
 
 /**
@@ -53,8 +93,9 @@ export function ProjectRail(props: RailProps) {
 }
 
 /**
- * The destinations at the top of the sidebar (02.01): Home, Overview, New session and Search with their shortcuts, then
- * Automations and Issues, with status beside their names.
+ * Top destinations in the left sidebar: New session (primary top action), Home, Search, Automations, and
+ * Customizations by default. Overview, Issues, and Bots stay wired and hidden behind `SidebarVisibilityConfig`
+ * so every underlying feature remains intact and restorable.
  */
 export function AppDestinations({
   onOpenHome,
@@ -63,7 +104,16 @@ export function AppDestinations({
   onOpenIssues,
   onOpenAgents,
   onOpenAutomations,
-}: Pick<RailProps, "onOpenHome" | "onNewSession" | "onSearch" | "onOpenIssues" | "onOpenAgents" | "onOpenAutomations">) {
+  onOpenSkills,
+  visibility: visibilityOverrides,
+}: Pick<RailProps, "onOpenHome" | "onNewSession" | "onSearch" | "onOpenIssues" | "onOpenAgents" | "onOpenAutomations"> & {
+  onOpenSkills?: () => void;
+  visibility?: Partial<SidebarVisibilityConfig>;
+}) {
+  const legacyCall = !visibilityOverrides && onOpenSkills === undefined;
+  const visibility: SidebarVisibilityConfig = legacyCall
+    ? LEGACY_DESTINATION_VISIBILITY
+    : resolveSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const automationStore = useAutomationStore();
   // The overview's totals count cloud sessions too (PRO-23 CS-19), like the overview itself.
@@ -81,9 +131,9 @@ export function AppDestinations({
   // A destination looks active only while it is what the main slot shows: no session and no cloud workspace selected.
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const active = onNavView ? store.view : null;
+  const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, primary: true, icon: <SquarePen />, onOpen: onNewSession } satisfies Destination;
   const home = { id: "home", label: "Home", shortcut: "app.home", kbd: true, icon: <Home />, onOpen: onOpenHome } satisfies Destination;
   const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <Home />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
-  const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, icon: <SquarePen />, onOpen: onNewSession } satisfies Destination;
   const search = { id: "search", label: "Search", shortcut: "app.commandPalette", kbd: true, icon: <Search />, onOpen: onSearch } satisfies Destination;
   const issues = { id: "issues", label: "Issues", shortcut: "app.issues", icon: <CircleDot />, onOpen: onOpenIssues } satisfies Destination;
   const automations: Destination = {
@@ -95,22 +145,34 @@ export function AppDestinations({
     dot: automationFailures > 0 ? { tone: "warning", label: `${automationFailures} failed` } : automationRunning ? { tone: "info", label: "Running" } : null,
     count: automationFailures || undefined,
   };
-  // Bots (PRO-467) only while Settings → Experimental → Bots is on; it opens as its shortcut does.
+  const customizations = onOpenSkills
+    ? ({ id: "skills", label: "Customizations", shortcut: "app.skills", icon: <Sliders />, onOpen: onOpenSkills } satisfies Destination)
+    : null;
+  // Bots (PRO-467) remain gated behind Settings → Experimental → Bots and sidebar visibility.
   const botsOn = useExperimentalSettings()?.bots === true;
   // What waits on you from the bots (PRO-469), shown while another page is open: the Bots page lists it.
   const botsNeeds = useNeedsYou();
   const botsWaiting = needsYouCount(botsNeeds, null);
   const botsTrouble = needsYouTrouble(botsNeeds, useNeedsYouError(), null);
   const bots = { id: "bots", label: "Bots", shortcut: "app.bots", icon: <BotIcon />, onOpen: () => runShortcut("app.bots"), count: botsOn && active !== "bots" && botsWaiting > 0 ? botsWaiting : undefined, dot: botsOn && active !== "bots" && botsTrouble ? { tone: "warning" as const, label: "Couldn't read what needs you" } : null } satisfies Destination;
-  // Skills and Usage are reached from Settings (and their shortcuts), not from here.
-  return <DestinationList active={active} destinations={[home, overview, newSession, search, ...(botsOn ? [bots] : []), automations, issues]} />;
+  const destinations: Destination[] = [
+    newSession,
+    home,
+    ...(visibility.showOverview ? [overview] : []),
+    search,
+    ...(visibility.showBots && botsOn ? [bots] : []),
+    automations,
+    ...(visibility.showCustomizations && customizations ? [customizations] : []),
+    ...(visibility.showIssues ? [issues] : []),
+  ];
+  return <DestinationList active={active} destinations={destinations} />;
 }
 
 /**
  * `status` is read out with the label; `dot` marks it when something there wants a look; `count` is shown beside it
  * in a list; `kbd` shows its shortcut's keys at the row's end.
  */
-type Destination = { id: string; label: string; shortcut: ShortcutId; kbd?: boolean; icon: ReactNode; onOpen: () => void; status?: string; dot?: Dot; count?: number };
+type Destination = { id: string; label: string; shortcut: ShortcutId; kbd?: boolean; primary?: boolean; icon: ReactNode; onOpen: () => void; status?: string; dot?: Dot; count?: number };
 
 /** The destinations as named rows, inset and rounded, each with its count or dot, then its shortcut, on the right. */
 function DestinationList({ active, destinations }: { active: string | null; destinations: Destination[] }) {
@@ -126,7 +188,14 @@ function DestinationList({ active, destinations }: { active: string | null; dest
           <Button
             key={destination.id}
             variant="ghost"
-            className={cn("h-8 justify-start gap-2.5 rounded-md px-2.5 text-xs font-normal", pressed ? "bg-selected text-foreground" : "text-muted-foreground")}
+            className={cn(
+              "h-[34px] justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors [&_svg]:size-4",
+              pressed
+                ? "bg-selected font-medium text-foreground ring-1 ring-inset ring-hairline"
+                : destination.primary
+                  ? "font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground"
+                  : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+            )}
             aria-label={status ? `${destination.label}, ${status}` : destination.label}
             aria-keyshortcuts={keymap[destination.shortcut].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined}
             aria-pressed={pressed}
@@ -140,7 +209,7 @@ function DestinationList({ active, destinations }: { active: string | null; dest
                 <span
                   aria-hidden
                   className={cn(
-                    "min-w-4 rounded-full px-1.5 text-center text-2xs font-medium tabular-nums",
+                    "min-w-4 rounded-full px-1.5 text-center text-xs font-medium tabular-nums",
                     destination.dot?.tone === "warning" ? "bg-warning/15 text-warning" : "bg-info/15 text-info",
                   )}
                 >

@@ -22,7 +22,7 @@ const { dragDropListener, invoke, openDialog, openUrl, store, account, sessions,
   signIn: vi.fn(),
   store: { harnesses: [] as unknown[], projects: [] as Project[], sessions: [] as { projectPath: string; modified: string }[] },
   account: { ready: true, busy: false, status: { state: "signed-out" as string, identity: null as { name: string | null; email: string } | null } },
-  sessions: { addProject: vi.fn(), startSessionIn: vi.fn(), refreshHarnesses: vi.fn(async () => {}) },
+  sessions: { addProject: vi.fn(), openNewSession: vi.fn(), startSessionIn: vi.fn(), refreshHarnesses: vi.fn(async () => {}) },
   prefs: { projectsDir: null, lastMode: "manual", lastAgent: "claude", bypassConfirmed: false },
   setPrefs: vi.fn(),
 }));
@@ -93,6 +93,8 @@ describe("the start screen", () => {
     render(<StartScreen onOpenSettings={vi.fn()} />);
 
     expect(screen.getByRole("heading", { level: 1, name: "Welcome to TerminalX" })).toBeTruthy();
+    expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
     expect(screen.getByText("Run coding agents side by side, each in its own worktree.")).toBeTruthy();
     // An agent can run: step 1 is done, step 2 is the one in hand, step 3 waits with its choice.
     await waitFor(() => expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Agents ready", "Open a project", "Choose how much the agent may do alone"]));
@@ -685,5 +687,13 @@ describe("projects found on this computer", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add api" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Not a directory: /code/api");
     expect(sessions.startSessionIn).not.toHaveBeenCalled();
+  });
+
+  it("offers a direct New session button on Home once a project exists", async () => {
+    store.projects = [project("alpha", "2026-11-19T11:00:00Z")];
+    render(<StartScreen onOpenSettings={vi.fn()} />);
+    const button = await screen.findByRole("button", { name: "New session" });
+    fireEvent.click(button);
+    expect(sessions.openNewSession).toHaveBeenCalledTimes(1);
   });
 });

@@ -154,7 +154,7 @@ const ImageViewerHost = lazy(() => import("@/components/ui/ImageViewer").then((m
 /** Where Settings opens when no section is asked for: General (PRO-374; it was Account, PRO-81). SettingsPage falls back to the same one. */
 const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
-const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 border-t border-border-subtle bg-chrome/85" />;
+const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 bg-transparent" />;
 const viewFallback = <div className="flex min-h-0 flex-1 select-none items-center justify-center text-xs tracking-tight text-faint">Loading view…</div>;
 
 /**
@@ -486,7 +486,7 @@ export function AppShell() {
 
   return (
     <SettingsLeaveBoundaryContext.Provider value={settingsBoundary}>
-    <div data-app-shell className="flex h-full w-full flex-col">
+    <div data-app-shell className="flex h-full w-full flex-col bg-(--surface-shell,var(--surface-chrome))">
       <SelfUiAccess />
       {/* Merged-workspace notices wait top right, under the tabs: a stack of them in the bottom corner covered the
           composer and its send button. The toasts take the bottom corner unless a composer reaches under it, and then
@@ -594,6 +594,21 @@ export function AppShell() {
             )}
             </PanelPresence>
 
+            <div
+              data-inset-sheet-frame
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1",
+                !zenMode && (sidebarOpen ? "py-(--card-gap,8px) pr-(--card-gap,8px)" : "p-(--card-gap,8px)"),
+              )}
+            >
+              <div
+                data-inset-sheet
+                className={cn(
+                  "flex min-h-0 min-w-0 flex-1 overflow-clip bg-background",
+                  !zenMode &&
+                    "rounded-[var(--card-radius,12px)] shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))]",
+                )}
+              >
             {machineSession ? (
               // A machine's session in the same SessionView as a local or cloud one (PRO-347, 21.08).
               <main className={MAIN}>
@@ -660,6 +675,8 @@ export function AppShell() {
                 />
               </ErrorBoundary>
             )}
+              </div>
+            </div>
           </>
         )}
       </div>
@@ -669,12 +686,12 @@ export function AppShell() {
           Collapses to display:none via empty:hidden whenever NotificationsOffCard returns null. */}
       <div
         data-testid="notifications-off-dock"
-        className="flex shrink-0 justify-end border-t border-border-subtle bg-chrome/50 px-4 py-2 empty:hidden [&>[data-notifications-off]]:w-full [&>[data-notifications-off]]:max-w-[420px]"
+        className="flex shrink-0 justify-end px-3 py-1.5 empty:hidden [&>[data-notifications-off]]:w-full [&>[data-notifications-off]]:max-w-[420px]"
       >
         <NotificationsOffCard />
       </div>
 
-      <div className="flex shrink-0 justify-end">
+      <div className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden">
         {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
@@ -763,8 +780,8 @@ function UnselectedWorkspace({
         ) : (
         <header
           data-tauri-drag-region="deep"
-          className="flex h-(--titlebar-h) shrink-0 items-center gap-1.5 px-2.5"
-          style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
+          className="flex h-(--titlebar-h) shrink-0 items-center gap-1.5 px-3"
+          style={{ paddingLeft: sidebarOpen ? 12 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && <AppMenu />}
           {!sidebarOpen && (

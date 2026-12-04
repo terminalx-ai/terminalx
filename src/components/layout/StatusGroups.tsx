@@ -20,12 +20,12 @@ function StatusGroup({ status, count, scope, onAdd, children }: { status: Manual
   const [open, toggle] = useFold(`status:${scope}:${status}`, true);
   const label = manualStatusLabel(status);
   return <li data-status-group={status}>
-    <div className={cn(actionRow, "relative mt-2 flex h-7 min-w-0 items-center rounded-md pr-1")}>
-      <button type="button" onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-        <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
+    <div className={cn(actionRow, "relative mt-2 flex h-8 min-w-0 items-center rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover")}>
+      <button type="button" onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
         <ManualStatusIcon status={status} />
-        <span className="truncate text-xs font-medium">{label}</span>
-        <span className="font-mono text-2xs tabular-nums text-faint">{count}</span>
+        <span className="truncate text-sm font-medium text-foreground/85">{label}</span>
+        <span className="font-mono text-xs tabular-nums text-faint">{count}</span>
       </button>
       {onAdd && <RowActions><Button variant="ghost" size="icon-xs" aria-label={`New session (${label})`} onClick={onAdd}><Plus /></Button></RowActions>}
     </div>

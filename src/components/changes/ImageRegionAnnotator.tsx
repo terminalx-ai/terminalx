@@ -355,7 +355,7 @@ export function ImageRegionAnnotator({
                 left: `${Math.min(88, Math.max(4, (draftRect.x + draftRect.width) * 100))}%`,
                 top: `${Math.min(92, Math.max(4, (draftRect.y + draftRect.height) * 100))}%`,
               }}
-              className="pointer-events-none absolute z-20 -translate-x-full translate-y-1.5 rounded-md border border-hairline-strong bg-popover/95 px-1.5 py-0.5 font-mono text-3xs font-medium text-popover-foreground shadow-card backdrop-blur-xs tabular-nums"
+              className="pointer-events-none absolute z-20 -translate-x-full translate-y-1.5 rounded-full border border-hairline-strong bg-popover/95 px-2 py-0.5 font-mono text-2xs font-medium text-popover-foreground shadow-card backdrop-blur-xs tabular-nums"
             >
               {formatRegionCoordinates(draftRect, naturalSize)}
             </div>
@@ -388,7 +388,7 @@ export function ImageRegionAnnotator({
                   backgroundColor: ann.color,
                 }}
                 className={cn(
-                  "absolute z-10 grid size-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full text-3xs font-bold text-white shadow-card outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "absolute z-10 grid size-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full text-2xs font-bold text-white shadow-card outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   !reducedMotion && "transition-transform duration-100",
                   isSelected
                     ? "z-20 scale-115 ring-2 ring-foreground"
@@ -435,7 +435,7 @@ export function ImageRegionAnnotator({
             <span>Drag anywhere on the image above to drop a numbered region pin.</span>
           </div>
         ) : (
-          <div className="space-y-2" data-testid="image-region-list">
+          <div className="max-h-72 space-y-2 overflow-y-auto pr-1 scrollbar-thin" data-testid="image-region-list">
             {annotations.map((ann, idx) => {
               const isSelected = ann.id === selectedId;
               return (
@@ -446,7 +446,7 @@ export function ImageRegionAnnotator({
                   onClick={() => setSelectedId(ann.id)}
                   style={{ borderLeftColor: ann.color }}
                   className={cn(
-                    "rounded-md border border-l-2 p-2.5 text-xs",
+                    "rounded-xl border border-l-2 p-2.5 text-xs",
                     !reducedMotion && "transition-[border-color,background-color,box-shadow] duration-150",
                     isSelected
                       ? "border-accent/60 bg-selected/35 shadow-surface ring-1 ring-accent/20"
@@ -456,7 +456,7 @@ export function ImageRegionAnnotator({
                   <div className="mb-1.5 flex items-center gap-1.5">
                     <span
                       style={{ backgroundColor: ann.color }}
-                      className="grid size-5 shrink-0 place-items-center rounded-full text-3xs font-bold text-white shadow-button"
+                      className="grid size-5 shrink-0 place-items-center rounded-full text-2xs font-bold text-white shadow-button"
                     >
                       {ann.index}
                     </span>

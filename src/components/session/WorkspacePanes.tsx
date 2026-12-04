@@ -23,6 +23,8 @@ import {
 import {
   ArrowLeftRight,
   Columns2,
+  Columns3,
+  Ellipsis,
   FileDiff,
   Globe,
   Maximize2,
@@ -49,8 +51,10 @@ import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { SplitPaneTree, type SplitPaneRenderContext } from "@/components/layout/SplitPaneTree";
 import {
   countPaneLeaves,
+  createPaneTree,
   focusPane as focusTreePane,
   getPaneLeaves,
+  splitPane,
   swapPanes,
   type PaneKind,
   type PaneLeafNode,
@@ -121,6 +125,52 @@ function createPresetLeaf(preset: SplitPanePreset): PaneLeafNode {
   });
 }
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable;
+}
+
+/**
+ * Open a 2-way (Chat | Diff) or 3-way (Chat | Diff | Terminal) workbench split
+ * layout for `workspace`.
+ */
+function openSplitPresetLayout(
+  workspace: string,
+  layout: "2way" | "3way",
+  initial: {
+    initialKind?: PaneKind;
+    initialTitle?: string;
+    initialPayload?: Record<string, unknown>;
+  },
+): void {
+  const firstKind = initial.initialKind ?? "chat";
+  if (layout === "2way") {
+    const secondKind: PaneKind = firstKind === "diff" ? "terminal" : "diff";
+    openWorkspaceSplitPane(workspace, {
+      initialKind: firstKind,
+      initialTitle: initial.initialTitle,
+      initialPayload: initial.initialPayload,
+      direction: "horizontal",
+      newKind: secondKind,
+    });
+    return;
+  }
+
+  const rootLeaf = createSplitPaneLeaf(firstKind, {
+    id: "split-root",
+    title: initial.initialTitle,
+    payload: initial.initialPayload,
+  });
+  const secondLeaf = createSplitPaneLeaf(firstKind === "diff" ? "chat" : "diff");
+  const thirdLeaf = createSplitPaneLeaf(firstKind === "terminal" ? "preview" : "terminal");
+  const base = createPaneTree(rootLeaf);
+  const twoWay = splitPane(base, rootLeaf.id, "horizontal", secondLeaf, { ratio: 0.42 });
+  const threeWay = splitPane(twoWay, secondLeaf.id, "horizontal", thirdLeaf, { ratio: 0.52 });
+  setWorkspaceSplitTree(workspace, focusTreePane(threeWay, rootLeaf.id));
+}
+
 /**
  * Dropdown trigger to enter or extend multi-pane `SplitPaneTree` layout mode
  * (PRO-613), allowing horizontal/vertical splits across Chat, Terminal, Diff,
@@ -189,18 +239,48 @@ export function SplitPaneMenuButton({
           )}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-52">
+      <DropdownMenuContent align="end" className="min-w-56">
         {splitTree !== null && (
           <>
             <DropdownMenuLabel className="flex items-center justify-between gap-2">
               <span>Workbench split</span>
-              <span className="rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+              <span className="rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
                 {leafCount} {leafCount === 1 ? "pane" : "panes"}
               </span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
           </>
         )}
+        <DropdownMenuLabel>Quick layouts</DropdownMenuLabel>
+        <DropdownMenuItem
+          data-testid="split-preset-2way"
+          onSelect={() =>
+            openSplitPresetLayout(workspace, "2way", {
+              initialKind,
+              initialTitle,
+              initialPayload,
+            })
+          }
+        >
+          <Columns2 className="size-3.5 text-muted-foreground" />
+          <span className="flex-1">2-way split</span>
+          <Kbd>⌘D</Kbd>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="split-preset-3way"
+          onSelect={() =>
+            openSplitPresetLayout(workspace, "3way", {
+              initialKind,
+              initialTitle,
+              initialPayload,
+            })
+          }
+        >
+          <Columns3 className="size-3.5 text-muted-foreground" />
+          <span className="flex-1">3-way workbench</span>
+          <Kbd>⇧⌘D</Kbd>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
         {SPLIT_PANE_PRESETS.map((preset) => (
           <DropdownMenuItem
@@ -532,6 +612,44 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
 
   useEffect(() => { setResizing(null); }, [row.workspace]);
 
+  // 2-way (Cmd+D) and 3-way (Shift+Cmd+D) split workbench shortcuts when focus is not inside an editor/input.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey) return;
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.key.toLowerCase() !== "d") return;
+      if (isEditableKeyboardTarget(event.target)) return;
+
+      event.preventDefault();
+      const { row: curRow, selectedKey: curKey } = latest.current;
+      const shown = curRow.tabs.find((tab) => tab.key === curKey);
+      const initialKind: PaneKind =
+        shown?.kind === "terminal" ? "terminal" : shown?.kind === "browser" ? "preview" : "chat";
+      const initialTitle =
+        shown?.kind === "agent"
+          ? shown.tab.title?.trim() || undefined
+          : shown?.kind === "browser"
+            ? "Preview"
+            : undefined;
+      const initialPayload =
+        shown?.kind === "terminal"
+          ? { terminalId: shown.id }
+          : shown?.kind === "agent"
+            ? { tabId: shown.id }
+            : shown?.kind === "browser"
+              ? { pageId: shown.id }
+              : undefined;
+
+      openSplitPresetLayout(curRow.workspace, event.shiftKey ? "3way" : "2way", {
+        initialKind,
+        initialTitle,
+        initialPayload,
+      });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const focusPane = (id: string) => {
     const pane = panes.find((pane) => pane.id === id);
     const tab = row.tabs.find((tab) => tab.key === pane?.active);
@@ -623,7 +741,15 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
       const paneLabel = leaf.title ?? (swarmLeaf ? "Swarm" : defaultPaneTitle(leaf.kind));
 
       return (
-        <div className="group/pane flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <div
+          data-pane-sheet="true"
+          className={cn(
+            "group/pane flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
+            ctx.totalLeaves > 1 && ctx.isFocused
+              ? "border-accent/40 ring-1 ring-accent/15"
+              : "border-hairline",
+          )}
+        >
           <div
             data-testid={`split-pane-header-${leaf.id}`}
             onDoubleClick={(e) => {
@@ -632,11 +758,11 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
               ctx.onToggleZoom();
             }}
             className={cn(
-              "flex h-8 shrink-0 select-none items-center gap-1.5 border-b border-hairline px-2.5 text-xs",
+              "flex h-9 shrink-0 select-none items-center gap-2 border-b border-hairline px-3 text-xs",
               !reducedMotion && "transition-colors duration-150",
               ctx.isFocused
                 ? "bg-raised/85 text-foreground"
-                : "bg-well/45 text-muted-foreground hover:bg-well/70 hover:text-foreground",
+                : "bg-well/40 text-muted-foreground hover:bg-well/70 hover:text-foreground",
             )}
           >
             {ctx.totalLeaves > 1 && (
@@ -668,7 +794,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 ctx.isZoomed || !ctx.canClose
                   ? "opacity-100"
                   : ctx.isFocused
-                    ? "opacity-65 group-hover/pane:opacity-100 group-focus-within/pane:opacity-100"
+                    ? "opacity-75 group-hover/pane:opacity-100 group-focus-within/pane:opacity-100"
                     : "opacity-0 group-hover/pane:opacity-100 group-focus-within/pane:opacity-100",
               )}
             >
@@ -676,7 +802,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 type="button"
                 data-testid={`split-pane-h-${leaf.id}`}
                 aria-label="Split pane horizontally"
-                title="Split right"
+                title="Split right (⌘D)"
                 onClick={(e) => {
                   e.stopPropagation();
                   ctx.onSplit("horizontal", createSplitPaneLeaf(nextQuickKind));
@@ -769,6 +895,64 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   {ctx.isZoomed ? <Minimize2 className="size-3.5" aria-hidden /> : <Maximize2 className="size-3.5" aria-hidden />}
                 </button>
               )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    data-testid={`split-pane-more-${leaf.id}`}
+                    aria-label="More pane actions"
+                    title="More actions"
+                    onClick={(e) => e.stopPropagation()}
+                    className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                  >
+                    <Ellipsis className="size-3.5" aria-hidden />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-48">
+                  <DropdownMenuLabel>Pane actions</DropdownMenuLabel>
+                  <DropdownMenuItem
+                    onSelect={() => ctx.onSplit("horizontal", createSplitPaneLeaf(nextQuickKind))}
+                  >
+                    <Columns2 className="size-3.5 text-muted-foreground" />
+                    <span className="flex-1">Split right</span>
+                    <Kbd>⌘D</Kbd>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      openSplitPresetLayout(row.workspace, "3way", {
+                        initialKind: leaf.kind,
+                        initialTitle: paneLabel,
+                        initialPayload: leaf.payload,
+                      })
+                    }
+                  >
+                    <Columns3 className="size-3.5 text-muted-foreground" />
+                    <span className="flex-1">3-way workbench</span>
+                    <Kbd>⇧⌘D</Kbd>
+                  </DropdownMenuItem>
+                  {ctx.canSwap && !ctx.isZoomed && (
+                    <DropdownMenuItem onSelect={() => ctx.onSwapNext()}>
+                      <ArrowLeftRight className="size-3.5 text-muted-foreground" />
+                      Swap with next pane
+                    </DropdownMenuItem>
+                  )}
+                  {ctx.canClose && (
+                    <DropdownMenuItem onSelect={() => ctx.onToggleZoom()}>
+                      {ctx.isZoomed ? (
+                        <Minimize2 className="size-3.5 text-muted-foreground" />
+                      ) : (
+                        <Maximize2 className="size-3.5 text-muted-foreground" />
+                      )}
+                      {ctx.isZoomed ? "Restore split layout" : "Zoom pane"}
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setWorkspaceSplitTree(row.workspace, null)}>
+                    <X className="size-3.5 text-muted-foreground" />
+                    Exit split layout
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               {ctx.canClose ? (
                 <button
                   type="button"
@@ -793,7 +977,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     setWorkspaceSplitTree(row.workspace, null);
                   }}
-                  className="rounded-md border border-hairline bg-card px-2 py-0.5 text-2xs font-medium text-muted-foreground shadow-surface transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="rounded-full border border-hairline bg-card px-2.5 py-0.5 text-2xs font-medium text-muted-foreground shadow-surface transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Exit split
                 </button>
@@ -859,7 +1043,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
         ref={root}
         data-testid="workspace-panes"
         data-split-mode="tree"
-        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background p-1.5"
       >
         <SplitPaneTree
           state={splitTree}

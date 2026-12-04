@@ -965,3 +965,19 @@ it("docks NotificationsOffCard in-flow above the status bar rather than overlapp
   expect(container.querySelector('[data-notice-column="top"]')?.contains(card)).toBe(false);
   act(() => resetNotificationsOffForTest());
 });
+
+it("frames the main workspace inside a calm rounded inset sheet and drops the frame in zen mode", () => {
+  sessionStore.view = "welcome";
+  const { container, rerender } = render(<AppShell />);
+  const frame = container.querySelector("[data-inset-sheet-frame]");
+  const sheet = container.querySelector("[data-inset-sheet]");
+  expect(frame?.className).toContain("py-(--card-gap,8px)");
+  expect(sheet?.className).toContain("rounded-[var(--card-radius,12px)]");
+  expect(sheet?.className).toContain("shadow-[var(--shadow-sheet");
+
+  act(() => setPrefs({ zenMode: true }));
+  rerender(<AppShell />);
+  expect(container.querySelector("[data-inset-sheet-frame]")?.className).not.toContain("py-(--card-gap,8px)");
+  expect(container.querySelector("[data-inset-sheet]")?.className).not.toContain("rounded-[var(--card-radius,12px)]");
+  act(() => setPrefs({ zenMode: false }));
+});

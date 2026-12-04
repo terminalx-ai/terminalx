@@ -49,14 +49,14 @@ export function TreeNode({ label, expanded, children }: { label: string; expande
 
 const TREE_ROW = {
   group: {
-    base: "relative flex min-h-7 items-center gap-1 rounded-md pr-1 text-2xs text-muted-foreground",
+    base: "relative flex min-h-8 items-center gap-1.5 rounded-lg pr-1 text-xs text-muted-foreground",
     selected: "bg-selected/60",
-    idle: "hover:bg-selected/40",
+    idle: "hover:bg-surface-hover",
   },
   item: {
-    base: "relative flex min-h-7 cursor-default items-center gap-1 rounded-md pr-1 outline-none",
+    base: "relative flex min-h-8 cursor-default items-center gap-1.5 rounded-lg pr-1 outline-none",
     selected: "bg-selected",
-    idle: "hover:bg-selected/50",
+    idle: "hover:bg-surface-hover",
   },
 } as const;
 
@@ -102,7 +102,7 @@ export function StatusStripe({ status, size }: { status: TabStatus; size: "row" 
 /** Small tag after a row's label, such as a workspace kind; `mono` draws a truncated branch name. */
 export function RowChip({ mono, title, children }: { mono?: boolean; title?: string; children: ReactNode }) {
   return (
-    <span title={title} className={mono ? "max-w-20 shrink-0 truncate rounded-sm bg-veil-raised px-1 font-mono text-3xs text-faint" : "shrink-0 rounded-sm bg-veil-raised px-1 text-3xs text-faint"}>
+    <span title={title} className={mono ? "max-w-20 shrink-0 truncate rounded-sm bg-veil-raised px-1.5 font-mono text-xs text-faint" : "shrink-0 rounded-sm bg-veil-raised px-1.5 text-xs text-faint"}>
       {children}
     </span>
   );
@@ -128,7 +128,7 @@ const STATE_MEANING: Record<WorkspaceState, string> = {
 export function WorkspaceFacts({ state, bytes }: { state?: WorkspaceState; bytes?: number }) {
   if (!state && typeof bytes !== "number") return null;
   return (
-    <span className={cn("flex shrink-0 items-center gap-1 text-2xs", yieldsToRowActions)}>
+    <span className={cn("flex shrink-0 items-center gap-1 text-xs", yieldsToRowActions)}>
       {state ? (
         <span className={STATE_TONE[state]} title={STATE_MEANING[state]}>
           {state}
@@ -161,7 +161,7 @@ export function DiffStats({ additions, deletions, unpushed, coloured = true }: {
 }
 
 /** Relative age of a row's last activity, up to six days, which gives way to the row's toolbar. Older rows show none. */
-export function RowTime({ at, className = "text-2xs" }: { at: string; className?: string }) {
+export function RowTime({ at, className = "text-xs" }: { at: string; className?: string }) {
   const age = recentTime(at);
   if (!age) return null;
   return (
@@ -237,7 +237,7 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
     >
       {pinned ? <Pin className="size-3 shrink-0 text-faint" /> : null}
       {archived ? <Archive className="size-3 shrink-0 text-faint" aria-label="Archived session" /> : null}
-      <span ref={floor.label} className="min-w-0 flex-1 truncate text-xs">{title}</span>
+      <span ref={floor.label} className="min-w-0 flex-1 truncate text-sm">{title}</span>
       {badge ? <RowChip mono>{badge}</RowChip> : null}
     </button>
   );
@@ -245,13 +245,13 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
 
 const TAB_ROW = {
   agent: {
-    row: "group/tab relative flex h-6 min-w-0 cursor-default items-center gap-1.5 rounded-md px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-    idle: "text-muted-foreground hover:bg-selected/40 hover:text-foreground",
+    row: "group/tab relative flex h-7 min-w-0 cursor-default items-center gap-1.5 rounded-lg px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+    idle: "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
     close: "rounded-sm p-0.5 text-faint opacity-0 hover:bg-veil-strong hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100",
   },
   peer: {
-    row: "group/tab relative flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-    idle: "text-muted-foreground hover:bg-selected/40",
+    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+    idle: "text-muted-foreground hover:bg-surface-hover",
     close: "rounded-sm p-0.5 text-faint opacity-0 hover:bg-veil-strong group-hover/tab:opacity-100 focus-visible:opacity-100",
   },
 } as const;
@@ -351,7 +351,7 @@ export function AgentTabRow({ harness, label, status, mobileDriven, terminalView
       <StatusStripe status={status} size="tab" />
       <span role="img" aria-label={TAB_STATUS_LABEL[status]} className="sr-only" />
       <AgentMark id={harness} className="size-3.5 shrink-0" decorative />
-      <span className="min-w-0 flex-1 truncate text-2xs">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
       {mobileDriven ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
       {terminalView ? <Terminal className="size-3 shrink-0 text-faint" aria-label="In terminal view" /> : null}
     </TabRow>

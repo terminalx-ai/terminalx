@@ -320,7 +320,7 @@ export function PermissionCard({
       {(detail || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
-            <pre className="max-h-60 max-w-full overflow-auto whitespace-pre-wrap rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
           )}
           {workdir && <p className="break-words text-xs text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (

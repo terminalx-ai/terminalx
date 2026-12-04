@@ -1853,15 +1853,24 @@ describe("the composer's model picker (PRO-397)", () => {
     listed.models = [];
   });
 
-  it("puts the model and the permission mode at the left, and the context, mention, attach, mic and Send at the right", () => {
+  it("puts the model and the permission mode at the left, and the context, slash, mention, attach, mic and Send at the right", () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["model-picker", "permission-mode", "Context 31% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-voice-mode-toggle", "Send"]);
+    expect(order).toEqual(["model-picker", "permission-mode", "Context 31% used", "composer-slash-trigger", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-voice-mode-toggle", "Send"]);
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
     expect(screen.getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByText("31%").closest("button")?.getAttribute("aria-label")).toBe("Context 31% used");
     expect(screen.queryByRole("button", { name: "More options" })).toBeNull();
+  });
+
+  it("opens slash commands from the inline slash trigger pill and uses a circular Send button", () => {
+    const onDraftChange = vi.fn();
+    show({ draft: "", onDraftChange });
+    const sendButton = screen.getByRole("button", { name: "Send" });
+    expect(sendButton.className).toContain("rounded-full");
+    fireEvent.click(screen.getByTestId("composer-slash-trigger"));
+    expect(onDraftChange).toHaveBeenCalledWith("/");
   });
 
   it("switches at once before the first turn", async () => {

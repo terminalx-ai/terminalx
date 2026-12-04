@@ -268,6 +268,8 @@ function RunSwarmPanel({
     return state;
   }, [run, session, extraMessages, lastReadOverride]);
 
+  const bridgedDag = useMemo(() => (run ? runToTaskDag(run) : null), [run]);
+
   if (swarmId) {
     return (
       <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
@@ -298,6 +300,7 @@ function RunSwarmPanel({
       <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
         <SwarmBoardView
           state={bridgedState}
+          dag={bridgedDag}
           onSendMessage={handleSendMessage}
           onMarkRead={(seq) => setLastReadOverride(seq)}
           onSelectWorker={handleSelectWorker}

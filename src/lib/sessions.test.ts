@@ -353,15 +353,15 @@ describe("new chat", () => {
     expect(mocks.invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
   });
 
-  it("opens the shared composer without creating a session or scratch folder, even with no agents", async () => {
+  it("opens the shared full-screen composer without creating a session or scratch folder, even with no agents", async () => {
     sessions.selectSession(attached.id);
     mocks.invoke.mockClear();
     await sessions.startChat();
-    expect(sessions.getSessionStore()).toMatchObject({ view: "new", selectedSessionId: null, newSessionChat: true, newSessionReturn: { sessionId: attached.id } });
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", selectedSessionId: null, newSessionChat: true, newSessionReturn: null });
     expect(sessions.getSessionStore().sessions).toEqual([attached]);
     expect(mocks.invoke.mock.calls.some(([command]) => ["create_session", "create_quick_chat", "chats_dir", "add_project"].includes(command))).toBe(false);
     sessions.closeNewSession();
-    expect(sessions.getSessionStore()).toMatchObject({ selectedSessionId: attached.id, newSessionChat: false });
+    expect(sessions.getSessionStore()).toMatchObject({ view: "welcome", newSessionChat: false });
   });
 
   it("switches between project and project-less destinations without starting anything", async () => {
@@ -561,11 +561,28 @@ describe("Home navigation (PRO-183)", () => {
     expect(sessions.getSessionStore().selectedSessionId).toBe(attached.id);
   });
 
-  it("returns to Home when a new-session draft opened there is cancelled", () => {
-    sessions.openHome();
+  it("opens full-screen New Session directly without a modal overlay by default", () => {
+    sessions.selectSession(attached.id);
     sessions.openNewSession();
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", selectedSessionId: null, newSessionReturn: null });
+
+    sessions.selectSession(attached.id);
+    sessions.startSessionIn(projectPath, null);
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", selectedSessionId: null, newSessionReturn: null, newSessionPreset: { projectPath, cwd: null } });
+  });
+
+  it("keeps opt-in modal return navigation intact when openNewSessionDialog is invoked explicitly", () => {
+    sessions.openHome();
+    sessions.openNewSessionDialog();
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", newSessionReturn: { sessionId: null, view: "home" } });
     sessions.closeNewSession();
     expect(sessions.getSessionStore().view).toBe("home");
+
+    sessions.selectSession(attached.id);
+    sessions.openNewSession(false, { modal: true });
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", selectedSessionId: null, newSessionReturn: { sessionId: attached.id } });
+    sessions.closeNewSession();
+    expect(sessions.getSessionStore().selectedSessionId).toBe(attached.id);
   });
 });
 

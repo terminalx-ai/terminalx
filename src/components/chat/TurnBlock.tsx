@@ -35,6 +35,7 @@ import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { BotMessageCard, botAuthored, HandoffNoteRow } from "@/components/bots/BotMessageCards";
+import { parseSwarmChatMessage, SwarmMessageCard } from "./SwarmMessageCard";
 
 /**
  * One exchange: the prompt, the work under it, the answer, and a footer.
@@ -228,16 +229,16 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="flex max-w-full items-center gap-1.5 rounded-control -mx-2 px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full -mx-2 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
             <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
-            <span className="min-w-0 truncate">{summarize(turn)}</span>
+            <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
             <ToolKinds items={toolItems} />
           </button>
           {expanded ? (
             <>
-              <div className="ml-1 mt-1.5 border-l border-border-subtle pl-4" data-testid="turn-fold-body">
+              <div className="ml-2 mt-1.5 space-y-0.5 border-l border-border-subtle/70 pl-3.5" data-testid="turn-fold-body">
                 {foldedSteps.map(row)}
               </div>
               {trailingSteps.map(row)}
@@ -602,14 +603,33 @@ function TurnMenuItem({ icon, label, hint, onSelect, disabled = false }: { icon:
 
 function summarize(turn: Turn): string {
   const parts: string[] = [];
+  const reasoningItems = turn.work.filter((w): w is Extract<WorkItem, { kind: "reasoning" }> => w.kind === "reasoning");
+  const reasoningOnly = turn.toolCount === 0 && !turn.editedFiles && reasoningItems.length > 0 && !turn.work.some((w) => w.kind === "subagent");
+
+  if (reasoningOnly) {
+    const reasoningDurationMs = reasoningItems.reduce((total, item) => total + (item.durationMs ?? 0), 0);
+    const totalMs = reasoningDurationMs >= 1000 ? reasoningDurationMs : turn.completed?.durationMs;
+    if (totalMs != null && totalMs >= 1000) {
+      return `Thought for ${formatDuration(totalMs)}`;
+    }
+    return "Thought";
+  }
+
+  const durationMs = turn.completed?.durationMs;
+  if (durationMs != null && durationMs >= 1000) {
+    const status = turn.completed?.status;
+    if (status === "aborted") parts.push(`Stopped after ${formatDuration(durationMs)}`);
+    else if (status && status !== "ok") parts.push(`Failed after ${formatDuration(durationMs)}`);
+    else parts.push(`Worked for ${formatDuration(durationMs)}`);
+  }
+
   if (turn.toolCount) parts.push(`${turn.toolCount} tool call${turn.toolCount === 1 ? "" : "s"}`);
   // A call an agent's safety check held is why the turn waited on the reader (#775): said while its row is folded away.
   const held = turn.work.flatMap((w) => (w.kind === "tool" && w.call.result?.safetyCheck ? [w.call.result.safetyCheck] : []));
   if (held.length === 1) parts.push(held[0]);
   else if (held.length > 1) parts.push(`${held.length} held by a safety check`);
   if (turn.editedFiles) parts.push(`${turn.editedFiles} file${turn.editedFiles === 1 ? "" : "s"} edited`);
-  const thoughts = turn.work.filter((w) => w.kind === "reasoning").length;
-  if (!parts.length && thoughts) parts.push("thought about it");
+  if (!parts.length && reasoningItems.length) parts.push("Thought");
   return parts.join(" · ") || "Details";
 }
 
@@ -784,7 +804,21 @@ export function QueuedCard({
         )}
       </div>
       {files ? <div className="mt-1.5">{files}</div> : null}
-      <div className="mt-1 min-w-0 whitespace-pre-wrap wrap-anywhere select-text"><span {...section}><LinkedText text={text} context={linkContext} /></span>{time}</div>
+      {(() => {
+        const swarmParsed = parseSwarmChatMessage(text);
+        if (swarmParsed) {
+          return (
+            <div className="mt-1.5">
+              <SwarmMessageCard parsed={swarmParsed} linkContext={linkContext} time={time} />
+            </div>
+          );
+        }
+        return (
+          <div className="mt-1 min-w-0 whitespace-pre-wrap wrap-anywhere select-text">
+            <span {...section}><LinkedText text={text} context={linkContext} /></span>{time}
+          </div>
+        );
+      })()}
       {children}
     </div>
   );
@@ -838,7 +872,7 @@ export function SendingMessage({ message, cwd, failed = false, onCancel }: { mes
     <div className="transcript-turn flow-root" data-testid="sending-message" aria-busy={!failed}>
       <ReaderMessage message={message} cwd={cwd} className="mb-1.5 opacity-75" />
       {!failed && (
-        <div role="status" className={cn("mb-4 flex items-center gap-2 px-1 text-2xs text-muted-foreground", layout === "chat" && "justify-end")}>
+        <div role="status" className={cn("mb-4 flex items-center gap-2 px-1 text-xs text-muted-foreground", layout === "chat" && "justify-end")}>
           <span className="inline-flex items-center gap-1.5">
             <span aria-hidden className="size-1.5 rounded-full bg-info animate-pulse-soft" />
             <span>Sending…</span>
@@ -848,7 +882,7 @@ export function SendingMessage({ message, cwd, failed = false, onCancel }: { mes
               type="button"
               onClick={onCancel}
               data-testid="sending-cancel"
-              className="rounded-control px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="rounded-full px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             >
               Cancel
             </button>
@@ -915,84 +949,117 @@ function ReaderMessage({
 }) {
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
+  const swarmMessage = useMemo(() => parseSwarmChatMessage(message.text), [message.text]);
+
+  const mediaNode = message.images?.length ? (
+    <div className="mb-2 flex flex-wrap gap-2">
+      {message.images.map((im, i) =>
+        // A cloud tab's image is a file on its workspace, not here: its name, not a broken thumbnail.
+        cwd || isLoadableUrl(im.url) ? (
+          <button
+            key={i}
+            type="button"
+            aria-label={`View ${im.name || "image"}`}
+            onClick={() => {
+              const all = viewable(message.images ?? [], cwd);
+              openImageViewer(all, all.findIndex((v) => v.src === toAssetUrl(im.url)));
+            }}
+            className="cursor-zoom-in rounded-md outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <PrivacyImage src={toAssetUrl(im.url)} alt="" className="size-20 rounded-md object-cover hairline" />
+          </button>
+        ) : (
+          <span key={i} className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-veil-raised px-2 py-1 text-xs text-muted-foreground" data-testid="prompt-image-name">
+            <ImageIcon className="size-3.5 shrink-0" />
+            <span className="min-w-0 truncate">{im.name || "Image"}</span>
+          </span>
+        ),
+      )}
+    </div>
+  ) : null;
+
+  const filesNode = message.files?.length ? (
+    <MessageFiles files={message.files} sessionId={linkContext?.sessionId} sentAt={message.messageTs} cwd={cwd} open={!!linkContext && message.seq != null} />
+  ) : null;
+
+  const authorNode = message.author ? (
+    <div className="mb-1 text-xs text-muted-foreground" data-user-id={message.author.userId}>{message.author.displayName}</div>
+  ) : null;
+
+  const deliveryNotes = (
+    <>
+      {message.sent !== undefined && (
+        <details className="mt-2 text-xs text-muted-foreground" data-testid="prompt-changed">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded focus-visible:outline focus-visible:outline-2">
+            <Pencil className="size-3.5 shrink-0" />
+            Changed on the way: this is what the agent received. Show what was sent
+          </summary>
+          <div className="mt-1.5 border-l border-hairline pl-2 whitespace-pre-wrap wrap-anywhere select-text"><LinkedText text={message.sent} context={linkContext} /></div>
+        </details>
+      )}
+      {message.inputOccupied && <InputOccupiedNote choice={message.inputChoice} />}
+      {message.withdrawn && <WithdrawnNote unconfirmed={message.unconfirmed} seq={message.seq} onSendAgain={onSendAgain} />}
+      {message.replaced && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-replaced">
+          <CircleAlert className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">Not answered: the agent dropped this turn before replying, and took a later prompt in its place.</span>
+          {onSendAgain && message.seq !== undefined && (
+            <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(message.seq!)}>
+              <Send /> Send again
+            </Button>
+          )}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className={cn(className, "group/msg relative flex flex-col", layout === "chat" ? "items-end" : "items-stretch")} data-testid="reader-message">
       {steered && (
-        <p className="mb-1 flex items-center justify-end gap-1.5 text-2xs text-info" data-testid="steered-note">
-          <Navigation aria-hidden className="size-[11px] shrink-0" />
+        <p className="mb-1 flex items-center justify-end gap-1.5 text-xs text-info" data-testid="steered-note">
+          <Navigation aria-hidden className="size-3 shrink-0" />
           {steered}
         </p>
       )}
-      <div
-        className={cn(
-          "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-panel border bg-surface-subtle px-4 pt-3 pb-2.5 text-sm leading-relaxed",
-          layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
-          steered ? "border-info/40" : "border-hairline",
-        )}
-      >
-        {message.images?.length ? (
-          <div className="mb-2 flex flex-wrap gap-2">
-            {message.images.map((im, i) =>
-              // A cloud tab's image is a file on its workspace, not here: its name, not a broken thumbnail.
-              cwd || isLoadableUrl(im.url) ? (
-                <button
-                  key={i}
-                  type="button"
-                  aria-label={`View ${im.name || "image"}`}
-                  onClick={() => {
-                    const all = viewable(message.images ?? [], cwd);
-                    openImageViewer(all, all.findIndex((v) => v.src === toAssetUrl(im.url)));
-                  }}
-                  className="cursor-zoom-in rounded-md outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <PrivacyImage src={toAssetUrl(im.url)} alt="" className="size-20 rounded-md object-cover hairline" />
-                </button>
-              ) : (
-                <span key={i} className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-veil-raised px-2 py-1 text-xs text-muted-foreground" data-testid="prompt-image-name">
-                  <ImageIcon className="size-3.5 shrink-0" />
-                  <span className="min-w-0 truncate">{im.name || "Image"}</span>
-                </span>
-              ),
-            )}
-          </div>
-        ) : null}
-        {/* Attached files (PRO-290): a sent one opens its stored copy; a sending one is only named. */}
-        {message.files?.length ? <MessageFiles files={message.files} sessionId={linkContext?.sessionId} sentAt={message.messageTs} cwd={cwd} open={!!linkContext && message.seq != null} /> : null}
-        {message.author && <div className="mb-1 text-xs text-muted-foreground" data-user-id={message.author.userId}>{message.author.displayName}</div>}
-        <div {...(message.seq == null ? {} : section)} className={cn((message.replaced || message.withdrawn) && "text-muted-foreground")}>
-          {/* A pasted table reads as a table; every other line stays the plain text that was typed. Web links only, no
-              remote images: it is someone's paste, not the agent's reply. */}
-          {hasMarkdownTable(message.text)
-            ? splitMarkdownTables(message.text).map((part, i) =>
-                part.table
-                  ? <div key={i} className="my-2 whitespace-normal"><Markdown text={part.text} streaming={false} linkContext={linkContext} webLinksOnly remoteImages={false} /></div>
-                  : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
-            : <LinkedText text={message.text} context={linkContext} mentions />}
+      {swarmMessage ? (
+        <div className={cn("min-w-0", layout === "chat" ? "w-full max-w-[min(92%,640px)]" : "w-full")}>
+          <SwarmMessageCard
+            parsed={swarmMessage}
+            linkContext={linkContext}
+            media={mediaNode}
+            files={filesNode}
+            author={authorNode}
+            footerNotes={deliveryNotes}
+            time={<BubbleTime ts={message.messageTs} inline />}
+            dimmed={Boolean(message.replaced || message.withdrawn)}
+            steered={Boolean(steered)}
+          />
         </div>
-        {message.sent !== undefined && (
-          <details className="mt-2 text-xs text-muted-foreground" data-testid="prompt-changed">
-            <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded focus-visible:outline focus-visible:outline-2">
-              <Pencil className="size-3.5 shrink-0" />
-              Changed on the way: this is what the agent received. Show what was sent
-            </summary>
-            <div className="mt-1.5 border-l border-hairline pl-2 whitespace-pre-wrap wrap-anywhere select-text"><LinkedText text={message.sent} context={linkContext} /></div>
-          </details>
-        )}
-        {message.inputOccupied && <InputOccupiedNote choice={message.inputChoice} />}
-        {message.withdrawn && <WithdrawnNote unconfirmed={message.unconfirmed} seq={message.seq} onSendAgain={onSendAgain} />}
-        {message.replaced && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-replaced">
-            <CircleAlert className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1">Not answered: the agent dropped this turn before replying, and took a later prompt in its place.</span>
-            {onSendAgain && message.seq !== undefined && (
-              <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(message.seq!)}>
-                <Send /> Send again
-              </Button>
-            )}
+      ) : (
+        <div
+          className={cn(
+            "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-[16px] border-[0.5px] bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+            layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
+            steered ? "border-info/40" : "border-hairline",
+          )}
+        >
+          {mediaNode}
+          {filesNode}
+          {authorNode}
+          <div {...(message.seq == null ? {} : section)} className={cn((message.replaced || message.withdrawn) && "text-muted-foreground")}>
+            {/* A pasted table reads as a table; every other line stays the plain text that was typed. Web links only, no
+                remote images: it is someone's paste, not the agent's reply. */}
+            {hasMarkdownTable(message.text)
+              ? splitMarkdownTables(message.text).map((part, i) =>
+                  part.table
+                    ? <div key={i} className="my-2 whitespace-normal"><Markdown text={part.text} streaming={false} linkContext={linkContext} webLinksOnly remoteImages={false} /></div>
+                    : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
+              : <LinkedText text={message.text} context={linkContext} mentions />}
           </div>
-        )}
-        <BubbleTime ts={message.messageTs} />
-      </div>
+          {deliveryNotes}
+          <BubbleTime ts={message.messageTs} />
+        </div>
+      )}
       {(speechKey || onSaveSnippet || onUndo) && <PromptHoverActions text={message.text} ts={message.messageTs} speechKey={speechKey} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );

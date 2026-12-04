@@ -3,7 +3,7 @@
  * `SwarmBoardView` (PRO-616 / PRO-624).
  */
 
-import { CircleAlert, LoaderCircle, MessageSquare, RotateCw } from "@/icons";
+import { CircleAlert, LoaderCircle, RotateCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import {
   SwarmBoardView,
@@ -11,6 +11,7 @@ import {
   type SwarmBoardTab,
   type SwarmMessageDraft,
 } from "@/components/orchestration/SwarmBoardView";
+import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import { cn } from "@/lib/cn";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import type { SwarmWorker } from "@/lib/swarmBoard";
@@ -57,9 +58,7 @@ export function LiveSwarmBoard({
         )}
       >
         <div className="flex max-w-sm flex-col items-center gap-2.5">
-          <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-muted-foreground shadow-surface">
-            <MessageSquare aria-hidden className="size-4" />
-          </span>
+          <SwarmMascotAvatar isCoordinator size={36} />
           <div className="space-y-1">
             <p className="text-sm font-medium text-foreground">No live swarm running</p>
             <p className="text-xs leading-relaxed text-muted-foreground">
@@ -149,6 +148,7 @@ export function LiveSwarmBoard({
       initialTab={initialTab}
       currentHandle={currentHandle}
       tasks={snapshot?.tasks}
+      rawPayload={snapshot ?? undefined}
       isLive
       onSendMessage={handleSendMessage}
       onMarkRead={markRead}

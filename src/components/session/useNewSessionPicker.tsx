@@ -241,6 +241,19 @@ export function useNewSessionPicker({
     });
   };
 
+  const startSlash = () => {
+    const next = draft.startsWith("/") ? draft : `/${draft}`;
+    const spaceAt = next.indexOf(" ");
+    const pos = draft.startsWith("/") ? (spaceAt === -1 ? next.length : spaceAt) : 1;
+    onChange(next);
+    setDismissed(null);
+    onCaret(pos);
+    requestAnimationFrame(() => {
+      field.current?.focus({ preventScroll: true });
+      field.current?.setSelectionRange(pos, pos);
+    });
+  };
+
   const title = tokenKind === "slash" ? "Commands" : tokenKind === "snippet" ? "Snippets" : "Files";
   const empty =
     tokenKind === "slash"
@@ -254,6 +267,7 @@ export function useNewSessionPicker({
   return {
     open,
     startMention,
+    startSlash,
     onKeyDown,
     menu:
       open && token && key ? (

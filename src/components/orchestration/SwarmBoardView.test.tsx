@@ -204,7 +204,7 @@ describe("SwarmBoardView (PRO-616)", () => {
         overview: {
           version: 1,
           goal: {
-            title: "Ship AntiMatter V2 Swarm Board",
+            title: "Ship Onyx Workbench Swarm Board",
             line: "Overview, Live Roster, and Hive graph wired to host telemetry",
           },
           tasks: [
@@ -250,7 +250,7 @@ describe("SwarmBoardView (PRO-616)", () => {
     rerender(<SwarmBoardView state={stateWithOverview} />);
     expect(screen.getByTestId("swarm-overview-revision").textContent).toContain("rev #4");
     expect(screen.getByTestId("swarm-overview-goal").textContent).toContain(
-      "Ship AntiMatter V2 Swarm Board",
+      "Ship Onyx Workbench Swarm Board",
     );
     expect(screen.getByTestId("swarm-overview-thread-th-ui").textContent).toContain(
       "Frontend Delivery",
@@ -303,8 +303,13 @@ describe("SwarmBoardView (PRO-616)", () => {
     // @#channel token rendered on Board feed
     expect(screen.getByRole("button", { name: "@#frontend-ui" })).toBeTruthy();
 
-    // Switch to Hive tab -> nodes and weighted mention edges render
-    fireEvent.click(screen.getByTestId("swarm-tab-hive"));
+    // Switch to Graph tab -> Hive honeycomb renders first, then Mentions network graph
+    fireEvent.click(screen.getByTestId("swarm-tab-graph"));
+    expect(screen.getByTestId("swarm-hive-honeycomb")).toBeTruthy();
+    expect(screen.getByTestId("swarm-honeycomb-cell-coordinator")).toBeTruthy();
+    expect(screen.getByTestId("swarm-honeycomb-cell-p3-orchestration")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("swarm-graph-mode-mentions"));
     expect(screen.getByTestId("swarm-hive-graph")).toBeTruthy();
     expect(screen.getByTestId("swarm-hive-node-coordinator")).toBeTruthy();
     expect(screen.getByTestId("swarm-hive-node-p3-orchestration")).toBeTruthy();
@@ -313,11 +318,17 @@ describe("SwarmBoardView (PRO-616)", () => {
       screen.getByTestId("swarm-hive-edge-p3-orchestration-coordinator").getAttribute("data-weight"),
     ).toBe("1");
 
-    // Clicking a node invokes onSelectWorker
+    // Clicking a node invokes onSelectWorker and opens inline Worker Inspector
     fireEvent.click(screen.getByTestId("swarm-hive-node-p3-rpc"));
     expect(onSelectWorker).toHaveBeenCalledWith(
       expect.objectContaining({ name: "p3-rpc" }),
     );
+    expect(screen.getByTestId("swarm-worker-inspector").textContent).toContain("@p3-rpc");
+
+    // Switch to Members tab -> roster table + inline Add / Switch Model / Kill
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    expect(screen.getByTestId("swarm-members-table")).toBeTruthy();
+    expect(screen.getByTestId("swarm-member-row-p3-orchestration")).toBeTruthy();
 
     // Inline + Add Worker
     fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
@@ -419,5 +430,100 @@ describe("SwarmBoardView (PRO-616)", () => {
         mentions: ["p3-orchestration"],
       }),
     );
+  });
+
+  it("supports all 5 underline tabs, Graph Task DAG mode, Raw JSON inspector, maximize toggle, Done/Decisions filters, and verbose message folding", () => {
+    const verboseText = [
+      "You have just started. Your assignment (recorded on the board as #9):",
+      "MANDATORY RULES: Keep all features intact and verify tests.",
+      "Strict Ownership: src/components/orchestration/*",
+      "Line 4 technical payload details",
+      "Line 5 more system boilerplate",
+      "Line 6 verification steps",
+      "Line 7 extra technical instructions",
+    ].join("\n");
+
+    const richState: SwarmBoardState = {
+      ...mockBoardState,
+      messages: [
+        ...mockBoardState.messages,
+        {
+          seq: 4,
+          sender: "coordinator",
+          text: "@p3-rpc [decision] Approved schema v2 for host IDs.",
+          createdAt: "2026-12-03T18:14:00Z",
+          threadId: "t-rpc",
+        },
+        {
+          seq: 5,
+          sender: "coordinator",
+          text: verboseText,
+          createdAt: "2026-12-03T18:15:00Z",
+          threadId: "t-dag",
+        },
+      ],
+    };
+
+    const onExportGraphSvg = vi.fn();
+    render(
+      <SwarmBoardView
+        state={richState}
+        onExportGraphSvg={onExportGraphSvg}
+        tasks={[
+          { id: "tk-1", title: "Wire tiers", status: "done", dependsOn: [], threadId: "t-dag" },
+          { id: "tk-2", title: "Polish badges", status: "inProgress", dependsOn: ["tk-1"], threadId: "t-dag" },
+        ]}
+      />,
+    );
+
+    // 5 tabs present
+    expect(screen.getByTestId("swarm-tab-overview")).toBeTruthy();
+    expect(screen.getByTestId("swarm-tab-board")).toBeTruthy();
+    expect(screen.getByTestId("swarm-tab-members")).toBeTruthy();
+    expect(screen.getByTestId("swarm-tab-graph")).toBeTruthy();
+    expect(screen.getByTestId("swarm-tab-raw")).toBeTruthy();
+
+    // Maximize / expand toggle
+    const expandBtn = screen.getByTestId("swarm-expand-toggle");
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-expanded")).toBe("false");
+    fireEvent.click(expandBtn);
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-expanded")).toBe("true");
+    fireEvent.click(expandBtn);
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-expanded")).toBe("false");
+
+    // Verbose technical message folded by default with expandable details toggle
+    const detailsToggle = screen.getByTestId("swarm-message-details-toggle-5");
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("swarm-message-5").textContent).not.toContain("Line 7 extra technical instructions");
+    fireEvent.click(detailsToggle);
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-message-5").textContent).toContain("Line 7 extra technical instructions");
+
+    // Board category filters: Done and Decisions
+    fireEvent.click(screen.getByTestId("swarm-board-filter-done"));
+    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
+    expect(screen.queryByTestId("swarm-message-4")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("swarm-board-filter-decisions"));
+    expect(screen.getByTestId("swarm-message-4")).toBeTruthy();
+    expect(screen.queryByTestId("swarm-message-3")).toBeNull();
+
+    // Graph -> Export SVG pill works on Hive mode, then Task DAG sub-mode renders integrated TaskDagDock
+    fireEvent.click(screen.getByTestId("swarm-tab-graph"));
+    fireEvent.click(screen.getByTestId("swarm-graph-export"));
+    expect(onExportGraphSvg).toHaveBeenCalledWith(expect.stringContaining("<svg"), "hive");
+
+    fireEvent.click(screen.getByTestId("swarm-graph-mode-dag"));
+    expect(screen.getByTestId("task-dag-dock")).toBeTruthy();
+    expect(screen.getByTestId("dag-node-tk-1")).toBeTruthy();
+    expect(screen.getByTestId("dag-node-tk-2")).toBeTruthy();
+
+    // Raw tab renders live JSON inspector + copy button + scope toggles
+    fireEvent.click(screen.getByTestId("swarm-tab-raw"));
+    expect(screen.getByTestId("swarm-raw-panel")).toBeTruthy();
+    expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"swarmId": "swarm-1"');
+    expect(screen.getByTestId("swarm-raw-copy")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("swarm-raw-scope-plan"));
+    expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"Wire tiers"');
   });
 });

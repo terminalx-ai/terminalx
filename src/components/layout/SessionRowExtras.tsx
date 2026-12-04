@@ -114,7 +114,7 @@ export function useSessionDraft(sessions: readonly SessionEntry[]): string {
 export function DraftPreview({ text }: { text: string }) {
   if (!text) return null;
   return (
-    <span className="flex min-w-0 w-full items-center gap-1 text-2xs text-faint" data-testid="row-draft">
+    <span className="flex min-w-0 w-full items-center gap-1 text-xs text-faint" data-testid="row-draft">
       <span role="img" aria-label="Draft" title="Draft" className="inline-flex shrink-0"><Pencil aria-hidden className="size-3" /></span>
       <span className="min-w-0 truncate">{text}</span>
     </span>

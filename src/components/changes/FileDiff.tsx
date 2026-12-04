@@ -31,7 +31,7 @@ export function formatSize(bytes: number): string {
 /** The diff header's file: icon and path in a chip, the path cut from the start of its folders last. */
 export function PathChip({ path, size }: { path: string; size?: number | null }) {
   return <>
-    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border border-hairline bg-card/70 px-2 font-mono text-xs text-foreground" title={path}>
+    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-full border border-hairline bg-card/80 px-2.5 font-mono text-xs text-foreground shadow-surface" title={path}>
       <FileTypeIcon name={fileName(path)} isDir={false} size={13} />
       <span className="min-w-0 truncate">{path}</span>
     </span>
@@ -48,12 +48,12 @@ export function DiffStats({ additions, deletions, pill = false }: { additions: n
         aria-label={`${additions} added, ${deletions} removed`}
       >
         {additions > 0 && (
-          <span className="rounded border border-add/25 bg-add/10 px-1.5 py-0.5 text-add">
+          <span className="rounded-full border border-add/25 bg-add/10 px-2 py-0.5 text-add">
             +{additions}
           </span>
         )}
         {deletions > 0 && (
-          <span className="rounded border border-destructive/25 bg-destructive/10 px-1.5 py-0.5 text-destructive">
+          <span className="rounded-full border border-destructive/25 bg-destructive/10 px-2 py-0.5 text-destructive">
             −{deletions}
           </span>
         )}
@@ -182,7 +182,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       .catch(() => setCopyStatus("Could not copy file. Try again."));
   } : undefined;
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-background px-3 text-xs scrollbar-none">
+    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-card/85 px-3 text-xs scrollbar-thin">
       <PathChip path={path} size={pair?.kind === "large" ? pair.size ?? size : undefined} />
       {stats && <DiffStats {...stats} pill />}
       <div className="ml-auto flex shrink-0 items-center gap-1">

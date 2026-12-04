@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
 import { AppDestinations } from "./ProjectRail";
@@ -14,8 +14,42 @@ vi.mock("@/lib/organizationVisibility", () => ({ useOrganizationVisibility: () =
 beforeEach(() => setPrefs({ shortcuts: {} }));
 afterEach(cleanup);
 
-it("keeps Overview keycaps and ARIA in sync with defaults, custom keys, collisions and unbinding", () => {
-  render(<AppDestinations onOpenHome={vi.fn()} onNewSession={vi.fn()} onSearch={vi.fn()} onOpenIssues={vi.fn()} onOpenAgents={vi.fn()} onOpenAutomations={vi.fn()} />);
+it("shows streamlined default destinations (New session, Home, Search, Automations, Customizations) and hides Overview, Issues, and Bots", () => {
+  const onOpenSkills = vi.fn();
+  render(
+    <AppDestinations
+      onOpenHome={vi.fn()}
+      onNewSession={vi.fn()}
+      onSearch={vi.fn()}
+      onOpenIssues={vi.fn()}
+      onOpenAgents={vi.fn()}
+      onOpenAutomations={vi.fn()}
+      onOpenSkills={onOpenSkills}
+    />,
+  );
+  const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+  expect(labels).toEqual(["New session", "Home", "Search", "Automations", "Customizations"]);
+  expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Issues/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Bots/ })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Customizations" }));
+  expect(onOpenSkills).toHaveBeenCalledOnce();
+});
+
+it("keeps Overview keycaps and ARIA in sync when Overview visibility is enabled", () => {
+  render(
+    <AppDestinations
+      onOpenHome={vi.fn()}
+      onNewSession={vi.fn()}
+      onSearch={vi.fn()}
+      onOpenIssues={vi.fn()}
+      onOpenAgents={vi.fn()}
+      onOpenAutomations={vi.fn()}
+      onOpenSkills={vi.fn()}
+      visibility={{ showOverview: true }}
+    />,
+  );
   const overview = screen.getByRole("button", { name: /^Overview/ });
   expect(overview.getAttribute("aria-keyshortcuts")).toBe("Control+1");
   expect(overview.textContent).toContain("Ctrl+1");
