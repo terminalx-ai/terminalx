@@ -118,6 +118,7 @@ pub fn parse_issue(v: &Value, repo: &str) -> Option<IssueDetails> {
         updated_at: v["updated_at"].as_str().unwrap_or("").into(),
         body: Some(description.clone()),
         team: None,
+        priority_name: None,
     };
     Some(IssueDetails {
         issue,

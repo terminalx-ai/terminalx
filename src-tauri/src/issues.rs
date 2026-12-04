@@ -1,10 +1,13 @@
-//! Issues from GitHub and Linear, in one shape.
+//! Issues from GitHub, Linear and Jira, in one shape.
 //!
 //! GitHub goes through the `gh` CLI, which already holds the reader's auth
 //! and knows the host; the repository comes from the project's `origin`.
 //! Linear is a GraphQL endpoint behind a personal API key the reader pastes
-//! into settings. Both land as an [`Issue`], so the view draws one list and
-//! a session started from either carries the same reference.
+//! into settings. Jira Cloud is read only, through its REST API ([`jira`]).
+//! All land as an [`Issue`], so the view draws one list and a session
+//! started from any of them carries the same reference.
+
+pub mod jira;
 
 use std::path::Path;
 use std::process::Command;
@@ -88,7 +91,7 @@ pub struct IssueTeam {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
-    /// `github` or `linear`.
+    /// `github`, `linear` or `jira`.
     pub provider: String,
     /// The provider's own id: the number for GitHub, the UUID for Linear.
     pub id: String,
@@ -123,6 +126,9 @@ pub struct Issue {
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<IssueTeam>,
+    /// Jira's priority by its name (`High`); the other trackers leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -232,16 +238,31 @@ pub fn github_remote_url_for(url: &str, repo: &str) -> Option<String> {
 }
 
 /// An issue as someone names it on a command line: `#433` or `433` for
-/// GitHub, `ENG-42` for Linear, or either tracker's URL for the issue. The
-/// answer is the provider and what its details call takes.
+/// GitHub, `ENG-42` for Linear, or either tracker's URL for the issue. A
+/// Jira issue is its browse link on the connected Jira site, or its key
+/// when `provider` is `jira`. The answer is the provider and what its
+/// details call takes.
 pub fn parse_issue_reference(reference: &str, provider: Option<&str>) -> std::result::Result<(&'static str, String), String> {
+    parse_issue_reference_on(reference, provider, jira::connected_site)
+}
+
+/// [`parse_issue_reference`] with the Jira site browse links are read
+/// against; asked for only for a link that could be one.
+pub fn parse_issue_reference_on(reference: &str, provider: Option<&str>, jira_site: impl FnOnce() -> Option<String>) -> std::result::Result<(&'static str, String), String> {
     let reference = reference.trim();
     let is_number = |text: &str| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit());
     let is_key = |text: &str| {
         text.split_once('-').is_some_and(|(team, number)| team.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic()) && team.chars().all(|ch| ch.is_ascii_alphanumeric()) && is_number(number))
     };
     let after = |marker: &str| reference.split_once(marker).map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").to_string());
-    let found = if reference.contains("github.com/") {
+    // A browse link on the connected Jira site; the site is looked up only for a link that could be one.
+    let jira_link = || reference.contains("/browse/").then(jira_site).flatten().and_then(|site| jira::browse_key(reference, &site));
+    let found = if let Some(key) = jira_link() {
+        Some(("jira", key))
+    } else if provider == Some("jira") && jira::is_issue_key(&reference.to_ascii_uppercase()) {
+        // A bare key is Linear's unless Jira is asked for.
+        Some(("jira", reference.to_ascii_uppercase()))
+    } else if reference.contains("github.com/") {
         after("/issues/").filter(|number| is_number(number)).map(|number| ("github", number))
     } else if reference.contains("linear.app/") {
         after("/issue/").filter(|key| is_key(key)).map(|key| ("linear", key.to_ascii_uppercase()))
@@ -252,9 +273,14 @@ pub fn parse_issue_reference(reference: &str, provider: Option<&str>) -> std::re
     } else {
         None
     };
-    let (found_provider, id) = found.ok_or_else(|| format!("{reference:?} is not an issue. Use #123 or a GitHub issue URL, or ENG-42 or a Linear issue URL."))?;
+    let (found_provider, id) = found.ok_or_else(|| format!("{reference:?} is not an issue. Use #123 or a GitHub issue URL, ENG-42 or a Linear issue URL, or a Jira key with --provider jira."))?;
+    let named = match found_provider {
+        "github" => "GitHub",
+        "jira" => "Jira",
+        _ => "Linear",
+    };
     match provider {
-        Some(asked) if asked != found_provider => Err(format!("{reference} is a {} issue, not a {asked} one.", if found_provider == "github" { "GitHub" } else { "Linear" })),
+        Some(asked) if asked != found_provider => Err(format!("{reference} is a {named} issue, not a {asked} one.")),
         _ => Ok((found_provider, id)),
     }
 }
@@ -360,6 +386,7 @@ pub fn parse_github_issue(v: &Value) -> Issue {
         updated_at: v["updatedAt"].as_str().unwrap_or("").into(),
         body: v["body"].as_str().map(String::from),
         team: None,
+        priority_name: None,
     }
 }
 
@@ -470,6 +497,7 @@ pub fn parse_github_rest_issue(v: &Value) -> Option<Issue> {
         updated_at: v["updated_at"].as_str().unwrap_or("").into(),
         body: None,
         team: None,
+        priority_name: None,
     })
 }
 
@@ -654,6 +682,7 @@ pub(crate) fn parse_linear_issue(n: &Value) -> Option<Issue> {
         updated_at: n["updatedAt"].as_str().unwrap_or("").into(),
         body: n["description"].as_str().map(String::from),
         team,
+        priority_name: None,
     })
 }
 

@@ -164,6 +164,13 @@ fn mirrored_config_for(user_toml: &str, previous: &str, cwd: &str, trust: &BTree
         let mut entry = toml::Table::new();
         entry.insert("command".into(), toml::Value::String(exe.to_string_lossy().into_owned()));
         entry.insert("args".into(), toml::Value::Array(vec![toml::Value::String("mcp".into())]));
+        // Codex passes a server only the variables `env_vars` names. Without
+        // the tab's own, the server could not say which tab asks and would
+        // fall back to the app's master token, outside the tab's permission mode.
+        entry.insert(
+            "env_vars".into(),
+            toml::Value::Array(crate::mcp_server::TAB_ENV_VARS.iter().map(|name| toml::Value::String((*name).into())).collect()),
+        );
         servers.insert(crate::mcp_server::SERVER_NAME.into(), toml::Value::Table(entry));
         out.insert("mcp_servers".into(), toml::Value::Table(servers));
     }
@@ -772,6 +779,11 @@ mod tests {
         let tx = servers["terminalx"].as_table().unwrap();
         assert_eq!(tx["command"].as_str(), Some("/opt/raccoon"));
         assert_eq!(tx["args"].as_array().unwrap()[0].as_str(), Some("mcp"));
+        // The tab's session, tab, control socket and scoped token reach the server.
+        let forwarded: Vec<&str> = tx["env_vars"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
+        for name in ["RACCOON_SESSION_ID", "RACCOON_TAB_ID", crate::hooks::CONTROL_SOCKET_ENV, crate::hooks::CONTROL_TOKEN_ENV, "TERMINALX_HOME"] {
+            assert!(forwarded.contains(&name), "{name} is not passed to the server");
+        }
 
         let disabled = mirrored_config_with_mcp(user, &enabled, "/repo", &trust(), None).unwrap();
         let parsed_off: toml::Table = toml::from_str(&disabled).unwrap();

@@ -441,7 +441,7 @@ A duty wakes on its schedule or on one event source: the automation's
 requests and Linear issues are PRO-485's sources. The ones only a bot has are
 in `src-tauri/src/bots/wakes.rs` (`kind`: `githubMention`,
 `githubSecurityAlert`, `githubBranchCheck`, `linearMention`, `botMessage`,
-`watch`); the Automations page refuses them.
+`slackMessage`, `slackMention`, `watch`); the Automations page refuses them.
 
 - **Once per event.** The trigger's seen record (`source-seen.json`) keeps
   what woke it; a mention, an alert or a message from before the trigger
@@ -513,12 +513,30 @@ in `src-tauri/src/bots/wakes.rs` (`kind`: `githubMention`,
   bots cannot keep waking each other. A bot does not message itself. The
   hired CTO's "Take problems from the other bots" waits for hand-offs and
   questions only, not the status every reporting duty sends.
+- **Slack.** `slackMessage` wakes on a direct message to the bot's Slack app,
+  `slackMention` on a mention of it in a channel, as its chat-app connection
+  takes them in; the message still reaches the bot's chat as before. A duty
+  wakes only for people the bot accepts, as its chat does: only a message
+  `chat_apps::take_in` accepted (in a linked chat, from the person who linked
+  it or someone in Who can ask) counts, never one it did not accept, a link
+  code that links a chat, a post by another app or a sender Slack says is a
+  bot. A wrong link code sent in a chat already linked is an ordinary message
+  there, for its chat and its duties alike. An event is kept in
+  `bot-slack-events.json` at
+  the store root (where it was sent, by whom, its `ts`, its text capped as a
+  message between bots is, and when it came; never a token) only while a
+  started duty of its kind waits for it, once per channel and `ts`, and goes
+  once every such duty has seen it, as messages between bots do, within the
+  same bounds: past them a new event is not kept. What no duty waits for any
+  more (its duty switched off or removed) goes with the next event the
+  connection takes in. They go when the bot is deleted, even when its other
+  messages cannot be read. What they write can still be untrusted, and the editor says so.
 - **Not covered.** Security alerts are Dependabot's only, not code scanning
   or secret scanning. Mentions are conversation comments only, not review
   comments, reviews or a pull request's or issue's own text.
-- **Not here yet.** Duties woken by Slack, Telegram or WhatsApp and
-  webhooks; their tiles stay off. A message from Slack or Telegram reaches
-  the bot as a chat message (PRO-481), not as a duty's wake.
+- **Not here yet.** Duties woken by Telegram or WhatsApp and webhooks; their
+  tiles stay off. A message from Telegram reaches the bot as a chat message
+  (PRO-481), not as a duty's wake.
 
 ## Hand-offs, the reporting line and the team brief (PRO-475)
 

@@ -161,15 +161,17 @@ where
     snapshot
 }
 
-/// Overlay TerminalX's built-in MCP server (`terminalx · 11 tools · built in`)
-/// when `Settings › Experimental › Agent tools over MCP` is enabled (PRO-229).
-pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool) -> McpStatusSnapshot {
+/// Overlay TerminalX's built-in MCP server (`terminalx · 11 tools · built in`,
+/// 15 with the session tools) when `Settings › Experimental › Agent tools over
+/// MCP` is enabled (PRO-229).
+pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool, session_tools: bool) -> McpStatusSnapshot {
     if !enabled || !matches!(snapshot.harness.as_str(), "claude" | "codex") {
         return snapshot;
     }
+    let tool_count = crate::mcp_server::tool_count(session_tools);
     if let Some(existing) = snapshot.servers.iter_mut().find(|s| s.name == crate::mcp_server::SERVER_NAME) {
         existing.built_in = true;
-        existing.tool_count.get_or_insert(crate::mcp_server::TOOL_COUNT);
+        existing.tool_count.get_or_insert(tool_count);
         return snapshot;
     }
     snapshot.servers.insert(
@@ -177,7 +179,7 @@ pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool) -> Mc
         McpServerInfo {
             name: crate::mcp_server::SERVER_NAME.to_string(),
             state: McpServerState::Connected,
-            tool_count: Some(crate::mcp_server::TOOL_COUNT),
+            tool_count: Some(tool_count),
             target: Some("raccoon mcp".to_string()),
             transport: Some("stdio".to_string()),
             error: None,
@@ -190,8 +192,8 @@ pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool) -> Mc
 /// Probe MCP server status for `(harness, cwd)`, using a short TTL cache unless `force_refresh` is true.
 pub fn status(cwd: &Path, harness: &str, force_refresh: bool) -> McpStatusSnapshot {
     let snapshot = probe_cached_with(cache(), harness, cwd, force_refresh, CACHE_TTL, MAX_CACHED_KEYS, probe_live);
-    let enabled = crate::store::settings::load().experimental.agent_tools_mcp;
-    with_builtin_server(snapshot, enabled)
+    let experimental = crate::store::settings::load().experimental;
+    with_builtin_server(snapshot, experimental.agent_tools_mcp, experimental.agent_session_tools_mcp)
 }
 
 fn probe_live(harness: &str, cwd: &Path) -> McpStatusSnapshot {
@@ -1005,14 +1007,17 @@ localdb   npx db-mcp                   -                     disabled  Unsupport
             source: "claude mcp list".into(),
             probe_error: None,
         };
-        let on = with_builtin_server(base.clone(), true);
+        let on = with_builtin_server(base.clone(), true, false);
         assert_eq!(on.servers.len(), 2);
         assert_eq!(on.servers[0].name, "terminalx");
         assert_eq!(on.servers[0].tool_count, Some(crate::mcp_server::TOOL_COUNT));
         assert!(on.servers[0].built_in);
         assert_eq!(on.servers[0].state, McpServerState::Connected);
+        // With the session tools on, the row counts them too.
+        let with_session_tools = with_builtin_server(base.clone(), true, true);
+        assert_eq!(with_session_tools.servers[0].tool_count, Some(crate::mcp_server::tool_count(true)));
 
-        let off = with_builtin_server(base, false);
+        let off = with_builtin_server(base, false, true);
         assert_eq!(off.servers.len(), 1);
         assert_eq!(off.servers[0].name, "github");
     }

@@ -614,7 +614,7 @@ fn quote(word: &str) -> String {
 /// The app's own protected files, runtime directory, or user credential paths
 /// a call accesses (S-02, S-20, S-21).
 ///
-/// - Secret files & directories (`settings.json`, `bot-chat-logins.json`,
+/// - Secret files & directories (`settings.json`, `custom-agent-trust.json`, `bot-chat-logins.json`,
 ///   `account/`, `run/`, `runtime/`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`)
 ///   are denied for EVERY tool including `READ_TOOLS` (`Read`, `Grep`, `Glob`,
 ///   `LS`, `view_image`) and shell commands.
@@ -695,6 +695,7 @@ impl Guarded {
         let mut secret_files = vec![
             (root.join("settings.json"), "TerminalX's settings.json"),
             (root.join("bot-chat-logins.json"), "TerminalX's bot-chat-logins.json"),
+            (root.join("custom-agent-trust.json"), "TerminalX's custom agent approvals"),
         ];
         let mut secret_dirs = vec![
             (root.join("account"), "TerminalX's account credentials"),

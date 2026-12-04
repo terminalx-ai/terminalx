@@ -714,7 +714,7 @@ fn agent_name(harness: &str) -> &'static str {
         HarnessId::Codex => "Codex",
         HarnessId::Acp(_) => "Cursor",
         HarnessId::OpenCode => "OpenCode",
-        HarnessId::Other(_) => "The agent",
+        HarnessId::Custom(_) | HarnessId::Other(_) => "The agent",
     }
 }
 
@@ -4647,11 +4647,16 @@ impl SessionManager {
         crate::hooks::mint_tab_token(&self.control.token, &cap)
     }
 
-    fn spawn_child(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, program: &Path, args: &[String], cwd: &str) -> Result<()> {
+    /// `custom_env` is set over the person's environment and under every
+    /// variable the app sets for the tab. `custom_env` is a person-added agent's own variables (`harness::custom`):
+    /// such an agent gets those and the app's, never a known agent's cloud
+    /// credentials or configured variables, whatever its program is called.
+    fn spawn_child(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, program: &Path, args: &[String], custom_env: Option<&[(String, String)]>, cwd: &str) -> Result<()> {
         self.accepting_work()?;
         let sink = Arc::new(TabSink { manager: self.clone(), rt: rt_arc.clone(), epoch: std::sync::atomic::AtomicU64::new(0), child: Mutex::new(None) });
         let environment = crate::store::environment::launch(cwd)?;
         let mut env: Vec<_> = environment.values.into_iter().collect();
+        env.extend(custom_env.unwrap_or_default().iter().cloned());
         let launch_id = crate::hooks::mint_token();
         let scoped_token = self.mint_tab_control_token(&rt.session_id, &rt.tab_id, &launch_id, None);
         env.extend([
@@ -4661,12 +4666,15 @@ impl SessionManager {
             (crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token),
         ]);
         // A cloud workspace's agent credentials (`cloud_grants`). Only Cursor
-        // runs this way, and its grant only sets a variable.
-        let harness = program.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        // The workspace's configured variables and bound secrets
-        // (`cloud_config`) first, so a grant always wins.
-        env.extend(crate::cloud_config::launch_config(&harness, &rt.key()).env);
-        env.extend(crate::cloud_grants::agent_env_for_launch(&harness, &rt.key()).into_iter().filter_map(|(name, value)| value.map(|value| (name, value))));
+        // runs this way, and its grant only sets a variable. A person-added
+        // agent gets none, even when its program has a known agent's name.
+        if custom_env.is_none() {
+            let harness = program.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            // The workspace's configured variables and bound secrets
+            // (`cloud_config`) first, so a grant always wins.
+            env.extend(crate::cloud_config::launch_config(&harness, &rt.key()).env);
+            env.extend(crate::cloud_grants::agent_env_for_launch(&harness, &rt.key()).into_iter().filter_map(|(name, value)| value.map(|value| (name, value))));
+        }
         env.retain(|(key, _)| !matches!(key.as_str(), "TERMINALX_PORT" | "TERMINALX_PORTS"));
         env.extend(index::workspace_ports::environment(cwd)?);
         let child = self.host.spawn(&rt.key(), SpawnSpec { program, args, cwd: Path::new(cwd), env: &env, unset: &["TERMINALX_PORT".into(), "TERMINALX_PORTS".into()] }, sink.clone())?;
@@ -5291,7 +5299,7 @@ impl SessionManager {
         if rt.child.is_none() {
             match HarnessId::parse(&tab.harness) {
                 HarnessId::Claude | HarnessId::Codex => bail!("that agent runs its own CLI"),
-                HarnessId::Acp(binary) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, &entry.cwd, &binary)?,
+                HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, &entry.cwd)?,
                 HarnessId::OpenCode => self.start_opencode(&mut rt, &rt_arc, &entry, &tab, &entry.cwd)?,
                 HarnessId::Other(name) => bail!("The {name} agent is not wired up yet."),
             }
@@ -5407,7 +5415,13 @@ impl SessionManager {
         Ok(privacy)
     }
 
-    fn start_acp(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str, binary: &str) -> Result<()> {
+    fn start_acp(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str) -> Result<()> {
+        self.start_acp_with(rt, rt_arc, entry, tab, cwd, None)
+    }
+
+    /// [`Self::start_acp`] with the program to run given, as a test gives its
+    /// stand-in agent; `None` resolves it from the tab's agent as a launch does.
+    fn start_acp_with(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str, given: Option<acp::SpawnPlan>) -> Result<()> {
         if crate::computer_targets::chosen(tab)?.is_some() { bail!("This agent does not support the selected desktop attachment; clear it explicitly before starting"); }
         // A bot's work runs only where its rules and access reach (PRO-468).
         crate::bots::chat::refuse_unheld_launch(entry, &tab.harness)?;
@@ -5415,12 +5429,22 @@ impl SessionManager {
         let _launch_policy = launch_permits.iter().map(|permit| permit.collaboration.try_enter_admission()
             .context("ACP launch Configure policy is changing")).collect::<Result<Vec<_>>>()?;
         let (tab, _privacy) = self.launching(rt, tab)?;
-        let plan = acp::spawn_plan(binary).ok_or_else(|| anyhow!("{binary} is not installed. Install it and log in, then try again."))?;
-        rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode));
+        // Cursor's agent from the PATH, or a custom agent as it was approved
+        // (`harness::custom::approved`); either refuses here when it cannot start.
+        let plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
+        // The built-in TerminalX MCP server, as Claude Code and Codex get it
+        // (Experimental › Agent tools over MCP).
+        let mcp_servers = store::settings::load().experimental.agent_tools_mcp
+            .then(|| std::env::current_exe().ok())
+            .flatten()
+            .map(|exe| crate::mcp_server::acp_mcp_servers(&exe))
+            .unwrap_or_default();
+        rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode).with_mcp_servers(mcp_servers));
         // Leave a remote model pending until the handshake actually asks
         // the provider for it. The next reply rechecks its privacy ticket.
         let _opening = self.prepare_acp_opening_settings(rt)?;
-        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, cwd).with_context(|| format!("start {binary}"))?;
+        let custom = matches!(crate::harness::HarnessId::parse(&tab.harness), crate::harness::HarnessId::Custom(_));
+        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, custom.then_some(plan.env.as_slice()), cwd).with_context(|| format!("start {}", plan.program.display()))?;
         Ok(())
     }
 
@@ -5434,7 +5458,7 @@ impl SessionManager {
         let (tab, _privacy) = self.launching(rt, tab)?;
         let plan = opencode::spawn_plan().ok_or_else(|| anyhow!("OpenCode is not installed. Install it and log in, then try again."))?;
         rt.engine = Engine::OpenCode(opencode::OpenCode::new(plan.port, cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode));
-        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, cwd).context("start OpenCode")?;
+        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, None, cwd).context("start OpenCode")?;
         let child = rt.child.clone().context("OpenCode event association missing")?;
         let binding = self.provider_binding(rt).context("OpenCode event binding missing")?;
         let base = format!("http://127.0.0.1:{}", plan.port);
@@ -7615,7 +7639,7 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
         if HarnessId::parse(&rt.harness).settings().fast_mode == Apply::Unsupported {
-            bail!("{} does not support Fast mode.", agent_name(&rt.harness));
+            bail!("{} does not support Fast mode.", crate::harness::agent_name(&rt.harness));
         }
         let running = matches!(rt.engine, Engine::Cli(_));
         let (before, after) = self.update_settings(&mut rt, |s| s.request_fast_mode(enabled, running))?;
@@ -7705,7 +7729,7 @@ impl SessionManager {
             bail!("This engine has no collaboration-v2 settings writer");
         }
         if HarnessId::parse(&rt.harness).settings().effort == Apply::Unsupported && effort.is_some_and(|e| !e.is_empty()) {
-            bail!("{} has no effort setting.", agent_name(&rt.harness));
+            bail!("{} has no effort setting.", crate::harness::agent_name(&rt.harness));
         }
         if HarnessId::parse(&rt.harness).settings().effort == Apply::Restart {
             if let Some(refusal) = Self::by_hand_refusal(&rt, "the effort") {
@@ -11450,6 +11474,7 @@ impl SessionManager {
             HarnessId::Claude | HarnessId::Codex => bail!("That agent already runs its own CLI; use the terminal view."),
             HarnessId::Acp(binary) => binary,
             HarnessId::OpenCode => "opencode".into(),
+            HarnessId::Custom(_) => bail!("This agent has no terminal form."),
             HarnessId::Other(name) => bail!("The {name} agent has no terminal form."),
         };
         Ok(HandoffInfo { command, provider_session_id: tab.provider_session_id.clone(), harness: tab.harness.clone() })
@@ -13171,7 +13196,7 @@ impl SessionManager {
                     let entry = index::get(&rt.session_id)?;
                     let tab = entry.tab(&rt.tab_id).context("ACP queue tab missing")?;
                     match HarnessId::parse(&tab.harness) {
-                        HarnessId::Acp(binary) => self.start_acp(&mut rt, runtime, &entry, tab, &entry.cwd, &binary),
+                        HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, runtime, &entry, tab, &entry.cwd),
                         HarnessId::OpenCode => self.start_opencode(&mut rt, runtime, &entry, tab, &entry.cwd),
                         _ => bail!("carried queue engine replaced"),
                     }

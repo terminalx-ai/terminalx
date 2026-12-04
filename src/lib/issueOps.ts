@@ -21,7 +21,8 @@
  */
 import { invoke, type Issue } from "@/lib/api";
 
-export type IssueProvider = "github" | "linear";
+/** Jira is read only: details, and nothing written. */
+export type IssueProvider = "github" | "linear" | "jira";
 
 export interface IssueUser {
   /** What `setAssignees` takes: the user's id on Linear, the login on GitHub. */
@@ -42,6 +43,8 @@ export interface IssueCapabilities {
   priority: boolean;
   multiAssignee: boolean;
   maxAssignees: number;
+  /** Nothing about the issue can be changed from TerminalX (Jira). */
+  readOnly?: boolean;
 }
 
 /**

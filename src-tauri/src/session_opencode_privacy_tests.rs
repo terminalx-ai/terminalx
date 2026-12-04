@@ -96,7 +96,7 @@ server.serve_forever()
         let mut rt = rig.rt.lock().unwrap();
         rt.engine = Engine::OpenCode(opencode::OpenCode::new(0, root.to_str().unwrap(), None, None, "default"));
         rt.harness = "opencode".into();
-        rig.manager.spawn_child(&mut rt, &rig.rt, &python, &[script.to_string_lossy().into_owned()], root.to_str().unwrap()).unwrap();
+        rig.manager.spawn_child(&mut rt, &rig.rt, &python, &[script.to_string_lossy().into_owned()], None, root.to_str().unwrap()).unwrap();
     }
     struct ProviderOwner(SessionManager);
     impl Drop for ProviderOwner {

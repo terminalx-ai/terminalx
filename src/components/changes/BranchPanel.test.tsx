@@ -386,3 +386,26 @@ describe("the Branch tab", () => {
     expect(avatarUrl("ann@x.io", true)).toBe("https://avatars.githubusercontent.com/u/e?email=ann%40x.io&s=48");
   });
 });
+
+describe("a GitLab project", () => {
+  it("shows the merge request section as GitHub's is shown, and looks no face up on GitHub", async () => {
+    const faces = () => document.querySelectorAll('img[src^="https://avatars.githubusercontent.com/u/e?"]').length;
+    const tab = (forgeNow: ProjectForge) => {
+      forge.value = forgeNow;
+      answer(overview({ unpulled: 0, unpushed: 0, dirty: false, behind: 0, merge: { state: "clean", conflicted: [] } }));
+      return render(<BranchPanel cwd="/repo/wt" active sessionId="s1" top={<p>Merge request section</p>}><p>Autopilot</p></BranchPanel>);
+    };
+    tab("github");
+    expect(await screen.findByText("Merge request section", {}, WAIT)).toBeTruthy();
+    expect(faces()).toBeGreaterThan(0);
+    cleanup();
+
+    tab("gitlab");
+    expect(await screen.findByText("Merge request section", {}, WAIT)).toBeTruthy();
+    expect(screen.getByText("Autopilot")).toBeTruthy();
+    expect(screen.queryByTestId("branch-local-only")).toBeNull();
+    expect(screen.queryByTestId("local-git-actions")).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("branch_overview", { cwd: "/repo/wt", base: null, localOnly: false });
+    expect(faces()).toBe(0);
+  });
+});

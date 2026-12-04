@@ -537,10 +537,11 @@ function TerminalTitle({ id }: { id: string }) {
   const pane = useTerminals().panes.find((entry) => entry.id === id);
   const cwd = useSessionStore().sessions.find((session) => session.id === pane?.sessionId)?.cwd;
   return (
-    <div className="flex min-w-0 items-center gap-2" data-testid="terminal-title">
+    // In a narrow pane the title gives way to the buttons beside it: the folder first, then the name, cut with an ellipsis, never drawn over them.
+    <div className="flex min-w-0 items-center gap-2 overflow-hidden" data-testid="terminal-title">
       <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="shrink-0 font-medium text-foreground">{pane?.title ?? "Terminal"}</span>
-      {cwd && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={cwd}>{shortPath(cwd)}</span>}
+      <span className="min-w-0 truncate font-medium text-foreground">{pane?.title ?? "Terminal"}</span>
+      {cwd && <span className="min-w-0 shrink-[4] truncate font-mono text-2xs text-muted-foreground" title={cwd}>{shortPath(cwd)}</span>}
     </div>
   );
 }

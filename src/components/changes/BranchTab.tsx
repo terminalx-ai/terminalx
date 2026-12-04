@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { BranchPanel } from "./BranchPanel";
 import { PrPanel } from "./PrPanel";
 import { BranchAutopilot } from "./BranchAutopilot";
+import { useProjectForge } from "@/lib/projectForge";
+import { useSessionSelector } from "@/lib/sessions";
 
 /**
  * The panel's Checks tab (PRO-394): the pull request and its checks first
@@ -21,12 +23,15 @@ export function BranchTab({ branch, pr, focusPr = 0 }: {
 }) {
   const prSection = useRef<HTMLElement>(null);
   const [held, setHeld] = useState(true);
+  // The same project check as the branch's own (shared with it): the pull request section names its forge.
+  const projectPath = useSessionSelector((s) => (branch?.sessionId ? s.sessions.find((item) => item.id === branch.sessionId)?.projectPath : undefined));
+  const forge = useProjectForge(branch ? projectPath || branch.cwd : null);
   useEffect(() => {
     if (focusPr) prSection.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [focusPr]);
   const section = (
     <section ref={prSection} data-testid="branch-pull-request">
-      <PrPanel {...pr} inline held={branch ? held : false} />
+      <PrPanel {...pr} forge={forge} inline held={branch ? held : false} />
     </section>
   );
   return (

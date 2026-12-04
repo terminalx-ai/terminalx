@@ -3,7 +3,7 @@ import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch
 import type { PrConversation as Conversation } from "@terminalx/portable/workspaceGit";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
-import { api, fs, graphite, type GitHubConnectionStatus, type GraphiteState, type PrStack, type PullRequest, type PrAssociation, type StackItem } from "@/lib/api";
+import { api, fs, graphite, type GitHubConnectionStatus, type GraphiteState, type PrStack, type ProjectForge, type PullRequest, type PrAssociation, type StackItem } from "@/lib/api";
 import { openCheckLog, openPr, useEditors } from "@/lib/editors";
 import { showError } from "@/lib/errorToasts";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
@@ -12,7 +12,7 @@ import { showRerunFailed } from "@/lib/checkToasts";
 import type { PrReviewer } from "@terminalx/portable/workspaceGit";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { prErrorKind } from "@/lib/prErrors";
-import { AddRemote, CommandDetails, GitError, GitHubSetup } from "./GitRecovery";
+import { AddRemote, CommandDetails, GitError, GitHubSetup, GitLabSetup } from "./GitRecovery";
 import { prIdentity, sessionPrs, type SessionPr } from "@/lib/sessionPrs";
 import { onPrLinksChanged, unlinkPr } from "@/lib/prLinks";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
@@ -34,7 +34,8 @@ import { MergeMenu, type MergeChoices } from "./MergeMenu";
 import { MergedWorkspaceStep } from "./MergedWorkspaceStep";
 import { ReviewThreads } from "./ReviewThreads";
 import { noteSessionPrs } from "@/lib/reviewThreads";
-import { buildCreatePrPrompt, githubCompareUrl } from "@/lib/gitPrompts";
+import { buildCreatePrPrompt, githubCompareUrl, gitlabNewMergeRequestUrl } from "@/lib/gitPrompts";
+import { forgeName, isGitlab, isMergeRequestUrl, prNoun, prNounTitle, prShort } from "@/lib/forgeWords";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { openPrTargetLabel, prExternalUrl, type OpenPrTarget } from "@/lib/prUrl";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -92,7 +93,7 @@ export function mergeReadiness(
   if (pr.mergeState === "BEHIND") return blocked("Behind base");
   if (pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED") return blocked("Blocked");
   if (counts.running) return { ok: false, label: `Waiting for ${counts.running} ${counts.running === 1 ? "check" : "checks"}`, waiting: counts.running };
-  if (pr.mergeState === "BLOCKED") return blocked("Blocked");
+  if (pr.mergeState === "BLOCKED") return blocked(pr.mergeBlockedBy ? `Blocked: ${pr.mergeBlockedBy}` : "Blocked");
   if (pr.mergeState === "UNSTABLE" && !counts.unknown && pr.mergeable === "MERGEABLE") {
     if (treatOptional) return blocked("Checks failing");
     return { ok: true, label: "Unstable: optional checks failing" };
@@ -121,8 +122,15 @@ export function PrPanel({
   selectedPr,
   onFixErrors,
   fixBusy = false,
+  forge,
 }: {
   cwd?: string;
+  /**
+   * The project's forge. On GitLab the panel says merge request and leaves out
+   * what only GitHub has: reviews, the conversation, stacks, check logs,
+   * automerge and the merge queue. Unknown, it is GitHub.
+   */
+  forge?: ProjectForge;
   /** A centre tab stays on this exact PR, even after the branch changes. */
   selectedPr?: PrAssociation;
   onFixErrors?: (pr: PullRequest) => Promise<unknown>;
@@ -149,6 +157,12 @@ export function PrPanel({
 }) {
   const documentVisible = useDocumentVisible();
   active = active && documentVisible;
+  // A merge request named by its address is GitLab's even before (or without) the project check.
+  const gitlab = isGitlab(forge) || isMergeRequestUrl(selectedPr?.url);
+  const site = forgeName(forge);
+  const noun = prNoun(forge);
+  const Noun = prNounTitle(forge);
+  const short = prShort(forge);
   const source = useMemo(() => given ?? localGitSource(cwd ?? ""), [given, cwd]);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [connection, setConnection] = useState<GitHubConnectionStatus | null>(null);
@@ -194,7 +208,7 @@ export function PrPanel({
   const [prStack, setPrStack] = useState<PrStack | null>(null);
   const [graphiteState, setGraphiteState] = useState<GraphiteState | null>(null);
   const experimentalSettings = useExperimentalSettings(!source.cloud);
-  const graphiteEnabled = !source.cloud && experimentalSettings?.graphiteStacks === true;
+  const graphiteEnabled = !source.cloud && !gitlab && experimentalSettings?.graphiteStacks === true;
   /** Each PR's reviewers and open threads, as its conversation read them, for its header line. */
   const [summaries, setSummaries] = useState<Record<string, PrSummary>>({});
   /** The repository's pull request template, filled into a new PR's description (PRO-394, design 05.06). */
@@ -258,7 +272,7 @@ export function PrPanel({
         const pullRequests: Awaited<ReturnType<typeof sessionPrs>> = selectedPr
           ? { rows: [{ identity: selectedPr.url, association: selectedPr, current: workStatus.branch === selectedPr.head, pr: await source.prAccess!(selectedPr).read() }] }
           : await sessionPrs(source, sessionId, workStatus.branch !== workStatus.defaultBranch ? workStatus.branch : null, () => !cancelled);
-        if (selectedPr && prIdentity(pullRequests.rows[0].pr!.url) !== prIdentity(selectedPr.url)) throw new Error("GitHub returned a different pull request.");
+        if (selectedPr && prIdentity(pullRequests.rows[0].pr!.url) !== prIdentity(selectedPr.url)) throw new Error(`${site} returned a different ${noun}.`);
         const needsLandedCheck = (workStatus.aheadOfBase ?? 0) > 0
           && pullRequests.rows.some((row) => row.current && row.pr?.state === "MERGED");
         const landedWork = !cancelled && needsLandedCheck && source.landed ? await source.landed() : null;
@@ -334,7 +348,7 @@ export function PrPanel({
   // Detect stacked PRs from PR base chains when a primary PR is loaded (PRO-257).
   const primaryPrNumber = visibleRows.find((row) => row.current && row.pr)?.pr?.number ?? visibleRows[0]?.pr?.number ?? null;
   useEffect(() => {
-    if (!active || !available || !primaryPrNumber || !source.prStack || source.cloud) {
+    if (!active || !available || !primaryPrNumber || !source.prStack || source.cloud || gitlab) {
       setPrStack(null);
       return;
     }
@@ -344,7 +358,7 @@ export function PrPanel({
       () => { if (!cancelled) setPrStack(null); },
     );
     return () => { cancelled = true; };
-  }, [active, available, primaryPrNumber, source, tick]);
+  }, [active, available, primaryPrNumber, source, tick, gitlab]);
 
   // A new pull request's description starts from the repository's template, as GitHub's own form does.
   const wantsTemplate = !!(cwd && !source.cloud && !selectedPr && inline && status && status.branch && status.branch !== status.defaultBranch);
@@ -475,7 +489,7 @@ export function PrPanel({
       noteMerge(row.pr!.url, method);
       if (choices?.deleteBranch && source.deleteMergedBranch) {
         try { await source.deleteMergedBranch(row.pr!.number, row.association?.url); }
-        catch (e) { return `Merged. Its branch on GitHub was kept: ${source.errorMessage(e)}.`; }
+        catch (e) { return `Merged. Its branch on ${site} was kept: ${source.errorMessage(e)}.`; }
       }
     }).then(async (done) => {
       if (!done) return;
@@ -522,11 +536,14 @@ export function PrPanel({
       : [];
     const stackProp = openInStack.length >= 2 ? { openNumbers: openInStack, onMergeStack: mergeStack } : null;
     return <MergeMenu url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size} disabled={disabled} working={working === "merge"}
-      archive={archiveDefault(row)} canDeleteBranch={!!source.deleteMergedBranch && !source.cloud} shortcutMethod={row.current ? shortcutMethod : null}
+      archive={archiveDefault(row)} canDeleteBranch={!!source.deleteMergedBranch && !source.cloud && !gitlab} shortcutMethod={row.current ? shortcutMethod : null}
       stack={stackProp}
       onMerge={(method, choices) => merge(row, method, choices)} />;
   };
 
+  if (connection && connection.state !== "connected" && gitlab) {
+    return <GitLabSetup key={source.key} status={connection} onRefresh={() => setTick((value) => value + 1)} />;
+  }
   if (connection && connection.state !== "connected") {
     return <GitHubSetup key={source.key} status={connection} onConnectingChange={(value) => setLoginSource(value ? source : null)} onRefresh={() => setTick((value) => value + 1)} />;
   }
@@ -534,20 +551,23 @@ export function PrPanel({
     return <AddRemote key={source.key} source={source} onDone={() => setTick((value) => value + 1)} />;
   }
   if (available === false) {
-    if (inline) return held ? null : <div><NextLine tone="muted" text={<>Install <span className="font-mono">gh</span> and run <span className="font-mono">gh auth login</span> to open a pull request</>} /></div>;
+    const cli = gitlab ? "glab" : "gh";
+    if (inline) return held ? null : <div><NextLine tone="muted" text={<>Install <span className="font-mono">{cli}</span> and run <span className="font-mono">{cli} auth login</span> to open a {noun}</>} /></div>;
     return (
       <div className="px-3 py-4 text-xs text-muted-foreground">
-        GitHub is unavailable. Check the workspace’s GitHub connection and refresh.
+        {site} is unavailable. Check the workspace’s {site} connection and refresh.
       </div>
     );
   }
 
-  const openInTab = !selectedPr && !source.cloud && cwd ? (row: SessionPr) => {
+  const openInTab = !selectedPr && !source.cloud && !gitlab && cwd ? (row: SessionPr) => {
     const pr = row.pr!;
     openPr(sessionId ?? `checkout:${cwd}`, cwd, row.association ?? { url: pr.url, number: pr.number, head: pr.head, scope: { kind: "local", cwd } });
   } : undefined;
   // The session's own pull requests: one linked from another branch (PRO-294) is only shown here, and says nothing of whether this branch is done.
   const ownWork = (row: SessionPr) => row.current || !row.association?.linked;
+  // GitHub's merge queue; GitLab's merge trains are not offered here.
+  const queueable = (pr: PullRequest) => !gitlab && canQueue(pr);
   const open = visibleRows.filter((row) => ownWork(row) && row.pr?.state === "OPEN");
   const currentBranch = status?.branch ?? branch;
   const branchFresh = loadedSelection === selection && !loading && (!error || errorFrom === "action");
@@ -576,21 +596,21 @@ export function PrPanel({
       {/* Inline, the tab's own refresh reads it again, and it is read every 30 seconds besides. */}
       {!inline && (
         <div className="flex items-center justify-end px-3 pt-2">
-          <Button size="xs" className="text-xs" variant="ghost" disabled={loading || !!working} onClick={() => { setTick((t) => t + 1); setConversationRefresh((value) => value + 1); }} aria-label="Refresh pull requests">
+          <Button size="xs" className="text-xs" variant="ghost" disabled={loading || !!working} onClick={() => { setTick((t) => t + 1); setConversationRefresh((value) => value + 1); }} aria-label={`Refresh ${noun}s`}>
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} /> Refresh
           </Button>
         </div>
       )}
       {error && inline && errorFrom === "load" && !prErrorKind(error) ? (
         // Not reaching GitHub is no fault of the reader's: said once, quietly, the detail on hover.
-        <p className="px-4 text-xs text-faint" title={error} data-testid="pr-unreachable">Can't reach GitHub right now. Pull requests will show when it answers.</p>
+        <p className="px-4 text-xs text-faint" title={error} data-testid="pr-unreachable">Can't reach {site} right now. {Noun}s will show when it answers.</p>
       ) : error && (source.cloud ? <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setTick((value) => value + 1)}>Retry</Button></div> : <GitError details={error} onRetry={() => setTick((value) => value + 1)} onConnect={() => setConnection({ state: "signed_out", details: null, hostname: connection?.hostname })} />)}
       {notice && <div role="status" className="mx-3 mt-2 rounded-md bg-well px-2 py-1 text-xs text-muted-foreground">{notice}</div>}
       {loadedSelection === selection && pendingCreation && (
         <div className="space-y-1 px-4 text-xs text-muted-foreground" data-testid="pr-pending-creation">
           <p>{source.reconcilePrCreation
-            ? "A recently created pull request is awaiting verification. Once it is merged or closed, verify it to allow removing this workspace."
-            : "A recently created pull request is awaiting verification. Retry creation from its branch before removing this workspace."}</p>
+            ? `A recently created ${noun} is awaiting verification. Once it is merged or closed, verify it to allow removing this workspace.`
+            : `A recently created ${noun} is awaiting verification. Retry creation from its branch before removing this workspace.`}</p>
           {source.reconcilePrCreation && pendingCreationUrls.map((url) => (
             <Button key={url} size="xs" variant="outline" disabled={!!working} title={url}
               onClick={() => void act("verify", () => source.reconcilePrCreation!(url).then(() => `Verified ${url}.`))}>
@@ -600,7 +620,7 @@ export function PrPanel({
         </div>
       )}
       {canLinkBranchPr && (linkUrl === null ? (
-        <Button size="xs" variant="outline" className="mx-3 self-start" disabled={!!working} onClick={() => setLinkUrl("")}>Link existing branch PR</Button>
+        <Button size="xs" variant="outline" className="mx-3 self-start" disabled={!!working} onClick={() => setLinkUrl("")}>Link existing branch {short}</Button>
       ) : (
         <form className="mx-3 space-y-2 rounded-md bg-well p-2 text-xs" onSubmit={(event) => {
           event.preventDefault();
@@ -608,11 +628,11 @@ export function PrPanel({
           if (url) void act("link", () => linkBranchPr(sessionId, url, currentBranch)).then((saved) => { if (saved) setLinkUrl(null); });
         }}>
           <label className="flex flex-col gap-1">
-            Pull request URL
+            {Noun} URL
             <input className="min-w-0 rounded-md border border-hairline bg-background px-2 py-1" type="url" value={linkUrl} disabled={!!working} onChange={(event) => setLinkUrl(event.target.value)} />
           </label>
           <div className="flex gap-2">
-            <Button type="submit" size="xs" variant="secondary" disabled={!!working || !linkUrl.trim()}>Link pull request</Button>
+            <Button type="submit" size="xs" variant="secondary" disabled={!!working || !linkUrl.trim()}>Link {noun}</Button>
             <Button type="button" size="xs" variant="ghost" disabled={!!working} onClick={() => setLinkUrl(null)}>Cancel</Button>
           </div>
         </form>
@@ -657,7 +677,7 @@ export function PrPanel({
         const effectiveStack = graphiteEnabled && graphiteState?.status === "ready"
           ? (buildGraphitePrStack(graphiteState.stack, prs, prStack) ?? prStack)
           : prStack;
-        if (!effectiveStack) return null;
+        if (!effectiveStack || gitlab) return null;
         return (
           <PrStackCard
             stack={effectiveStack}
@@ -683,7 +703,7 @@ export function PrPanel({
               if (!source.cloud && cwd && item.url) {
                 openPr(sessionId ?? `checkout:${cwd}`, cwd, { url: item.url, number: item.number, head: item.head, scope: { kind: "local", cwd } });
               } else if (item.url) {
-                void openPrExternally(item.url).catch((e) => showError("Open pull request", e));
+                void openPrExternally(item.url).catch((e) => showError(`Open ${noun}`, e));
               }
             }}
             onOpenGraphite={effectiveStack.stackUrl ? () => void openExternalWebUrl(effectiveStack.stackUrl!).catch((e) => showError("Open in Graphite", e)) : undefined}
@@ -696,17 +716,20 @@ export function PrPanel({
         const pr = row.pr;
         const onUnlink = unlink(row);
         if (!pr) return <div key={row.identity} role="alert" className="border-b border-hairline px-3 py-3 text-xs">
-          <button type="button" onClick={() => void openExternalWebUrl(row.identity).catch((e) => showError("Open pull request", e))} className="hover:underline">{row.identity}</button>
-          <div className="text-destructive">Could not refresh this pull request.</div>
+          <button type="button" onClick={() => void openExternalWebUrl(row.identity).catch((e) => showError(`Open ${noun}`, e))} className="hover:underline">{row.identity}</button>
+          <div className="text-destructive">Could not refresh this {noun}.</div>
           <CommandDetails details={row.error} />
           {onUnlink && <Button size="xs" variant="outline" disabled={!!working} onClick={onUnlink}>Unlink #{row.association?.number}</Button>}
         </div>;
         const ready = mergeReadiness(pr, { treatOptionalChecksAsBlocking: prefs.treatOptionalChecksAsBlocking });
-        const reviews = <ReviewThreads source={source} url={pr.url} number={pr.number} sessionId={sessionId} active={active} prState={pr.state} />;
+        // GitHub's reviews and conversation are never read for a merge request, known by its address
+        // while the project check is still pending.
+        const githubOnly = !gitlab && !isMergeRequestUrl(pr.url);
+        const reviews = !githubOnly ? null : <ReviewThreads source={source} url={pr.url} number={pr.number} sessionId={sessionId} active={active} prState={pr.state} />;
         // A check's log opens in a centre tab beside the chat (PRO-394, design 05.09); a cloud workspace's under the list.
         const logSession = sessionId ?? (cwd ? `checkout:${cwd}` : undefined);
         const failures = pr.checks.filter(isFailingCheck).length;
-        const onOpenLog = !source.cloud && cwd && logSession ? (check: PrCheck) => {
+        const onOpenLog = !source.cloud && !gitlab && cwd && logSession ? (check: PrCheck) => {
           if (!check.url || !check.actions) return;
           openCheckLog(logSession, cwd, pr, { name: check.name, url: check.url, state: check.state, runId: check.actions.runId, jobId: check.actions.jobId, startedAt: check.startedAt, completedAt: check.completedAt, summary: check.summary }, failures);
         } : undefined;
@@ -727,7 +750,7 @@ export function PrPanel({
               : undefined
           : undefined;
         // This owns the description as well as its editor, including in a PR tab.
-        const conversation = <PrConversation key={`${selection}:${row.identity}`} source={source} row={row} active={active} refresh={conversationRefresh}
+        const conversation = !githubOnly ? whatNext ?? null : <PrConversation key={`${selection}:${row.identity}`} source={source} row={row} active={active} refresh={conversationRefresh}
           merged={isMerged} whatNext={whatNext}
           onSummary={(summary) => { if (selected.current.generation === generation) setSummaries((old) => ({ ...old, [row.identity]: summary })); }}
           onRead={(read) => { if (selected.current.generation === generation) setConversations((previous) => previous[row.identity] === read ? previous : { ...previous, [row.identity]: read }); }}
@@ -735,7 +758,7 @@ export function PrPanel({
             if (selected.current.generation !== generation) return;
             setRows((previous) => previous.map((entry) => entry.identity === row.identity && entry.pr && (entry.pr.title !== title || entry.pr.body !== body) ? { ...entry, pr: { ...entry.pr, title, body } } : entry));
           }} />;
-        const showAutomerge = prefs.showAutomergeButton && source.canWrite && !!source.setAutoMerge && pr.state === "OPEN" && !pr.isDraft && !pr.mergeQueueEnabled;
+        const showAutomerge = !gitlab && prefs.showAutomergeButton && source.canWrite && !!source.setAutoMerge && pr.state === "OPEN" && !pr.isDraft && !pr.mergeQueueEnabled;
         const automergeButton = showAutomerge ? (
           <Button size={inline ? "xs" : "sm"} variant={pr.autoMergeEnabled ? "secondary" : "outline"} disabled={!!working || loading || !fresh}
             onClick={() => toggleAutomerge(row)} aria-pressed={pr.autoMergeEnabled}>
@@ -743,15 +766,15 @@ export function PrPanel({
             {pr.autoMergeEnabled ? "Automerge on" : "Automerge"}
           </Button>
         ) : null;
-        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError("Open pull request", e))} openPrTarget={prefs.openPrIn} pr={pr} ready={ready} held={held} checks={checks}
-          commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && (pr.isDraft || canQueue(pr) || (ready.ok && !pr.mergeQueueEnabled) || showAutomerge) && (
+        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} openPrTarget={prefs.openPrIn} forge={forge} pr={pr} ready={ready} held={held} checks={checks}
+          commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && ((pr.isDraft && !gitlab) || queueable(pr) || (ready.ok && !pr.mergeQueueEnabled) || showAutomerge) && (
           <>
-            {pr.isDraft && (
+            {pr.isDraft && !gitlab && (
               <Button size="sm" variant="secondary" disabled={!!working || loading || !fresh} onClick={() => void act("ready", () => row.association && source.prAccess ? source.prAccess(row.association).ready() : source.readyPr(pr.number))}>
                 {working === "ready" && <Loader2 className="animate-spin" />} Mark ready
               </Button>
             )}
-            {canQueue(pr) && <Button size="xs" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
+            {queueable(pr) && <Button size="xs" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
             {automergeButton}
             {ready.ok && !pr.mergeQueueEnabled && mergeMenu(row, "xs", !!working || loading || !fresh)}
           </>
@@ -771,13 +794,13 @@ export function PrPanel({
               {openInTab && <WithTooltip label={`Open PR #${pr.number} in centre tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in centre tab`} onClick={() => openInTab(row)}><Maximize2 /></Button></WithTooltip>}
               {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={!!working} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
               <div className="min-w-0 flex-1">
-                <button type="button" onClick={() => void openPrExternally(pr.url).catch((e) => showError("Open pull request", e))} className="group flex items-center gap-1 text-left text-xs font-medium hover:underline">
+                <button type="button" onClick={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} className="group flex items-center gap-1 text-left text-xs font-medium hover:underline">
                   <span className="truncate">{pr.title}</span>
                   <ExternalLink className="size-3 shrink-0 text-faint opacity-0 group-hover:opacity-100" />
                 </button>
                 <div className="text-xs text-faint">
                   {row.association?.linked && <LinkedTag />}
-                  #{pr.number} · {pr.state === "OPEN" ? (pr.isDraft ? "Draft" : "Open") : pr.state === "MERGED" ? "Merged" : "Closed"} · {pr.url.replace(/^https:\/\//, "").replace(/\/pull\/\d+\/?$/, "")}
+                  #{pr.number} · {pr.state === "OPEN" ? (pr.isDraft ? "Draft" : "Open") : pr.state === "MERGED" ? "Merged" : "Closed"} · {pr.url.replace(/^https:\/\//, "").replace(/\/pull\/\d+\/?$/, "").replace(/\/-\/merge_requests\/\d+\/?$/, "")}
                   <br /><span className="font-mono">{pr.head}</span> into <span className="font-mono">{pr.base}</span> · <span className="text-add">+{pr.additions}</span>{" "}
                   <span className="text-destructive">−{pr.deletions}</span>
                 </div>
@@ -791,12 +814,12 @@ export function PrPanel({
               <div className="mt-3 flex items-center gap-2">
                 <span className={cn("text-xs", ready.ok && pr.mergeState !== "UNSTABLE" ? "text-add" : "text-muted-foreground")}>{ready.label}</span>
                 <div className="ml-auto flex items-center gap-1">
-                  {pr.isDraft && source.canWrite && (
+                  {pr.isDraft && !gitlab && source.canWrite && (
                     <Button size="sm" variant="secondary" disabled={!!working || loading || !fresh} onClick={() => void act("ready", () => row.association && source.prAccess ? source.prAccess(row.association).ready() : source.readyPr(pr.number))}>
                       Mark ready
                     </Button>
                   )}
-                  {source.canWrite && canQueue(pr) && <Button size="sm" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
+                  {source.canWrite && queueable(pr) && <Button size="sm" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
                   {automergeButton}
                   {source.canWrite && !pr.mergeQueueEnabled && mergeMenu(row, "sm", !!working || loading || !fresh || !ready.ok)}
                 </div>
@@ -812,6 +835,7 @@ export function PrPanel({
       {showDraft && status && currentBranch && status.defaultBranch && (
         <PrDraft
           cwd={cwd}
+          forge={forge}
           head={currentBranch}
           base={base ?? status.defaultBranch}
           bases={[...new Set([base ?? status.defaultBranch, ...bases])]}
@@ -829,7 +853,7 @@ export function PrPanel({
           canCreate={!!canCreate && source.canWrite}
           working={working === "create"}
           disabled={!!working || !fresh || !!currentOpen}
-          onCreateWithAgent={!agentTab.unavailable && canCreate ? (asDraft) => void act("create", async () => {
+          onCreateWithAgent={!gitlab && !agentTab.unavailable && canCreate ? (asDraft) => void act("create", async () => {
             const prompt = withActionPrompt(
               buildCreatePrPrompt({
                 branch: currentBranch,
@@ -849,11 +873,17 @@ export function PrPanel({
           onCreateManually={source.remoteUrl ? () => void (async () => {
             try {
               const remoteUrl = await source.remoteUrl!();
+              if (gitlab) {
+                const create = gitlabNewMergeRequestUrl(remoteUrl, currentBranch);
+                if (!create) throw new Error("Could not build a GitLab merge request URL from this repository's remote.");
+                await openExternalWebUrl(create);
+                return;
+              }
               const compare = githubCompareUrl(remoteUrl, base ?? status.defaultBranch, currentBranch);
               if (!compare) throw new Error("Could not build a GitHub compare URL from this repository's remote.");
               await openExternalWebUrl(compare);
             } catch (e) {
-              showError("Create PR manually", e);
+              showError(`Create ${short} manually`, e);
             }
           })() : undefined}
           onCreate={() => void act("create", async () => {
@@ -877,7 +907,7 @@ export function PrPanel({
       {!inline && canCreate && !creating && source.canWrite && (
         <div className="px-3 py-3">
           <div className="mb-2 text-xs text-muted-foreground">
-            No pull request for <span className="font-mono">{currentBranch}</span>.
+            No {noun} for <span className="font-mono">{currentBranch}</span>.
             {status?.aheadOfBase != null && ` ${status.aheadOfBase} commit${status.aheadOfBase === 1 ? "" : "s"} ahead of ${status.defaultBranch}.`}
           </div>
           <Button
@@ -889,7 +919,7 @@ export function PrPanel({
             }}
             disabled={!status?.aheadOfBase}
           >
-            Create pull request
+            Create {noun}
           </Button>
         </div>
       )}
@@ -908,14 +938,14 @@ export function PrPanel({
         >
           <input
             autoFocus
-            aria-label="Pull request title"
+            aria-label={`${Noun} title`}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Title"
             className="h-8 rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
           />
           <textarea
-            aria-label="Pull request description"
+            aria-label={`${Noun} description`}
             value={body}
             onChange={(e) => setBody(e.target.value)}
             rows={4}
@@ -938,9 +968,9 @@ export function PrPanel({
             </select>
           </label>
           {basesError && <div role="alert" className="text-xs text-destructive">Couldn’t read the branches to choose from. {basesError} <Button size="xs" variant="outline" onClick={() => { setBasesError(null); setBasesAttempt((n) => n + 1); }}>Retry</Button></div>}
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          {!gitlab && <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Draft
-          </label>
+          </label>}
           <div className="flex items-center gap-1">
             <Button size="sm" variant="accent" type="submit" disabled={!title.trim() || !!working || !fresh || !!currentOpen}>
               {working === "create" ? <Loader2 className="animate-spin" /> : null} Create
@@ -953,7 +983,7 @@ export function PrPanel({
       )}
       {!inline && !loading && !error && prs.length === 0 && !canCreate && status && (
         <div className="px-3 py-4 text-xs text-muted-foreground">
-          {status.branch === status.defaultBranch ? "On the default branch; nothing to open a pull request from." : "Nothing here yet."}
+          {status.branch === status.defaultBranch ? `On the default branch; nothing to open a ${noun} from.` : "Nothing here yet."}
         </div>
       )}
     </div>
@@ -1003,11 +1033,11 @@ function reviewLine(reviewers: PrReviewer[]): string | null {
  * state pill, title and number; its branch into the base, commits and size;
  * who reviews it and its open threads.
  */
-function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPrTarget = "github", onUnlink, unlinkDisabled }: { pr: PullRequest; commits?: number | null; summary?: PrSummary; linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; onUnlink?: () => void; unlinkDisabled: boolean }) {
+function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPrTarget = "github", forge, onUnlink, unlinkDisabled }: { pr: PullRequest; commits?: number | null; summary?: PrSummary; linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; forge?: ProjectForge; onUnlink?: () => void; unlinkDisabled: boolean }) {
   const review = summary ? reviewLine(summary.reviewers) : null;
   const threads = summary?.unresolvedThreads ?? 0;
   const externalAction = onOpenExternal ?? (() => void openExternalWebUrl(pr.url));
-  const externalLabel = openPrTargetLabel(openPrTarget);
+  const externalLabel = openPrTargetLabel(openPrTarget, forge);
   return (
     <div className="flex min-w-0 flex-col gap-1.5 border-b border-hairline p-3" data-testid="pr-header">
       <div className="flex min-w-0 items-center gap-2">
@@ -1057,11 +1087,11 @@ function StatusCard({ pr, ready, actions }: { pr: PullRequest; ready: ReturnType
   );
 }
 
-function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, onOpenExternal, openPrTarget, onUnlink, unlinkDisabled = false, commits, summary }: { linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; onUnlink?: () => void; unlinkDisabled?: boolean; pr: PullRequest; ready: ReturnType<typeof mergeReadiness>; held: boolean; actions: ReactNode; checks: ReactNode; reviews: ReactNode; commits?: number | null; summary?: PrSummary }) {
+function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, onOpenExternal, openPrTarget, forge, onUnlink, unlinkDisabled = false, commits, summary }: { linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; forge?: ProjectForge; onUnlink?: () => void; unlinkDisabled?: boolean; pr: PullRequest; ready: ReturnType<typeof mergeReadiness>; held: boolean; actions: ReactNode; checks: ReactNode; reviews: ReactNode; commits?: number | null; summary?: PrSummary }) {
   const failing = pr.checks.some(isFailingCheck);
   return (
     <div className="flex min-w-0 flex-col" data-testid="branch-pr">
-      <PrHeader pr={pr} commits={commits} summary={summary} linked={linked} onOpen={onOpen} onOpenExternal={onOpenExternal} openPrTarget={openPrTarget} onUnlink={onUnlink} unlinkDisabled={unlinkDisabled} />
+      <PrHeader pr={pr} commits={commits} summary={summary} linked={linked} onOpen={onOpen} onOpenExternal={onOpenExternal} openPrTarget={openPrTarget} forge={forge} onUnlink={onUnlink} unlinkDisabled={unlinkDisabled} />
       {/* With a check failing, the red band under it is the status; the card stays only for what can be done besides (Mark ready). */}
       {pr.state === "OPEN" && !held && (!failing || actions) && <StatusCard pr={pr} ready={ready} actions={actions || undefined} />}
       {pr.state === "OPEN" && held && pr.mergeQueueEntry && <p className="px-3 pt-2 text-xs text-muted-foreground">{ready.label}</p>}
@@ -1082,11 +1112,11 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
  * template when it has one), the branch against its base, and where checks
  * will show. Creating pushes unpushed commits first.
  */
-function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, title, body, template, onTitle, onBody, draft, onDraft, canCreate, working, disabled, onCreate, onCreateWithAgent, onCreateManually }: {
+function PrDraft({ cwd, forge, head, base, bases, onBase, onOpenBases, ahead, pushed, title, body, template, onTitle, onBody, draft, onDraft, canCreate, working, disabled, onCreate, onCreateWithAgent, onCreateManually }: {
   head: string; base: string; bases: string[]; onBase: (base: string) => void; onOpenBases: () => void;
   ahead: number; pushed: boolean; title: string; body: string; template: string | null;
   onTitle: (title: string) => void; onBody: (body: string) => void; draft: boolean; onDraft: (draft: boolean) => void;
-  canCreate: boolean; working: boolean; disabled: boolean; onCreate: () => void; cwd?: string;
+  canCreate: boolean; working: boolean; disabled: boolean; onCreate: () => void; cwd?: string; forge?: ProjectForge;
   onCreateWithAgent?: (draft: boolean) => void;
   onCreateManually?: () => void;
 }) {
@@ -1098,17 +1128,19 @@ function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, t
     return () => noteDraftPushes(cwd, false);
   }, [cwd, canCreate]);
   const [changingBase, setChangingBase] = useState(false);
+  const noun = prNoun(forge);
+  const short = prShort(forge);
   return (
     <form className="flex min-w-0 flex-col gap-3 p-3" data-testid="pr-draft" onSubmit={(event) => { event.preventDefault(); if (canCreate && title.trim()) onCreate(); }}>
       <div className="flex min-w-0 items-center gap-2">
         <Circle className="size-3.5 shrink-0 text-faint" aria-hidden />
-        <span className="shrink-0 text-xs font-medium">No PR open</span>
+        <span className="shrink-0 text-xs font-medium">No {short} open</span>
         <span className="min-w-0 truncate font-mono text-xs text-faint">{head} → {base}</span>
       </div>
       {canCreate && <>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           Title
-          <input value={title} onChange={(event) => onTitle(event.target.value)} placeholder={onCreateWithAgent ? "Left empty, the agent writes one under 80 characters" : "What this pull request does"} disabled={disabled}
+          <input value={title} onChange={(event) => onTitle(event.target.value)} placeholder={onCreateWithAgent ? "Left empty, the agent writes one under 80 characters" : `What this ${noun} does`} disabled={disabled}
             className="h-8 rounded-md border border-border bg-transparent px-2.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring" />
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -1139,22 +1171,22 @@ function PrDraft({ cwd, head, base, bases, onBase, onOpenBases, ahead, pushed, t
       {canCreate && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" size="sm" variant="accent" disabled={disabled || !title.trim()}>
-            {working ? <Loader2 className="animate-spin" /> : <GitPullRequest />}{pushed ? "Create pull request" : "Push and create pull request"}
+            {working ? <Loader2 className="animate-spin" /> : <GitPullRequest />}{pushed ? `Create ${noun}` : `Push and create ${noun}`}
           </Button>
           {onCreateWithAgent && (
             <Button type="button" size="sm" variant="secondary" disabled={disabled} onClick={() => onCreateWithAgent(draft)}>
-              <Sparkles />{draft ? "Create draft PR with agent" : "Create PR with agent"}
+              <Sparkles />{draft ? `Create draft ${short} with agent` : `Create ${short} with agent`}
             </Button>
           )}
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={draft} onChange={(event) => onDraft(event.target.checked)} /> Draft</label>
+          {!isGitlab(forge) && <label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={draft} onChange={(event) => onDraft(event.target.checked)} /> Draft</label>}
           {onCreateManually && (
             <button type="button" className="ml-auto text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={onCreateManually}>
-              Create PR manually
+              Create {short} manually
             </button>
           )}
         </div>
       )}
-      <p className="flex items-center gap-2 text-xs text-faint"><ListChecks className="size-3.5 shrink-0" aria-hidden />Checks show up here once the PR is open.</p>
+      <p className="flex items-center gap-2 text-xs text-faint"><ListChecks className="size-3.5 shrink-0" aria-hidden />Checks show up here once the {short} is open.</p>
     </form>
   );
 }

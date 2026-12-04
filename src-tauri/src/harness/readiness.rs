@@ -157,6 +157,13 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut result = Readiness { state: State::Unknown, checked_at: String::new(), version: None, login_method: None, plan: None, account: None, organization: None, own_login: None };
+    // A custom ACP agent is not run to be checked: it runs only for a tab, as
+    // it was approved. Ready is its program being there.
+    if super::custom::is_custom(id) {
+        result.state = if path.is_some_and(|path| super::custom::present(&path)) { State::Ready } else { State::Missing };
+        result.checked_at = chrono::Utc::now().to_rfc3339();
+        return result;
+    }
     if let Some(path) = path {
         let mut version = std::process::Command::new(&path);
         version.arg("--version").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");

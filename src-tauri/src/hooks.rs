@@ -268,6 +268,13 @@ pub struct TabCapability {
 const TAB_TOKEN_PREFIX: &str = "txcap1.";
 const TAB_TOKEN_DOMAIN: &[u8] = b"terminalx-tab-cap-v1:";
 
+/// Whether `token` is shaped as a tab's scoped token, not the master token. A
+/// process without the master token cannot verify it; the app does, on every
+/// request, so a forged one gets nothing.
+pub fn is_tab_token(token: &str) -> bool {
+    token.starts_with(TAB_TOKEN_PREFIX)
+}
+
 /// Mint an HMAC-SHA256-authenticated capability token bound to one tab launch.
 /// The master `control_token` acts only as the MAC key and is never exposed in
 /// the returned string.

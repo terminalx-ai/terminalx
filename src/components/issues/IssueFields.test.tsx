@@ -8,6 +8,8 @@ import type { Issue } from "@/lib/api";
 import type { IssueProvider } from "@/lib/issueOps";
 import { createIssueOpsMock, githubIssueFixture, linearIssueFixture, type IssueOpsMock } from "@/test/issueOpsMock";
 import type { Project } from "@/types/session";
+/** The trackers these tests cover; Jira is read only and has no thread or fields to edit. */
+type Tracker = Exclude<IssueProvider, "jira">;
 
 // The Issues view against the issue-operations mock, with the window's real
 // key binder: Escape in an editor has to win over every other Escape.
@@ -69,7 +71,7 @@ function hold(command: string) {
 }
 
 /** What the list answers: the rows, without what only a full read brings. GitHub rows have no body. */
-function rows(provider: IssueProvider): Issue[] {
+function rows(provider: Tracker): Issue[] {
   return [...mock.issues.values()]
     .filter((each) => each.issue.provider === provider)
     .map(({ issue: { provider: p, id, nodeId, identifier, number, title, url, state, stateType, labels, assignee, updatedAt, body, team } }) => (
@@ -88,7 +90,7 @@ beforeEach(() => {
   mock = createIssueOpsMock({ issues: [githubIssueFixture(), secondGithub(), linearIssueFixture()] });
   held = new Map();
   invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-    if (command === "issues_list") return rows(args?.provider as IssueProvider);
+    if (command === "issues_list") return rows(args?.provider as Tracker);
     const answered = mock.handle(command, args);
     const gate = held.get(command)?.shift();
     if (answered && gate) return answered.then(async (value) => (await gate, value), async (error) => {
@@ -111,14 +113,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const TITLES: Record<IssueProvider, string> = { github: "Repair the login timeout", linear: "Fix login timeout" };
-const ids = (provider: IssueProvider) => (provider === "github" ? "41" : linearIssueFixture().id);
-const stored = (provider: IssueProvider) => mock.issue(provider, ids(provider));
+const TITLES: Record<Tracker, string> = { github: "Repair the login timeout", linear: "Fix login timeout" };
+const ids = (provider: Tracker) => (provider === "github" ? "41" : linearIssueFixture().id);
+const stored = (provider: Tracker) => mock.issue(provider, ids(provider));
 const writes = (command: string) => mock.calls.filter((call) => call.command === command);
 const listRow = () => screen.getAllByRole("button").find((button) => button.closest("ul") && button.textContent?.includes(stored(provider_).identifier))!;
-let provider_: IssueProvider = "github";
+let provider_: Tracker = "github";
 
-async function openIssue(provider: IssueProvider) {
+async function openIssue(provider: Tracker) {
   provider_ = provider;
   setPrefs({ issueProvider: provider });
   render(<IssuesView />);

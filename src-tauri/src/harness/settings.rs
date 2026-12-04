@@ -91,7 +91,7 @@ impl HarnessId {
         match self {
             HarnessId::Claude => Support { model: Apply::Live, effort: Apply::Live, fast_mode: Apply::Live },
             HarnessId::Codex => Support { model: Apply::Restart, effort: Apply::Restart, fast_mode: Apply::Unsupported },
-            HarnessId::Acp(_) => Support { model: Apply::Live, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
+            HarnessId::Acp(_) | HarnessId::Custom(_) => Support { model: Apply::Live, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
             HarnessId::OpenCode => Support { model: Apply::Live, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
             HarnessId::Other(_) => Support { model: Apply::Unsupported, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
         }

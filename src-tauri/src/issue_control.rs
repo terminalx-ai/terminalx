@@ -185,7 +185,11 @@ pub struct Subject<'a> {
 }
 
 pub fn question(write: &Write, subject: &Subject) -> Question {
-    let provider = if subject.provider == "linear" { "Linear" } else { "GitHub" };
+    let provider = match subject.provider {
+        "linear" => "Linear",
+        "jira" => "Jira",
+        _ => "GitHub",
+    };
     let project = one_line(subject.project_name, 80);
     let who = match subject.session_title {
         Some(title) => format!("A terminalx command in {project}, which says it comes from the session \u{201c}{}\u{201d},", one_line(title, 80)),
@@ -370,11 +374,12 @@ impl Backend for Live {
                 user["login"].as_str().map(str::to_string).ok_or_else(unknown)
             }
             Target::Linear { key } => crate::issues::linear_viewer_id(key).map_err(|_| unknown()),
+            Target::Jira { creds } => crate::issues::jira::jira_viewer(creds).map(|me| me.account_id).map_err(|_| unknown()),
         }
     }
     fn teams(&self) -> OpResult<Vec<IssueTeam>> {
         match &self.0 {
-            crate::issue_ops::Target::Github { .. } => Ok(Vec::new()),
+            crate::issue_ops::Target::Github { .. } | crate::issue_ops::Target::Jira { .. } => Ok(Vec::new()),
             crate::issue_ops::Target::Linear { key } => crate::issues::linear_teams(key).map_err(|_| crate::issue_ops::IssueOpError::new(crate::issue_ops::IssueOpErrorKind::Network, Provider::Linear)),
         }
     }
@@ -382,6 +387,7 @@ impl Backend for Live {
         match &self.0 {
             crate::issue_ops::Target::Github { repo, .. } => repo.clone(),
             crate::issue_ops::Target::Linear { .. } => "Linear".into(),
+            crate::issue_ops::Target::Jira { .. } => "Jira".into(),
         }
     }
 }
@@ -409,6 +415,10 @@ pub type Gate<'a> = dyn Fn(&Write, &str, Option<&str>) -> Result<(), ControlErro
 /// `parse_issue_reference` read from the command line; `create` has none.
 pub fn run(command: &str, params: &Value, id: Option<&str>, backend: &dyn Backend, gate: &Gate) -> Result<Value, ControlError> {
     let provider = backend.provider();
+    // Jira is read only: nothing but `view` reaches it.
+    if provider == Provider::Jira && command != "view" {
+        return Err(op_error(IssueOpError::jira_read_only()));
+    }
     if command == "create" {
         return create(params, backend, gate);
     }
@@ -464,6 +474,7 @@ pub fn run(command: &str, params: &Value, id: Option<&str>, backend: &dyn Backen
                     let state = pick_state(&states, |state| &state.name, &to)?;
                     (StateChange::WorkflowState { state_id: state.id.clone() }, state.name.clone())
                 }
+                Provider::Jira => return Err(op_error(IssueOpError::jira_read_only())),
             };
             gate(&Write::Status { to: named }, &subject, repo)?;
             reread(backend.set_state(id, &change).map_err(op_error)?)
@@ -559,6 +570,7 @@ fn create(params: &Value, backend: &dyn Backend, gate: &Gate) -> Result<Value, C
             let place = format!("the Linear team {}", team.key);
             (Some(team), place)
         }
+        Provider::Jira => return Err(op_error(IssueOpError::jira_read_only())),
     };
     let (assignees, labels) = (list("assignees"), list("labels"));
     let needs_options = !assignees.is_empty() || !labels.is_empty() || text("state").is_some();
@@ -616,7 +628,7 @@ mod tests {
 
     #[test]
     fn deletion_alone_requires_an_explicit_answer_naming_provider_and_issue() {
-        for (provider, issue, label) in [("github", "#12 (Fix login)", "GitHub"), ("linear", "PRO-42 (Fix login)", "Linear")] {
+        for (provider, issue, label) in [("github", "#12 (Fix login)", "GitHub"), ("linear", "PRO-42 (Fix login)", "Linear"), ("jira", "ENG-42 (Fix login)", "Jira")] {
             let subject = Subject { provider, issue, ..subject() };
             for (answer, code) in [
                 ((|| Answer::Declined) as fn() -> Answer, "declined"),

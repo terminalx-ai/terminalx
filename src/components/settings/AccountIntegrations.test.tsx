@@ -233,4 +233,28 @@ describe("PRO-161 & PRO-260: Account identity card, GitHub PAT, and Linear OAuth
     expect(within(row).getByText(/Connected with OAuth to Procyon Labs/)).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Manage" })).toBeTruthy();
   });
+
+  it("shows the GitLab CLI's sign-in only while Settings → Experimental → GitLab is on", async () => {
+    const { noteExperimentalSettings } = await import("@/lib/experimentalSettings");
+    const original = mocks.invoke.getMockImplementation()!;
+    let glab = { state: "signed_out", details: "Sign in to GitLab with glab auth login.", hostname: "" } as { state: string; details: string | null; hostname: string; account?: string };
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "glab_connection_status" ? glab : original(command, args));
+    render(<IntegrationsTab />);
+    await screen.findByTestId("linear-row-connections");
+    expect(screen.queryByText("GitLab")).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("glab_connection_status");
+    cleanup();
+
+    act(() => noteExperimentalSettings({ nativeCodex: false, gitlab: true }));
+    try {
+      render(<IntegrationsTab />);
+      expect(await screen.findByRole("heading", { name: "Sign in to GitLab to see merge requests" })).toBeTruthy();
+      expect(screen.getAllByText("glab auth login").length).toBeGreaterThan(0);
+      glab = { state: "connected", details: null, hostname: "", account: "kim" };
+      fireEvent.click(within(screen.getByRole("region", { name: "GitLab connection" })).getByRole("button", { name: "Check again" }));
+      expect(await screen.findByText("GitLab signed in as kim")).toBeTruthy();
+    } finally {
+      act(() => noteExperimentalSettings({ nativeCodex: false, gitlab: false }));
+    }
+  });
 });

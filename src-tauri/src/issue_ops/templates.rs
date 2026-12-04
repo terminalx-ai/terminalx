@@ -424,6 +424,7 @@ mod tests {
                         priority: Some(4),
                     }
                 }
+                Provider::Jira => unreachable!("Jira is read only"),
             };
             let made = create(&target, &input).unwrap();
             let id = made.issue.id.clone();
@@ -438,6 +439,7 @@ mod tests {
                     let offered = options(&target, None, Some(&team.id), false).unwrap();
                     StateChange::WorkflowState { state_id: offered.states.iter().find(|state| state.state_type == "canceled").unwrap().id.clone() }
                 }
+                Provider::Jira => unreachable!("Jira is read only"),
             };
             let closed = set_state(&target, &id, &change).unwrap();
             println!("{provider:?} {} closed: {}", closed.issue.identifier, closed.issue.state);

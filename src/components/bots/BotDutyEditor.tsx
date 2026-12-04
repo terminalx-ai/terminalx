@@ -20,6 +20,7 @@ const WAKE_GROUPS: { value: WakeGroup; label: string }[] = [
   { value: "schedule", label: "A schedule" },
   { value: "github", label: "GitHub" },
   { value: "linear", label: "Linear" },
+  { value: "slack", label: "Slack" },
   { value: "bot", label: "Another bot" },
   { value: "watch", label: "Wait until" },
 ];

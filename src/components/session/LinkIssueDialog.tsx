@@ -18,7 +18,8 @@ type Provider = "github" | "linear";
  */
 export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; onClose: () => void }) {
   const prefs = usePrefs();
-  const [provider, setProvider] = useState<Provider>(prefs.issueProvider);
+  // Jira issues are linked from the Issues page only; here GitHub or Linear.
+  const [provider, setProvider] = useState<Provider>(prefs.issueProvider === "linear" ? "linear" : "github");
   const [search, setSearch] = useState("");
   const [list, setList] = useState<Issue[]>([]);
   const [loading, setLoading] = useState(false);

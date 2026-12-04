@@ -82,6 +82,7 @@ import { LocalVmTasks } from "@/components/localVm/LocalVmTasks";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useWorkspaceSetup } from "@/lib/workspaceSetup";
 import { useProjectForge } from "@/lib/projectForge";
+import { isGitlab } from "@/lib/forgeWords";
 import { announceReadiness, checkAgentReadiness, useSignInReadiness } from "@/lib/agentReadiness";
 import { AccountGoneNotice, AccountSwitchNote, tabAccountId, useAccountSwitch } from "@/components/session/AccountSwitch";
 import { agentAccounts, supportsHeadlessSignIn, waitForSignIn, type AgentAccountLoginStarted } from "@/lib/agentAccounts";
@@ -1325,7 +1326,7 @@ export function TabView({
     if (local && v) noteComposerTyping(session.id, tab.id);
   }, [viewError, tab.id, collabLive, shared, local, session.id]);
   const handoffs = useMemo(
-    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || forge !== "localOnly", session.id),
+    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || (forge !== "localOnly" && !isGitlab(forge)), session.id),
     [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id],
   );
   const canSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live && (!backend.changeHeldQueue || followUps === "hold"));

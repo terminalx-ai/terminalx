@@ -296,7 +296,7 @@ impl Headless {
             rt.harness = "cursor".into();
             rt.engine = Engine::Acp(acp::Acp::new(&cwd, None, None, "default"));
             let record = format!("cat > '{}'", wire.display());
-            rig.manager.spawn_child(&mut rt, &rig.rt, Path::new("/bin/sh"), &["-c".to_string(), record], &cwd).unwrap();
+            rig.manager.spawn_child(&mut rt, &rig.rt, Path::new("/bin/sh"), &["-c".to_string(), record], None, &cwd).unwrap();
             // The first prompt, as `send` starts one on a tab with no process yet.
             rig.manager.publish(&mut rt, Payload::UserMessage { author: None, bot: None, text: "first".into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: false, cwd: Some(cwd.clone()) }, None);
             let Engine::Acp(agent) = &mut rt.engine else { unreachable!() };
