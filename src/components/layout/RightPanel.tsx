@@ -1,6 +1,22 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { RefreshCw } from "@/icons";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  FileCode2,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  Plus,
+  RefreshCw,
+  X,
+} from "@/icons";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
@@ -21,7 +37,15 @@ import { api, type PullRequest } from "@/lib/api";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
-import { openFile } from "@/lib/editors";
+import { openFile, setActiveEditor, setPaneCollapsed, useEditors } from "@/lib/editors";
+import {
+  RightPanelNewTabHub,
+  RightPanelPluginsTab,
+  RightPanelSideQuestionTab,
+  RightPanelSubagentTab,
+  RightPanelTerminalTab,
+  type RightPanelHubTabId,
+} from "./RightPanelNewTabHub";
 import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { AgentEvent } from "@/types/events";
@@ -66,6 +90,15 @@ export function clampPanelWidth(width: number, viewportWidth?: number, sidebarWi
   const { min, max } = panelBounds(viewportWidth, sidebarWidth);
   return Math.max(min, Math.min(max, Math.round(width)));
 }
+
+const HUB_TAB_LABEL: Record<RightPanelHubTabId, string> = {
+  hub: "New Tab",
+  terminal: "Terminal",
+  "side-question": "Side Question",
+  plugins: "Plugins",
+};
+
+type AuxPanelTab = RightPanelHubTabId | `subagent:${string}`;
 
 const TABS: { id: PanelTab; label: string; shortcut?: ShortcutId }[] = [
   // A session's team templates (PRO-158, 06.04), while the organization has team artifacts.
@@ -168,7 +201,44 @@ export const RightPanel = memo(function RightPanel({
 }) {
   const prefs = usePrefs();
   const activeSwarmId = useActiveSwarmId();
-  const handleSelectSwarmWorker = useCallback(
+  const editorsState = useEditors();
+  const [openHubTabs, setOpenHubTabs] = useState<RightPanelHubTabId[]>([]);
+  const [openSubagents, setOpenSubagents] = useState<SwarmWorker[]>([]);
+  const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(null);
+  const [maximized, setMaximized] = useState(false);
+
+  const openCoreTab = useCallback((nextTab: PanelTab) => {
+    setActiveAuxTab(null);
+    setChoice({ sessionId: current.current, tab: nextTab });
+  }, []);
+
+  const openHubTab = useCallback((hubTab: RightPanelHubTabId) => {
+    setOpenHubTabs((prev) => (prev.includes(hubTab) ? prev : [...prev, hubTab]));
+    setActiveAuxTab(hubTab);
+  }, []);
+
+  const closeHubTab = useCallback((hubTab: RightPanelHubTabId) => {
+    setOpenHubTabs((prev) => prev.filter((item) => item !== hubTab));
+    setActiveAuxTab((cur) => (cur === hubTab ? null : cur));
+  }, []);
+
+  const openSubagentTab = useCallback((worker: SwarmWorker) => {
+    setOpenSubagents((prev) => {
+      const idx = prev.findIndex((item) => item.name === worker.name);
+      if (idx === -1) return [...prev, worker];
+      const next = [...prev];
+      next[idx] = worker;
+      return next;
+    });
+    setActiveAuxTab(`subagent:${worker.name}`);
+  }, []);
+
+  const closeSubagentTab = useCallback((workerName: string) => {
+    setOpenSubagents((prev) => prev.filter((item) => item.name !== workerName));
+    setActiveAuxTab((cur) => (cur === `subagent:${workerName}` ? null : cur));
+  }, []);
+
+  const focusWorkerSession = useCallback(
     (worker: SwarmWorker) => {
       if (!worker.tabId) return;
       const targetSessionId = worker.sessionId ?? sessionId;
@@ -181,6 +251,14 @@ export const RightPanel = memo(function RightPanel({
     },
     [sessionId],
   );
+
+  const handleSelectSwarmWorker = useCallback(
+    (worker: SwarmWorker) => {
+      openSubagentTab(worker);
+      focusWorkerSession(worker);
+    },
+    [openSubagentTab, focusWorkerSession],
+  );
   // A session's panel reopens on the tab it last showed (PRO-130), after a switch to another session or a relaunch.
   // Null until a tab is picked: the first one depends on the Git source, which a cloud session learns after drawing.
   // The panel stays mounted from one session to the next, so the pick is kept with the session it was made in.
@@ -191,7 +269,10 @@ export const RightPanel = memo(function RightPanel({
   const picked = choice.sessionId === sessionId ? choice.tab : sessionId ? rememberedPanelTab(sessionId) : null;
   const current = useRef(sessionId);
   current.current = sessionId;
-  const setTab = useCallback((tab: PanelTab) => setChoice({ sessionId: current.current, tab }), []);
+  const setTab = useCallback((tab: PanelTab) => {
+    setActiveAuxTab(null);
+    setChoice({ sessionId: current.current, tab });
+  }, []);
   useEffect(() => {
     if (sessionId && picked) rememberPanelTab(sessionId, picked);
   }, [sessionId, picked]);
@@ -337,18 +418,59 @@ export const RightPanel = memo(function RightPanel({
     setPrefs({ panelWidth: next });
   }, [prefs.panelWidth]);
 
+  const editorScopeId = sessionId ?? `checkout:${cwd}`;
+  const openCodeFiles = useMemo(
+    () =>
+      editorsState.editors
+        .filter((entry) => entry.sessionId === editorScopeId)
+        .map((entry) => ({ id: entry.id, name: entry.name, rel: entry.rel })),
+    [editorsState.editors, editorScopeId],
+  );
+
+  const visibleCoreTabs = useMemo(
+    () =>
+      TABS.filter((t) =>
+        t.id === "swarm"
+          ? true
+          : t.id === "artifacts"
+            ? hasArtifactsTab
+            : t.id === "ports"
+              ? !!ports
+              : t.id === "computer"
+                ? computer
+                : t.id === "browser"
+                  ? browser && !!sessionId
+                  : isGit || t.id === "files",
+      ),
+    [hasArtifactsTab, ports, computer, browser, sessionId, isGit],
+  );
+
+  const activeSubagent = useMemo(() => {
+    if (!activeAuxTab || !activeAuxTab.startsWith("subagent:")) return null;
+    const targetName = activeAuxTab.slice("subagent:".length);
+    return openSubagents.find((worker) => worker.name === targetName) ?? null;
+  }, [activeAuxTab, openSubagents]);
+
+  const effectiveCoreTab = activeAuxTab === null ? tab : null;
+
   useEffect(() => {
     const sync = () => {
-      document.documentElement.style.setProperty("--panel-w", `${clampPanelWidth(prefs.panelWidth)}px`);
+      const targetW = maximized ? panelBounds().max : clampPanelWidth(prefs.panelWidth);
+      document.documentElement.style.setProperty("--panel-w", `${targetW}px`);
       setViewportTick((n) => n + 1);
     };
-    document.documentElement.style.setProperty("--panel-w", `${clampPanelWidth(prefs.panelWidth)}px`);
+    const targetW = maximized ? panelBounds().max : clampPanelWidth(prefs.panelWidth);
+    document.documentElement.style.setProperty("--panel-w", `${targetW}px`);
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
-  }, [prefs.panelWidth]);
+  }, [prefs.panelWidth, maximized]);
 
   return (
-    <aside data-right-panel="" className="relative flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline">
+    <aside
+      data-right-panel=""
+      data-maximized={maximized ? "true" : "false"}
+      className="relative flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline bg-card/40"
+    >
       <div
         role="separator"
         tabIndex={0}
@@ -362,55 +484,294 @@ export const RightPanel = memo(function RightPanel({
         onPointerUp={onUp}
         onPointerCancel={onCancel}
         onKeyDown={onResizeKeyDown}
-        onDoubleClick={() => setPrefs({ panelWidth: clampPanelWidth(PANEL_DEFAULT) })}
+        onDoubleClick={() => {
+          setMaximized(false);
+          setPrefs({ panelWidth: clampPanelWidth(PANEL_DEFAULT) });
+        }}
         className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-1 focus-visible:ring-ring"
         data-testid="right-panel-resize"
       />
-      <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline px-2">
-        <div role="tablist" aria-label="Panel views" className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none">
-          {TABS.filter((t) => (t.id === "swarm" ? true : t.id === "artifacts" ? hasArtifactsTab : t.id === "ports" ? !!ports : t.id === "computer" ? computer : t.id === "browser" ? browser && !!sessionId : isGit || t.id === "files")).map((t) => (
-            <WithTooltip key={t.id} label={t.id === "branch" && checksMark === "failed" ? "Checks · failing" : t.label} shortcut={t.shortcut}>
-              <button
-                type="button"
-                onClick={() => setTab(t.id)}
-                aria-pressed={tab === t.id}
+      <div
+        data-tauri-drag-region="deep"
+        className="flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline bg-card/85 px-2"
+      >
+        <div
+          role="tablist"
+          aria-label="Panel views"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-thin"
+        >
+          {visibleCoreTabs.map((t) => {
+            const active = effectiveCoreTab === t.id;
+            return (
+              <WithTooltip
+                key={t.id}
+                label={t.id === "branch" && checksMark === "failed" ? "Checks · failing" : t.label}
+                shortcut={t.shortcut}
+              >
+                <button
+                  type="button"
+                  onClick={() => openCoreTab(t.id)}
+                  aria-pressed={active}
+                  className={cn(
+                    "flex h-7 shrink-0 items-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    active
+                      ? "border-hairline bg-raised text-foreground shadow-surface"
+                      : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                  )}
+                >
+                  {t.label}
+                  {t.id === "swarm" && activeSwarmId && (
+                    <span
+                      className="ml-1.5 inline-block size-1.5 rounded-full bg-accent"
+                      role="img"
+                      aria-label="active swarm"
+                      data-testid="panel-swarm-active"
+                    />
+                  )}
+                  {t.id === "ports" && portsCount > 0 && (
+                    <span
+                      className="ml-1 font-normal tabular-nums text-faint"
+                      data-testid="panel-ports-count"
+                    >
+                      {portsCount}
+                    </span>
+                  )}
+                  {t.id === "changes" && changesCount != null && changesCount > 0 && (
+                    <span
+                      className="ml-1 font-mono text-xs tabular-nums text-faint"
+                      data-testid="panel-changes-count"
+                    >
+                      {changesCount}
+                    </span>
+                  )}
+                  {t.id === "branch" && checksMark === "failed" && (
+                    <span
+                      className="ml-1.5 inline-block size-1.5 rounded-full bg-destructive"
+                      role="img"
+                      aria-label="failing"
+                      data-testid="panel-checks-failing"
+                    />
+                  )}
+                </button>
+              </WithTooltip>
+            );
+          })}
+
+          {openHubTabs.map((hubId) => {
+            const active = activeAuxTab === hubId;
+            return (
+              <span
+                key={`hub-${hubId}`}
                 className={cn(
-                  // Tabs as the design's pills (05.02): the open one filled.
-                  "flex h-7 shrink-0 items-center rounded-md px-2 text-xs whitespace-nowrap transition-colors",
-                  tab === t.id ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground",
+                  "inline-flex h-7 shrink-0 items-center gap-0.5 rounded-full border pl-2.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "border-hairline bg-raised text-foreground shadow-surface"
+                    : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
-                {t.label}
-                {t.id === "swarm" && activeSwarmId && (
+                <button
+                  type="button"
+                  data-testid={`panel-hub-tab-${hubId}`}
+                  aria-pressed={active}
+                  onClick={() => setActiveAuxTab(hubId)}
+                  className="outline-none focus-visible:underline"
+                >
+                  {HUB_TAB_LABEL[hubId]}
+                </button>
+                <button
+                  type="button"
+                  data-testid={`panel-hub-tab-close-${hubId}`}
+                  aria-label={`Close ${HUB_TAB_LABEL[hubId]} tab`}
+                  onClick={() => closeHubTab(hubId)}
+                  className="grid size-4 place-items-center rounded-full text-faint transition-colors hover:bg-veil-strong hover:text-foreground"
+                >
+                  <X aria-hidden className="size-2.5" />
+                </button>
+              </span>
+            );
+          })}
+
+          {openSubagents.map((worker) => {
+            const key: AuxPanelTab = `subagent:${worker.name}`;
+            const active = activeAuxTab === key;
+            return (
+              <span
+                key={key}
+                className={cn(
+                  "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border pl-2.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "border-accent/40 bg-accent/12 text-foreground shadow-surface"
+                    : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
+              >
+                <button
+                  type="button"
+                  data-testid={`panel-subagent-tab-${worker.name}`}
+                  aria-pressed={active}
+                  onClick={() => setActiveAuxTab(key)}
+                  className="inline-flex items-center gap-1 outline-none focus-visible:underline"
+                >
                   <span
-                    className="ml-1.5 inline-block size-1.5 rounded-full bg-accent"
-                    role="img"
-                    aria-label="active swarm"
-                    data-testid="panel-swarm-active"
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      worker.state === "working"
+                        ? "bg-accent"
+                        : worker.state === "blocked"
+                          ? "bg-destructive"
+                          : worker.state === "done"
+                            ? "bg-add"
+                            : "bg-muted-foreground/60",
+                    )}
                   />
-                )}
-                {t.id === "ports" && portsCount > 0 && (
-                  <span className="ml-1 font-normal tabular-nums text-faint" data-testid="panel-ports-count">
-                    {portsCount}
-                  </span>
-                )}
-                {t.id === "changes" && changesCount != null && changesCount > 0 && <span className="ml-1 font-mono text-xs text-faint" data-testid="panel-changes-count">{changesCount}</span>}
-                {t.id === "branch" && checksMark === "failed" && <span className="ml-1.5 inline-block size-1.5 rounded-full bg-destructive" role="img" aria-label="failing" data-testid="panel-checks-failing" />}
-              </button>
-            </WithTooltip>
-          ))}
+                  <span>@{worker.name}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid={`panel-subagent-tab-close-${worker.name}`}
+                  aria-label={`Close @${worker.name} tab`}
+                  onClick={() => closeSubagentTab(worker.name)}
+                  className="grid size-4 place-items-center rounded-full text-faint transition-colors hover:bg-veil-strong hover:text-foreground"
+                >
+                  <X aria-hidden className="size-2.5" />
+                </button>
+              </span>
+            );
+          })}
         </div>
+
         <div className="flex shrink-0 items-center gap-0.5">
           {targetLabel && (
             <span className="max-w-28 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}
+          <WithTooltip label="New tab hub">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              data-testid="right-panel-new-tab"
+              aria-label="New panel tab"
+              aria-pressed={activeAuxTab === "hub"}
+              onClick={() => {
+                if (activeAuxTab === "hub") {
+                  closeHubTab("hub");
+                } else {
+                  openHubTab("hub");
+                }
+              }}
+            >
+              <Plus />
+            </Button>
+          </WithTooltip>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                data-testid="right-panel-overview-switcher"
+                aria-label="Panel tabs overview"
+                title="Switch panel tab"
+              >
+                <LayoutGrid />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-52">
+              <DropdownMenuLabel>Panel views</DropdownMenuLabel>
+              {visibleCoreTabs.map((t) => (
+                <DropdownMenuItem
+                  key={`overview-${t.id}`}
+                  data-testid={`right-panel-overview-item-${t.id}`}
+                  onSelect={() => openCoreTab(t.id)}
+                >
+                  <span className="flex-1">{t.label}</span>
+                  {effectiveCoreTab === t.id && (
+                    <span className="text-2xs font-medium text-accent">Active</span>
+                  )}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Open in tab</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => openHubTab("hub")}>New Tab Hub</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openHubTab("terminal")}>Terminal</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openHubTab("side-question")}>
+                Side Question
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openHubTab("plugins")}>
+                Plugins &amp; Customizations
+              </DropdownMenuItem>
+              {openSubagents.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>Subagents</DropdownMenuLabel>
+                  {openSubagents.map((worker) => (
+                    <DropdownMenuItem
+                      key={`overview-subagent-${worker.name}`}
+                      onSelect={() => setActiveAuxTab(`subagent:${worker.name}`)}
+                    >
+                      @{worker.name}
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              )}
+              {openCodeFiles.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>Open files</DropdownMenuLabel>
+                  {openCodeFiles.slice(0, 6).map((file) => (
+                    <DropdownMenuItem
+                      key={`overview-file-${file.id}`}
+                      onSelect={() => {
+                        setPaneCollapsed(editorScopeId, false);
+                        setActiveEditor(editorScopeId, file.id);
+                      }}
+                    >
+                      <FileCode2 className="size-3.5 text-muted-foreground" />
+                      <span className="truncate">{file.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
           <WithTooltip label="Refresh">
-            <Button variant="ghost" size="icon-xs" aria-label="Refresh" onClick={() => setRefreshTick((t) => t + 1)}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Refresh"
+              onClick={() => setRefreshTick((t) => t + 1)}
+            >
               <RefreshCw />
             </Button>
           </WithTooltip>
+
+          <WithTooltip label={maximized ? "Restore panel width" : "Maximize panel"}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              data-testid="right-panel-maximize"
+              aria-label={maximized ? "Restore panel width" : "Maximize panel"}
+              aria-pressed={maximized}
+              onClick={() => setMaximized((prev) => !prev)}
+            >
+              {maximized ? <Minimize2 /> : <Maximize2 />}
+            </Button>
+          </WithTooltip>
+
+          <WithTooltip label="Close panel">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              data-testid="right-panel-close"
+              aria-label="Close panel"
+              onClick={() => setPrefs({ panelOpen: false })}
+            >
+              <X />
+            </Button>
+          </WithTooltip>
+
           <WindowControls />
         </div>
       </div>
@@ -442,13 +803,60 @@ export const RightPanel = memo(function RightPanel({
         </p>
       )}
       <div className="min-h-0 flex-1">
+        {activeAuxTab === "hub" && (
+          <RightPanelNewTabHub
+            isGit={isGit}
+            changesCount={changesCount}
+            checksFailing={checksMark === "failed"}
+            activeSwarmId={activeSwarmId}
+            hasArtifacts={hasArtifactsTab}
+            hasBrowser={browser && !!sessionId}
+            hasPorts={!!ports}
+            portsCount={portsCount}
+            hasComputer={computer}
+            hasTerminals={Boolean(terminals || dock)}
+            openFiles={openCodeFiles}
+            onOpenCoreTab={(next) => {
+              closeHubTab("hub");
+              openCoreTab(next);
+            }}
+            onOpenHubTab={(next) => {
+              closeHubTab("hub");
+              openHubTab(next);
+            }}
+            onFocusFile={(fileId) => {
+              setPaneCollapsed(editorScopeId, false);
+              setActiveEditor(editorScopeId, fileId);
+            }}
+          />
+        )}
+        {activeAuxTab === "terminal" && (
+          <RightPanelTerminalTab
+            cwd={cwd}
+            sessionId={sessionId}
+            canOpenLocalShell={Boolean(terminals && sessionId)}
+            onExpandDock={() => setPrefs({ panelTerminalOpen: true })}
+            onOpenFiles={() => openCoreTab("files")}
+          />
+        )}
+        {activeAuxTab === "side-question" && (
+          <RightPanelSideQuestionTab cwd={cwd} mentionTabId={mentionTabId} />
+        )}
+        {activeAuxTab === "plugins" && <RightPanelPluginsTab />}
+        {activeSubagent && (
+          <RightPanelSubagentTab
+            worker={activeSubagent}
+            onFocusTab={() => focusWorkerSession(activeSubagent)}
+            onOpenSwarm={() => openCoreTab("swarm")}
+          />
+        )}
         {isGit && (
           <>
-            <div className={cn("h-full", tab !== "branch" && "hidden")}>
+            <div className={cn("h-full", effectiveCoreTab !== "branch" && "hidden")}>
               <BranchTab
                 key={`${sessionId ?? ""}:${refreshTick}`}
                 focusPr={focusPr}
-                branch={branchPicture ? { cwd, active: tab === "branch", version, sessionId, from } : null}
+                branch={branchPicture ? { cwd, active: effectiveCoreTab === "branch", version, sessionId, from } : null}
                 pr={{
                   sessionId,
                   onFixErrors,
@@ -456,7 +864,7 @@ export const RightPanel = memo(function RightPanel({
                   cwd,
                   source: gitSource,
                   branch: resolvedBranch,
-                  active: tab === "branch",
+                  active: effectiveCoreTab === "branch",
                   busy: live,
                   machineWorkspace,
                   onSettle:
@@ -472,7 +880,7 @@ export const RightPanel = memo(function RightPanel({
                 }}
               />
             </div>
-            <div className={cn("h-full", tab !== "changes" && "hidden")}>
+            <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
               <ChangesPanel
                 reviewTabId={readOnlyReason ? null : mentionTabId}
                 sessionId={sessionId}
@@ -486,7 +894,7 @@ export const RightPanel = memo(function RightPanel({
                 events={events}
                 version={version}
                 baseRef={baseRef}
-                active={tab === "changes"}
+                active={effectiveCoreTab === "changes"}
                 live={live}
                 workingTree={workingTree}
               />
@@ -494,22 +902,22 @@ export const RightPanel = memo(function RightPanel({
           </>
         )}
         {/* Local session artifacts (PRO-245) or organization templates when no local session. */}
-        {tab === "artifacts" && hasLocalArtifacts && sessionId && (
+        {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && (
           <LocalArtifactsTab key={`${sessionId}:${refreshTick}`} sessionId={sessionId} cwd={cwd} tabId={mentionTabId ?? null} active />
         )}
-        {tab === "artifacts" && !hasLocalArtifacts && artifactsOrg && <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />}
+        {effectiveCoreTab === "artifacts" && !hasLocalArtifacts && artifactsOrg && <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />}
         {/* Only while shown: it reads the workspace's ports on a timer. */}
-        {ports && tab === "ports" && (
+        {ports && effectiveCoreTab === "ports" && (
           <div className="flex h-full flex-col" data-testid="panel-ports">
             {ports()}
           </div>
         )}
         {/* Only while shown: it holds a live connection to the desktop. */}
-        {computer && tab === "computer" && <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />}
+        {computer && effectiveCoreTab === "computer" && <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />}
         {/* Only while shown: it streams the page. */}
-        {browser && sessionId && tab === "browser" && <BrowserPanel sessionId={sessionId} cwd={cwd} active />}
+        {browser && sessionId && effectiveCoreTab === "browser" && <BrowserPanel sessionId={sessionId} cwd={cwd} active />}
         {/* First-class live Swarm Board tab (PRO-624). */}
-        {tab === "swarm" && (
+        {effectiveCoreTab === "swarm" && (
           <div className="h-full" data-testid="panel-swarm">
             <LiveSwarmBoard
               key={`${activeSwarmId ?? "none"}:${refreshTick}`}
@@ -519,14 +927,14 @@ export const RightPanel = memo(function RightPanel({
             />
           </div>
         )}
-        <div className={cn("h-full", tab !== "files" && "hidden")}>
+        <div className={cn("h-full", effectiveCoreTab !== "files" && "hidden")}>
           <FileTree
             key={refreshTick}
             sessionId={sessionId ?? `checkout:${cwd}`}
             root={cwd}
             isGit={isGit}
             rootName={rootName}
-            active={tab === "files"}
+            active={effectiveCoreTab === "files"}
             mentionTabId={mentionTabId}
             statusKey={statusKey}
             source={fileSource}

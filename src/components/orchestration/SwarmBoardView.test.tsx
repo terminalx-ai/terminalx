@@ -464,9 +464,11 @@ describe("SwarmBoardView (PRO-616)", () => {
       ],
     };
 
+    const onExportGraphSvg = vi.fn();
     render(
       <SwarmBoardView
         state={richState}
+        onExportGraphSvg={onExportGraphSvg}
         tasks={[
           { id: "tk-1", title: "Wire tiers", status: "done", dependsOn: [], threadId: "t-dag" },
           { id: "tk-2", title: "Polish badges", status: "inProgress", dependsOn: ["tk-1"], threadId: "t-dag" },
@@ -506,8 +508,11 @@ describe("SwarmBoardView (PRO-616)", () => {
     expect(screen.getByTestId("swarm-message-4")).toBeTruthy();
     expect(screen.queryByTestId("swarm-message-3")).toBeNull();
 
-    // Graph -> Task DAG sub-mode renders integrated TaskDagDock
+    // Graph -> Export SVG pill works on Hive mode, then Task DAG sub-mode renders integrated TaskDagDock
     fireEvent.click(screen.getByTestId("swarm-tab-graph"));
+    fireEvent.click(screen.getByTestId("swarm-graph-export"));
+    expect(onExportGraphSvg).toHaveBeenCalledWith(expect.stringContaining("<svg"), "hive");
+
     fireEvent.click(screen.getByTestId("swarm-graph-mode-dag"));
     expect(screen.getByTestId("task-dag-dock")).toBeTruthy();
     expect(screen.getByTestId("dag-node-tk-1")).toBeTruthy();

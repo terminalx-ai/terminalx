@@ -33,6 +33,7 @@ import {
   Copy,
   CornerUpLeft,
   Cpu,
+  Download,
   ExternalLink,
   FolderOpen,
   GitBranch,
@@ -149,6 +150,8 @@ export interface SwarmBoardViewProps {
   onApproveGate?: (nodeId: string, reason?: string) => void;
   onRejectGate?: (nodeId: string, reason?: string) => void;
   onStartNode?: (nodeId: string) => void;
+  /** Optional callback invoked when exporting the Graph SVG (`hive` or `mentions`). */
+  onExportGraphSvg?: (svgMarkup: string, mode: "hive" | "mentions") => void;
   className?: string;
 }
 
@@ -495,6 +498,7 @@ export function SwarmBoardView({
   onApproveGate,
   onRejectGate,
   onStartNode,
+  onExportGraphSvg,
   className,
 }: SwarmBoardViewProps) {
   const reduced = useReducedMotion();
@@ -524,6 +528,10 @@ export function SwarmBoardView({
   // Raw JSON inspector state
   const [rawScope, setRawScope] = useState<"full" | "plan" | "board">("full");
   const [rawCopied, setRawCopied] = useState(false);
+
+  // Graph SVG export state
+  const graphContainerRef = useRef<HTMLDivElement>(null);
+  const [graphExported, setGraphExported] = useState(false);
 
   const [draftText, setDraftText] = useState("");
   const [replyTo, setReplyTo] = useState<SwarmMessage | null>(null);
@@ -825,6 +833,33 @@ export function SwarmBoardView({
         window.setTimeout(() => setRawCopied(false), 1500);
       })
       .catch(() => {});
+  };
+
+  const handleExportGraphSvg = () => {
+    if (graphMode !== "hive" && graphMode !== "mentions") return;
+    const svgEl = graphContainerRef.current?.querySelector("svg");
+    if (!svgEl) return;
+    const cloned = svgEl.cloneNode(true) as SVGSVGElement;
+    if (!cloned.getAttribute("xmlns")) {
+      cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    }
+    const serialized = new XMLSerializer().serializeToString(cloned);
+    onExportGraphSvg?.(serialized, graphMode);
+    try {
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const blob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `${state.swarmId || "swarm"}-${graphMode}.svg`;
+        anchor.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch {
+      void copyText(serialized).catch(() => {});
+    }
+    setGraphExported(true);
+    window.setTimeout(() => setGraphExported(false), 1500);
   };
 
   const mentionTargets = useMemo(() => {
@@ -2578,16 +2613,33 @@ export function SwarmBoardView({
                     );
                   })}
                 </div>
-                <span className="text-2xs text-muted-foreground">
-                  {graphMode === "hive"
-                    ? "Click any cell to inspect member state"
-                    : graphMode === "mentions"
-                      ? "Directed @mention traffic across members"
-                      : "Topological task dependency tiers"}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-2xs text-muted-foreground">
+                    {graphMode === "hive"
+                      ? "Click any cell to inspect member state"
+                      : graphMode === "mentions"
+                        ? "Directed @mention traffic across members"
+                        : "Topological task dependency tiers"}
+                  </span>
+                  {(graphMode === "hive" || graphMode === "mentions") && (
+                    <button
+                      type="button"
+                      data-testid="swarm-graph-export"
+                      onClick={handleExportGraphSvg}
+                      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-card px-2.5 py-1 text-2xs font-medium text-muted-foreground shadow-surface transition-colors hover:border-hairline-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    >
+                      {graphExported ? (
+                        <Check aria-hidden className="size-3 text-add" />
+                      ) : (
+                        <Download aria-hidden className="size-3" />
+                      )}
+                      <span>{graphExported ? "Exported" : "Export"}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
+              <div ref={graphContainerRef} className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
                 {graphMode === "hive" && (
                   <SwarmHoneycombGraph
                     workers={state.workers}

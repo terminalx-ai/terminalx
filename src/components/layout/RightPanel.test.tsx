@@ -103,4 +103,62 @@ it("renders the first-class Swarm tab synced with activeSwarmId and focuses work
 
   fireEvent.click(screen.getByRole("button", { name: "Jump worker" }));
   expect(setActiveTabMock).toHaveBeenCalledWith("session-1", "tab-worker-1");
+  // Clicking a worker also opens a switchable closeable Subagent pill tab right inside the RightPanel
+  expect(screen.getByTestId("panel-subagent-tab-worker-1")).toBeTruthy();
+  expect(screen.getByTestId("panel-hub-subagent-worker-1")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("panel-subagent-tab-close-worker-1"));
+  expect(screen.queryByTestId("panel-subagent-tab-worker-1")).toBeNull();
+});
+
+it("supports the + New Tab Hub, closeable Side Question / Terminal / Plugins pill tabs, Overview switcher, maximize, and close", async () => {
+  const { setPrefs } = await import("@/lib/prefs");
+  render(<RightPanel cwd="/repo" isGit branch="main" browser sessionId="session-2" />);
+
+  // Header controls: +, Overview switcher, Maximize, Close
+  expect(screen.getByTestId("right-panel-overview-switcher")).toBeTruthy();
+  const maxBtn = screen.getByTestId("right-panel-maximize");
+  const aside = document.querySelector("[data-right-panel]")!;
+  expect(aside.getAttribute("data-maximized")).toBe("false");
+  fireEvent.click(maxBtn);
+  expect(aside.getAttribute("data-maximized")).toBe("true");
+  fireEvent.click(maxBtn);
+  expect(aside.getAttribute("data-maximized")).toBe("false");
+
+  // Open + New Tab Hub
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-swarm")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-changes")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-terminal")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-files")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-browser")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-side-question")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-plugins")).toBeTruthy();
+
+  // Open Side Question as a closeable pill tab and add a note
+  fireEvent.click(screen.getByTestId("hub-open-side-question"));
+  expect(screen.getByTestId("panel-hub-tab-side-question")).toBeTruthy();
+  expect(screen.getByTestId("panel-hub-side-question")).toBeTruthy();
+  fireEvent.change(screen.getByTestId("side-question-input"), {
+    target: { value: "Check edge cases for split resize?" },
+  });
+  fireEvent.click(screen.getByTestId("side-question-submit"));
+  expect(screen.getByTestId("panel-hub-side-question").textContent).toContain(
+    "Check edge cases for split resize?",
+  );
+  fireEvent.click(screen.getByTestId("panel-hub-tab-close-side-question"));
+  expect(screen.queryByTestId("panel-hub-tab-side-question")).toBeNull();
+
+  // Open Terminal & Plugins from + Hub
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  expect(screen.getByTestId("panel-hub-terminal")).toBeTruthy();
+
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-plugins"));
+  expect(screen.getByTestId("panel-hub-plugins")).toBeTruthy();
+
+  // Close right panel
+  fireEvent.click(screen.getByTestId("right-panel-close"));
+  expect(setPrefs).toHaveBeenCalledWith({ panelOpen: false });
 });
