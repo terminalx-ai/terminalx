@@ -85,19 +85,39 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-[15rem]">
-        <ChoiceRow label="Agent" value={harness?.name ?? "Choose an agent"} testId="agent-menu-agent" className="min-w-[14rem]">
-          {harnesses.map((h) => {
-            const state = readiness?.[h.id]?.state;
-            const unavailable = here && (!h.available || (readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
-            const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
-            // Only a definite answer offers setup: "checking…" stays off until the check says.
-            const setup = unavailable && !!onSetup && (state === "missing" || state === "signed_out");
-            return <DropdownMenuItem key={h.id} disabled={unavailable && !setup} onSelect={() => setup ? onSetup(h.id) : selectHarness(h.id)}>
-              <AgentMark id={h.id} decorative brand />
-              <span>{h.name}</span>
-              {h.id === harness?.id ? <span className="ml-auto pl-3 text-2xs text-faint">current</span> : unavailable ? <span className="ml-auto pl-3 text-2xs text-faint">{hint}</span> : null}
-            </DropdownMenuItem>
-          })}
+        <ChoiceRow label="Agent" value={harness?.name ?? "Choose an agent"} testId="agent-menu-agent" className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+          {(() => {
+            const renderItem = (h: (typeof harnesses)[number]) => {
+              const state = readiness?.[h.id]?.state;
+              const unavailable = here && (!h.available || (readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
+              const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
+              // Only a definite answer offers setup: "checking…" stays off until the check says.
+              const setup = unavailable && !!onSetup && (state === "missing" || state === "signed_out");
+              return <DropdownMenuItem key={h.id} disabled={unavailable && !setup} onSelect={() => setup ? onSetup(h.id) : selectHarness(h.id)}>
+                <AgentMark id={h.id} decorative brand />
+                <span>{h.name}</span>
+                {h.id === harness?.id ? <span className="ml-auto pl-3 text-2xs text-faint">current</span> : unavailable ? <span className="ml-auto pl-3 text-2xs text-faint">{hint}</span> : null}
+              </DropdownMenuItem>;
+            };
+            const installed = harnesses.filter((h) => !here || (h.available && readiness?.[h.id]?.state !== "missing"));
+            const notInstalled = harnesses.filter((h) => here && (!h.available || readiness?.[h.id]?.state === "missing"));
+            if (installed.length === 0 || notInstalled.length === 0) {
+              return harnesses.map(renderItem);
+            }
+            return <>
+              {installed.map(renderItem)}
+              <DropdownMenuSeparator />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-testid="agent-menu-more">
+                  <span className="text-muted-foreground">More agents</span>
+                  <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+                  {notInstalled.map(renderItem)}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </>;
+          })()}
         </ChoiceRow>
 
         {/* Only an agent with more than one account offers the choice (#980). */}

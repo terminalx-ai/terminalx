@@ -112,8 +112,8 @@ fn codex_home_for_check(user: Option<PathBuf>, managed: Option<PathBuf>) -> Opti
 }
 
 pub fn check(id: &str) -> Readiness {
-    match super::offered().into_iter().find(|h| h.id == id) {
-        Some(agent) => check_binary(id, agent.path),
+    match super::offered_binary(id) {
+        Some(path) => check_binary(id, path),
         None => Readiness { state: State::Unknown, checked_at: chrono::Utc::now().to_rfc3339(), version: None, login_method: None, plan: None, account: None, organization: None, own_login: None },
     }
 }
@@ -138,7 +138,7 @@ pub fn check_binary(id: &str, path: Option<String>) -> Readiness {
 /// that directory's own sign-in. An account whose directory is gone is
 /// signed out ("Sign in again").
 pub fn check_account(id: &str, dir: &std::path::Path) -> Readiness {
-    let path = super::offered().into_iter().find(|h| h.id == id).and_then(|agent| agent.path);
+    let path = super::offered_binary(id).flatten();
     check_account_binary(id, path, dir)
 }
 
@@ -154,8 +154,15 @@ pub fn check_account_binary(id: &str, path: Option<String>, dir: &std::path::Pat
 const ACCOUNT_CHECK_UNSET: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 
 fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -> Readiness {
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // Only Codex needs serialization so concurrent probes on a fresh CODEX_HOME
+    // do not race to initialize Codex's sqlite state database (PRO-152).
+    // All other harnesses (and missing binaries) probe concurrently.
+    static CODEX_ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _codex_turn = if id == "codex" && path.is_some() {
+        Some(CODEX_ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()))
+    } else {
+        None
+    };
     let mut result = Readiness { state: State::Unknown, checked_at: String::new(), version: None, login_method: None, plan: None, account: None, organization: None, own_login: None };
     // A custom ACP agent is not run to be checked: it runs only for a tab, as
     // it was approved. Ready is its program being there.
@@ -194,6 +201,15 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
                 crate::git::capture_within(command, Duration::from_secs(5)).ok()
                     .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
                     .map(|value| { (result.login_method, result.plan) = account_details("claude", &value); (result.account, result.organization) = account_identity("claude", &value); claude_state(&value) }).unwrap_or(State::Unknown)
+            }
+            "antigravity" => {
+                let cfg = crate::agent_accounts::antigravity_login::load_auth_config("local");
+                if cfg.has_api_key {
+                    result.login_method = Some("API key".to_owned());
+                    State::Ready
+                } else {
+                    State::Unknown
+                }
             }
             _ => State::Unknown,
         };

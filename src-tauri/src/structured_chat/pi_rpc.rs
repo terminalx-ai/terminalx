@@ -7,7 +7,6 @@
 //!
 //! Adapted from MonoCode `crates/monocode-core/src/provider/pi.rs` (MIT).
 
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -409,6 +408,7 @@ impl StructuredProvider for PiRpcDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::collections::BTreeMap;
 
     fn pi_cfg() -> StructuredSessionConfig {

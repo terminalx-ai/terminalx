@@ -715,6 +715,26 @@ pub fn offered() -> Vec<HarnessInfo> {
     offered_with(&crate::store::settings::load())
 }
 
+/// Fast single-harness lookup for readiness probes: resolves ONLY `id`'s
+/// binary instead of scanning all 24 registered harnesses on every probe.
+/// Returns `None` when `id` is not offered, `Some(None)` when offered but not
+/// installed, or `Some(Some(path))` when installed.
+pub fn offered_binary(id: &str) -> Option<Option<String>> {
+    let settings = crate::store::settings::load();
+    if !visible_with(id, &settings.experimental) {
+        return None;
+    }
+    if custom::is_custom(id) {
+        return custom::infos(&settings)
+            .into_iter()
+            .find(|h| h.id == id)
+            .map(|h| h.path);
+    }
+    let spec = REGISTRY.iter().find(|s| s.id == id)?;
+    let path = crate::binpath::resolve(spec.binary).map(|p| p.to_string_lossy().into_owned());
+    Some(path)
+}
+
 fn offered_with(settings: &crate::store::settings::Settings) -> Vec<HarnessInfo> {
     catalog_with(settings).into_iter().filter(|h| visible_with(&h.id, &settings.experimental)).collect()
 }
