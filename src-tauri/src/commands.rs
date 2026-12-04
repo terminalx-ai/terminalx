@@ -8152,6 +8152,203 @@ pub async fn structured_chat_command_output(
     .map_err(err)?
 }
 
+// ---------------------------------------------------------------- Multi-harness
+
+#[tauri::command]
+pub async fn structured_chat_discover_models(
+    harness: String,
+    account_key: Option<String>,
+    force_refresh: Option<bool>,
+) -> CmdResult<Vec<crate::structured_chat::provider::DiscoveredModel>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let kind = crate::structured_chat::provider::ProviderKind::from_harness(&harness);
+        let auth_cfg = if kind == crate::structured_chat::provider::ProviderKind::Antigravity {
+            Some(crate::agent_accounts::antigravity_login::load_auth_config(
+                account_key.as_deref().unwrap_or("local"),
+            ))
+        } else {
+            None
+        };
+        crate::structured_chat::acp::discover_acp_models(
+            &kind,
+            account_key.as_deref(),
+            auth_cfg.as_ref().map(|c| c.auth_method.as_str()),
+            None,
+            force_refresh.unwrap_or(false),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_start(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::start_sign_in(
+            account_key.as_deref().unwrap_or("local"),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_complete(
+    flow_id: String,
+    pasted: String,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::complete_sign_in(&flow_id, &pasted).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_cancel(
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(crate::agent_accounts::antigravity_login::cancel_sign_in())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_status(
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(crate::agent_accounts::antigravity_login::sign_in_status())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_auth_config(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::agent_accounts::antigravity_login::load_auth_config(
+            account_key.as_deref().unwrap_or("local"),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_set_auth_config(
+    account_key: Option<String>,
+    auth_method: crate::agent_accounts::antigravity_login::AntigravityAuthMethod,
+    gcp_project: Option<String>,
+    gcp_location: Option<String>,
+    has_api_key: Option<bool>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::save_auth_config(
+            account_key.as_deref().unwrap_or("local"),
+            auth_method,
+            gcp_project,
+            gcp_location,
+            has_api_key.unwrap_or(false),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_save_api_key(
+    account_key: Option<String>,
+    api_key: String,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::save_api_key(
+            account_key.as_deref().unwrap_or("local"),
+            &api_key,
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_remove_api_key(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::remove_api_key(
+            account_key.as_deref().unwrap_or("local"),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_out(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::sign_out(
+            account_key.as_deref().unwrap_or("local"),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_usage(
+    account_key: Option<String>,
+    force_refresh: Option<bool>,
+) -> CmdResult<crate::status::usage::antigravity::AntigravityUsageSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::status::usage::antigravity::fetch_antigravity_usage(
+            account_key.as_deref().unwrap_or("local"),
+            force_refresh.unwrap_or(false),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn openrouter_usage(
+    base_url: Option<String>,
+) -> CmdResult<crate::status::usage::antigravity::OpenRouterUsageSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::status::usage::antigravity::fetch_openrouter_usage(
+            None,
+            base_url.as_deref(),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn acp_registry_list(
+    include_remote: Option<bool>,
+) -> CmdResult<Vec<crate::harness::acp_registry::AcpRegistryEntry>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::harness::acp_registry::fetch_registry(
+            include_remote.unwrap_or(false),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
 // ---------------------------------------------------------------- bots (PRO-466)
 
 // The runtime owns the bots' store and announces each change (`bots_changed`).

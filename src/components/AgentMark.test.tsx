@@ -10,8 +10,15 @@ describe("AgentMark", () => {
       <>{KNOWN_AGENT_IDS.map((id) => <AgentMark key={id} id={id} />)}</>,
     );
 
-    expect(KNOWN_AGENT_IDS).toEqual(["claude", "codex", "cursor", "opencode"]);
-    expect(KNOWN_AGENT_IDS.map(agentName)).toEqual(["Claude", "Codex", "Cursor", "OpenCode"]);
+    expect(KNOWN_AGENT_IDS).toEqual([
+      "claude", "codex", "cursor", "opencode",
+      "antigravity", "gemini", "grok", "pi", "omp", "copilot", "kiro",
+      "hermes", "goose", "cline", "devin", "kimi", "kilo", "qwen",
+      "droid", "auggie", "mimo", "codebuddy", "dsh", "fx",
+    ]);
+    expect(KNOWN_AGENT_IDS.slice(0, 5).map(agentName)).toEqual([
+      "Claude", "Codex", "Cursor", "OpenCode", "Antigravity",
+    ]);
     const marks = [...container.querySelectorAll<SVGElement>('[data-agent-icon="brand"]')];
     expect(marks).toHaveLength(KNOWN_AGENT_IDS.length);
     expect(new Set(marks.map((mark) => mark.querySelector("path")?.getAttribute("d"))).size).toBe(KNOWN_AGENT_IDS.length);

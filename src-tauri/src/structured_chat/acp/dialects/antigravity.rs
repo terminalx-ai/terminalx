@@ -1,0 +1,710 @@
+//! First-party Google Antigravity (`agy acp`) dialect for TerminalX.
+//!
+//! Covers Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 3.8 Flash, and
+//! plan-included Claude/GPT models via dynamic ACP `configOptions` discovery.
+//!
+//! Incorporates all production hardening discovered in T3 Code (`MIT`), Orca
+//! (`MIT`), and Paseo (`Apache-2.0`):
+//! - Version floor `>= 1.5.1` (`OPEN_MODEL_ACCESS_RELEASE`); mid-turn prompt
+//!   steering `>= 1.5.0`; outdated advisory `< 1.5.15`.
+//! - `AGY_CLI_DISABLE_AUTO_UPDATE=true` (never `"1"`) to prevent mid-turn
+//!   self-replacement and focus stealing.
+//! - Per-instance `GEMINI_HOME` + `AGY_ACP_FORCE_FILE_STORAGE=1` +
+//!   `SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0` to bypass `agy 1.5`'s shared OS
+//!   keyring collision across multiple accounts.
+//! - `fs.writeTextFile = false` so Antigravity keeps native diff edits.
+//! - Dual questions (`elicitation/create` forms + `interaction_*` permissions
+//!   never auto-approved even in full-access mode) and `agy.security.warning`.
+//! - Colon/hyphen effort-family collapsing (`<family>:<level>`, `<family>-<level>`).
+//! - Reactive post-settle wakeups, `antigravity/session/child_update` subagents,
+//!   relayed `<uuid>:<call-id>` tool-call filtering, `IsDaemon`/recurring-schedule
+//!   filtering, retry notice suppression, trailing executor failure detection, and
+//!   `Corrupted thought signature` (400) poisoned-session recovery.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::structured_chat::acp::dialect::{
+    extract_thinking_config, flatten_select_options, parse_standard_elicitation_form,
+    parse_subagent_state, AcpDialect, AcpLaunchSpec, DialectNotification, DialectRequest,
+    PermissionDisposition, SessionLossDisposition,
+};
+use crate::structured_chat::provider::{
+    DiscoveredModel, ProviderKind, StructuredEvent, StructuredSessionConfig,
+};
+use crate::structured_chat::runtime_request::{RuntimeQuestionItem, RuntimeQuestionOption};
+
+/// `agy acp` 1.5.1 opens all models to every ACP client (older builds allowlist editors).
+pub const OPEN_MODEL_ACCESS_RELEASE: (u32, u32, u32) = (1, 5, 1);
+
+/// Ordered thinking/effort levels supported by Antigravity models.
+pub const ANTIGRAVITY_EFFORT_LEVELS: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+/// Ambient Google / Antigravity variables scrubbed so an instance's configured
+/// auth method is never silently overridden by shell exports.
+const SCRUBBED_ENV_KEYS: &[&str] = &[
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GCLOUD_PROJECT",
+    "CLOUDSDK_CORE_PROJECT",
+    "AGY_ACP_CCPA_PROJECT",
+    "AGY_ACP_ENABLE_OAUTH",
+    "GEMINI_HOME",
+    "AGY_ACP_FORCE_FILE_STORAGE",
+    "AGY_CLI_DISABLE_AUTO_UPDATE",
+    "BROWSER",
+    "PYTHONUNBUFFERED",
+    "ELECTRON_RUN_AS_NODE",
+    "CHROME_CRASHPAD_PIPE_NAME",
+];
+
+/// Compute the isolated per-instance `GEMINI_HOME` profile directory for an
+/// Antigravity account slot using SHA-256 so case-insensitive filesystems never collide.
+pub fn antigravity_profile_dir(base_state_dir: &std::path::Path, account_key: &str) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(account_key.as_bytes());
+    let key = format!("{:x}", hasher.finalize());
+    base_state_dir
+        .join("providers")
+        .join("antigravity")
+        .join(&key[..24])
+}
+
+/// Default base directory for isolated Antigravity profiles under TerminalX's
+/// home directory (`~/.terminalx/providers/antigravity/<hash>`).
+pub fn default_antigravity_profile_dir(account_key: &str) -> PathBuf {
+    let base = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".terminalx");
+    antigravity_profile_dir(&base, account_key)
+}
+
+/// Parse `<family>:<level>` or `<family>-<level>` variant model IDs.
+pub fn parse_level_model_id(model_id: &str) -> Option<(&str, char, &str)> {
+    for sep in [':', '-'] {
+        if let Some((family, level)) = model_id.rsplit_once(sep) {
+            if !family.is_empty() && ANTIGRAVITY_EFFORT_LEVELS.contains(&level) {
+                return Some((family, sep, level));
+            }
+        }
+    }
+    None
+}
+
+fn family_display_label(name: &str, sep: char, level: &str) -> String {
+    // Strip trailing "(High)" / "(Medium)" parentheticals first.
+    if let Some(idx) = name.rfind('(') {
+        if name.ends_with(')') && idx > 0 {
+            let trimmed = name[..idx].trim_end();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    let suffix = format!("{sep}{level}");
+    if sep == ':' {
+        if let Some(stripped) = name.strip_suffix(&suffix) {
+            return stripped.to_string();
+        }
+    }
+    name.to_string()
+}
+
+fn is_relayed_subagent_tool_call_id(call_id: &str) -> bool {
+    // Pattern: `<uuid>:<call-id>` (36-char UUID followed by `:`)
+    let Some((prefix, rest)) = call_id.split_once(':') else {
+        return false;
+    };
+    if rest.is_empty() || prefix.len() != 36 {
+        return false;
+    }
+    let bytes = prefix.as_bytes();
+    bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && prefix
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+}
+
+fn is_corrupted_thought_signature(text: &str) -> bool {
+    text.contains("Corrupted thought signature")
+        && (text.contains("INVALID_ARGUMENT")
+            || text.contains("code 400")
+            || text.contains("Error 400"))
+}
+
+fn is_placeholder_model_error(text: &str) -> bool {
+    text.contains("MODEL_PLACEHOLDER_") || text.contains("unknown placeholder model")
+}
+
+pub struct AntigravityDialect;
+
+impl AcpDialect for AntigravityDialect {
+    fn launch_spec(&self) -> AcpLaunchSpec {
+        AcpLaunchSpec {
+            provider: ProviderKind::Antigravity,
+            default_binary: "agy",
+            display_name: "Antigravity",
+            min_version: Some(OPEN_MODEL_ACCESS_RELEASE),
+            prefer_resume: true,
+            reactive_wakeups: true,
+            prompt_steers: true,
+            usage_ends_model_step: true,
+            supports_thinking_levels: true,
+            supports_elicitation_forms: true,
+            supports_subagents: true,
+            supports_openrouter: false,
+            supports_ollama_override: false,
+            home_install_dirs: &[".local/bin"],
+        }
+    }
+
+    fn build_args(&self, config: &StructuredSessionConfig) -> Vec<String> {
+        let args = vec!["acp".to_string()];
+        // If an explicit isolated profile directory is set for non-local accounts,
+        // `GEMINI_HOME` handles isolation without breaking `agy` Go flag parsing.
+        let _ = config;
+        args
+    }
+
+    fn configure_env(&self, cmd: &mut Command, config: &StructuredSessionConfig) {
+        for key in SCRUBBED_ENV_KEYS {
+            cmd.env_remove(key);
+        }
+
+        let auth_method = config
+            .auth_method
+            .as_deref()
+            .unwrap_or("oauth-personal");
+
+        // Isolate non-local accounts into per-instance `GEMINI_HOME` + file storage.
+        // For `local`, reuse the user's host `~/.gemini` unless explicit override auth is set.
+        let use_isolated_home = config.account_key != "local"
+            || matches!(auth_method, "gemini-api-key" | "agent-platform" | "oauth-business");
+
+        if use_isolated_home {
+            let profile_dir = default_antigravity_profile_dir(&config.account_key);
+            let _ = std::fs::create_dir_all(&profile_dir);
+            // Write profile settings.json (auth.type + optional gcp project/location; never secrets).
+            let mut settings = json!({ "auth": { "type": auth_method } });
+            let mut gcp = serde_json::Map::new();
+            if let Some(proj) = config.gcp_project.as_deref().filter(|s| !s.trim().is_empty()) {
+                gcp.insert("project".into(), json!(proj.trim()));
+            }
+            if let Some(loc) = config.gcp_location.as_deref().filter(|s| !s.trim().is_empty()) {
+                gcp.insert("location".into(), json!(loc.trim()));
+            }
+            if !gcp.is_empty() {
+                settings["gcp"] = Value::Object(gcp);
+            }
+            let _ = std::fs::write(
+                profile_dir.join("settings.json"),
+                format!("{settings}\n"),
+            );
+            cmd.env("GEMINI_HOME", &profile_dir);
+            cmd.env("AGY_ACP_FORCE_FILE_STORAGE", "1");
+            if auth_method == "oauth-personal" {
+                // `agy 1.5` ignores `AGY_ACP_FORCE_FILE_STORAGE` unless `SSH_CONNECTION` is set.
+                cmd.env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
+            }
+        }
+
+        // Inject API key only for the explicitly configured key-based method
+        // (reading from the 0600 profile secret file when not passed inline).
+        let resolved_key = config
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                if matches!(auth_method, "gemini-api-key" | "agent-platform") {
+                    crate::agent_accounts::antigravity_login::read_saved_api_key(
+                        &config.account_key,
+                    )
+                } else {
+                    None
+                }
+            });
+        if let Some(key) = resolved_key {
+            match auth_method {
+                "gemini-api-key" => {
+                    cmd.env("GEMINI_API_KEY", key);
+                }
+                "agent-platform" => {
+                    cmd.env("GOOGLE_API_KEY", key);
+                }
+                _ => {}
+            }
+        }
+
+        // Must be `"true"` (not `"1"`) so `agy` never self-updates mid-turn.
+        cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        cmd.env("PYTHONUNBUFFERED", "1");
+    }
+
+    fn client_capabilities(&self) -> Value {
+        // Advertising `writeTextFile: true` causes Antigravity to drop native
+        // diff edits in favor of whole-file `client_edit_file` rewrites.
+        json!({
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "elicitation": { "form": {} }
+        })
+    }
+
+    fn select_auth_method(
+        &self,
+        advertised: &[String],
+        config: &StructuredSessionConfig,
+    ) -> Option<String> {
+        let desired = config.auth_method.as_deref().unwrap_or("oauth-personal");
+        if advertised.iter().any(|m| m == desired) {
+            Some(desired.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn session_meta(
+        &self,
+        init_result: &Value,
+        config: &StructuredSessionConfig,
+    ) -> Option<Value> {
+        let append = config
+            .system_prompt_append
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())?;
+        let supported = init_result["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]
+            ["append"]
+            .as_bool()
+            .unwrap_or(false);
+        if supported {
+            Some(json!({ "antigravity": { "systemPrompt": { "append": append } } }))
+        } else {
+            None
+        }
+    }
+
+    fn map_permission_mode(
+        &self,
+        desired: &str,
+        advertised_modes: &[String],
+    ) -> Option<String> {
+        // `agy` rejects `yolo` and `auto_edit` via `session/set_mode`; keep the
+        // session in `default` (or `auto` when advertised) and enforce the user's
+        // permission policy in `permission_auto_disposition`.
+        match desired.trim().to_ascii_lowercase().as_str() {
+            "auto" if advertised_modes.iter().any(|m| m == "auto") => Some("auto".to_string()),
+            _ => Some("default".to_string()),
+        }
+    }
+
+    fn permission_auto_disposition(
+        &self,
+        desired_mode: &str,
+        params: &Value,
+    ) -> PermissionDisposition {
+        // NEVER auto-approve `interaction_*` user questions, even in full-access mode!
+        if params["toolCall"]["toolCallId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("interaction_"))
+        {
+            return PermissionDisposition::Ask;
+        }
+        let mode = desired_mode.trim().to_ascii_lowercase();
+        if matches!(mode.as_str(), "full-access" | "full_access" | "yolo") {
+            return PermissionDisposition::AllowOnce;
+        }
+        if matches!(mode.as_str(), "auto-accept-edits" | "accept-edits" | "auto_edit") {
+            let kind = params["toolCall"]["kind"].as_str().unwrap_or("");
+            if matches!(kind, "read" | "search" | "edit" | "write") {
+                return PermissionDisposition::AllowOnce;
+            }
+        }
+        PermissionDisposition::Ask
+    }
+
+    fn classify_request(&self, method: &str, params: &Value) -> Option<DialectRequest> {
+        if method == "elicitation/create" {
+            return parse_standard_elicitation_form(params);
+        }
+        if method != "session/request_permission" {
+            return None;
+        }
+        let tool_call = &params["toolCall"];
+        let tool_call_id = tool_call["toolCallId"].as_str().unwrap_or("");
+        let options = params["options"].as_array().cloned().unwrap_or_default();
+
+        // 1. Legacy `interaction_*` questions on formless servers.
+        if tool_call_id.starts_with("interaction_") && !options.is_empty() {
+            let question_text = tool_call["title"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Choose an option")
+                .to_string();
+            let mut interaction_option_ids = Vec::new();
+            let mut q_options = Vec::new();
+            for opt in &options {
+                if let Some(opt_id) = opt["optionId"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let label = opt["name"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(opt_id)
+                        .to_string();
+                    interaction_option_ids.push((opt_id.to_string(), label.clone()));
+                    q_options.push(RuntimeQuestionOption {
+                        label,
+                        description: None,
+                    });
+                }
+            }
+            return Some(DialectRequest::Questions {
+                title: question_text.clone(),
+                questions: vec![RuntimeQuestionItem {
+                    id: tool_call_id.to_string(),
+                    prompt: question_text,
+                    header: Some("Question".to_string()),
+                    multi_select: false,
+                    options: q_options,
+                    free_text: false,
+                    secret: false,
+                }],
+                interaction_option_ids,
+                is_elicitation_form: false,
+                folded_other_fields: Vec::new(),
+            });
+        }
+
+        // 2. Standard tool approval with `agy.security.warning` metadata extraction.
+        let warning = options.iter().find_map(|opt| {
+            let meta = &opt["_meta"]["agy.security.warning"];
+            meta["message"]
+                .as_str()
+                .or_else(|| meta["title"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(512).collect::<String>())
+        });
+        let tool_name = tool_call["title"]
+            .as_str()
+            .or_else(|| tool_call["kind"].as_str())
+            .unwrap_or("tool action")
+            .to_string();
+        Some(DialectRequest::Approval {
+            title: format!("Allow {tool_name}?"),
+            tool_name,
+            tool_use_id: (!tool_call_id.is_empty()).then(|| tool_call_id.to_string()),
+            input: tool_call
+                .get("rawInput")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            options,
+            allow_always_warning: warning,
+        })
+    }
+
+    fn normalize_tool_update(&self, update: &mut Value) {
+        if let Some(raw_in) = update.get("rawInput").and_then(Value::as_object).cloned() {
+            let command = raw_in
+                .get("CommandLine")
+                .or_else(|| raw_in.get("command_line"))
+                .or_else(|| raw_in.get("commandLine"))
+                .and_then(Value::as_str);
+            let cwd = raw_in
+                .get("Cwd")
+                .or_else(|| raw_in.get("WorkingDirectory"))
+                .or_else(|| raw_in.get("working_dir"))
+                .or_else(|| raw_in.get("workingDir"))
+                .or_else(|| raw_in.get("cwd"))
+                .and_then(Value::as_str);
+            if let Some(cmd) = command {
+                let mut normalized = serde_json::Map::new();
+                normalized.insert("command".into(), json!(cmd));
+                if let Some(dir) = cwd {
+                    normalized.insert("cwd".into(), json!(dir));
+                }
+                if let Some(daemon) = raw_in.get("IsDaemon").and_then(Value::as_bool) {
+                    normalized.insert("isDaemon".into(), json!(daemon));
+                }
+                update["rawInput"] = Value::Object(normalized);
+            }
+        }
+        if let Some(raw_out) = update.get("rawOutput").and_then(Value::as_object).cloned() {
+            let stdout = raw_out
+                .get("combinedOutput")
+                .or_else(|| raw_out.get("combined_output"))
+                .and_then(Value::as_str);
+            let exit_code = raw_out
+                .get("exitCode")
+                .or_else(|| raw_out.get("exit_code"))
+                .and_then(Value::as_i64);
+            if stdout.is_some() || exit_code.is_some() {
+                let mut normalized = serde_json::Map::new();
+                if let Some(s) = stdout {
+                    normalized.insert("stdout".into(), json!(s));
+                }
+                if let Some(code) = exit_code {
+                    normalized.insert("exitCode".into(), json!(code));
+                }
+                update["rawOutput"] = Value::Object(normalized);
+            }
+        }
+    }
+
+    fn include_tool_call(&self, call_id: &str, raw_input: &Value) -> bool {
+        let _ = raw_input;
+        // Filter out relayed `<child-uuid>:<call-id>` subagent calls from parent timeline.
+        !is_relayed_subagent_tool_call_id(call_id)
+    }
+
+    fn map_notification(&self, method: &str, params: &Value) -> Option<DialectNotification> {
+        if method != "antigravity/session/child_update" {
+            return None;
+        }
+        let child_id = params["childSessionId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())?;
+        let label = params["label"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        match params["type"].as_str() {
+            Some("status") => {
+                let state = parse_subagent_state(params["state"].as_str().unwrap_or("working"));
+                let tokens = params["tokens"].as_u64().filter(|t| *t > 0);
+                let error = params["error"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(512).collect());
+                Some(DialectNotification::Events(vec![
+                    StructuredEvent::SubagentUpdate {
+                        child_id: child_id.to_string(),
+                        label,
+                        state,
+                        tokens,
+                        error,
+                    },
+                ]))
+            }
+            Some("update") => Some(DialectNotification::Events(vec![
+                StructuredEvent::SubagentUpdate {
+                    child_id: child_id.to_string(),
+                    label,
+                    state: crate::structured_chat::provider::SubagentState::Working,
+                    tokens: None,
+                    error: None,
+                },
+            ])),
+            _ => Some(DialectNotification::Ignore),
+        }
+    }
+
+    fn extract_models(&self, session_result: &Value) -> Vec<DiscoveredModel> {
+        let config_options = session_result["configOptions"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let (thinking_levels, default_thinking) = extract_thinking_config(config_options);
+
+        // Gather raw entries from `configOptions[id=model]` or fallback `models.availableModels`.
+        type RawModelEntry = (String, String, Option<String>);
+        let (raw_entries, current_raw): (Vec<RawModelEntry>, Option<String>) =
+            if let Some(model_cfg) = config_options.iter().find(|o| {
+                o["id"].as_str() == Some("model") || o["category"].as_str() == Some("model")
+            }) {
+                (
+                    flatten_select_options(&model_cfg["options"]),
+                    model_cfg["currentValue"].as_str().map(str::to_owned),
+                )
+            } else if let Some(avail) = session_result["models"]["availableModels"].as_array() {
+                let list = avail
+                    .iter()
+                    .filter_map(|m| {
+                        let id = m["modelId"].as_str()?.trim();
+                        if id.is_empty() {
+                            return None;
+                        }
+                        let name = m["name"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(id);
+                        let desc = m["description"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned);
+                        Some((id.to_string(), name.to_string(), desc))
+                    })
+                    .collect();
+                (
+                    list,
+                    session_result["models"]["currentModelId"]
+                        .as_str()
+                        .map(str::to_owned),
+                )
+            } else {
+                return Vec::new();
+            };
+
+        // Collapse colon (`<family>:<level>`) and hyphen (`<family>-<level>` when `<family>` is
+        // not itself listed) variants into unified `(model, efforts)` picker rows.
+        let raw_ids: std::collections::HashSet<&str> =
+            raw_entries.iter().map(|(id, _, _)| id.as_str()).collect();
+        let mut family_levels: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, _, _) in &raw_entries {
+            if let Some((family, sep, level)) = parse_level_model_id(id) {
+                if sep == ':' || !raw_ids.contains(family) {
+                    let levels = family_levels.entry(family.to_string()).or_default();
+                    if !levels.iter().any(|l| l == level) {
+                        levels.push(level.to_string());
+                    }
+                }
+            }
+        }
+
+        let current_family = current_raw
+            .as_deref()
+            .and_then(|c| parse_level_model_id(c).map(|(f, _, _)| f))
+            .or(current_raw.as_deref());
+
+        let mut seen = BTreeMap::<String, usize>::new();
+        let mut out = Vec::new();
+        for (id, name, description) in &raw_entries {
+            if let Some((family, sep, level)) = parse_level_model_id(id) {
+                let collapse = (sep == ':' || !raw_ids.contains(family))
+                    && family_levels
+                        .get(family)
+                        .is_some_and(|lvls| lvls.len() > 1);
+                if collapse {
+                    if !seen.contains_key(family) {
+                        seen.insert(family.to_string(), out.len());
+                        let mut ordered_efforts: Vec<String> = ANTIGRAVITY_EFFORT_LEVELS
+                            .iter()
+                            .filter(|l| {
+                                family_levels
+                                    .get(family)
+                                    .is_some_and(|lvls| lvls.iter().any(|x| x == *l))
+                            })
+                            .map(|l| (*l).to_string())
+                            .collect();
+                        if ordered_efforts.is_empty() {
+                            ordered_efforts = thinking_levels.clone();
+                        }
+                        let default_eff = default_thinking
+                            .clone()
+                            .or_else(|| {
+                                ordered_efforts
+                                    .iter()
+                                    .find(|e| e.as_str() == "high")
+                                    .cloned()
+                            })
+                            .or_else(|| ordered_efforts.first().cloned());
+                        out.push(DiscoveredModel {
+                            id: family.to_string(),
+                            label: family_display_label(name, sep, level),
+                            description: description.clone(),
+                            efforts: ordered_efforts,
+                            default_effort: default_eff,
+                            is_default: current_family == Some(family),
+                        });
+                    }
+                    continue;
+                }
+            }
+
+            if !seen.contains_key(id) {
+                seen.insert(id.clone(), out.len());
+                out.push(DiscoveredModel {
+                    id: id.clone(),
+                    label: name.clone(),
+                    description: description.clone(),
+                    efforts: thinking_levels.clone(),
+                    default_effort: default_thinking.clone(),
+                    is_default: current_raw.as_deref() == Some(id.as_str())
+                        || current_family == Some(id.as_str()),
+                });
+            }
+        }
+        out
+    }
+
+    fn detect_retry_notice(&self, chunk_text: &str) -> Option<String> {
+        let trimmed = chunk_text.trim();
+        if trimmed == "⚠ Model produced invalid output." {
+            Some("Model produced invalid output.".to_string())
+        } else {
+            None
+        }
+    }
+
+    fn detect_turn_failure_notice(
+        &self,
+        last_assistant_text: &str,
+        stop_reason: &str,
+    ) -> Option<String> {
+        if stop_reason != "end_turn" {
+            return None;
+        }
+        let trimmed = last_assistant_text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        for needle in [
+            "agent executor error:",
+            "failed to construct executor:",
+            "Failed to rebuild agent:",
+            "API key not valid. Please pass a valid API key.",
+            "Agent execution error: failed to create Gemini client:",
+        ] {
+            if let Some(pos) = trimmed.find(needle) {
+                let line = trimmed[pos..].lines().next().unwrap_or(needle).trim();
+                return Some(line.to_string());
+            }
+        }
+        if trimmed.starts_with('⚠') && is_corrupted_thought_signature(trimmed) {
+            return Some(trimmed.trim_start_matches('⚠').trim().to_string());
+        }
+        None
+    }
+
+    fn classify_session_loss(
+        &self,
+        code: i64,
+        message: &str,
+        data: Option<&Value>,
+    ) -> SessionLossDisposition {
+        let data_text = data
+            .and_then(|d| {
+                d.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| d["details"].as_str().map(str::to_owned))
+            })
+            .unwrap_or_default();
+        let combined = format!("{message}\n{data_text}\ncode {code}");
+        if combined.contains("Session not found:")
+            || combined.contains("Failed to rebuild agent:")
+            || is_corrupted_thought_signature(&combined)
+            || is_placeholder_model_error(&combined)
+        {
+            SessionLossDisposition::RebuildSession
+        } else {
+            SessionLossDisposition::None
+        }
+    }
+}

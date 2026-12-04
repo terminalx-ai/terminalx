@@ -18,8 +18,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { compareAgentVersions } from "@/lib/agentVersion";
 import type { AgentReadiness } from "@/lib/agentReadiness";
 import {
-  agentExecutables, errorMessage, opencode,
-  type OpenCodeCatalogProvider, type OpenCodeConnected, type OpenCodeOverview,
+  agentExecutables, errorMessage, opencode, openrouterUsage,
+  type OpenCodeCatalogProvider, type OpenCodeConnected, type OpenCodeOverview, type OpenRouterUsageSnapshot,
 } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
@@ -111,6 +111,17 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
 }) {
   const { overview, error, load, take } = useOpenCode();
   const [configure, setConfigure] = useState<{ provider: string | null } | null>(null);
+  const [orUsage, setOrUsage] = useState<OpenRouterUsageSnapshot | null>(null);
+  const openRouterConnected = overview?.connected.some((p) => p.id === "openrouter") ?? false;
+  useEffect(() => {
+    if (!openRouterConnected) {
+      setOrUsage(null);
+      return;
+    }
+    let live = true;
+    openrouterUsage.fetch().then((snap) => live && setOrUsage(snap)).catch(() => {});
+    return () => { live = false; };
+  }, [openRouterConnected]);
   const version = readiness?.version ?? null;
   const latest = useLatest(version);
   const update = version && latest && (compareAgentVersions(latest, version) ?? 0) > 0 ? latest : null;
@@ -142,7 +153,13 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
     <dl className="mt-2 rounded-lg border border-hairline">
       {([
         ["Executable", harness.path ? <span className="font-mono text-xs">{shortPath(harness.path)}</span> : null],
-        ["Connection", "OpenCode server · TerminalX starts one per tab"],
+        ["Connection", "OpenCode ACP / Server · OpenRouter & 235+ providers"],
+        ["OpenRouter", orUsage?.connected && !orUsage.error ? (
+          <span className="font-mono text-xs">
+            Used ${(orUsage.usageUsd ?? 0).toFixed(2)}
+            {orUsage.limitRemainingUsd != null ? ` · Remaining $${orUsage.limitRemainingUsd.toFixed(2)}` : ""}
+          </span>
+        ) : null],
         ["Config", overview ? <span className="font-mono text-xs">{overview.configPath}</span> : null],
       ] as [string, ReactNode][]).filter(([, value]) => value).map(([label, value]) => <div key={label} className="grid h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 text-xs last:border-0">
         <dt className="text-muted-foreground">{label}</dt>
