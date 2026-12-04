@@ -178,6 +178,8 @@ mod sparse_checkout;
 mod git_media;
 mod github;
 mod github_process;
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+mod forge;
 
 /// Internal stdio transport entry, handled before starting a desktop/runtime.
 /// Its parent owns admission and the process group, including all probes.
@@ -1324,6 +1326,7 @@ pub fn run() {
             commands::git_has_remote,
             commands::git_add_remote,
             commands::gh_connection_status,
+            commands::glab_connection_status,
             commands::gh_login_start,
             commands::gh_create_repository,
             commands::git_pull,
@@ -1480,6 +1483,9 @@ pub fn run() {
             commands::set_agent_idle_stop_minutes,
             agent_config_commands::agent_executable,
             agent_config_commands::set_agent_executable,
+            agent_config_commands::custom_agents,
+            agent_config_commands::custom_agent_save,
+            agent_config_commands::custom_agent_remove,
             agent_config_commands::agent_config_file,
             agent_config_commands::open_agent_config_file,
             agent_config_commands::reveal_agent_path,
@@ -1585,6 +1591,9 @@ pub fn run() {
             commands::linear_oauth_refresh,
             commands::linear_oauth_cancel,
             commands::linear_teams,
+            commands::jira_status,
+            commands::jira_set_credentials,
+            commands::jira_clear,
             commands::github_repo,
             commands::github_identity,
             commands::github_account_identity,
@@ -1634,6 +1643,7 @@ pub fn run() {
             browser::ui::browser_install_browser,
             browser::ui::browser_profiles,
             browser::ui::browser_element_at,
+            browser::ui::browser_element_info,
             installation::cli_tool_status,
             installation::install_cli_tool,
             installation::cli_skill_status,
@@ -1859,8 +1869,14 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "agent_accounts_remove"
             | "agent_accounts_set_default"
             | "set_agent_executable"
+            | "custom_agents"
+            | "custom_agent_save"
+            | "custom_agent_remove"
             | "opencode_connect"
             | "opencode_disconnect"
+            | "jira_status"
+            | "jira_set_credentials"
+            | "jira_clear"
             | "install_cli_tool"
             | "install_cli_skill"
             | "computer_open_permission"
@@ -1933,6 +1949,9 @@ mod navigation_guard_tests {
             "open_local_path",
             "data_privacy_set",
             "configuration_write",
+            "jira_status",
+            "jira_set_credentials",
+            "jira_clear",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }

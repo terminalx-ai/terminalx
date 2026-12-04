@@ -41,6 +41,26 @@ pub fn identity(raw: &str) -> Result<String> {
     Ok(format!("{}/{}/{}/pull/{}", url.origin().ascii_serialization(), parts[0].to_ascii_lowercase(), parts[1].to_ascii_lowercase(), parts[3].parse::<u64>()?))
 }
 
+/// The canonical form of a GitLab merge request URL
+/// (`group/(subgroup/)*project/-/merge_requests/number`), for a project whose
+/// merge requests are on GitLab only: [`identity`] accepts GitHub's alone.
+pub fn gitlab_identity(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw)?;
+    let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    merge_request_identity(&url, &parts).ok_or_else(|| anyhow::anyhow!("Invalid merge request URL"))
+}
+
+fn merge_request_identity(url: &url::Url, parts: &[&str]) -> Option<String> {
+    let [project @ .., "-", "merge_requests", number] = parts else { return None; };
+    let number = Some(*number).filter(|n| n.bytes().all(|b| b.is_ascii_digit()))?.parse::<u64>().ok().filter(|n| *n > 0)?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some()
+        || project.len() < 2 || project.iter().any(|s| s.is_empty() || *s == "-") || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let project: Vec<_> = project.iter().map(|s| s.to_ascii_lowercase()).collect();
+    Some(format!("{}/{}/-/merge_requests/{number}", url.origin().ascii_serialization(), project.join("/")))
+}
+
 type Associations = BTreeMap<String, BTreeMap<String, Association>>;
 type Withdrawals = BTreeMap<String, BTreeSet<String>>;
 
@@ -74,20 +94,26 @@ fn read_transaction<T>(path: &Path, read: impl FnOnce() -> Result<T>) -> Result<
 }
 
 fn update(path: &Path, session: &str, additions: Vec<Association>) -> Result<Vec<Association>> {
+    update_with(path, session, additions, identity)
+}
+
+/// `canonical` names what an addition's URL must be: [`identity`] for GitHub,
+/// [`gitlab_identity`] for a GitLab project.
+fn update_with(path: &Path, session: &str, additions: Vec<Association>, canonical: fn(&str) -> Result<String>) -> Result<Vec<Association>> {
     if session.is_empty() { bail!("A session is required to associate a pull request"); }
     transaction(path, || {
         let mut all: Associations = crate::store::read_json(path)?.unwrap_or_default();
-        let changed = merge(&mut all, session, additions)?;
+        let changed = merge(&mut all, session, additions, canonical)?;
         if changed { crate::store::write_json(path, &all)?; }
         Ok(all.get(session).into_iter().flat_map(|entries| entries.values().cloned()).collect())
     })
 }
 
-fn merge(all: &mut Associations, session: &str, additions: Vec<Association>) -> Result<bool> {
+fn merge(all: &mut Associations, session: &str, additions: Vec<Association>, canonical: fn(&str) -> Result<String>) -> Result<bool> {
     let saved = all.entry(session.to_string()).or_default();
     let mut changed = false;
     for mut entry in additions {
-        entry.url = identity(&entry.url)?;
+        entry.url = canonical(&entry.url)?;
         if entry.url.rsplit('/').next().and_then(|n| n.parse::<u64>().ok()) != Some(entry.number) {
             bail!("Pull request number does not match its URL");
         }
@@ -115,6 +141,18 @@ pub fn record_local(session: &str, cwd: &Path, url: &str, head: &str) -> Result<
     Ok(())
 }
 
+/// [`record_local`] for a merge request created in a GitLab project.
+pub fn record_local_gitlab(session: &str, cwd: &Path, url: &str, head: &str) -> Result<()> {
+    update_with(&registry()?, session, vec![gitlab_association(cwd, url, head)?], gitlab_identity)?;
+    Ok(())
+}
+
+fn gitlab_association(cwd: &Path, url: &str, head: &str) -> Result<Association> {
+    let url = gitlab_identity(url)?;
+    let number = url.rsplit('/').next().unwrap().parse()?;
+    Ok(Association { url, number, head: head.into(), scope: Scope::Local { cwd: cwd.to_string_lossy().into_owned() }, linked: false })
+}
+
 /// Older desktops use Create to attach a PR they find already open. Preserve
 /// that convenience as a removable link and respect any recorded withdrawal.
 pub fn reconcile_existing(session: &str, cwd: &Path, url: &str, head: &str) -> Result<bool> {
@@ -134,7 +172,7 @@ pub fn reconcile_existing(session: &str, cwd: &Path, url: &str, head: &str) -> R
         if withdrawals.get(session).is_some_and(|urls| urls.contains(&entry.url)) {
             return Ok(false);
         }
-        if merge(&mut all, session, vec![entry])? {
+        if merge(&mut all, session, vec![entry], identity)? {
             crate::store::write_json(&path, &all)?;
         }
         Ok(true)
@@ -380,7 +418,7 @@ fn refresh_locked(
             }
             found.extend(pipeline_rows.remove(session).unwrap_or_default());
         }
-        changed |= merge(&mut all, session, found)?;
+        changed |= merge(&mut all, session, found, identity)?;
     }
     // Write identities before advancing checkpoints: a crash can repeat evidence,
     // but can never skip a creation that has not yet been saved.
@@ -820,6 +858,48 @@ mod tests {
         for url in ["file:///a/b/pull/1", "https://github.com/a/b/issues/1", "https://user:secret@github.com/a/b/pull/1"] {
             assert!(identity(url).is_err());
         }
+    }
+
+    #[test]
+    fn only_the_gitlab_identity_accepts_merge_requests_and_pull_requests_stay_as_they_were() {
+        assert_eq!(identity("https://GitHub.com/Acme/API/pull/0788").unwrap(), "https://github.com/acme/api/pull/788");
+        assert_eq!(identity("https://github.example.com/acme/api/pull/7/").unwrap(), "https://github.example.com/acme/api/pull/7");
+        // GitHub's identity, used everywhere but a GitLab project, still refuses a merge request.
+        for url in ["https://gitlab.com/Acme/API/-/merge_requests/12", "https://gitlab.example.com/acme/platform/web/api/-/merge_requests/3/"] {
+            assert!(identity(url).is_err(), "{url}");
+        }
+        assert!(gitlab_identity("https://github.com/acme/api/pull/7").is_err());
+        assert_eq!(gitlab_identity("https://gitlab.com/Acme/API/-/merge_requests/12").unwrap(), "https://gitlab.com/acme/api/-/merge_requests/12");
+        assert_eq!(gitlab_identity("https://gitlab.example.com/acme/platform/web/api/-/merge_requests/3/").unwrap(), "https://gitlab.example.com/acme/platform/web/api/-/merge_requests/3");
+        for url in [
+            "https://gitlab.com/acme/api/merge_requests/12",
+            "https://gitlab.com/acme/api/-/merge_requests/twelve",
+            "https://gitlab.com/acme/api/-/merge_requests/+12",
+            "https://gitlab.com/acme/api/-/merge_requests/0",
+            "https://gitlab.com/acme/api/-/merge_requests/12/diffs",
+            "https://gitlab.com/api/-/merge_requests/12",
+            "https://gitlab.com/acme//api/-/merge_requests/12",
+            "https://gitlab.com/acme/api/-/merge_requests/12?tab=diffs",
+            "http://gitlab.com/acme/api/-/merge_requests/12",
+            "https://user:secret@gitlab.com/acme/api/-/merge_requests/12",
+            "https://github.com/acme/api/pull/7/files",
+        ] {
+            assert!(identity(url).is_err() && gitlab_identity(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_github_project_still_refuses_to_record_a_merge_request_and_a_gitlab_one_records_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-pr-associations.json");
+        let mr = |url: &str| Association { url: url.into(), number: 12, head: "feature".into(), scope: Scope::Local { cwd: "/fixture".into() }, linked: false };
+        assert!(update(&path, "one", vec![mr("https://gitlab.com/acme/api/-/merge_requests/12")]).is_err());
+        assert!(update(&path, "one", vec![]).unwrap().is_empty());
+        let saved = update_with(&path, "one", vec![mr("https://gitlab.com/Acme/API/-/merge_requests/12")], gitlab_identity).unwrap();
+        assert_eq!(saved.iter().map(|row| row.url.as_str()).collect::<Vec<_>>(), ["https://gitlab.com/acme/api/-/merge_requests/12"]);
+        assert!(update_with(&path, "one", vec![mr("https://github.com/acme/api/pull/12")], gitlab_identity).is_err());
+        // What was recorded stays, whichever identity a later read uses.
+        assert_eq!(update(&path, "one", vec![]).unwrap().len(), 1);
     }
 
     fn linked(number: u64, head: &str) -> Association {

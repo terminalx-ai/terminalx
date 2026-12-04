@@ -2508,9 +2508,22 @@ fn refuse_run_worker(session: &crate::store::index::SessionEntry) -> Result<()> 
     Ok(())
 }
 
+/// What a pipeline on a Jira issue's session answers.
+pub const JIRA_NO_PIPELINE: &str = "A Jira issue has no pipeline in TerminalX: it is read-only, and pipelines open and close GitHub pull requests.";
+
+/// A session started from a Jira issue never gets a pipeline: the pipeline
+/// treats every tracker but Linear as GitHub, and Jira is read only here.
+fn refuse_jira(session: &SessionEntry) -> Result<()> {
+    if session.issue.as_ref().is_some_and(|issue| issue.provider == "jira") {
+        bail!(JIRA_NO_PIPELINE);
+    }
+    Ok(())
+}
+
 fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Option<bool>, resolve_conflicts: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
     let session = host.session(session_id)?;
     refuse_run_worker(&session)?;
+    refuse_jira(&session)?;
     if session.tab(tab_id).is_none() {
         bail!("tab {tab_id} not found in session {session_id}");
     }
@@ -2553,6 +2566,7 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Opt
 
 /// Construct privately: callers must finish initialization before publishing.
 fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, auto_merge: Option<bool>, resolve_conflicts: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
+    refuse_jira(session)?;
     let session_id = &session.id;
     let issue = session.issue.clone();
     let settings = host.settings(&session.project_path).context("The project's issue pipeline settings could not be read.")?;
@@ -2672,6 +2686,7 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
     }
     let session = host.session(session_id)?;
     refuse_run_worker(&session)?;
+    refuse_jira(&session)?;
     let tab = session.tab(tab_id).context("The author tab is no longer in this session.")?;
     if tab.transport == crate::store::index::AgentTransport::ExperimentalCodexStdio {
         bail!("Autopilot requires a PTY author conversation.");

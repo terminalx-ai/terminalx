@@ -169,13 +169,13 @@ const STANDARD_ACTIONS = [
   { id: "session.tab7", label: "Switch to tab 7", group: "Session", keys: ["mod+7"] },
   { id: "session.tab8", label: "Switch to tab 8", group: "Session", keys: ["mod+8"] },
   { id: "session.lastTab", label: "Switch to last tab", group: "Session", keys: ["mod+9"] },
-  { id: "session.focusOtherPane", label: "Focus other pane", group: "Session", keys: ["mod+alt+]"] },
+  { id: "session.focusOtherPane", label: "Focus next pane", group: "Session", keys: ["mod+alt+]"] },
   // PRO-232: expand or collapse every folded turn and tool call in the open chat (17.04).
   { id: "session.expandAllToolCalls", label: "Expand all tool calls", group: "Session", keys: ["mod+alt+o"] },
   // PRO-232: copy concise markdown transcript of the active chat tab (03.27).
   { id: "session.copyConciseTranscript", label: "Copy concise transcript", group: "Session", keys: ["mod+alt+c"] },
   // ⌘\ is the design's (PRO-381); Ctrl+\ is the shell's quit key elsewhere, so it is macOS's alone.
-  { id: "session.moveTabToOtherPane", label: "Move tab to other pane", group: "Session", keys: ["mod+alt+shift+o"], macKeys: ["mod+\\", "mod+alt+shift+o"] },
+  { id: "session.moveTabToOtherPane", label: "Move tab to next pane", group: "Session", keys: ["mod+alt+shift+o"], macKeys: ["mod+\\", "mod+alt+shift+o"] },
   { id: "session.moveTabLeft", label: "Move tab left", group: "Session", keys: ["mod+alt+shift+["] },
   { id: "session.moveTabRight", label: "Move tab right", group: "Session", keys: ["mod+alt+shift+]"] },
   // The browser's own keys for this (mod+shift+t) switch the tab to its terminal view here; Ctrl+Alt+T opens a terminal on most Linux desktops.

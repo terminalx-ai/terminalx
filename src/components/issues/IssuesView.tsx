@@ -2,7 +2,7 @@ import { usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import { EmptyView } from "@/components/start/EmptyView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, ChevronDown, Cloud, Copy, ExternalLink, Github, LogoLinear, FolderGit2, GitBranch, Loader2, Plus, RefreshCw, Search, Settings2, Users } from "@/icons";
+import { Check, ChevronDown, Cloud, Copy, ExternalLink, Github, LogoJira, LogoLinear, FolderGit2, GitBranch, Loader2, Plus, RefreshCw, Search, Settings2, Users } from "@/icons";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { GH_INSTALL_URL, ghInstallCommand } from "@/lib/ghInstall";
 import { Button } from "@/components/ui/button";
@@ -26,13 +26,16 @@ import { issueKey as writeKey, useIssueWrites } from "@/components/issues/issueW
 import { IssueDescription, IssueLabels, IssuePriority, IssueTitle, editableIssue, useIssueEdits } from "@/components/issues/IssueFields";
 import { AgentMenu } from "@/components/session/AgentMenu";
 import { ConnectLinear } from "@/components/session/ConnectLinear";
+import { ConnectJira } from "@/components/session/ConnectJira";
+import { JiraListFilters } from "@/components/issues/JiraListFilters";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { SessionOptions } from "@/components/session/SessionOptions";
 import { StartOnMachineMenu, openMachineDraft } from "@/components/session/MachineNewSession";
 import { AgentLoginsLink } from "@/components/cloud/AgentLoginsLink";
 import { cloudStartError, useCloudProjectChoices } from "@/components/session/CloudNewSession";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { Markdown } from "@/components/chat/Markdown";
-import { api, errorMessage, gh, issues as issuesApi, type Issue, type IssueTeam, type LinearStatus } from "@/lib/api";
+import { api, errorMessage, gh, issues as issuesApi, type Issue, type IssueTeam, type JiraStatus, type LinearStatus } from "@/lib/api";
 import { filterMiss, issueFilterFor, issueFilterKey, wireFilter, type IssueListFilter } from "@/lib/issueListFilter";
 import { openAutomation, selectProject, selectSession, startCloudSessionIn, takeNewIssueRequest, upsertSession, useSessionStore } from "@/lib/sessions";
 import { openCloudSession } from "@/lib/cloudDashboard";
@@ -54,7 +57,8 @@ import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry, WorkStatus } from "@/types/session";
 import { cloudSessionKey, type CloudProject } from "@/types/target";
 
-type Provider = "github" | "linear";
+/** Jira only while Settings → Experimental → Jira is on; it is read only. */
+type Provider = "github" | "linear" | "jira";
 /** Which issues the list shows by who works on them (#441). */
 type WorkFilter = "all" | "free" | "mine";
 const WORK_FILTERS: { value: WorkFilter; label: string }[] = [
@@ -165,7 +169,7 @@ export function IssuesView({
   const store = useSessionStore();
   const prefs = usePrefs();
   const settingsKeys = useKeymap()["app.settings"][0];
-  const [provider, setProvider] = useState<Provider>(prefs.issueProvider);
+  const [chosenProvider, setProvider] = useState<Provider>(prefs.issueProvider);
   const [teams, setTeams] = useState<IssueTeam[]>([]);
   const [search, setSearch] = useState("");
   const [list, setList] = useState<Issue[]>([]);
@@ -190,6 +194,7 @@ export function IssuesView({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailRetry, setDetailRetry] = useState(0);
   const [linear, setLinear] = useState<LinearStatus | null>(null);
+  const [jira, setJira] = useState<JiraStatus | null>(null);
   const [ghOk, setGhOk] = useState<boolean | null>(null);
   const [repo, setRepo] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -239,6 +244,9 @@ export function IssuesView({
   // What the effects below follow: the target, not a copy of it that a catalog poll renews.
   const projectPath = project?.path ?? null;
   const cloud = project?.cloud ?? null;
+  // Jira is offered for projects on this computer while its switch is on; otherwise the list is GitHub's.
+  const jiraOffered = useExperimentalSettings()?.jira === true && !cloud;
+  const provider: Provider = chosenProvider === "jira" && !jiraOffered ? "github" : chosenProvider;
   const isGit = project?.isGit ?? true;
   // A cloud issue always gets a worktree of its own: it is what its pull request is opened from.
   const useWorktree = isGit && (cloud ? true : (controlledUseWorktree ?? localUseWorktree));
@@ -262,13 +270,14 @@ export function IssuesView({
   // The issue's own switch, before its session exists. It starts at the project's default.
 
   // A pull request needs a branch of its own, so a session on the project's checkout ends at the code.
-  const pipelineOffered = isGit && useWorktree && pipelineDefaults.enabled;
+  // A Jira issue never enters a pipeline: TerminalX reads Jira issues only.
+  const pipelineOffered = isGit && useWorktree && pipelineDefaults.enabled && selected?.provider !== "jira";
   const pipeline = selected && projectPath ? pipelineForIssue(pipelines, projectPath, selected.url) : null;
   // Once an issue has a pipeline its switch is the pipeline's, on the panel
   // below; a session started on it again keeps what was chosen there.
 
   // Read again when the Linear key or its connection changes, and on a refresh (another `gh` login, or a failed read).
-  const viewer = useIssueViewer(projectPath ?? undefined, provider, provider === "linear" ? `${linear?.connected}:${linear?.viewer ?? ""}` : `${ghOk}:${tick}`);
+  const viewer = useIssueViewer(projectPath ?? undefined, provider, provider === "linear" ? `${linear?.connected}:${linear?.viewer ?? ""}` : provider === "jira" ? `${jira?.connected}:${jira?.email ?? ""}` : `${ghOk}:${tick}`);
   // A cloud session runs the agents and models installed in its workspace, not this computer's. They are
   // read from a running workspace while an issue is open, where they are chosen: browsing the list keeps nothing up.
   const cloudPlan = cloud?.mayStart ? planCloudStart(cloud.project) : null;
@@ -319,9 +328,10 @@ export function IssuesView({
   }, [onTargetProjectChange, localPath, selected?.provider, selected?.id]);
   useEffect(() => () => onTargetProjectChange?.(null), [onTargetProjectChange]);
 
+  // The reader's choice is kept even while Jira is switched off, so it comes back with the switch.
   useEffect(() => {
-    setPrefs({ issueProvider: provider });
-  }, [provider]);
+    setPrefs({ issueProvider: chosenProvider });
+  }, [chosenProvider]);
 
   // Who is connected, and to what.
   useEffect(() => {
@@ -351,6 +361,14 @@ export function IssuesView({
     };
   }, [localPath, isGit]);
   useEffect(() => {
+    if (provider !== "jira") return;
+    let live = true;
+    issuesApi.jiraStatus().then((s) => live && setJira(s)).catch((e) => live && setSideError(`Couldn’t check the Jira connection. ${errorMessage(e)}`));
+    return () => {
+      live = false;
+    };
+  }, [provider, tick]);
+  useEffect(() => {
     if (provider !== "linear" || !linear?.connected) return;
     let live = true;
     issuesApi.linearTeams().then((t) => live && setTeams(t)).catch((e) => live && setSideError(`Couldn’t read the Linear teams. ${errorMessage(e)}`));
@@ -370,7 +388,7 @@ export function IssuesView({
   useEffect(() => {
     // Nothing to read: not loading either, or the refresh would spin on with nothing coming.
     if (!projectPath) return setLoading(false);
-    if (provider === "linear" && !linear?.connected) {
+    if ((provider === "linear" && !linear?.connected) || (provider === "jira" && (!jira?.connected || !filter.teamId))) {
       setList([]);
       setLoading(false);
       return;
@@ -417,7 +435,7 @@ export function IssuesView({
       live = false;
       window.clearTimeout(t);
     };
-  }, [projectPath, provider, filterAsked, search, pinFilter, linear?.connected, tick]);
+  }, [projectPath, provider, filterAsked, search, pinFilter, linear?.connected, jira?.connected, tick]);
 
   // Body on demand: GitHub lists come without it. A refresh reads the open
   // issue again as well, since its state may have moved; what is on the page
@@ -490,7 +508,7 @@ export function IssuesView({
       // panel, and the start's own are not shown: a session started on it again
       // takes what the pipeline holds, not the defaults behind the hidden ones.
       const launch = pipeline ? { autoMerge: pipeline.autoMerge, resolveConflicts: pipeline.resolveConflicts ?? false } : pipelineLaunch.value;
-      if (cloud) {
+      if (cloud && issue.provider !== "jira") {
         // In one of the project's workspaces: the runtime starts the session and carries it on (its pipeline).
         const plan = planCloudStart(cloud.project);
         if (plan.kind === "create") {
@@ -583,11 +601,15 @@ export function IssuesView({
     if (provider === "github") {
       if (ghOk === false) return ghInstallCommand() ? `Issues need the GitHub CLI. Install it with ${ghInstallCommand()}, then run gh auth login.` : "Issues need the GitHub CLI. Install gh, then run gh auth login.";
       if (repo === null) return "Add a GitHub remote named origin to see this project's issues.";
+    } else if (provider === "jira") {
+      if (jira && !jira.connected) return "Jira is not connected. Connect it in Settings → Integrations.";
     } else if (linear && !linear.connected) {
       return "Linear is not connected. Add an API key in Settings → Integrations.";
     }
     return null;
-  }, [projectPath, provider, ghOk, repo, linear]);
+  }, [projectPath, provider, ghOk, repo, linear, jira]);
+  // A Jira list names its project, as Linear's names a team.
+  const jiraNeedsProject = provider === "jira" && !emptyReason && !filter.teamId;
 
   const open = (issue: Issue) => {
     pipelineLaunch.reset();
@@ -634,7 +656,9 @@ export function IssuesView({
     const mine = created.current;
     if (mine && same(mine.issue)) created.current = { ...mine, issue: next };
   }, [writes.touch]);
-  const edits = useIssueEdits(projectPath, editableIssue(current), changed);
+  // A Jira issue is read only: nothing on its page edits it.
+  const readOnly = current?.provider === "jira";
+  const edits = useIssueEdits(projectPath, readOnly ? null : editableIssue(current), changed);
   const projectNow = useRef(projectPath);
   projectNow.current = projectPath;
   const pinFilterNow = useRef(pinFilter);
@@ -669,7 +693,7 @@ export function IssuesView({
   const openLinked = linkedSession ? () => selectSession(linkedSession.id) : cloudLinked ? () => openCloudSession(cloudLinked.key, cloudLinked.tabId) : pipeline?.place ? () => openCloudSession(pipeline.author.sessionId, pipeline.author.tabId) : null;
 
   // Who has the issue shows once that is known: from the row, or from its details.
-  const assigneeShown = !!current && !!(current.assignees || current.assignee || !detailLoading);
+  const assigneeShown = !!current && !readOnly && !!(current.assignees || current.assignee || !detailLoading);
   // Up and Down through the rows shown, the listed ones and then those below them; the row moved to takes the focus.
   const move = (by: 1 | -1) => {
     const rows = [...shownList, ...unlisted.map((each) => each.issue)];
@@ -795,6 +819,7 @@ export function IssuesView({
             options={[
               { value: "github", label: "GitHub" },
               { value: "linear", label: "Linear" },
+              ...(jiraOffered ? [{ value: "jira" as const, label: "Jira" }] : []),
             ]}
           />
           <div className="ml-auto flex min-w-0 max-w-full items-center gap-1">
@@ -809,8 +834,8 @@ export function IssuesView({
               />
             </div>
             {/* A narrow list column keeps the icon alone, so the toolbar stays on its side. */}
-            <WithTooltip label="New issue">
-              <Button variant="secondary" size="sm" className="shrink-0 gap-1" aria-label="New issue" onClick={() => setComposing(true)} disabled={!projectPath}>
+            <WithTooltip label={provider === "jira" ? "Jira issues are read only in TerminalX" : "New issue"}>
+              <Button variant="secondary" size="sm" className="shrink-0 gap-1" aria-label="New issue" onClick={() => setComposing(true)} disabled={!projectPath || provider === "jira"}>
                 <Plus />
                 <span className="hidden @lg:inline">New issue</span>
               </Button>
@@ -824,7 +849,11 @@ export function IssuesView({
         </div>
         {!emptyReason && (
           <div className="flex flex-wrap items-center gap-1 px-4 pb-2" role="toolbar" aria-label="Filter issues">
-            <IssueListFilters key={filterKey ?? ""} projectPath={projectPath} provider={provider} filter={filter} onChange={setFilter} teams={provider === "linear" ? teams : []} viewer={viewer} />
+            {provider === "jira" ? (
+              <JiraListFilters key={filterKey ?? ""} filter={filter} onChange={setFilter} />
+            ) : (
+              <IssueListFilters key={filterKey ?? ""} projectPath={projectPath} provider={provider} filter={filter} onChange={setFilter} teams={provider === "linear" ? teams : []} viewer={viewer} />
+            )}
             {/* Who works on them (#441): what this Mac, the reader's other machines and the team say, not the tracker. */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -863,7 +892,19 @@ export function IssuesView({
                 : <Button size="xs" variant="outline" className="ml-2" disabled={loading} onClick={() => { startedRows.current.keys.clear(); setError(null); setTick((n) => n + 1); }}>Retry</Button>}
             </div>
           )}
-          {emptyReason && provider === "linear" && linear && !linear.connected ? (
+          {emptyReason && provider === "jira" && jira && !jira.connected ? (
+            <div className="flex flex-col items-center px-4 py-10">
+              <ConnectJira onConnected={(status) => setJira(status)} />
+              <span className="flex items-center gap-1 text-2xs text-faint">
+                <Settings2 className="size-3" /> Or in Settings → Integrations{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
+              </span>
+            </div>
+          ) : jiraNeedsProject ? (
+            <div className="flex flex-col items-center gap-2 px-6 py-10 text-center" data-testid="jira-needs-project">
+              <LogoJira className="size-6 text-faint" aria-hidden />
+              <span className="max-w-[44ch] text-sm text-muted-foreground">Enter the key of the Jira project to list, such as ENG.</span>
+            </div>
+          ) : emptyReason && provider === "linear" && linear && !linear.connected ? (
             <div className="flex flex-col items-center px-4 py-10">
               <ConnectLinear onConnected={() => setLinear({ connected: true })} />
               <span className="flex items-center gap-1 text-2xs text-faint">
@@ -872,7 +913,7 @@ export function IssuesView({
             </div>
           ) : emptyReason ? (
             <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
-              {provider === "github" ? <Github className="size-6 text-faint" aria-hidden /> : <LogoLinear className="size-6 text-faint" aria-hidden />}
+              {provider === "github" ? <Github className="size-6 text-faint" aria-hidden /> : provider === "jira" ? <LogoJira className="size-6 text-faint" aria-hidden /> : <LogoLinear className="size-6 text-faint" aria-hidden />}
               <span className="max-w-[44ch] text-sm text-muted-foreground">{emptyReason}</span>
               {provider === "github" && ghOk === false && (
                 <div className="mt-1 flex flex-wrap justify-center gap-2">
@@ -954,7 +995,7 @@ export function IssuesView({
       </div>
 
       <div ref={detailPane} className="flex w-[46%] min-w-[18rem] max-w-[40rem] flex-col outline-none" tabIndex={-1} data-testid="issue-detail">
-        {composing && projectPath ? (
+        {composing && projectPath && provider !== "jira" ? (
           <NewIssueForm
             key={`${projectPath}\n${provider}`}
             projectPath={projectPath}
@@ -974,7 +1015,7 @@ export function IssuesView({
         ) : !selected ? (
           <EmptyView title="Issues" guidance="Pick an issue to read it and start a session on it.">
             <div className="mt-5 flex justify-center">
-              <Button variant="secondary" disabled={!projectPath} onClick={() => setComposing(true)}><Plus aria-hidden /> Create an issue</Button>
+              <Button variant="secondary" disabled={!projectPath || provider === "jira"} onClick={() => setComposing(true)}><Plus aria-hidden /> Create an issue</Button>
             </div>
           </EmptyView>
         ) : (
@@ -995,7 +1036,10 @@ export function IssuesView({
                 <IssueTitle key={issueKey} edits={edits} title={current?.title ?? selected.title} />
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
-                {current && projectPath && (
+                {readOnly && current?.state && <span data-testid="issue-read-only-state">{current.state}</span>}
+                {readOnly && current?.priorityName && <span>{current.priorityName}</span>}
+                {readOnly && current?.assignee && <span>{current.assignee.name}</span>}
+                {current && projectPath && !readOnly && (
                   <IssueStatusPicker
                     key={`status:${writeKey(current)}`}
                     projectPath={projectPath}
@@ -1104,7 +1148,9 @@ export function IssuesView({
                               : null
                             : isGit && pipelineDefaults.enabled && !useWorktree
                               ? "No pull request is opened for a session on the project’s own checkout."
-                              : null;
+                              : selected.provider === "jira"
+                                ? "TerminalX reads Jira issues only: the session gets no pipeline, and the issue is not changed."
+                                : null;
                   return line ? (
                     <p className="px-2 pb-0.5 pt-1.5 text-2xs text-faint" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>
                       {line}
@@ -1141,7 +1187,7 @@ export function IssuesView({
                   </IssueDescription>
                 )}
               </div>
-              {projectPath && (
+              {projectPath && !readOnly && (
                 <div className="border-t border-hairline px-5 pb-5 pt-3">
                   <IssueCommentThread
                     key={threadKey}

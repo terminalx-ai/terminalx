@@ -13,12 +13,12 @@ export interface IssueListFilter {
   /** By name. GitHub lists issues with all of them, Linear issues with any of them, as each website does. */
   labels: string[];
   sort: IssueSort;
-  /** Linear's team; none is every team. */
+  /** Linear's team; none is every team. Jira's project key, which a Jira list needs. */
   teamId: string | null;
 }
 
 export type IssueSort = "updated" | "created" | "created_asc" | "priority";
-export type IssueListProvider = "github" | "linear";
+export type IssueListProvider = "github" | "linear" | "jira";
 
 export const DEFAULT_ISSUE_FILTER: IssueListFilter = { state: "open", assignee: null, labels: [], sort: "updated", teamId: null };
 
@@ -45,6 +45,10 @@ export const STATE_CHOICES: Record<IssueListProvider, Choice[]> = {
     { value: "canceled", label: "Canceled" },
     { value: "all", label: "All" },
   ],
+  jira: [
+    { value: "open", label: "Open" },
+    { value: "all", label: "All" },
+  ],
 };
 
 export const SORT_CHOICES: Record<IssueListProvider, Choice<IssueSort>[]> = {
@@ -59,6 +63,7 @@ export const SORT_CHOICES: Record<IssueListProvider, Choice<IssueSort>[]> = {
     { value: "created_asc", label: "Oldest" },
     { value: "priority", label: "Priority" },
   ],
+  jira: [{ value: "updated", label: "Recently updated" }],
 };
 
 function validAssignee(value: unknown): value is IssueListFilter["assignee"] & object {
@@ -77,7 +82,7 @@ export function issueFilterFor(stored: Partial<IssueListFilter> | undefined, pro
     assignee: validAssignee(filter.assignee) ? filter.assignee : null,
     labels: Array.isArray(filter.labels) ? filter.labels.filter((label) => typeof label === "string") : [],
     sort: SORT_CHOICES[provider].some((choice) => choice.value === filter.sort) ? filter.sort : DEFAULT_ISSUE_FILTER.sort,
-    teamId: provider === "linear" ? filter.teamId ?? null : null,
+    teamId: provider === "linear" || provider === "jira" ? filter.teamId ?? null : null,
   };
 }
 

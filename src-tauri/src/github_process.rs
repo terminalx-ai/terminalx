@@ -15,7 +15,7 @@ use crate::data_privacy::Ticket;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
-pub(crate) struct TimedOut(Duration);
+pub(crate) struct TimedOut(pub(crate) Duration);
 impl std::fmt::Display for TimedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "GitHub did not answer within {} seconds.", self.0.as_secs())

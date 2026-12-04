@@ -37,6 +37,7 @@ import {
   MenuShortcut,
 } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
+import { getSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
 import { useDictationContext } from "@/lib/dictationContext";
 import { usePromptTextProps } from "@/lib/autocorrect";
@@ -160,7 +161,8 @@ export type Handoff = { label: string; prompt: string } | { label: string; run: 
 
 /** Agents by the name their models go under in the picker's empty state. */
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", opencode: "OpenCode" };
-const agentName = (id: string) => AGENT_NAMES[id] ?? id;
+// An agent the person added (a custom ACP agent) has the name its harness list entry has.
+const agentName = (id: string) => AGENT_NAMES[id] ?? getSessionStore().harnesses.find((harness) => harness.id === id)?.name ?? id;
 /** The account an agent signs in with, where it is not the agent's own. */
 const SIGN_INS: Record<string, string> = { codex: "ChatGPT" };
 /** The picker's Model row when the agent answered with no models. Never the button's label. */

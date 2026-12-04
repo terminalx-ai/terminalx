@@ -27,7 +27,7 @@ export interface DutyOwner {
 export type BotMessageKind = "handoff" | "question" | "status";
 
 /** The kinds of event only a bot's duty wakes on (PRO-472, `bots/wakes.rs`). */
-export type BotWakeKind = "githubMention" | "githubSecurityAlert" | "githubBranchCheck" | "linearMention" | "botMessage" | "watch";
+export type BotWakeKind = "githubMention" | "githubSecurityAlert" | "githubBranchCheck" | "linearMention" | "botMessage" | "slackMessage" | "slackMention" | "watch";
 
 /** A source only a bot's duty has. Each kind reads the fields it needs; fields a newer app wrote are kept. */
 export interface BotWakeSource {

@@ -1,3 +1,6 @@
+import type { ProjectForge } from "./api";
+import { forgeName, isGitlab } from "./forgeWords";
+
 /**
  * Resolve where to open a pull request externally (PRO-255, design 09.22):
  * GitHub, Linear (linked issue URL when present, else GitHub), or Graphite.
@@ -28,13 +31,14 @@ export function prExternalUrl(
   return prUrl;
 }
 
-export function openPrTargetLabel(target: OpenPrTarget): string {
+/** The forge names the button: "Open on GitHub", or "Open on GitLab" (Graphite reviews GitHub's pull requests only). */
+export function openPrTargetLabel(target: OpenPrTarget, forge?: ProjectForge | null): string {
   switch (target) {
     case "linear":
       return "Open in Linear";
     case "graphite":
-      return "Open in Graphite";
+      return isGitlab(forge) ? `Open on ${forgeName(forge)}` : "Open in Graphite";
     default:
-      return "Open on GitHub";
+      return `Open on ${forgeName(forge)}`;
   }
 }

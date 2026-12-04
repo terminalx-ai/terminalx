@@ -13,6 +13,11 @@ const mocks = vi.hoisted(() => ({
   setGraphiteStacks: vi.fn(),
   setExperimentalChatTerminalHandoff: vi.fn(),
   setExperimentalLegacyPtyAgent: vi.fn(),
+  setAgentSessionToolsMcp: vi.fn(),
+  setCursor: vi.fn(),
+  setCustomAgents: vi.fn(),
+  setJira: vi.fn(),
+  setGitlab: vi.fn(),
   unsupported: vi.fn(),
   refreshHarnesses: vi.fn(async () => {}),
   refreshModels: vi.fn(async () => {}),
@@ -20,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -47,6 +52,11 @@ beforeEach(() => {
   mocks.setGraphiteStacks.mockReset();
   mocks.setExperimentalChatTerminalHandoff.mockReset();
   mocks.setExperimentalLegacyPtyAgent.mockReset();
+  mocks.setAgentSessionToolsMcp.mockReset();
+  mocks.setCursor.mockReset();
+  mocks.setCustomAgents.mockReset();
+  mocks.setJira.mockReset();
+  mocks.setGitlab.mockReset();
   mocks.unsupported.mockReset().mockResolvedValue({});
   mocks.refreshHarnesses.mockClear();
   mocks.refreshModels.mockClear();
@@ -288,5 +298,126 @@ describe("Settings → Experimental: Chat↔Terminal handoff & Legacy PTY agent 
     fireEvent.click(legacyPtySwitch());
     await waitFor(() => expect(mocks.setExperimentalLegacyPtyAgent).toHaveBeenCalledWith(true));
     await waitFor(() => expect(legacyPtySwitch().getAttribute("aria-checked")).toBe("true"));
+  });
+});
+
+describe("Settings → Experimental: agents start and prompt sessions", () => {
+  const sessionTools = () => screen.getByRole("switch", { name: "Let agents start and prompt sessions" });
+
+  it("is off by default and saves only its own switch", async () => {
+    mocks.setAgentSessionToolsMcp.mockResolvedValue({ nativeCodex: false, agentToolsMcp: true, agentSessionToolsMcp: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(sessionTools().hasAttribute("disabled")).toBe(false));
+    expect(sessionTools().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("plan, manual or accept-edits mode still cannot use them");
+    fireEvent.click(sessionTools());
+    await waitFor(() => expect(mocks.setAgentSessionToolsMcp).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(sessionTools().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setNativeCodex).not.toHaveBeenCalled();
+  });
+
+  it("cannot be turned on while the built-in MCP tools are off, and reads as off then", async () => {
+    mocks.settings.mockResolvedValue({ nativeCodex: false, agentToolsMcp: false, agentSessionToolsMcp: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Agent tools over MCP" }).hasAttribute("disabled")).toBe(false));
+    expect(sessionTools().hasAttribute("disabled")).toBe(true);
+    expect(sessionTools().getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+describe("Settings → Experimental: Cursor", () => {
+  const cursor = () => screen.getByRole("switch", { name: "Cursor" });
+
+  it("is off by default, says the agent is installed outside TerminalX, and refreshes the agent and model lists", async () => {
+    mocks.setCursor.mockResolvedValue({ nativeCodex: false, cursor: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(cursor().hasAttribute("disabled")).toBe(false));
+    expect(cursor().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("Install cursor-agent and sign in to it yourself");
+    fireEvent.click(cursor());
+    await waitFor(() => expect(mocks.setCursor).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(cursor().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.refreshHarnesses).toHaveBeenCalled();
+    expect(mocks.refreshModels).toHaveBeenCalled();
+    expect(mocks.setOpenCode).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings → Experimental: custom ACP agents", () => {
+  const custom = () => screen.getByRole("switch", { name: "Custom ACP agents" });
+
+  it("is off by default, says each agent is approved, and refreshes the agent list", async () => {
+    mocks.setCustomAgents.mockResolvedValue({ nativeCodex: false, customAgents: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(custom().hasAttribute("disabled")).toBe(false));
+    expect(custom().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("asks you to approve it when you add or change it");
+    fireEvent.click(custom());
+    await waitFor(() => expect(mocks.setCustomAgents).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(custom().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.refreshHarnesses).toHaveBeenCalled();
+    expect(mocks.setCursor).not.toHaveBeenCalled();
+  });
+
+  it("goes back to off when the change is refused", async () => {
+    mocks.setCustomAgents.mockRejectedValue(new Error("settings are read-only"));
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(custom().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(custom());
+    await waitFor(() => expect(screen.getByText("settings are read-only")).toBeTruthy());
+    expect(custom().getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+describe("Settings → Experimental: Jira", () => {
+  const jira = () => screen.getByRole("switch", { name: "Jira" });
+
+  it("is off by default, says Jira is read only, and turns on without touching another switch", async () => {
+    mocks.setJira.mockResolvedValue({ nativeCodex: false, jira: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(jira().hasAttribute("disabled")).toBe(false));
+    expect(jira().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("TerminalX reads issues only and never changes them.");
+    fireEvent.click(jira());
+    await waitFor(() => expect(mocks.setJira).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setCursor).not.toHaveBeenCalled();
+    expect(mocks.setCustomAgents).not.toHaveBeenCalled();
+  });
+
+  it("goes back when the change fails, and follows a change made elsewhere", async () => {
+    mocks.setJira.mockRejectedValue(new Error("settings.json is read only"));
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(jira().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(jira());
+    await screen.findByText("settings.json is read only");
+    expect(jira().getAttribute("aria-checked")).toBe("false");
+    mocks.listeners.get("experimental_settings_changed")?.({ payload: { jira: true } });
+    await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));
+  });
+});
+
+describe("Settings → Experimental: GitLab", () => {
+  const gitlab = () => screen.getByRole("switch", { name: "GitLab" });
+
+  it("is off by default, says what it shows, and turns on without touching another switch", async () => {
+    mocks.setGitlab.mockResolvedValue({ nativeCodex: false, gitlab: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(gitlab().hasAttribute("disabled")).toBe(false));
+    expect(gitlab().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself.");
+    fireEvent.click(gitlab());
+    await waitFor(() => expect(mocks.setGitlab).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(gitlab().getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setJira).not.toHaveBeenCalled();
+  });
+
+  it("goes back when the change fails", async () => {
+    mocks.setGitlab.mockRejectedValue(new Error("settings.json is read only"));
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(gitlab().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(gitlab());
+    await screen.findByText("settings.json is read only");
+    expect(gitlab().getAttribute("aria-checked")).toBe("false");
   });
 });

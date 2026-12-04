@@ -11,7 +11,7 @@ const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
 const NOTE = "col-span-2 rounded-lg border border-hairline bg-well px-3 py-2 text-2xs leading-relaxed text-muted-foreground";
 
 /** What wakes a duty, as the editor and the "Add a duty that wakes on" tiles group it. */
-export type WakeGroup = "schedule" | "github" | "linear" | "bot" | "watch";
+export type WakeGroup = "schedule" | "github" | "linear" | "slack" | "bot" | "watch";
 
 /** Wakes on a pull request event, or a Linear issue (PRO-485's sources), or one of a bot's own kinds. */
 type WakeKind = "githubPullRequest" | "linearIssue" | BotWakeKind;
@@ -28,6 +28,11 @@ const LINEAR: { value: WakeKind; label: string }[] = [
   { value: "linearMention", label: "A comment mentions the bot" },
 ];
 
+export const SLACK: { value: WakeKind; label: string }[] = [
+  { value: "slackMessage", label: "A Slack direct message to the bot" },
+  { value: "slackMention", label: "The bot is mentioned in Slack" },
+];
+
 const MESSAGE_KINDS: { value: BotMessageKind; label: string }[] = [
   { value: "handoff", label: "Hand-off" },
   { value: "question", label: "Question" },
@@ -40,7 +45,7 @@ export const WAKES_PER_DAY = 48;
 
 const GROUP_OF: Record<string, WakeGroup> = {
   githubPullRequest: "github", githubMention: "github", githubSecurityAlert: "github", githubBranchCheck: "github",
-  linearIssue: "linear", linearMention: "linear", botMessage: "bot", watch: "watch",
+  linearIssue: "linear", linearMention: "linear", slackMessage: "slack", slackMention: "slack", botMessage: "bot", watch: "watch",
 };
 
 /**
@@ -64,7 +69,8 @@ export function newWake(kind: WakeKind, bot: Pick<Bot, "slug">, repo = ""): Duty
   if (kind === "githubMention" || kind === "linearMention") source.handle = bot.slug;
   if (kind === "githubBranchCheck") source.branch = "main";
   if (kind === "watch") source.target = "url";
-  return { source, pollIntervalMinutes: kind === "botMessage" ? 1 : 5, maxRunsPerTick: 1 };
+  const quick = kind === "botMessage" || kind === "slackMessage" || kind === "slackMention";
+  return { source, pollIntervalMinutes: quick ? 1 : 5, maxRunsPerTick: 1 };
 }
 
 /** The first wake of a group, as its tile opens the editor. */
@@ -73,6 +79,7 @@ export function wakeForGroup(group: WakeGroup, bot: Pick<Bot, "slug">): DutyWake
     case "schedule": return null;
     case "github": return newWake("githubPullRequest", bot);
     case "linear": return newWake("linearIssue", bot);
+    case "slack": return newWake("slackMessage", bot);
     case "bot": return newWake("botMessage", bot);
     case "watch": return newWake("watch", bot);
   }
@@ -117,7 +124,7 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
   const source = wake.source as BotWakeSource;
   const patch = (next: Partial<BotWakeSource>) => onChange({ ...wake, source: { ...source, ...next } });
   const repo = typeof (wake.source as { repo?: unknown }).repo === "string" ? String((wake.source as { repo?: string }).repo) : "";
-  const choices = group === "github" ? GITHUB : group === "linear" ? LINEAR : null;
+  const choices = group === "github" ? GITHUB : group === "linear" ? LINEAR : group === "slack" ? SLACK : null;
   const every = (
     <label className={LABEL}>
       Check every (minutes)
@@ -129,7 +136,7 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
     <>
       {choices && (
         <label className={`${LABEL} col-span-2`}>
-          {group === "github" ? "On GitHub, when" : "In Linear, when"}
+          {group === "github" ? "On GitHub, when" : group === "slack" ? "In Slack, when" : "In Linear, when"}
           <select value={kind} onChange={(event) => onChange(newWake(event.target.value as WakeKind, bot, repo))} className={INPUT} data-testid="duty-wake-kind">
             {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
           </select>
@@ -162,6 +169,11 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
       )}
       {kind === "linearMention" && <LinearTeam teamId={source.teamId ?? null} teamName={source.teamName ?? null} onChange={(teamId, teamName) => patch({ teamId, teamName })} />}
       {kind === "botMessage" && <FromBots bot={bot} bots={bots} source={source} onChange={patch} />}
+      {(kind === "slackMessage" || kind === "slackMention") && (
+        <div className={NOTE} data-testid="duty-wake-untrusted">
+          Comes through {bot.name}'s Slack app, connected under Channels in its Settings. It wakes only for people {bot.name} accepts in Slack, as its chat does: in a {kind === "slackMessage" ? "direct message" : "channel"} you linked, you or someone in its Who can ask. What they write can still be untrusted; posts by other apps and bots never wake it.
+        </div>
+      )}
       {kind === "watch" && <WatchFields bot={bot} source={source} onChange={patch} />}
       {kind !== "githubPullRequest" && kind !== "linearIssue" && every}
       {kind === "githubSecurityAlert" && <div className={NOTE}>Reads the repository's open Dependabot alerts with gh, which needs to be signed in with access to them. Code scanning and secret scanning alerts are not read.</div>}

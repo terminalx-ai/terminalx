@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BrowserAnnotation } from "@/lib/browserAnnotations";
+import type { BrowserAnnotation, PageElement } from "@/lib/browserAnnotations";
 import { BrowserAnnotationOverlay } from "./BrowserAnnotationOverlay";
 
 afterEach(cleanup);
@@ -26,10 +26,14 @@ function Harness({
   onSend = vi.fn(),
   onExit = vi.fn(),
   resolveSelector = vi.fn(async () => "button.submit"),
+  resolveElement,
+  onNotes,
 }: {
   onSend?: () => void;
   onExit?: () => void;
   resolveSelector?: (pageId: string, x: number, y: number) => Promise<string | null>;
+  resolveElement?: (pageId: string, x: number, y: number) => Promise<PageElement | null>;
+  onNotes?: (notes: BrowserAnnotation[]) => void;
 }) {
   const [notes, setNotes] = useState<BrowserAnnotation[]>([]);
   return (
@@ -39,10 +43,11 @@ function Harness({
       pageSize={{ width: 800, height: 400 }}
       frozenSrc="data:image/png;base64,iVBORw0KGgo="
       notes={notes}
-      onNotesChange={setNotes}
+      onNotesChange={(next) => { setNotes(next); onNotes?.(next); }}
       onSend={onSend}
       onExit={onExit}
       resolveSelector={resolveSelector}
+      {...(resolveElement ? { resolveElement } : {})}
     />
   );
 }
@@ -130,5 +135,53 @@ describe("BrowserAnnotationOverlay (PRO-250)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onExit).toHaveBeenCalledTimes(1);
     expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+describe("BrowserAnnotationOverlay: the Element tool (7.6)", () => {
+  const element: PageElement = {
+    selector: "main > button:nth-of-type(2)",
+    tag: "button",
+    text: "Save changes",
+    html: '<button class="primary">Save changes</button>',
+    rect: { x: 100, y: 50, width: 200, height: 40 },
+  };
+
+  it("outlines the element under the pointer and attaches it to the note a click starts", async () => {
+    const resolveElement = vi.fn(async () => element);
+    const onNotes = vi.fn();
+    render(<Harness resolveElement={resolveElement} onNotes={onNotes} />);
+    const stage = mockStageRect();
+    fireEvent.click(screen.getByTestId("annotation-tool-element"));
+
+    // Hovering asks the page what is under the pointer, in the page's own pixels, and outlines it.
+    fireEvent.pointerMove(stage, { clientX: 100, clientY: 60 });
+    await waitFor(() => expect(screen.getByTestId("annotation-element-outline")).toBeTruthy());
+    expect(resolveElement).toHaveBeenCalledWith("page-1", 200, 120, false);
+    const outline = screen.getByTestId("annotation-element-outline");
+    expect([outline.style.left, outline.style.top, outline.style.width, outline.style.height]).toEqual(["12.5%", "12.5%", "25%", "10%"]);
+
+    fireEvent.pointerDown(stage, { button: 0, clientX: 100, clientY: 60 });
+    await waitFor(() => expect(screen.getByTestId("annotation-note-editor").textContent).toContain("main > button:nth-of-type(2)"));
+    fireEvent.change(screen.getByTestId("annotation-note-input"), { target: { value: "Make it the primary button" } });
+    fireEvent.click(screen.getByTestId("annotation-note-save"));
+
+    const saved = onNotes.mock.calls.at(-1)![0] as BrowserAnnotation[];
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ tool: "element", selector: element.selector, element, start: { x: 0.125, y: 0.125 }, end: { x: 0.375, y: 0.225 } });
+  });
+
+  it("makes a pin where it was clicked when the page names no element", async () => {
+    const onNotes = vi.fn();
+    render(<Harness resolveElement={vi.fn(async () => null)} onNotes={onNotes} />);
+    const stage = mockStageRect();
+    fireEvent.click(screen.getByTestId("annotation-tool-element"));
+    fireEvent.pointerDown(stage, { button: 0, clientX: 100, clientY: 60 });
+    await waitFor(() => expect(screen.getByTestId("annotation-note-editor")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("annotation-note-input"), { target: { value: "Here" } });
+    fireEvent.click(screen.getByTestId("annotation-note-save"));
+    const saved = onNotes.mock.calls.at(-1)![0] as BrowserAnnotation[];
+    expect(saved[0]).toMatchObject({ tool: "pin", start: { x: 0.25, y: 0.3 }, end: { x: 0.25, y: 0.3 } });
+    expect(saved[0].element ?? null).toBeNull();
   });
 });
