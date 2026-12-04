@@ -252,6 +252,20 @@ pub struct OrchestratorSettings {
     /// here is the built-in one (`orchestration::routing::default_route`).
     #[serde(skip_serializing_if = "RoutingOverrides::is_empty")]
     pub routing: RoutingOverrides,
+    /// Optional default model for a swarm coordinator (PRO-624); absent/null
+    /// inherits the active tab's model.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    pub swarm_coordinator_model: Option<String>,
+    /// Optional default model for spawned swarm workers (PRO-624); absent/null
+    /// inherits the coordinator's model.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    pub swarm_worker_model: Option<String>,
+    /// Default workspace mode for spawned swarm workers (`inherit`, `share`, or `branch`).
+    #[serde(deserialize_with = "swarm_workspace_mode")]
+    pub swarm_workspace_mode: String,
+    /// Maximum number of live members (coordinator + workers) in one swarm (2..=16, default 6).
+    #[serde(deserialize_with = "swarm_max_members")]
+    pub swarm_max_members: u32,
     /// One project's own answers, by its path. A project without one, or
     /// without a value for a setting, follows the app-wide value.
     pub projects: std::collections::BTreeMap<String, ProjectOrchestratorSettings>,
@@ -414,6 +428,17 @@ impl<'de> Deserialize<'de> for Cap {
 }
 pub const MAX_STALL_MINUTES: u32 = 240;
 
+/// Swarm defaults and bounds (PRO-624).
+pub const SWARM_WORKSPACE_MODES: [&str; 3] = ["inherit", "share", "branch"];
+pub const DEFAULT_SWARM_WORKSPACE_MODE: &str = "inherit";
+pub const MIN_SWARM_MAX_MEMBERS: u32 = 2;
+pub const MAX_SWARM_MAX_MEMBERS: u32 = 16;
+pub const DEFAULT_SWARM_MAX_MEMBERS: u32 = 6;
+
+pub fn valid_swarm_max_members(value: u32) -> bool {
+    (MIN_SWARM_MAX_MEMBERS..=MAX_SWARM_MAX_MEMBERS).contains(&value)
+}
+
 /// A limit typed in Settings or a hand-edited file, when it is one.
 pub fn valid_workers(value: u32) -> bool {
     (1..=MAX_WORKERS).contains(&value)
@@ -518,6 +543,25 @@ fn project_worker_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std
     Ok(valid_worker_mode(&serde_json::Value::deserialize(deserializer)?))
 }
 
+fn optional_swarm_model<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
+}
+
+fn swarm_workspace_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let val = serde_json::Value::deserialize(deserializer)?;
+    Ok(val
+        .as_str()
+        .filter(|mode| SWARM_WORKSPACE_MODES.contains(mode))
+        .unwrap_or(DEFAULT_SWARM_WORKSPACE_MODE)
+        .to_owned())
+}
+
+bounded!(swarm_max_members, u32, read_u32, valid_swarm_max_members, DEFAULT_SWARM_MAX_MEMBERS);
+
 impl Default for OrchestratorSettings {
     fn default() -> Self {
         Self {
@@ -539,6 +583,10 @@ impl Default for OrchestratorSettings {
             resume_after_reset: true,
             lead_takes_over: true,
             routing: Default::default(),
+            swarm_coordinator_model: None,
+            swarm_worker_model: None,
+            swarm_workspace_mode: DEFAULT_SWARM_WORKSPACE_MODE.into(),
+            swarm_max_members: DEFAULT_SWARM_MAX_MEMBERS,
             projects: Default::default(),
         }
     }
@@ -644,6 +692,25 @@ pub struct AgentSettings {
     /// the PATH (`binpath`). Each path was checked with `--version` when it
     /// was chosen; one that is gone since is not stood in for.
     pub executables: std::collections::BTreeMap<String, String>,
+    /// Agents the person added in Settings → Agents that speak ACP, as
+    /// Cursor's does, each run from its own program. Offered while
+    /// Settings → Experimental → Custom ACP agents is on.
+    pub custom: Vec<CustomAgent>,
+}
+
+/// An agent the person added: the program that speaks ACP and what it is
+/// given. Whether the person approved it is not kept here but in an
+/// app-owned file (`harness::custom`), so editing this file never approves one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomAgent {
+    /// `acp:` and a slug of the name.
+    pub id: String,
+    pub name: String,
+    /// The program's absolute path.
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The idle limits the settings control offers; 0 is "never".
@@ -698,6 +765,7 @@ impl Default for AgentSettings {
             claude_output_style: DEFAULT_CLAUDE_OUTPUT_STYLE.to_string(),
             codex_personality: DEFAULT_CODEX_PERSONALITY.to_string(),
             executables: Default::default(),
+            custom: Vec::new(),
         }
     }
 }
@@ -752,6 +820,10 @@ fn default_agent_tools_mcp() -> bool {
     true
 }
 
+fn default_computer_use_own_app() -> bool {
+    true
+}
+
 /// Features that are experimental. Most start off; `agent_tools_mcp` defaults on
 /// so new Claude Code and Codex tabs get TerminalX's built-in MCP tools (PRO-229).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -778,6 +850,22 @@ pub struct ExperimentalSettings {
     /// Off, it stays hidden as `harness::HIDDEN_HARNESSES` has it, and a tab
     /// already on it still runs.
     pub opencode: bool,
+    /// Offer Cursor's agent (`cursor-agent`) again: in Settings → Agents, the
+    /// agent pickers and the model picker. Off, it stays hidden as
+    /// `harness::HIDDEN_HARNESSES` has it, and a tab already on it still runs.
+    /// TerminalX does not install it; the person installs and signs in.
+    pub cursor: bool,
+    /// Agents the person adds in Settings → Agents that speak ACP, each run
+    /// from a program they choose and approve. Off, none is offered and a tab
+    /// on one does not start.
+    pub custom_agents: bool,
+    /// Jira Cloud as a read-only issue tracker beside GitHub and Linear: the
+    /// Issues page lists a Jira project's issues and a session can start from
+    /// one. Off, Jira is not offered and its issues are not read.
+    pub jira: bool,
+    /// GitLab merge requests in the side panel for a project whose remote is
+    /// on GitLab. Off, such a project offers local merges only, as before.
+    pub gitlab: bool,
     /// Bots (PRO-459): AI employees with standing roles. Off, the app shows
     /// nothing of them, its bot commands refuse, and `terminalx bots` says
     /// the feature is off.
@@ -785,10 +873,14 @@ pub struct ExperimentalSettings {
     /// Matrix working indicator (PRO-172): animated status grid for working
     /// sessions in the sidebar and Overview, still under reduced motion.
     pub matrix_working_indicator: bool,
-    /// Expose TerminalX's 6 built-in workspace tools over MCP (`raccoon mcp`)
+    /// Expose TerminalX's built-in tools over MCP (`raccoon mcp`)
     /// to new Claude Code and Codex tabs (PRO-229). Enabled by default.
     #[serde(default = "default_agent_tools_mcp")]
     pub agent_tools_mcp: bool,
+    /// Add four tools to the built-in MCP server that start, prompt, rename and
+    /// archive sessions (`mcp_server::SESSION_TOOLS`), for new tabs. Off by
+    /// default; the agent's permission mode still decides whether they run.
+    pub agent_session_tools_mcp: bool,
     /// Graphite stacks (PRO-259): detect `gt` stacks in the active local workspace
     /// and run `gt stack sync`. Cloud workspaces are unaffected. When off, TerminalX
     /// never runs `gt`.
@@ -798,6 +890,10 @@ pub struct ExperimentalSettings {
     /// handoff controls. Normal workspace shell terminals remain unaffected.
     #[serde(alias = "chatTerminalHandoff")]
     pub experimental_chat_terminal_handoff: bool,
+    /// Allow Computer Use to observe and operate TerminalX's own windows.
+    /// Enabled by default; turning it off restores own-app protection.
+    #[serde(default = "default_computer_use_own_app")]
+    pub computer_use_own_app: bool,
     /// Legacy PTY-first agent mode (PRO-606): default OFF in Phase 1. When off,
     /// new Claude/Codex/ACP Chat sessions route through structured stdio.
     #[serde(alias = "legacyPtyAgent")]
@@ -812,11 +908,17 @@ impl Default for ExperimentalSettings {
             orchestrator_runs: false,
             local_vm_tasks: false,
             opencode: false,
+            cursor: false,
+            custom_agents: false,
+            jira: false,
+            gitlab: false,
             bots: false,
             matrix_working_indicator: false,
             agent_tools_mcp: true,
+            agent_session_tools_mcp: false,
             graphite_stacks: false,
             experimental_chat_terminal_handoff: false,
+            computer_use_own_app: true,
             experimental_legacy_pty_agent: false,
         }
     }
@@ -1219,13 +1321,19 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"graphiteStacks":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false}));
+        assert!(legacy.experimental.computer_use_own_app, "computerUseOwnApp defaults on");
+        let own_app_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"computerUseOwnApp":false}})).unwrap();
+        assert!(!own_app_off.experimental.computer_use_own_app);
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);
         assert!(legacy.experimental.agent_tools_mcp);
         let mcp_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentToolsMcp":false}})).unwrap();
         assert!(!mcp_off.experimental.agent_tools_mcp);
+        assert!(!legacy.experimental.agent_session_tools_mcp, "the session tools start off");
+        let session_tools: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentSessionToolsMcp":true}})).unwrap();
+        assert!(session_tools.experimental.agent_session_tools_mcp && session_tools.experimental.agent_tools_mcp);
         assert!(!legacy.experimental.matrix_working_indicator);
         let matrix: Settings = serde_json::from_value(serde_json::json!({"experimental":{"matrixWorkingIndicator":true}})).unwrap();
         assert!(matrix.experimental.matrix_working_indicator && !matrix.experimental.native_codex);
@@ -1611,5 +1719,43 @@ mod tests {
         reenabled.notifications = true;
         save(&reenabled).unwrap();
         assert!(load().notifications, "turning desktop notifications back on persists immediately");
+    }
+
+    #[test]
+    fn swarm_orchestrator_defaults_validate_bounds_and_round_trip() {
+        let def = OrchestratorSettings::default();
+        assert_eq!(def.swarm_coordinator_model, None);
+        assert_eq!(def.swarm_worker_model, None);
+        assert_eq!(def.swarm_workspace_mode, "inherit");
+        assert_eq!(def.swarm_max_members, 6);
+
+        let parsed: OrchestratorSettings = serde_json::from_value(serde_json::json!({
+            "swarmCoordinatorModel": "  custom-coord  ",
+            "swarmWorkerModel": "   ",
+            "swarmWorkspaceMode": "branch",
+            "swarmMaxMembers": 12
+        }))
+        .unwrap();
+        assert_eq!(parsed.swarm_coordinator_model.as_deref(), Some("custom-coord"));
+        assert_eq!(parsed.swarm_worker_model, None);
+        assert_eq!(parsed.swarm_workspace_mode, "branch");
+        assert_eq!(parsed.swarm_max_members, 12);
+
+        let written = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(written["swarmCoordinatorModel"], "custom-coord");
+        assert!(written.get("swarmWorkerModel").is_none());
+        assert_eq!(written["swarmWorkspaceMode"], "branch");
+        assert_eq!(written["swarmMaxMembers"], 12);
+
+        // Out-of-bounds or invalid values fall back to safe defaults.
+        for bad_max in [0, 1, 17, 999] {
+            let damaged: OrchestratorSettings = serde_json::from_value(serde_json::json!({
+                "swarmMaxMembers": bad_max,
+                "swarmWorkspaceMode": "invalid-mode"
+            }))
+            .unwrap();
+            assert_eq!(damaged.swarm_max_members, DEFAULT_SWARM_MAX_MEMBERS);
+            assert_eq!(damaged.swarm_workspace_mode, DEFAULT_SWARM_WORKSPACE_MODE);
+        }
     }
 }

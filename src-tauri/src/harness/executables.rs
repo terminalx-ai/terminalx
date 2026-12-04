@@ -66,19 +66,20 @@ fn expand(raw: &str) -> Result<PathBuf, String> {
         None => PathBuf::from(raw),
     };
     if !path.is_absolute() {
-        return Err(format!("{raw} is not a full path. Choose the program with Browse…, or type a path that starts with / or ~/."));
+        let full = if cfg!(windows) { "a full path with its drive letter, or one that starts with ~/" } else { "a path that starts with / or ~/" };
+        return Err(format!("{raw} is not a full path. Choose the program with Browse…, or type {full}."));
     }
     Ok(path)
 }
 
 #[cfg(unix)]
-fn usable(path: &Path) -> bool {
+pub(crate) fn usable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.is_file() && path.metadata().is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn usable(path: &Path) -> bool {
+pub(crate) fn usable(path: &Path) -> bool {
     path.is_file()
 }
 

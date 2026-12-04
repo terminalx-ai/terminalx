@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { CloudSyncConflict, CloudSyncConflictChoice } from "@/lib/api";
 import { applyCloudConflictChoices, loadCloudConflictPreview, type CloudSyncConflictPreview } from "@/lib/cloudMirror";
 import { cn } from "@/lib/cn";
+import { thisComputer } from "@/lib/platform";
 
 export interface DiffRow {
   kind: "context" | "removed" | "added";
@@ -172,7 +173,7 @@ export function CloudSyncConflictView({
             <span>{heading}</span>
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Sync to this Mac paused for these files · everything else is in sync
+            Sync to {thisComputer} paused for these files · everything else is in sync
           </DialogDescription>
         </DialogHeader>
 

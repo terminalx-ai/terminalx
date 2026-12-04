@@ -154,8 +154,8 @@ const ImageViewerHost = lazy(() => import("@/components/ui/ImageViewer").then((m
 /** Where Settings opens when no section is asked for: General (PRO-374; it was Account, PRO-81). SettingsPage falls back to the same one. */
 const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
-const statusBarFallback = <div aria-hidden className="h-[22px] shrink-0 border-t border-hairline bg-background/70" />;
-const viewFallback = <div className="flex min-h-0 flex-1 items-center justify-center text-xs text-faint">Loading view…</div>;
+const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 border-t border-border-subtle bg-chrome/85" />;
+const viewFallback = <div className="flex min-h-0 flex-1 select-none items-center justify-center text-xs tracking-tight text-faint">Loading view…</div>;
 
 /**
  * The main slot: as tall as the window row it sits in and never taller. What
@@ -493,8 +493,6 @@ export function AppShell() {
           join them up there (#1499). The clean-up indicator is last, so the toasts stack above it. */}
       <NoticeColumn
         waiting={<>
-          {/* It stays until notifications are allowed, so it is up here with the other notices that wait (PRO-327). */}
-          <NotificationsOffCard />
           <MergedCleanupNotices />
           <UpdateNotice />
         </>}
@@ -666,6 +664,16 @@ export function AppShell() {
         )}
       </div>
 
+      {/* Notifications-off prompt (PRO-327): docked in-flow right above the status bar so it never overlaps
+          centered approval cards (e.g. SecretRequestCard) or the composer's Send/Stop controls at any viewport.
+          Collapses to display:none via empty:hidden whenever NotificationsOffCard returns null. */}
+      <div
+        data-testid="notifications-off-dock"
+        className="flex shrink-0 justify-end border-t border-border-subtle bg-chrome/50 px-4 py-2 empty:hidden [&>[data-notifications-off]]:w-full [&>[data-notifications-off]]:max-w-[420px]"
+      >
+        <NotificationsOffCard />
+      </div>
+
       <div className="flex shrink-0 justify-end">
         {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
@@ -755,7 +763,7 @@ function UnselectedWorkspace({
         ) : (
         <header
           data-tauri-drag-region="deep"
-          className="flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2"
+          className="flex h-(--titlebar-h) shrink-0 items-center gap-1.5 px-2.5"
           style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && <AppMenu />}
@@ -768,7 +776,7 @@ function UnselectedWorkspace({
           )}
           <NavigationButtons />
           {/* The dashboard draws its own title, so the strip stays quiet for it. */}
-          <span className="min-w-0 flex-1 truncate px-1 text-sm text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
               : view === "agents" || view === "skills" || view === "project" || view === "bots" || view === "plans"
@@ -866,8 +874,10 @@ function UnselectedWorkspace({
 function UnknownSettingLinkToast() {
   const notice = useUnknownSettingLink();
   if (!notice) return null;
-  return <div role="status" aria-label={notice.message} className="pointer-events-auto flex min-h-10 items-center gap-2 rounded-lg bg-popover px-3 py-2 text-xs text-card-foreground shadow-surface hairline animate-fade-in">
-    <AlertCircle className="size-3.5 shrink-0 text-warning" />
+  return <div role="status" aria-label={notice.message} className="pointer-events-auto flex min-h-10 items-center gap-2.5 rounded-panel bg-popover px-3.5 py-2.5 text-xs text-card-foreground shadow-elevated hairline animate-fade-in">
+    <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-full bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border">
+      <AlertCircle className="size-3.5" />
+    </span>
     <span className="min-w-0">{notice.message}</span>
   </div>;
 }

@@ -9,12 +9,13 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,27 +28,96 @@ pub const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Maximum stderr tail kept in memory per provider child for diagnostics.
 pub const STDERR_TAIL_BYTES: usize = 16 * 1024;
 
-/// Supported structured providers.
+/// Supported structured providers across Tier-1 native protocols, first-party
+/// ACP dialects, and generic ACP Registry / custom local ACP commands.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     Claude,
     Codex,
+    Antigravity,
     OpenCode,
-    Gemini,
     Pi,
+    Omp,
+    Cursor,
+    Grok,
+    Gemini,
+    Copilot,
+    Kiro,
+    Hermes,
+    Goose,
+    Cline,
+    Devin,
+    Kimi,
+    Kilo,
+    Qwen,
+    Droid,
+    Auggie,
+    MiMo,
+    CodeBuddy,
+    Dsh,
+    Fx,
     Acp(String),
 }
 
 impl ProviderKind {
+    /// All built-in structured providers (excluding arbitrary custom `Acp(String)`).
+    pub fn built_ins() -> Vec<Self> {
+        vec![
+            Self::Claude,
+            Self::Codex,
+            Self::Antigravity,
+            Self::OpenCode,
+            Self::Pi,
+            Self::Omp,
+            Self::Cursor,
+            Self::Grok,
+            Self::Gemini,
+            Self::Copilot,
+            Self::Kiro,
+            Self::Hermes,
+            Self::Goose,
+            Self::Cline,
+            Self::Devin,
+            Self::Kimi,
+            Self::Kilo,
+            Self::Qwen,
+            Self::Droid,
+            Self::Auggie,
+            Self::MiMo,
+            Self::CodeBuddy,
+            Self::Dsh,
+            Self::Fx,
+        ]
+    }
+
     /// Parse a Raccoon harness identifier into a structured provider kind.
     pub fn from_harness(harness: &str) -> Self {
         match harness.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Self::Claude,
             "codex" => Self::Codex,
-            "opencode" | "open-code" => Self::OpenCode,
-            "gemini" | "gemini-cli" => Self::Gemini,
+            "antigravity" | "agy" => Self::Antigravity,
+            "opencode" | "open-code" | "opencode2" => Self::OpenCode,
             "pi" | "pi-coding-agent" => Self::Pi,
+            "omp" => Self::Omp,
+            "cursor" | "cursor-agent" => Self::Cursor,
+            "grok" | "grok-build" => Self::Grok,
+            "gemini" | "gemini-cli" => Self::Gemini,
+            "copilot" | "github-copilot" => Self::Copilot,
+            "kiro" | "kiro-cli" => Self::Kiro,
+            "hermes" | "hermes-agent" => Self::Hermes,
+            "goose" => Self::Goose,
+            "cline" => Self::Cline,
+            "devin" => Self::Devin,
+            "kimi" | "kimi-cli" => Self::Kimi,
+            "kilo" | "kilocode" => Self::Kilo,
+            "qwen" | "qwen-code" => Self::Qwen,
+            "droid" | "factory-droid" => Self::Droid,
+            "auggie" | "augment" => Self::Auggie,
+            "mimo" => Self::MiMo,
+            "codebuddy" => Self::CodeBuddy,
+            "dsh" => Self::Dsh,
+            "fx" => Self::Fx,
             other => Self::Acp(other.to_string()),
         }
     }
@@ -57,9 +127,59 @@ impl ProviderKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
-            Self::Gemini => "gemini",
             Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::Cursor => "cursor",
+            Self::Grok => "grok",
+            Self::Gemini => "gemini",
+            Self::Copilot => "copilot",
+            Self::Kiro => "kiro",
+            Self::Hermes => "hermes",
+            Self::Goose => "goose",
+            Self::Cline => "cline",
+            Self::Devin => "devin",
+            Self::Kimi => "kimi",
+            Self::Kilo => "kilo",
+            Self::Qwen => "qwen",
+            Self::Droid => "droid",
+            Self::Auggie => "auggie",
+            Self::MiMo => "mimo",
+            Self::CodeBuddy => "codebuddy",
+            Self::Dsh => "dsh",
+            Self::Fx => "fx",
+            Self::Acp(name) => name.as_str(),
+        }
+    }
+
+    /// Human-readable display label.
+    pub fn display_name(&self) -> &str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
+            Self::OpenCode => "OpenCode",
+            Self::Pi => "Pi",
+            Self::Omp => "omp",
+            Self::Cursor => "Cursor",
+            Self::Grok => "Grok Build",
+            Self::Gemini => "Gemini CLI",
+            Self::Copilot => "GitHub Copilot",
+            Self::Kiro => "Kiro",
+            Self::Hermes => "Hermes Agent",
+            Self::Goose => "Goose",
+            Self::Cline => "Cline",
+            Self::Devin => "Devin",
+            Self::Kimi => "Kimi",
+            Self::Kilo => "Kilo Code",
+            Self::Qwen => "Qwen Code",
+            Self::Droid => "Droid",
+            Self::Auggie => "Auggie",
+            Self::MiMo => "MiMo",
+            Self::CodeBuddy => "CodeBuddy",
+            Self::Dsh => "dsh",
+            Self::Fx => "fx",
             Self::Acp(name) => name.as_str(),
         }
     }
@@ -69,10 +189,198 @@ impl ProviderKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
-            Self::Gemini => "gemini",
             Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::Cursor => "cursor-agent",
+            Self::Grok => "grok",
+            Self::Gemini => "gemini",
+            Self::Copilot => "copilot",
+            Self::Kiro => "kiro-cli",
+            Self::Hermes => "hermes",
+            Self::Goose => "goose",
+            Self::Cline => "cline",
+            Self::Devin => "devin",
+            Self::Kimi => "kimi",
+            Self::Kilo => "kilo",
+            Self::Qwen => "qwen",
+            Self::Droid => "droid",
+            Self::Auggie => "auggie",
+            Self::MiMo => "mimo",
+            Self::CodeBuddy => "codebuddy",
+            Self::Dsh => "dsh",
+            Self::Fx => "fx",
             Self::Acp(name) => name.as_str(),
+        }
+    }
+
+    /// Whether this provider runs on the shared dialect-driven ACP engine.
+    pub fn is_acp(&self) -> bool {
+        !matches!(self, Self::Claude | Self::Codex | Self::Pi)
+    }
+}
+
+/// Optional custom gateway / OpenRouter / Anthropic-or-OpenAI-compatible route
+/// override applied per session or provider instance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomRouteConfig {
+    /// Logical gateway identifier, e.g. `"openrouter"`, `"litellm"`, `"bedrock"`, `"vertex"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// Base URL injected as `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` (e.g. `https://openrouter.ai/api/v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// API key injected into provider-specific key env vars (`OPENROUTER_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Optional model override for this route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Dynamically discovered model entry reported by an ACP / Pi / OpenCode harness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// Lifecycle state of a provider-managed subagent / Swarm worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentState {
+    Working,
+    Idle,
+    Completed,
+    Failed,
+    Stopped,
+}
+
+/// Resolve an agent CLI binary for structured stdio execution.
+///
+/// Honors an explicit absolute/path override, otherwise resolves via
+/// [`crate::binpath::resolve`] (which checks Settings -> Agents -> Executable,
+/// common install directories, and the user's login shell) before falling back
+/// to the bare binary name.
+pub fn resolve_command_binary(override_binary: Option<&PathBuf>, default_binary: &str) -> PathBuf {
+    if let Some(path) = override_binary {
+        if path.is_absolute() || path.components().count() > 1 {
+            return path.clone();
+        }
+        let name = path.to_string_lossy();
+        return crate::binpath::resolve(&name).unwrap_or_else(|| path.clone());
+    }
+    crate::binpath::resolve(default_binary).unwrap_or_else(|| PathBuf::from(default_binary))
+}
+
+/// Apply the user's login-shell `PATH` to a structured stdio command so GUI
+/// launches (macOS `.app` inheriting launchd's `/usr/bin:/bin:...`) can execute
+/// scripts with `#!/usr/bin/env node` (e.g. Codex, Pi, Gemini CLI) and sibling
+/// tools like `git` and `gh`.
+///
+/// If `resolved_binary` lives in a directory (e.g. `~/.nvm/versions/node/.../bin`),
+/// that directory is prepended to `PATH` so `#!/usr/bin/env node` resolves the
+/// matching runtime installed alongside the CLI.
+pub fn apply_login_path(
+    cmd: &mut Command,
+    resolved_binary: &Path,
+    explicit_env: &BTreeMap<String, String>,
+) {
+    let base_path = explicit_env
+        .get("PATH")
+        .cloned()
+        .unwrap_or_else(crate::binpath::login_path);
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&base_path)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    if let Some(parent) = resolved_binary.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if dirs.first().map(|d| d.as_path()) != Some(parent) {
+            dirs.retain(|d| d.as_path() != parent);
+            dirs.insert(0, parent.to_path_buf());
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(&dirs) {
+        cmd.env("PATH", joined);
+    } else if !base_path.is_empty() {
+        cmd.env("PATH", base_path);
+    }
+}
+
+/// Apply a [`CustomRouteConfig`] (OpenRouter / LiteLLM / custom gateway) onto a
+/// spawned provider command according to its [`ProviderKind`].
+pub fn apply_custom_route_env(
+    command: &mut Command,
+    provider: &ProviderKind,
+    route: &CustomRouteConfig,
+) {
+    let base_url = route
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let api_key = route
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_openrouter = route
+        .provider_id
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case("openrouter"))
+        || base_url.is_some_and(|u| u.contains("openrouter.ai"));
+
+    if is_openrouter {
+        if let Some(key) = api_key {
+            command.env("OPENROUTER_API_KEY", key);
+        }
+    }
+
+    match provider {
+        ProviderKind::Claude => {
+            if let Some(url) = base_url {
+                command.env("ANTHROPIC_BASE_URL", url);
+            } else if is_openrouter {
+                command.env("ANTHROPIC_BASE_URL", "https://openrouter.ai/api");
+            }
+            if let Some(key) = api_key {
+                command.env("ANTHROPIC_AUTH_TOKEN", key);
+                command.env("ANTHROPIC_API_KEY", "");
+            }
+        }
+        ProviderKind::Codex => {
+            if let Some(url) = base_url {
+                command.env("OPENAI_BASE_URL", url);
+                command.env("OPENAI_API_BASE", url);
+            } else if is_openrouter {
+                command.env("OPENAI_BASE_URL", "https://openrouter.ai/api/v1");
+                command.env("OPENAI_API_BASE", "https://openrouter.ai/api/v1");
+            }
+            if let Some(key) = api_key {
+                command.env("OPENAI_API_KEY", key);
+            }
+        }
+        _ => {
+            if let Some(url) = base_url {
+                command.env("OPENAI_BASE_URL", url);
+                command.env("OPENAI_API_BASE", url);
+            }
+            if let Some(key) = api_key {
+                command.env("OPENAI_API_KEY", key);
+                if is_openrouter {
+                    command.env("OPENROUTER_API_KEY", key);
+                }
+            }
         }
     }
 }
@@ -121,6 +429,24 @@ pub struct StructuredSessionConfig {
     /// Optional local Ollama endpoint override for ACP / OpenCode / Gemini / Pi.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ollama: Option<OllamaOverrideConfig>,
+    /// Optional custom gateway / OpenRouter / Anthropic-or-OpenAI-compatible route override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_route: Option<CustomRouteConfig>,
+    /// Optional explicit auth method (e.g. Antigravity `oauth-personal` | `oauth-business` | `gemini-api-key` | `agent-platform`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
+    /// Optional API key for key-based auth methods (never persisted in plain settings JSON).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Optional GCP project for Antigravity Gemini Enterprise / Agent Platform (Vertex AI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gcp_project: Option<String>,
+    /// Optional GCP location for Antigravity Gemini Enterprise / Agent Platform (Vertex AI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gcp_location: Option<String>,
+    /// Optional system prompt instructions appended via dialect metadata when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt_append: Option<String>,
 }
 
 fn default_account_key() -> String {
@@ -248,6 +574,38 @@ pub enum StructuredEvent {
     Status {
         text: String,
     },
+    /// Provider-managed subagent / Swarm worker status or nested activity update.
+    SubagentUpdate {
+        child_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        state: SubagentState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Dynamically advertised models, thinking levels, and session modes from the provider.
+    ConfigOptionsUpdated {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        models: Vec<DiscoveredModel>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current_model: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        thinking_levels: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current_thinking: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modes: Vec<String>,
+    },
+    /// Provider-advertised slash commands / skills.
+    SlashCommandsUpdated {
+        commands: Vec<String>,
+    },
+    /// Provider-side transient retry notice (e.g. Antigravity empty-output retry).
+    RetryNotice {
+        cause: String,
+    },
 }
 
 /// Capabilities exposed by a structured provider driver.
@@ -264,6 +622,20 @@ pub struct ProviderCapabilities {
     pub pooled_server: bool,
     pub ollama_override: bool,
     pub uses_pty: bool,
+    #[serde(default)]
+    pub supports_steering: bool,
+    #[serde(default)]
+    pub supports_thinking_levels: bool,
+    #[serde(default)]
+    pub supports_elicitation_forms: bool,
+    #[serde(default)]
+    pub supports_subagents: bool,
+    #[serde(default)]
+    pub supports_reactive_wakeups: bool,
+    #[serde(default)]
+    pub supports_dynamic_models: bool,
+    #[serde(default)]
+    pub supports_openrouter: bool,
 }
 
 /// User-supplied decision for a pending approval or question.
@@ -353,6 +725,11 @@ pub fn looks_like_auth_error(text: &str) -> bool {
         || lower.contains("codex login")
         || lower.contains("token expired")
         || lower.contains("oauth token")
+        || lower.contains("unauthenticated")
+        || lower.contains("subscription_required")
+        || lower.contains("api key not valid")
+        || lower.contains("no browser is available here")
+        || lower.contains("authentication required")
 }
 
 /// Write a single newline-delimited JSON frame to a `Write` sink.
@@ -480,7 +857,8 @@ impl StdioChild {
             }
         }
 
-        let mut child = spawn_command_resilient(command)?;
+        let mut child = spawn_command_resilient(command)
+            .with_context(|| format!("spawn {}", command.get_program().to_string_lossy()))?;
         let pid = child.id();
         let mut raw_stdin = child
             .stdin
@@ -631,5 +1009,67 @@ impl StdioChild {
                     let _ = guard.wait();
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod path_resolution_tests {
+    use super::*;
+    use crate::structured_chat::{
+        acp::build_acp_command, claude_stdio::build_claude_command,
+        codex_pool::build_codex_app_server_command, pi_rpc::build_pi_command,
+    };
+
+    fn command_path_env(cmd: &Command) -> String {
+        cmd.get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("PATH"))
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn structured_commands_prepend_binary_dir_and_login_path() {
+        let nvm_bin = PathBuf::from("/Users/dev/.nvm/versions/node/v24.20.0/bin");
+        let make_cfg = |provider: ProviderKind, bin_name: &str| StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider,
+            cwd: PathBuf::from("/tmp"),
+            binary: Some(nvm_bin.join(bin_name)),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        };
+
+        for (label, cmd) in [
+            ("codex", build_codex_app_server_command(&make_cfg(ProviderKind::Codex, "codex"))),
+            ("claude", build_claude_command(&make_cfg(ProviderKind::Claude, "claude"))),
+            ("pi", build_pi_command(&make_cfg(ProviderKind::Pi, "pi"))),
+            ("acp", build_acp_command(&make_cfg(ProviderKind::Antigravity, "agy"))),
+        ] {
+            let path_val = command_path_env(&cmd);
+            let entries: Vec<PathBuf> = std::env::split_paths(&path_val).collect();
+            assert_eq!(
+                entries.first().map(PathBuf::as_path),
+                Some(nvm_bin.as_path()),
+                "{label} command must prepend resolved binary parent dir to PATH (got {path_val:?})"
+            );
+            assert!(
+                entries.len() > 1,
+                "{label} command must retain login PATH entries alongside binary parent dir"
+            );
+        }
     }
 }

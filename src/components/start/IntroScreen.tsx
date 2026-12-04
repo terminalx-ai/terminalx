@@ -10,6 +10,7 @@ import { PrivacyImage } from "@/components/ui/privacy-image";
 import { signIn, useAccount } from "@/lib/account";
 import { cn } from "@/lib/cn";
 import { INTRO_LAST_STEP, finishIntro, holdIntro, setIntroStep } from "@/lib/intro";
+import { yourComputer } from "@/lib/platform";
 import { usePrefs } from "@/lib/prefs";
 import { repoFile } from "@/lib/repo";
 
@@ -41,7 +42,7 @@ const SLIDES: Slide[] = [
 
 const READY: { icon: LucideIcon; title: string; detail: string }[] = [
   { icon: FolderOpen, title: "Open a project", detail: "Pick a folder or clone from GitHub. Works without an account." },
-  { icon: Smartphone, title: "Pair your phone", detail: "Answer approvals and questions away from your Mac. Needs an account." },
+  { icon: Smartphone, title: "Pair your phone", detail: `Answer approvals and questions away from ${yourComputer}. Needs an account.` },
   { icon: Users, title: "Join your team", detail: "Accept an invitation and use the organization's cloud workspaces. Needs an account." },
 ];
 

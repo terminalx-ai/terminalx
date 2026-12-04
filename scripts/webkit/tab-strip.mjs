@@ -231,7 +231,7 @@ function fits(layout, { sidebarHidden = false } = {}) {
   const continuation = layout.actionButtons.find((button) => button.name === "Continue in New Session…");
   return {
     "the header does not overflow the window": !layout.headerOverflows && layout.actions.right <= layout.window + SLACK,
-    "the terminal switch shows its icon": layout.terminalIcon,
+    "the terminal handoff switch is hidden by default (PRO-606)": !layout.terminalIcon,
     "the row of tabs does not overflow the window": !layout.rowOverflows && layout.row.right <= layout.window + SLACK && (!layout.rowTrailing || layout.rowTrailing.right <= layout.row.right + SLACK),
     "every action is inside the header": layout.actionButtons.length >= 2 && layout.actionButtons.every((button) => button.left >= layout.header.left - SLACK && button.right <= layout.header.right + SLACK),
     "the tabs are in one row, under the title bar": layout.tabs.every((tab) => tab.top === layout.tabs[0].top && tab.top >= layout.header.bottom - SLACK && tab.bottom <= layout.row.bottom + SLACK),
@@ -389,11 +389,7 @@ for (const colorScheme of shots ? ["dark", "light"] : ["dark"]) {
     small: [...node.querySelectorAll('[role="menuitem"] *')].filter((item) => item.children.length === 0 && item.textContent.trim() && parseFloat(getComputedStyle(item).fontSize) < 12).map((item) => item.textContent.trim()),
   }));
   await page.keyboard.press("Escape");
-  const toggle = await page.locator('[data-testid="strip-terminal-view"]').evaluate((node) => {
-    const box = node.getBoundingClientRect();
-    const strip = node.closest('[data-testid="workspace-tab-strip"]').getBoundingClientRect();
-    return { atEnd: strip.right - box.right <= 16, inStrip: box.top >= strip.top && box.bottom <= strip.bottom };
-  }).catch(() => null);
+  const stripSwitchCount = await page.locator('[data-testid="strip-terminal-view"]').count();
   const headerSwitch = await page.locator('main header [aria-label="Show terminal view"]').count();
   failed += report(`the designed tab menus, 1440x900 ${colorScheme}`, {
     "the tab menu is the design's groups at the design's height (about 420 px, under 480)": menu.height <= 480 && menu.bottom <= 900 && menu.items.length <= 14,
@@ -401,9 +397,9 @@ for (const colorScheme of shots ? ["dark", "light"] : ["dark"]) {
     "Close tab is in the menu's own colour, not red": !!close && close.color === menu.items[0].color,
     "the new-tab menu is headed New tab and about 290 px wide": picker.heading === "New tab" && Math.abs(picker.width - 290) <= 2,
     "nothing in the new-tab menu is under 12 px": picker.small.length === 0,
-    "the strip ends with the terminal switch": !!toggle && toggle.atEnd && toggle.inStrip,
+    "the terminal handoff switch is hidden by default until enabled in Experimental (PRO-606)": stripSwitchCount === 0,
     "the title bar has no terminal view button of its own": headerSwitch === 0,
-  }, { menu, picker, toggle, headerSwitch });
+  }, { menu, picker, stripSwitchCount, headerSwitch });
   await page.close();
 }
 

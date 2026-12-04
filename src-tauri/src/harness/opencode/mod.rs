@@ -83,7 +83,15 @@ fn register_port_auth(port: u16, password: String) {
 /// Called by [`crate::harness::host::Host::spawn`] when spawning `opencode serve`
 /// so the child receives its per-launch authentication secret strictly via
 /// environment variables (never CLI args).
-pub(crate) fn bind_spawn_auth(_program: &std::path::Path, args: &[String]) -> Option<(u16, Vec<(String, String)>)> {
+pub(crate) fn bind_spawn_auth(program: &std::path::Path, args: &[String]) -> Option<(u16, Vec<(String, String)>)> {
+    // Only OpenCode's own program, whatever folder it is in: another program
+    // started with the same arguments must not be handed the password.
+    let program = program.to_string_lossy();
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    if !stem.eq_ignore_ascii_case("opencode") {
+        return None;
+    }
     if args.len() >= 5
         && args[0] == "serve"
         && args[1] == "--hostname"
@@ -1144,6 +1152,22 @@ fn perform_with_timeout(tag: &str, method: &str, url: &str, body: Option<Value>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only OpenCode's own program gets a launch's server password: another
+    /// program given the same arguments (a custom ACP agent) gets nothing.
+    #[test]
+    fn only_opencode_s_program_is_given_its_server_password() {
+        let port = 47_123;
+        register_port_auth(port, "secret".into());
+        let args: Vec<String> = ["serve", "--hostname", "127.0.0.1", "--port", "47123"].map(String::from).to_vec();
+        assert!(bind_spawn_auth(std::path::Path::new("/opt/agents/not-opencode"), &args).is_none());
+        assert!(bind_spawn_auth(std::path::Path::new("/opt/agents/opencode-helper"), &args).is_none());
+        let (bound, env) = bind_spawn_auth(std::path::Path::new("/usr/local/bin/opencode"), &args).expect("OpenCode gets its password");
+        assert_eq!(bound, port);
+        assert!(env.iter().any(|(_, value)| value == "secret"));
+        assert!(bind_spawn_auth(std::path::Path::new(r"C:\Tools\OpenCode.EXE"), &args).is_some());
+        port_auth_registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&port);
+    }
 
     fn emits(actions: &[Action]) -> Vec<&Payload> {
         actions.iter().filter_map(|a| if let Action::Emit(p) = a { Some(p) } else { None }).collect()

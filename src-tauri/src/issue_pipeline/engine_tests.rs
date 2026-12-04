@@ -5269,3 +5269,26 @@ fn issue_pipeline_engine_batch_13() {
     a_phone_is_told_once_that_checks_failed_and_once_that_it_merged();
     a_pull_request_without_an_issue_is_named_by_its_session();
 }
+
+/// A Jira issue's session gets no pipeline through any way one starts: a
+/// start, a continuation with switches on, or an attach that adopts a pull request.
+#[test]
+fn a_jira_issues_session_never_gets_a_pipeline() {
+    let _home = crate::store::temp_home();
+    let jira = IssueRef { provider: "jira".into(), id: "ENG-42".into(), identifier: "ENG-42".into(), title: "Fix login timeout".into(), url: "https://acme.atlassian.net/browse/ENG-42".into() };
+    let host = FakeHost::new(&jira);
+    let said = |result: Result<Pipeline>| result.unwrap_err().to_string();
+    assert_eq!(said(start(&host, "author", "t1", Some(true), None)), engine::JIRA_NO_PIPELINE);
+    assert_eq!(said(engine::start_with_switches(&host, "author", "t1", None, Some(true), None)), engine::JIRA_NO_PIPELINE);
+    let on = super::LaunchOptions { auto_merge: true, resolve_conflicts: true };
+    assert_eq!(engine::continue_launch(&host, "author", "t1", &on).unwrap_err().to_string(), engine::JIRA_NO_PIPELINE);
+    for adopt in [false, true] {
+        assert_eq!(said(engine::start_existing(&host, "author", "t1", None, None, adopt, super::SwitchActor::Person)), engine::JIRA_NO_PIPELINE, "adopt {adopt}");
+    }
+    // Nothing to continue with every switch off, as for any session.
+    assert!(engine::continue_launch(&host, "author", "t1", &super::LaunchOptions::default()).unwrap().is_none());
+    assert!(store::list().unwrap().is_empty());
+    // The same session on a GitHub issue still gets one.
+    let github = FakeHost::new(&github_issue());
+    assert!(start(&github, "author", "t1", Some(false), None).is_ok());
+}

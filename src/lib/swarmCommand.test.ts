@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 import {
   bootstrapSwarmFromCommand,
+  buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
   parseMachineTargetToken,
   parseSwarmCommand,
@@ -53,12 +54,14 @@ describe("parseSwarmCommand", () => {
 
     expect(
       parseSwarmCommand(
-        "/swarm Refactor parser -w 2 -m gpt-5.4 --machine=vm:eu-runner",
+        "/swarm Refactor parser -w 2 -m gpt-5.4 --coordinator-model custom-coord --workspace branch --machine=vm:eu-runner",
       ),
     ).toEqual({
       goal: "Refactor parser",
       workerCount: 2,
       model: "gpt-5.4",
+      coordinatorModel: "custom-coord",
+      workspaceMode: "branch",
       machineTarget: { kind: "cloud-vm", hostId: "eu-runner" },
     });
   });
@@ -156,5 +159,39 @@ describe("bootstrapSwarmFromCommand", () => {
     await expect(
       bootstrapSwarmFromCommand("/swarm", { rootDir: "/repo" }),
     ).rejects.toThrow(/Provide a goal/i);
+  });
+});
+
+describe("buildSwarmCoordinatorPrompt", () => {
+  it("builds AntiMatter V2 coordinator instructions with swarm tools, overview publishing, link, and forwarded hints", () => {
+    const parsed = parseSwarmCommand(
+      "/swarm Ship live board --workers 3 --model custom-worker --coordinator-model custom-coord --workspace share --target ssh:gpu-1",
+    )!;
+    const prompt = buildSwarmCoordinatorPrompt(parsed, {
+      swarmId: "swarm-abc123",
+      tabModel: "tab-default-model",
+      rootDir: "/repo",
+    });
+
+    expect(prompt).toContain("@coordinator");
+    expect(prompt).toContain("swarm-abc123");
+    expect(prompt).toContain("[Open Swarm](terminalx://swarm/swarm-abc123)");
+    expect(prompt).toContain("manage_swarm");
+    expect(prompt).toContain("post_message");
+    expect(prompt).toContain("read_board");
+    expect(prompt).toContain("swarm_wait");
+    expect(prompt).toContain("publish_overview");
+    expect(prompt).toContain("non-overlapping file ownership");
+    expect(prompt).toContain("Target worker count: 3");
+    expect(prompt).toContain("Requested worker model: `custom-worker`");
+    expect(prompt).toContain("Coordinator model: `custom-coord`");
+    expect(prompt).toContain("Requested worker workspace mode: `share`");
+    expect(prompt).toContain("Requested machine target: `ssh:gpu-1`");
+    // Must not hardcode vendor model IDs when not specified
+    const minimal = buildSwarmCoordinatorPrompt(parseSwarmCommand("/swarm Audit tests")!, {
+      swarmId: "swarm-min",
+      tabModel: null,
+    });
+    expect(minimal).not.toMatch(/claude-opus|claude-sonnet|gpt-5/i);
   });
 });

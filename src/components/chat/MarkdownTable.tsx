@@ -4,10 +4,11 @@ import { StreamdownContext, extractTableDataFromElement, tableDataToCSV, tableDa
 import { ArrowsExpand, Copy, Download, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { cn } from "@/lib/cn";
 
 type Format = "Markdown" | "CSV" | "TSV";
 
-function TableActions({ table, disabled, children }: { table: RefObject<HTMLTableElement | null>; disabled: boolean; children?: ReactNode }) {
+function TableActions({ table, disabled, floating = false, children }: { table: RefObject<HTMLTableElement | null>; disabled: boolean; floating?: boolean; children?: ReactNode }) {
   const [error, setError] = useState<string>();
   async function exportTable(format: Format, download: boolean) {
     if (!table.current) return;
@@ -33,8 +34,21 @@ function TableActions({ table, disabled, children }: { table: RefObject<HTMLTabl
       setError("Could not export table. Please try again.");
     }
   }
-  return <div className="flex shrink-0 items-center justify-end gap-1" data-chat-table-toolbar>
-    {error && <span role="alert" className="mr-auto text-xs text-destructive">{error}</span>}
+  return <div
+    className={cn(
+      floating
+        ? [
+            "absolute top-1.5 right-1.5 z-10 flex shrink-0 items-center gap-0.5 rounded-control border border-border-subtle bg-popover/95 p-0.5 shadow-sm transition-opacity duration-150",
+            error
+              ? "opacity-100"
+              : "opacity-0 group-hover/table:opacity-100 group-focus-within/table:opacity-100 has-[[data-state=open]]:opacity-100",
+          ]
+        : "flex shrink-0 items-center justify-end gap-1",
+    )}
+    data-chat-table-toolbar
+    data-floating={floating ? "true" : undefined}
+  >
+    {error && <span role="alert" className={cn("text-xs text-destructive", floating ? "px-1.5" : "mr-auto")}>{error}</span>}
     {([false, true] as const).map((download) => <DropdownMenu key={String(download)} modal={false}>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="icon-xs" disabled={disabled} title={download ? "Download table" : "Copy table"} aria-label={download ? "Download table" : "Copy table"}>
@@ -46,7 +60,7 @@ function TableActions({ table, disabled, children }: { table: RefObject<HTMLTabl
             zoom as well as escaping transcript clipping. Use an opaque surface:
             this transform also isolates backdrop filters from the transcript. */}
         <div className="pointer-events-none fixed inset-0 z-(--z-menu) transform-gpu">
-          <MenuPrimitive.Content align="end" sideOffset={4} collisionPadding={8} className="pointer-events-auto min-w-40 overflow-hidden rounded-lg bg-background p-1 text-popover-foreground shadow-surface hairline">
+          <MenuPrimitive.Content align="end" sideOffset={4} collisionPadding={8} className="pointer-events-auto min-w-40 overflow-hidden rounded-control bg-background p-1 text-popover-foreground shadow-elevated hairline">
             {(download ? ["CSV", "Markdown"] as const : ["Markdown", "CSV", "TSV"] as const).map((format) => <DropdownMenuItem key={format} onSelect={() => { void exportTable(format, download); }}>{format}</DropdownMenuItem>)}
           </MenuPrimitive.Content>
         </div>
@@ -58,19 +72,29 @@ function TableActions({ table, disabled, children }: { table: RefObject<HTMLTabl
 
 /** Portal both menus and the viewer out of clipped/contained transcript rows.
  * Keep Streamdown's serializers so exported cell data stays identical. */
-export function MarkdownTable({ children, node: _node, ...props }: ComponentProps<"table"> & { node?: unknown }) {
+export function MarkdownTable({ children, node: _node, className, ...props }: ComponentProps<"table"> & { node?: unknown }) {
   const { isAnimating } = useContext(StreamdownContext);
   const inline = useRef<HTMLTableElement>(null);
   const expanded = useRef<HTMLTableElement>(null);
   return <DialogPrimitive.Root>
-    <div className="my-4 flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-well p-2" data-streamdown="table-wrapper">
-      <TableActions table={inline} disabled={isAnimating}>
+    <div className="group/table relative my-4 min-w-0 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-streamdown="table-wrapper">
+      <TableActions table={inline} disabled={isAnimating} floating>
         <DialogPrimitive.Trigger asChild>
           <Button variant="ghost" size="icon-xs" disabled={isAnimating} title="View fullscreen" aria-label="View fullscreen"><ArrowsExpand /></Button>
         </DialogPrimitive.Trigger>
       </TableActions>
-      <div className="overflow-auto" data-chat-table-scroll>
-        <table {...props} ref={inline} data-streamdown="table">{children}</table>
+      <div className="overflow-auto scrollbar-thin" data-chat-table-scroll>
+        <table
+          {...props}
+          ref={inline}
+          data-streamdown="table"
+          className={cn(
+            "my-0! [&_td:first-child]:border-l-0 [&_td:last-child]:border-r-0 [&_th:first-child]:border-l-0 [&_th:last-child]:border-r-0 [&_thead_tr:first-child_th]:border-t-0 [&_tbody_tr:last-child_td]:border-b-0",
+            className,
+          )}
+        >
+          {children}
+        </table>
       </div>
     </div>
     <DialogPrimitive.Portal>
@@ -83,7 +107,7 @@ export function MarkdownTable({ children, node: _node, ...props }: ComponentProp
           </DialogPrimitive.Close>
         </TableActions>
         <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain" tabIndex={0} role="region" aria-label="Table content" data-chat-table-scroll>
-          <table {...props} ref={expanded} data-streamdown="table">{children}</table>
+          <table {...props} ref={expanded} className={className} data-streamdown="table">{children}</table>
         </div>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>

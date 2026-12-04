@@ -12,7 +12,8 @@ vi.mock("react-native", () => ({
 }));
 
 const { showChoices } = await import("./choices");
-const { keyboardAvoidingBehavior, keyboardEvents } = await import("./keyboard");
+const { keyboardAvoidingBehavior, keyboardDismissMode, keyboardEvents } = await import("./keyboard");
+const { setRowActionSheet } = await import("./row-actions");
 
 beforeEach(() => {
   native.sheet.mockReset();
@@ -31,6 +32,21 @@ describe("a chooser on the phone", () => {
     expect(options).toEqual({ cancelable: true });
     buttons[1].onPress();
     expect(choose).toHaveBeenCalledWith("Choose File");
+  });
+
+  it("lists more than three choices in the app's own sheet on Android, dropping none", () => {
+    native.os = "android";
+    const shown = vi.fn();
+    const remove = setRowActionSheet(shown);
+    const choose = vi.fn();
+    showChoices("Add attachment", ["Photo Library", "Choose File", "Worktree note", "Paste Image"], choose);
+    remove();
+    expect(native.alert).not.toHaveBeenCalled();
+    const [{ title, actions }] = shown.mock.calls[0]!;
+    expect(title).toBe("Add attachment");
+    expect(actions.map((action: { label: string }) => action.label)).toEqual(["Photo Library", "Choose File", "Worktree note", "Paste Image"]);
+    actions[3].run();
+    expect(choose).toHaveBeenCalledWith("Paste Image");
   });
 
   it("keeps the iOS sheet, with Cancel last and picking nothing", () => {
@@ -56,5 +72,10 @@ describe("the keyboard", () => {
   it("makes room for it on Android too, where the window no longer shrinks for it", () => {
     expect(keyboardAvoidingBehavior("android")).toBe("padding");
     expect(keyboardAvoidingBehavior("ios")).toBe("padding");
+  });
+
+  it("lets a drag dismiss it on Android, which has no interactive mode", () => {
+    expect(keyboardDismissMode("android")).toBe("on-drag");
+    expect(keyboardDismissMode("ios")).toBe("interactive");
   });
 });

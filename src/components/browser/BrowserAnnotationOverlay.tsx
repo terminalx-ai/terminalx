@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { ArrowUpRight, MapPin, Pencil, Send, Square, Trash2, X } from "@/icons";
+import { ArrowUpRight, Crosshair, MapPin, Pencil, Send, Square, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { elementAtPagePoint } from "@/lib/browser";
+import { elementAtPagePoint, elementInfoAtPagePoint } from "@/lib/browser";
 import {
   addAnnotation,
   clamp01,
@@ -11,6 +11,7 @@ import {
   type AnnotationTool,
   type BrowserAnnotation,
   type NormalizedPoint,
+  type PageElement,
 } from "@/lib/browserAnnotations";
 
 interface PendingDraft {
@@ -20,12 +21,14 @@ interface PendingDraft {
   end: NormalizedPoint;
   note: string;
   selector: string | null;
+  element?: PageElement | null;
 }
 
 const TOOLS: { id: AnnotationTool; label: string; icon: typeof Square }[] = [
   { id: "box", label: "Box", icon: Square },
   { id: "arrow", label: "Arrow", icon: ArrowUpRight },
   { id: "pin", label: "Pin", icon: MapPin },
+  { id: "element", label: "Element", icon: Crosshair },
 ];
 
 /**
@@ -46,6 +49,7 @@ export function BrowserAnnotationOverlay({
   sending = false,
   compact = false,
   resolveSelector = elementAtPagePoint,
+  resolveElement = elementInfoAtPagePoint,
 }: {
   pageId: string;
   pageUrl: string;
@@ -59,14 +63,27 @@ export function BrowserAnnotationOverlay({
   compact?: boolean;
   /** Optional override for element selector lookup (used in unit/WebKit tests). */
   resolveSelector?: (pageId: string, x: number, y: number) => Promise<string | null>;
+  /** Optional override for the Element tool's lookup (used in unit tests). */
+  resolveElement?: (pageId: string, x: number, y: number, full?: boolean) => Promise<PageElement | null>;
 }) {
   const [tool, setTool] = useState<AnnotationTool>("box");
   const [dragging, setDragging] = useState<{ start: NormalizedPoint; end: NormalizedPoint } | null>(null);
   const [draft, setDraft] = useState<PendingDraft | null>(null);
   const [hoveredSelector, setHoveredSelector] = useState<string | null>(null);
+  // The Element tool's element under the pointer, outlined on the screenshot.
+  const [hoveredElement, setHoveredElement] = useState<PageElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  // Each lookup on the page takes a number; only the latest one's answer is used, so a slow
+  // answer cannot land on a note started since, after Escape, or after the tool changed.
+  const lookupRef = useRef(0);
+  const nextLookup = () => ++lookupRef.current;
+  const latestLookup = (seq: number) => seq === lookupRef.current;
+  const closeDraft = () => {
+    lookupRef.current += 1;
+    setDraft(null);
+  };
 
   useEffect(() => {
     if (draft) {
@@ -80,7 +97,7 @@ export function BrowserAnnotationOverlay({
       e.preventDefault();
       e.stopPropagation();
       if (draft) {
-        setDraft(null);
+        closeDraft();
       } else {
         onExit();
       }
@@ -110,16 +127,45 @@ export function BrowserAnnotationOverlay({
     return resolveSelector(pageId, cssX, cssY);
   };
 
+  const toPagePoint = (pt: NormalizedPoint) => ({ x: pt.x * (pageSize.width || 1280), y: pt.y * (pageSize.height || 800) });
+
+  /** An element's box on the screenshot, as a note's start and end. */
+  const elementBox = (element: PageElement) => {
+    const width = pageSize.width || 1280;
+    const height = pageSize.height || 800;
+    return {
+      start: { x: clamp01(element.rect.x / width), y: clamp01(element.rect.y / height) },
+      end: { x: clamp01((element.rect.x + element.rect.width) / width), y: clamp01((element.rect.y + element.rect.height) / height) },
+    };
+  };
+
+  /** The element at `pt`: with its HTML for a note, or only where it is and its selector while hovering. */
+  const elementAt = (pt: NormalizedPoint, full = true) => {
+    const page = toPagePoint(pt);
+    return resolveElement(pageId, page.x, page.y, full);
+  };
+
   const onStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || draft) return;
     const pt = toNormalized(e.clientX, e.clientY);
     if (!pt) return;
     e.preventDefault();
+    if (tool === "element") {
+      // The element already outlined, else the point, until the page says what is there.
+      const known = hoveredElement;
+      setDraft({ editingId: null, tool: "element", ...(known ? elementBox(known) : { start: pt, end: pt }), note: "", selector: known?.selector ?? null, element: known });
+      const seq = nextLookup();
+      void elementAt(pt).then((element) => {
+        if (element && latestLookup(seq)) setDraft((cur) => (cur && !cur.editingId && cur.tool === "element" ? { ...cur, ...elementBox(element), selector: element.selector, element } : cur));
+      });
+      return;
+    }
     if (tool === "pin") {
       const initialSelector = hoveredSelector;
       setDraft({ editingId: null, tool: "pin", start: pt, end: pt, note: "", selector: initialSelector });
+      const seq = nextLookup();
       void querySelectorAt(pt).then((sel) => {
-        if (sel) setDraft((cur) => (cur && !cur.editingId ? { ...cur, selector: sel } : cur));
+        if (sel && latestLookup(seq)) setDraft((cur) => (cur && !cur.editingId && cur.tool === "pin" ? { ...cur, selector: sel } : cur));
       });
       return;
     }
@@ -137,7 +183,16 @@ export function BrowserAnnotationOverlay({
     if (!draft) {
       if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = window.setTimeout(() => {
-        void querySelectorAt(pt).then((sel) => setHoveredSelector(sel));
+        const seq = nextLookup();
+        if (tool === "element") {
+          void elementAt(pt, false).then((element) => {
+            if (!latestLookup(seq)) return;
+            setHoveredElement(element);
+            setHoveredSelector(element?.selector ?? null);
+          });
+        } else {
+          void querySelectorAt(pt).then((sel) => { if (latestLookup(seq)) setHoveredSelector(sel); });
+        }
       }, 140);
     }
   };
@@ -149,9 +204,11 @@ export function BrowserAnnotationOverlay({
     setDragging(null);
     const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
     const initialSelector = hoveredSelector;
-    setDraft({ editingId: null, tool, start, end, note: "", selector: initialSelector });
+    const drawn = tool;
+    setDraft({ editingId: null, tool: drawn, start, end, note: "", selector: initialSelector });
+    const seq = nextLookup();
     void querySelectorAt(mid).then((sel) => {
-      if (sel) setDraft((cur) => (cur && !cur.editingId ? { ...cur, selector: sel } : cur));
+      if (sel && latestLookup(seq)) setDraft((cur) => (cur && !cur.editingId && cur.tool === drawn ? { ...cur, selector: sel } : cur));
     });
   };
 
@@ -167,7 +224,7 @@ export function BrowserAnnotationOverlay({
     } else {
       onNotesChange(addAnnotation(notes, draft));
     }
-    setDraft(null);
+    closeDraft();
   };
 
   const onNoteKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -178,7 +235,7 @@ export function BrowserAnnotationOverlay({
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      setDraft(null);
+      closeDraft();
     }
   };
 
@@ -203,7 +260,11 @@ export function BrowserAnnotationOverlay({
               type="button"
               role="radio"
               aria-checked={tool === id}
-              onClick={() => setTool(id)}
+              onClick={() => {
+                lookupRef.current += 1;
+                setTool(id);
+                setHoveredElement(null);
+              }}
               data-testid={`annotation-tool-${id}`}
               className={cn(
                 "flex h-6 items-center gap-1 rounded px-2 text-xs transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -306,6 +367,23 @@ export function BrowserAnnotationOverlay({
               )}
             </svg>
 
+            {tool === "element" && hoveredElement && !draft && (() => {
+              const box = elementBox(hoveredElement);
+              return (
+                <div
+                  aria-hidden
+                  data-testid="annotation-element-outline"
+                  className="pointer-events-none absolute rounded-sm border-2 border-ring bg-ring/10"
+                  style={{
+                    left: `${box.start.x * 100}%`,
+                    top: `${box.start.y * 100}%`,
+                    width: `${(box.end.x - box.start.x) * 100}%`,
+                    height: `${(box.end.y - box.start.y) * 100}%`,
+                  }}
+                />
+              );
+            })()}
+
             {/* Numbered interactive badges */}
             {notes.map((item) => (
               <button
@@ -321,11 +399,12 @@ export function BrowserAnnotationOverlay({
                     end: item.end,
                     note: item.note,
                     selector: item.selector ?? null,
+                    element: item.element ?? null,
                   });
                 }}
                 style={{
-                  left: `${(item.tool === "box" ? Math.min(item.start.x, item.end.x) : item.start.x) * 100}%`,
-                  top: `${(item.tool === "box" ? Math.min(item.start.y, item.end.y) : item.start.y) * 100}%`,
+                  left: `${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.x, item.end.x) : item.start.x) * 100}%`,
+                  top: `${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.y, item.end.y) : item.start.y) * 100}%`,
                 }}
                 className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-full border border-white bg-destructive font-mono text-2xs font-semibold text-white shadow-sm hover:scale-110"
               >
@@ -367,7 +446,7 @@ export function BrowserAnnotationOverlay({
                   type="button"
                   size="xs"
                   variant="ghost"
-                  onClick={() => setDraft(null)}
+                  onClick={closeDraft}
                   data-testid="annotation-note-cancel"
                 >
                   Cancel
@@ -403,7 +482,7 @@ export function BrowserAnnotationOverlay({
                 type="button"
                 onClick={() => {
                   onNotesChange([]);
-                  setDraft(null);
+                  closeDraft();
                 }}
                 data-testid="annotation-clear-all"
                 className="text-2xs text-muted-foreground hover:text-destructive"
@@ -415,7 +494,7 @@ export function BrowserAnnotationOverlay({
           <div className="min-h-0 flex-1 overflow-y-auto p-2 scrollbar-thin" data-testid="annotation-notes-list">
             {notes.length === 0 ? (
               <p className="px-1 py-4 text-center text-xs text-muted-foreground">
-                Draw a box, arrow, or drop a pin on the screenshot to leave a note for the agent.
+                Draw a box or arrow, drop a pin, or pick an element on the screenshot to leave a note for the agent.
               </p>
             ) : (
               <ul className="space-y-1.5">
@@ -449,6 +528,7 @@ export function BrowserAnnotationOverlay({
                               end: item.end,
                               note: item.note,
                               selector: item.selector ?? null,
+                              element: item.element ?? null,
                             })
                           }
                           className="rounded p-1 text-faint hover:bg-veil-raised hover:text-foreground"
@@ -495,7 +575,7 @@ function AnnotationSvgShape({ item, preview = false }: { item: BrowserAnnotation
   const x2 = item.end.x * 100;
   const y2 = item.end.y * 100;
 
-  if (item.tool === "box") {
+  if (item.tool === "box" || item.tool === "element") {
     const x = Math.min(x1, x2);
     const y = Math.min(y1, y2);
     const w = Math.max(0.5, Math.abs(x2 - x1));

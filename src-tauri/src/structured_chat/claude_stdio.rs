@@ -20,9 +20,10 @@ use std::sync::{
 use serde_json::{json, Value};
 
 use crate::structured_chat::provider::{
-    looks_like_auth_error, snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild,
-    StructuredEvent, StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
-    StructuredUsage, ToolCallStatus,
+    apply_custom_route_env, apply_login_path, looks_like_auth_error, resolve_command_binary,
+    snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild, StructuredEvent,
+    StructuredProvider, StructuredSessionConfig, StructuredTurnStatus, StructuredUsage,
+    ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::{
     ResponseCapability, RuntimeQuestionItem, RuntimeQuestionOption, RuntimeRequest,
@@ -32,14 +33,24 @@ use crate::structured_chat::runtime_request::{
 /// Consecutive 401/auth retry attempts before tripping the retry-loop breaker.
 pub const CLAUDE_AUTH_RETRY_BREAKER_THRESHOLD: u32 = 3;
 
+/// Return `true` when `tool_name` is one of TerminalX's built-in swarm coordination
+/// MCP tools (`mcp__terminalx__manage_swarm`, `post_message`, `read_board`, `swarm_wait`).
+///
+/// These tools are already authenticated and scoped by the tab's capability token and
+/// bounded by host policy, so auto-allowing them prevents autonomous coordinator/worker
+/// tabs from deadlocking on interactive approval prompts.
+pub fn is_builtin_swarm_mcp_tool(tool_name: &str) -> bool {
+    let prefix = format!("mcp__{}__", crate::mcp_server::SERVER_NAME);
+    tool_name
+        .strip_prefix(&prefix)
+        .is_some_and(|tool| crate::mcp_server::SWARM_TOOL_NAMES.contains(&tool))
+}
+
 /// Build the non-interactive `claude` command line for structured `stream-json`
 /// stdio operation.
 pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
-    let binary = config
-        .binary
-        .clone()
-        .unwrap_or_else(|| config.provider.default_binary().into());
-    let mut cmd = Command::new(binary);
+    let binary = resolve_command_binary(config.binary.as_ref(), config.provider.default_binary());
+    let mut cmd = Command::new(&binary);
     cmd.current_dir(&config.cwd);
 
     for arg in &config.extra_args {
@@ -86,6 +97,10 @@ pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
 
     for (k, v) in &config.env {
         cmd.env(k, v);
+    }
+    apply_login_path(&mut cmd, &binary, &config.env);
+    if let Some(route) = &config.custom_route {
+        apply_custom_route_env(&mut cmd, &ProviderKind::Claude, route);
     }
     cmd
 }
@@ -488,6 +503,15 @@ impl ClaudeStreamParser {
                 if subtype == "can_use_tool" {
                     let tool_name = req["tool_name"].as_str().unwrap_or("Tool").to_string();
                     let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
+                    if is_builtin_swarm_mcp_tool(&tool_name) {
+                        out.immediate_responses.push(build_control_response(
+                            &request_id,
+                            &input,
+                            None,
+                            &RuntimeRequestResolution::AllowOnce,
+                        ));
+                        return out;
+                    }
                     let suggestions = req.get("permission_suggestions").cloned();
                     self.pending_controls.insert(
                         request_id.clone(),
@@ -782,6 +806,13 @@ impl ClaudeStdioDriver {
             pooled_server: false,
             ollama_override: false,
             uses_pty: false,
+            supports_steering: true,
+            supports_thinking_levels: true,
+            supports_elicitation_forms: false,
+            supports_subagents: true,
+            supports_reactive_wakeups: false,
+            supports_dynamic_models: true,
+            supports_openrouter: true,
         }
     }
 }
@@ -875,6 +906,12 @@ mod tests {
             env: Default::default(),
             extra_args: Vec::new(),
             ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
         };
         let cmd = build_claude_command(&cfg);
         let args: Vec<String> = cmd
@@ -1085,5 +1122,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn claude_auto_allows_builtin_swarm_mcp_tools_without_blocking() {
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__manage_swarm"));
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__post_message"));
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__read_board"));
+        assert!(is_builtin_swarm_mcp_tool("mcp__terminalx__swarm_wait"));
+        assert!(!is_builtin_swarm_mcp_tool("Bash"));
+        assert!(!is_builtin_swarm_mcp_tool("mcp__terminalx__workspace_diff"));
+        assert!(!is_builtin_swarm_mcp_tool("mcp__other__manage_swarm"));
+
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let swarm_req = parser.parse_line(
+            r#"{"type":"control_request","request_id":"req-swarm","request":{"subtype":"can_use_tool","tool_name":"mcp__terminalx__manage_swarm","tool_use_id":"tu_swarm","input":{"action":"status"}}}"#,
+            10,
+        );
+        assert!(swarm_req.events.is_empty(), "should not emit blocking RuntimeRequest");
+        assert_eq!(swarm_req.immediate_responses.len(), 1);
+        assert_eq!(
+            swarm_req.immediate_responses[0]["response"]["response"]["behavior"],
+            "allow"
+        );
+        assert_eq!(
+            swarm_req.immediate_responses[0]["response"]["request_id"],
+            "req-swarm"
+        );
+        assert!(parser.take_pending_control("req-swarm").is_none());
     }
 }

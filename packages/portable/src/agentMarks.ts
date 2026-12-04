@@ -35,6 +35,110 @@ const AGENTS = {
     path: "M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23",
   },
   opencode: { name: "OpenCode", path: "M22 24H2V0h20zM17 4.8H7v14.4h10z" },
+  antigravity: {
+    name: "Antigravity",
+    vendor: "Google",
+    color: "#4285F4",
+    path: "M12 1.5L15.1 8.9L22.5 12L15.1 15.1L12 22.5L8.9 15.1L1.5 12L8.9 8.9L12 1.5ZM12 6.8L10.6 10.6L6.8 12L10.6 13.4L12 17.2L13.4 13.4L17.2 12L13.4 10.6L12 6.8Z",
+  },
+  gemini: {
+    name: "Gemini CLI",
+    vendor: "Google",
+    color: "#4285F4",
+    path: "M12 2C12 7.5 16.5 12 22 12C16.5 12 12 16.5 12 22C12 16.5 7.5 12 2 12C7.5 12 12 7.5 12 2Z",
+  },
+  grok: {
+    name: "Grok Build",
+    vendor: "xAI",
+    path: "M18.2 3H21L13.9 11.1L22 21H15.6L10.6 14.5L4.9 21H2.1L9.7 12.3L2 3H8.6L13.1 8.9L18.2 3Z",
+  },
+  pi: {
+    name: "Pi",
+    vendor: "Earendil",
+    color: "#10B981",
+    path: "M4 6H20V8.5H16.5V19H14V8.5H10V15.5C10 17.7 8.7 19.2 6.5 19.2H5.5V16.8H6.3C7.1 16.8 7.5 16.2 7.5 15.2V8.5H4V6Z",
+  },
+  omp: {
+    name: "omp",
+    color: "#10B981",
+    path: "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3ZM12 7.5A4.5 4.5 0 1 1 12 16.5A4.5 4.5 0 1 1 12 7.5Z",
+  },
+  copilot: {
+    name: "GitHub Copilot",
+    vendor: "GitHub",
+    path: "M12 3C7.5 3 4 6.2 4 10.5V16.5C4 18.4 5.6 20 7.5 20H16.5C18.4 20 20 18.4 20 16.5V10.5C20 6.2 16.5 3 12 3ZM9 11A1.5 1.5 0 1 1 9 14A1.5 1.5 0 1 1 9 11ZM15 11A1.5 1.5 0 1 1 15 14A1.5 1.5 0 1 1 15 11Z",
+  },
+  kiro: {
+    name: "Kiro",
+    vendor: "AWS",
+    color: "#9046FF",
+    path: "M5 3H8.5V10.5L15.5 3H19.5L12.5 10.8L20 21H16L10.3 13.1L8.5 15V21H5V3Z",
+  },
+  hermes: {
+    name: "Hermes Agent",
+    vendor: "Nous Research",
+    color: "#F59E0B",
+    path: "M4 4H8V10.5H16V4H20V20H16V13.5H8V20H4V4Z",
+  },
+  goose: {
+    name: "Goose",
+    vendor: "Block",
+    path: "M12 3C7 3 3 7 3 12C3 17 7 21 12 21C16.6 21 20.4 17.6 20.9 13.2H12V10.5H21V12C21 17 17 21 12 21Z",
+  },
+  cline: {
+    name: "Cline",
+    color: "#6366F1",
+    path: "M18.5 7.5A7.5 7.5 0 1 0 18.5 16.5L16.3 14.5A4.5 4.5 0 1 1 16.3 9.5L18.5 7.5Z",
+  },
+  devin: {
+    name: "Devin",
+    vendor: "Cognition",
+    color: "#06B6D4",
+    path: "M5 4H12.5C16.9 4 20 7.2 20 12C20 16.8 16.9 20 12.5 20H5V4ZM8.5 7.2V16.8H12.3C14.8 16.8 16.4 14.9 16.4 12C16.4 9.1 14.8 7.2 12.3 7.2H8.5Z",
+  },
+  kimi: {
+    name: "Kimi",
+    vendor: "Moonshot",
+    path: "M12 3A9 9 0 1 0 19.5 17A7 7 0 1 1 12 3Z",
+  },
+  kilo: {
+    name: "Kilo Code",
+    path: "M5 3H8.5V11L15.5 3H19.5L12.5 11.2L20 21H16L10 13.4L8.5 15V21H5V3Z",
+  },
+  qwen: {
+    name: "Qwen Code",
+    vendor: "Alibaba",
+    color: "#615CED",
+    path: "M12 3A8.5 8.5 0 1 0 18.5 17L21 19.5L18.8 21.5L16.2 18.9A8.5 8.5 0 0 0 12 3ZM12 6.5A5 5 0 1 1 12 16.5A5 5 0 1 1 12 6.5Z",
+  },
+  droid: {
+    name: "Droid",
+    vendor: "Factory",
+    path: "M6 4H18V20H6V4ZM9.5 8V16H14.5V8H9.5Z",
+  },
+  auggie: {
+    name: "Auggie",
+    vendor: "Augment",
+    path: "M12 3L20 20H16.3L14.7 16.5H9.3L7.7 20H4L12 3ZM10.6 13.5H13.4L12 10.3L10.6 13.5Z",
+  },
+  mimo: {
+    name: "MiMo",
+    vendor: "Xiaomi",
+    path: "M4 5H8L12 12L16 5H20V19H16.8V10.8L12.9 17.5H11.1L7.2 10.8V19H4V5Z",
+  },
+  codebuddy: {
+    name: "CodeBuddy",
+    vendor: "Tencent",
+    path: "M9 6L3 12L9 18L11.1 15.9L7.2 12L11.1 8.1L9 6ZM15 6L12.9 8.1L16.8 12L12.9 15.9L15 18L21 12L15 6Z",
+  },
+  dsh: {
+    name: "dsh",
+    path: "M4 6L11 12L4 18V14.5L7.5 12L4 9.5V6ZM12 16H20V18.5H12V16Z",
+  },
+  fx: {
+    name: "fx",
+    path: "M4 5H13V8H7.5V11H12V14H7.5V19H4V5ZM13.5 10L16.8 14.5L13.5 19H16.8L18.5 16.4L20.2 19H23L19.9 14.5L23 10H20.2L18.5 12.5L16.8 10H13.5Z",
+  },
 } satisfies Record<string, Agent>;
 
 export type KnownAgentId = keyof typeof AGENTS;

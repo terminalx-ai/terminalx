@@ -22,7 +22,7 @@ import time
 import unittest
 import zipfile
 import zlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -770,6 +770,14 @@ class SecretScanTests(TempCase):
         self.release.built_dmg.write_bytes(b'/Users/example-person/.cargo/registry panic path')
         assets.copy_assets(self.release, self.release.assets, 'n', pub_date='2026-11-11T00:00:00Z')
         self.assertEqual([f for f in self.scan()['findings'] if 'docs/setup.md' not in f['where']], [])
+
+    def test_a_windows_home_path_counts_with_either_separator(self):
+        home = PureWindowsPath(r'C:\Users\example-person')
+        self.commit({'docs/setup.md': b'cd C:\\Users\\example-person\\code\n'})
+        self.release.record('notes.md').write_text('Built in C:/Users/example-person/code.\n')
+        result = secrets_scan.scan(self.release, self.runner(), {'test secret': self.SECRET}, home, include_assets=False)
+        self.assertFound(result, f'git docs/setup.md ({self.blob("docs/setup.md")})', 'home directory path')
+        self.assertFound(result, 'notes.md', 'home directory path')
 
     def test_finds_a_secret_inside_the_updater_archive_and_archives_within_it(self):
         resources = 'TerminalX.app/Contents/Resources/'

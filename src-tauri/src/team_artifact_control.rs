@@ -197,7 +197,7 @@ fn request(params: &Value) -> Result<Request, ControlError> {
         .map_err(ControlError::internal)?
         .into_iter()
         .find(|session| session.id == session_id)
-        .ok_or_else(|| ControlError::new("artifact_needs_session", "The session this command runs in is not one of this Mac's.", None::<String>))?;
+        .ok_or_else(|| ControlError::new("artifact_needs_session", crate::platform_profile::localize("The session this command runs in is not one of this Mac's."), None::<String>))?;
     let path = text(params, "path").ok_or_else(|| ControlError::invalid("Name the file to publish."))?;
     let (inside, handle) = open_publishable(Path::new(&session.cwd), Path::new(&path))?;
     let content_type = content_type(&inside)?;

@@ -56,6 +56,17 @@ static ACP_FULL_PIPE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(No
 /// id: the waiting hook's answer. Codex never sees these cards.
 static BROWSER_ASKS: std::sync::LazyLock<Mutex<HashMap<String, std::sync::mpsc::Sender<bool>>>> = std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
+static BROWSER_ASK_WAIT: Mutex<Option<Duration>> = Mutex::new(None);
+
+/// How long a browser card waits: until just before the hook's own wait ends.
+fn browser_ask_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(wait) = *BROWSER_ASK_WAIT.lock().unwrap() {
+        return wait;
+    }
+    crate::cloud_browser::HOOK_WAIT.saturating_sub(Duration::from_secs(10))
+}
+#[cfg(test)]
 static COLLABORATION_PTY_CAPACITY: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
 
 #[path = "session_follow.rs"]
@@ -703,7 +714,7 @@ fn agent_name(harness: &str) -> &'static str {
         HarnessId::Codex => "Codex",
         HarnessId::Acp(_) => "Cursor",
         HarnessId::OpenCode => "OpenCode",
-        HarnessId::Other(_) => "The agent",
+        HarnessId::Custom(_) | HarnessId::Other(_) => "The agent",
     }
 }
 
@@ -1305,6 +1316,8 @@ struct RouteStandIn {
     hold: bool,
     /// The last sync failed: no answer either way.
     unsettled: bool,
+    /// The carried Codex follow-up's start fails once the connection spawned.
+    fail_carried_start: bool,
     taken: Vec<(RouteAction, std::thread::ThreadId)>,
 }
 
@@ -1751,6 +1764,9 @@ pub struct SessionManager {
     /// Tabs that already attempted an automatic fresh-session fallback after a
     /// corrupted `--resume` crashed on startup (bounded to one retry per tab).
     resume_fallback_tried: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Live Swarm host runtime (PRO-623), lazily opened on first Swarm access
+    /// or eagerly initialized by the headless/local runtime on boot.
+    swarm_host: Arc<std::sync::OnceLock<Arc<crate::swarm_host::SwarmHost>>>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -2328,6 +2344,105 @@ impl SessionManager {
         &self.structured_chat
     }
 
+    /// Build environment variables and provider-specific extra CLI arguments for a
+    /// `StructuredStdio` tab launch, attaching tab identity/control tokens and the
+    /// built-in TerminalX MCP server (`raccoon mcp`) when enabled.
+    fn build_structured_stdio_env_and_args(
+        &self,
+        provider: &crate::structured_chat::provider::ProviderKind,
+        session_id: &str,
+        tab_id: &str,
+        cwd: &str,
+        permission_mode: &str,
+    ) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+        use crate::structured_chat::provider::ProviderKind;
+
+        let mut env: std::collections::BTreeMap<String, String> =
+            match crate::store::environment::launch(cwd) {
+                Ok(loaded) => loaded.values.into_iter().collect(),
+                Err(err) => {
+                    log::warn!("load launch environment for structured stdio ({cwd}): {err:#}");
+                    std::collections::BTreeMap::new()
+                }
+            };
+
+        let launch_id = crate::hooks::mint_token();
+        let scoped_token =
+            self.mint_tab_control_token(session_id, tab_id, &launch_id, Some(permission_mode));
+        let socket_path = self.control.socket.to_string_lossy().into_owned();
+        env.insert("RACCOON_SESSION_ID".to_string(), session_id.to_string());
+        env.insert("RACCOON_TAB_ID".to_string(), tab_id.to_string());
+        env.insert(
+            crate::hooks::CONTROL_SOCKET_ENV.to_string(),
+            socket_path.clone(),
+        );
+        env.insert(crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token);
+        env.insert(crate::hooks::SOCKET_ENV.to_string(), socket_path);
+        env.insert(crate::hooks::TOKEN_ENV.to_string(), launch_id);
+        if let Ok(root) = crate::store::root() {
+            env.insert(
+                "TERMINALX_HOME".to_string(),
+                root.to_string_lossy().into_owned(),
+            );
+        }
+
+        env.remove("TERMINALX_PORT");
+        env.remove("TERMINALX_PORTS");
+        if let Ok(ports) = index::workspace_ports::environment(cwd) {
+            for (k, v) in ports {
+                env.insert(k, v);
+            }
+        }
+
+        let mut extra_args = Vec::new();
+        let loaded_settings = store::settings::load();
+        if loaded_settings.experimental.agent_tools_mcp {
+            match provider {
+                ProviderKind::Claude => match std::env::current_exe() {
+                    Ok(exe) => match crate::mcp_server::write_claude_mcp_config(&exe) {
+                        Ok(path) => {
+                            extra_args.push("--mcp-config".to_string());
+                            extra_args.push(path.to_string_lossy().into_owned());
+                            let swarm_allowed = crate::mcp_server::SWARM_TOOL_NAMES
+                                .iter()
+                                .map(|tool| format!("mcp__{}__{tool}", crate::mcp_server::SERVER_NAME))
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            extra_args.push("--allowedTools".to_string());
+                            extra_args.push(swarm_allowed);
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "write TerminalX MCP config for structured Claude launch: {err:#}"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        log::warn!("locate binary for structured Claude MCP config: {err:#}");
+                    }
+                },
+                ProviderKind::Codex => {
+                    match crate::harness::codex::home::prepare_native(cwd, None) {
+                        Ok(codex_home) => {
+                            env.insert(
+                                "CODEX_HOME".to_string(),
+                                codex_home.to_string_lossy().into_owned(),
+                            );
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "prepare Codex native home for structured Codex launch: {err:#}"
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        (env, extra_args)
+    }
+
     /// Dispatch a prompt on a `StructuredStdio` tab through `structured_chat`
     /// without spawning any PTY or scraping terminal output (PRO-606).
     fn send_structured_stdio(
@@ -2359,63 +2474,126 @@ impl SessionManager {
                 if payloads.is_empty() {
                     return;
                 }
-                let mut rt = rt_cb.lock().unwrap();
-                if let StructuredEvent::TurnStarted {
-                    provider_session_id: Some(psid),
-                    ..
-                } = &spooled.event
+                let mut closed_turn_err: Option<Option<String>> = None;
                 {
-                    if let Engine::StructuredStdio(state) = &mut rt.engine {
-                        state.provider_session_id = Some(psid.clone());
+                    let mut rt = rt_cb.lock().unwrap();
+                    if let StructuredEvent::TurnStarted {
+                        provider_session_id: Some(psid),
+                        ..
+                    } = &spooled.event
+                    {
+                        if let Engine::StructuredStdio(state) = &mut rt.engine {
+                            state.provider_session_id = Some(psid.clone());
+                        }
+                        let _ = index::update_tab(&sid_cb, &tid_cb, |t| {
+                            t.provider_session_id = Some(psid.clone());
+                            Ok(())
+                        });
                     }
-                    let _ = index::update_tab(&sid_cb, &tid_cb, |t| {
-                        t.provider_session_id = Some(psid.clone());
-                        Ok(())
-                    });
+                    if let StructuredEvent::RuntimeRequest { request } = &spooled.event {
+                        rt.pending.insert(
+                            request.request_id.clone(),
+                            PendingAsk {
+                                tool_use_id: request
+                                    .tool_use_id
+                                    .clone()
+                                    .unwrap_or_else(|| request.request_id.clone()),
+                                tool_name: request
+                                    .tool_name
+                                    .clone()
+                                    .unwrap_or_else(|| "Tool".to_string()),
+                                input: request.input.clone(),
+                                suggestions: Vec::new(),
+                            },
+                        );
+                        mgr.set_status(&mut rt, TabStatus::Waiting);
+                    }
+                    for payload in payloads {
+                        let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
+                        if let Payload::TurnCompleted {
+                            status,
+                            ref detail,
+                            ref final_text,
+                            ..
+                        } = payload
+                        {
+                            let err = if matches!(status, TurnStatus::Error | TurnStatus::Aborted) {
+                                detail
+                                    .clone()
+                                    .or_else(|| final_text.clone())
+                                    .or_else(|| Some("turn failed".to_string()))
+                            } else {
+                                None
+                            };
+                            closed_turn_err = Some(err);
+                        }
+                        mgr.publish(&mut rt, payload, None);
+                        if closes_turn {
+                            rt.turn_open = false;
+                            rt.pending.clear();
+                            mgr.set_status(&mut rt, TabStatus::Completed);
+                        }
+                    }
                 }
-                if let StructuredEvent::RuntimeRequest { request } = &spooled.event {
-                    rt.pending.insert(
-                        request.request_id.clone(),
-                        PendingAsk {
-                            tool_use_id: request
-                                .tool_use_id
-                                .clone()
-                                .unwrap_or_else(|| request.request_id.clone()),
-                            tool_name: request
-                                .tool_name
-                                .clone()
-                                .unwrap_or_else(|| "Tool".to_string()),
-                            input: request.input.clone(),
-                            suggestions: Vec::new(),
-                        },
+                if let Some(swarm_err) = closed_turn_err {
+                    crate::swarm_host::on_turn_completed(
+                        &mgr,
+                        &sid_cb,
+                        &tid_cb,
+                        swarm_err.as_deref(),
                     );
-                    mgr.set_status(&mut rt, TabStatus::Waiting);
-                }
-                for payload in payloads {
-                    let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
-                    mgr.publish(&mut rt, payload, None);
-                    if closes_turn {
-                        rt.turn_open = false;
-                        rt.pending.clear();
-                        mgr.set_status(&mut rt, TabStatus::Completed);
-                    }
                 }
             });
+
+            let resolved_binary = match &provider {
+                ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi => {
+                    crate::binpath::resolve(provider.default_binary())
+                }
+                _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
+            };
+            let (mut env, extra_args) = self.build_structured_stdio_env_and_args(
+                &provider,
+                &session_id,
+                &tab_id,
+                &entry.cwd,
+                &tab.permission_mode,
+            );
+            if !env.contains_key("PATH") {
+                env.insert("PATH".to_string(), crate::binpath::login_path());
+            }
+            let account_key = "local".to_string();
+            let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
+                let agy_cfg =
+                    crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
+                (
+                    Some(agy_cfg.auth_method.as_str().to_string()),
+                    agy_cfg.gcp_project,
+                    agy_cfg.gcp_location,
+                )
+            } else {
+                (None, None, None)
+            };
 
             let config = StructuredSessionConfig {
                 session_id: session_id.clone(),
                 tab_id: tab_id.clone(),
                 provider: provider.clone(),
                 cwd: PathBuf::from(&entry.cwd),
-                binary: None,
+                binary: resolved_binary,
                 model: (!tab.model.is_empty()).then(|| tab.model.clone()),
                 effort: tab.effort.clone(),
                 permission_mode: Some(tab.permission_mode.clone()),
                 provider_session_id: tab.provider_session_id.clone(),
-                account_key: "local".to_string(),
-                env: Default::default(),
-                extra_args: Vec::new(),
+                account_key,
+                env,
+                extra_args,
                 ollama: None,
+                custom_route: None,
+                auth_method,
+                api_key: None,
+                gcp_project,
+                gcp_location,
+                system_prompt_append: None,
             };
             let info = self.structured_chat.start_session(config, Some(on_event))?;
             rt.engine = Engine::StructuredStdio(TabStructuredState {
@@ -2501,6 +2679,7 @@ impl SessionManager {
             checkpoint_worker: Arc::new(crate::checkpoint_worker::CheckpointWorker::new()),
             semantic_screens: Arc::default(),
             resume_fallback_tried: Arc::default(),
+            swarm_host: Arc::new(std::sync::OnceLock::new()),
         };
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
@@ -4075,6 +4254,29 @@ impl SessionManager {
         runtime.is_some_and(|runtime| runtime.lock().unwrap().turn_open)
     }
 
+    /// Whether the tab is currently busy (open turn, pending asks, or queued prompts).
+    pub fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
+        !self.pipeline_idle(session_id, tab_id)
+    }
+
+    /// Access (or lazily open) this runtime's live [`SwarmHost`](crate::swarm_host::SwarmHost).
+    pub fn swarm_host(&self) -> Arc<crate::swarm_host::SwarmHost> {
+        self.swarm_host
+            .get_or_init(|| crate::swarm_host::SwarmHost::open_for_session_manager(self.clone()))
+            .clone()
+    }
+
+    /// Return the live [`SwarmHost`] if it has already been initialized on this manager.
+    pub fn swarm_host_if_loaded(&self) -> Option<Arc<crate::swarm_host::SwarmHost>> {
+        self.swarm_host.get().cloned()
+    }
+
+    /// Install an explicit [`SwarmHost`] (primarily for isolated tests).
+    #[allow(dead_code)]
+    pub fn set_swarm_host(&self, host: Arc<crate::swarm_host::SwarmHost>) -> bool {
+        self.swarm_host.set(host).is_ok()
+    }
+
     /// A pipeline may borrow a checkout only after all accepted or queued
     /// prompts have settled, including prompts held by a PTY-first provider.
     pub fn pipeline_idle(&self, session_id: &str, tab_id: &str) -> bool {
@@ -4634,11 +4836,16 @@ impl SessionManager {
         crate::hooks::mint_tab_token(&self.control.token, &cap)
     }
 
-    fn spawn_child(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, program: &Path, args: &[String], cwd: &str) -> Result<()> {
+    /// `custom_env` is set over the person's environment and under every
+    /// variable the app sets for the tab. `custom_env` is a person-added agent's own variables (`harness::custom`):
+    /// such an agent gets those and the app's, never a known agent's cloud
+    /// credentials or configured variables, whatever its program is called.
+    fn spawn_child(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, program: &Path, args: &[String], custom_env: Option<&[(String, String)]>, cwd: &str) -> Result<()> {
         self.accepting_work()?;
         let sink = Arc::new(TabSink { manager: self.clone(), rt: rt_arc.clone(), epoch: std::sync::atomic::AtomicU64::new(0), child: Mutex::new(None) });
         let environment = crate::store::environment::launch(cwd)?;
         let mut env: Vec<_> = environment.values.into_iter().collect();
+        env.extend(custom_env.unwrap_or_default().iter().cloned());
         let launch_id = crate::hooks::mint_token();
         let scoped_token = self.mint_tab_control_token(&rt.session_id, &rt.tab_id, &launch_id, None);
         env.extend([
@@ -4648,12 +4855,15 @@ impl SessionManager {
             (crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token),
         ]);
         // A cloud workspace's agent credentials (`cloud_grants`). Only Cursor
-        // runs this way, and its grant only sets a variable.
-        let harness = program.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        // The workspace's configured variables and bound secrets
-        // (`cloud_config`) first, so a grant always wins.
-        env.extend(crate::cloud_config::launch_config(&harness, &rt.key()).env);
-        env.extend(crate::cloud_grants::agent_env_for_launch(&harness, &rt.key()).into_iter().filter_map(|(name, value)| value.map(|value| (name, value))));
+        // runs this way, and its grant only sets a variable. A person-added
+        // agent gets none, even when its program has a known agent's name.
+        if custom_env.is_none() {
+            let harness = program.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            // The workspace's configured variables and bound secrets
+            // (`cloud_config`) first, so a grant always wins.
+            env.extend(crate::cloud_config::launch_config(&harness, &rt.key()).env);
+            env.extend(crate::cloud_grants::agent_env_for_launch(&harness, &rt.key()).into_iter().filter_map(|(name, value)| value.map(|value| (name, value))));
+        }
         env.retain(|(key, _)| !matches!(key.as_str(), "TERMINALX_PORT" | "TERMINALX_PORTS"));
         env.extend(index::workspace_ports::environment(cwd)?);
         let child = self.host.spawn(&rt.key(), SpawnSpec { program, args, cwd: Path::new(cwd), env: &env, unset: &["TERMINALX_PORT".into(), "TERMINALX_PORTS".into()] }, sink.clone())?;
@@ -5278,7 +5488,7 @@ impl SessionManager {
         if rt.child.is_none() {
             match HarnessId::parse(&tab.harness) {
                 HarnessId::Claude | HarnessId::Codex => bail!("that agent runs its own CLI"),
-                HarnessId::Acp(binary) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, &entry.cwd, &binary)?,
+                HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, &entry.cwd)?,
                 HarnessId::OpenCode => self.start_opencode(&mut rt, &rt_arc, &entry, &tab, &entry.cwd)?,
                 HarnessId::Other(name) => bail!("The {name} agent is not wired up yet."),
             }
@@ -5394,7 +5604,13 @@ impl SessionManager {
         Ok(privacy)
     }
 
-    fn start_acp(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str, binary: &str) -> Result<()> {
+    fn start_acp(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str) -> Result<()> {
+        self.start_acp_with(rt, rt_arc, entry, tab, cwd, None)
+    }
+
+    /// [`Self::start_acp`] with the program to run given, as a test gives its
+    /// stand-in agent; `None` resolves it from the tab's agent as a launch does.
+    fn start_acp_with(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str, given: Option<acp::SpawnPlan>) -> Result<()> {
         if crate::computer_targets::chosen(tab)?.is_some() { bail!("This agent does not support the selected desktop attachment; clear it explicitly before starting"); }
         // A bot's work runs only where its rules and access reach (PRO-468).
         crate::bots::chat::refuse_unheld_launch(entry, &tab.harness)?;
@@ -5402,12 +5618,22 @@ impl SessionManager {
         let _launch_policy = launch_permits.iter().map(|permit| permit.collaboration.try_enter_admission()
             .context("ACP launch Configure policy is changing")).collect::<Result<Vec<_>>>()?;
         let (tab, _privacy) = self.launching(rt, tab)?;
-        let plan = acp::spawn_plan(binary).ok_or_else(|| anyhow!("{binary} is not installed. Install it and log in, then try again."))?;
-        rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode));
+        // Cursor's agent from the PATH, or a custom agent as it was approved
+        // (`harness::custom::approved`); either refuses here when it cannot start.
+        let plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
+        // The built-in TerminalX MCP server, as Claude Code and Codex get it
+        // (Experimental › Agent tools over MCP).
+        let mcp_servers = store::settings::load().experimental.agent_tools_mcp
+            .then(|| std::env::current_exe().ok())
+            .flatten()
+            .map(|exe| crate::mcp_server::acp_mcp_servers(&exe))
+            .unwrap_or_default();
+        rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode).with_mcp_servers(mcp_servers));
         // Leave a remote model pending until the handshake actually asks
         // the provider for it. The next reply rechecks its privacy ticket.
         let _opening = self.prepare_acp_opening_settings(rt)?;
-        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, cwd).with_context(|| format!("start {binary}"))?;
+        let custom = matches!(crate::harness::HarnessId::parse(&tab.harness), crate::harness::HarnessId::Custom(_));
+        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, custom.then_some(plan.env.as_slice()), cwd).with_context(|| format!("start {}", plan.program.display()))?;
         Ok(())
     }
 
@@ -5421,7 +5647,7 @@ impl SessionManager {
         let (tab, _privacy) = self.launching(rt, tab)?;
         let plan = opencode::spawn_plan().ok_or_else(|| anyhow!("OpenCode is not installed. Install it and log in, then try again."))?;
         rt.engine = Engine::OpenCode(opencode::OpenCode::new(plan.port, cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode));
-        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, cwd).context("start OpenCode")?;
+        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, None, cwd).context("start OpenCode")?;
         let child = rt.child.clone().context("OpenCode event association missing")?;
         let binding = self.provider_binding(rt).context("OpenCode event binding missing")?;
         let base = format!("http://127.0.0.1:{}", plan.port);
@@ -6664,15 +6890,17 @@ impl SessionManager {
         let mut rt = rt_arc.lock().unwrap();
         // A cloud browser card in a Codex app-server tab (PRO-209): its hook
         // waits for the answer, which never goes to Codex.
-        if rt.pending.contains_key(request_id) && BROWSER_ASKS.lock().unwrap().contains_key(request_id) {
+        // Known by its BROWSER_ASKS entry first: a card whose entry or card is
+        // gone has lapsed, and is never answered through Codex.
+        if BROWSER_ASKS.lock().unwrap().contains_key(request_id) {
             let allow = match option_id {
                 "allow" => true,
                 "deny" => false,
                 _ => bail!("unknown option"),
             };
-            let tx = BROWSER_ASKS.lock().unwrap().remove(request_id).ok_or_else(|| anyhow!("the agent stopped waiting for that request"))?;
+            let tx = BROWSER_ASKS.lock().unwrap().remove(request_id).ok_or_else(|| anyhow!("that request is no longer open"))?;
+            anyhow::ensure!(rt.pending.remove(request_id).is_some(), "that request is no longer open");
             tx.send(allow).map_err(|_| anyhow!("the agent stopped waiting for that request"))?;
-            rt.pending.remove(request_id);
             let label = if allow { "Allowed for this browser session" } else { "Denied" };
             self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: None, allowed: allow, label: label.into(), automatic: false }, None);
             if rt.pending.is_empty() {
@@ -7600,7 +7828,7 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
         if HarnessId::parse(&rt.harness).settings().fast_mode == Apply::Unsupported {
-            bail!("{} does not support Fast mode.", agent_name(&rt.harness));
+            bail!("{} does not support Fast mode.", crate::harness::agent_name(&rt.harness));
         }
         let running = matches!(rt.engine, Engine::Cli(_));
         let (before, after) = self.update_settings(&mut rt, |s| s.request_fast_mode(enabled, running))?;
@@ -7690,7 +7918,7 @@ impl SessionManager {
             bail!("This engine has no collaboration-v2 settings writer");
         }
         if HarnessId::parse(&rt.harness).settings().effort == Apply::Unsupported && effort.is_some_and(|e| !e.is_empty()) {
-            bail!("{} has no effort setting.", agent_name(&rt.harness));
+            bail!("{} has no effort setting.", crate::harness::agent_name(&rt.harness));
         }
         if HarnessId::parse(&rt.harness).settings().effort == Apply::Restart {
             if let Some(refusal) = Self::by_hand_refusal(&rt, "the effort") {
@@ -10583,6 +10811,10 @@ impl SessionManager {
         rt.automation_completions_in_flight += 1;
         let completion = AutomationCompletionGuard(rt_arc.clone());
         drop(rt);
+        let swarm_err = match &result {
+            Ok(_) => None,
+            Err(kind) => Some(kind.message()),
+        };
         match result {
             Ok(final_message) => {
                 if let Some(watch) = watch { watch.lock().unwrap().automation_turn_completed(started, finished, final_message.as_deref()); }
@@ -10591,6 +10823,7 @@ impl SessionManager {
             Err(kind) => self.observer.automation_failed(&session, &tab, kind.message()),
         }
         drop(completion);
+        crate::swarm_host::on_turn_completed(self, &session, &tab, swarm_err);
         self.restart_if_due(rt_arc, &session, &tab, tail.as_deref());
     }
 
@@ -10771,6 +11004,12 @@ impl SessionManager {
     /// and its end moves the agent.
     fn route_switch_now(&self, rt: &mut TabRuntime) -> Option<RouteAction> {
         if rt.stopping || rt.stop_in_flight || rt.restart_claim.is_some() || rt.route_notice.is_some() {
+            return None;
+        }
+        // A Codex connection being let go (after a refused sign-in) still
+        // runs on the route until it has ended: the mark stays, so nothing
+        // queued reaches it, and its end clears the mark.
+        if matches!(rt.engine, Engine::CodexStdio(_)) && rt.stdio_retiring.is_some() {
             return None;
         }
         let stdio = match &rt.engine {
@@ -11006,7 +11245,7 @@ impl SessionManager {
             self.apply(&mut rt, payload, None);
         }
         // Answered, or lapsed: the hook's own wait ends first, or the launch is gone.
-        let deadline = std::time::Instant::now() + crate::cloud_browser::HOOK_WAIT.saturating_sub(Duration::from_secs(10));
+        let deadline = std::time::Instant::now() + browser_ask_wait();
         loop {
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(allow) => return allow,
@@ -11018,10 +11257,19 @@ impl SessionManager {
                 Err(_) => break,
             }
         }
-        BROWSER_ASKS.lock().unwrap().remove(&request_id);
+        // Entry and card go together under the tab's lock, so a click never
+        // finds one without the other; an answer sent just now still counts.
         let mut rt = rt_arc.lock().unwrap();
+        if let Ok(allow) = rx.try_recv() {
+            return allow;
+        }
+        BROWSER_ASKS.lock().unwrap().remove(&request_id);
         if rt.pending.remove(&request_id).is_some() {
             self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
+            // The agent goes on with a denial: no card left to wait on.
+            if rt.pending.is_empty() && rt.status == TabStatus::Waiting && current(&rt) {
+                self.set_status(&mut rt, TabStatus::InProgress);
+            }
         }
         false
     }
@@ -11420,6 +11668,7 @@ impl SessionManager {
             HarnessId::Claude | HarnessId::Codex => bail!("That agent already runs its own CLI; use the terminal view."),
             HarnessId::Acp(binary) => binary,
             HarnessId::OpenCode => "opencode".into(),
+            HarnessId::Custom(_) => bail!("This agent has no terminal form."),
             HarnessId::Other(name) => bail!("The {name} agent has no terminal form."),
         };
         Ok(HandoffInfo { command, provider_session_id: tab.provider_session_id.clone(), harness: tab.harness.clone() })
@@ -11586,6 +11835,19 @@ impl SessionManager {
         let main = subagent.is_none();
         let sign_in_refused = main && matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
         let worked = main && matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
+        let swarm_turn_err = if main {
+            match &payload {
+                Payload::TurnCompleted { status: TurnStatus::Error, detail, .. } => {
+                    Some(detail.clone().unwrap_or_else(|| "turn failed".to_string()))
+                }
+                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
+                    Some(detail.clone().unwrap_or_else(|| "authentication failed".to_string()))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.publish_event_with_checkpoint(rt, payload, subagent, None, observed);
         if main && is_boundary {
             // Whether it moves to another account before its next prompt (#981).
@@ -11637,6 +11899,9 @@ impl SessionManager {
             if self.drain_provider_queue(rt) { return; }
             self.set_status(rt, if rt.recovery.is_some() { TabStatus::Waiting } else if aborted { TabStatus::Idle } else { TabStatus::Completed });
             if main && (worked || (aborted && rt.held_queue.next.is_some())) { self.schedule_held(rt); }
+            if main && !matches!(rt.engine, Engine::Cli(_)) {
+                crate::swarm_host::on_turn_completed(self, &rt.session_id, &rt.tab_id, swarm_turn_err.as_deref());
+            }
         }
     }
 
@@ -13141,7 +13406,7 @@ impl SessionManager {
                     let entry = index::get(&rt.session_id)?;
                     let tab = entry.tab(&rt.tab_id).context("ACP queue tab missing")?;
                     match HarnessId::parse(&tab.harness) {
-                        HarnessId::Acp(binary) => self.start_acp(&mut rt, runtime, &entry, tab, &entry.cwd, &binary),
+                        HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, runtime, &entry, tab, &entry.cwd),
                         HarnessId::OpenCode => self.start_opencode(&mut rt, runtime, &entry, tab, &entry.cwd),
                         _ => bail!("carried queue engine replaced"),
                     }

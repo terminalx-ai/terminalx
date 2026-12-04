@@ -15,6 +15,75 @@ const MAX_PIECES = 50;
 const WORKER_MODES = ["plan", "manual", "acceptEdits", "auto", "bypassPermissions"];
 const selectClass = "h-7 rounded-md border border-hairline bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 const numberClass = "h-7 w-16 rounded-md border border-hairline bg-background px-2 text-right text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
+const modelInputClass = "h-7 w-44 rounded-md border border-hairline bg-background px-2 text-xs text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
+
+const SWARM_WORKSPACE_MODES = [
+  { value: "inherit", label: "Shared workspace (inherit)" },
+  { value: "share", label: "Isolated git worktree (share)" },
+  { value: "branch", label: "Branch clone (branch)" },
+] as const;
+
+const MIN_SWARM_MEMBERS = 2;
+const MAX_SWARM_MEMBERS = 16;
+const DEFAULT_SWARM_MEMBERS = 6;
+
+function ModelOverrideField({
+  value,
+  placeholder,
+  label,
+  disabled,
+  onSave,
+}: {
+  value: string | null | undefined;
+  placeholder: string;
+  label: string;
+  disabled: boolean;
+  onSave: (value: string | null) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = draft ?? (value ?? "");
+  const commit = () => {
+    if (draft === null) return;
+    const trimmed = draft.trim();
+    setDraft(null);
+    const current = value?.trim() ?? "";
+    if (trimmed === current) return;
+    onSave(trimmed || null);
+  };
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <input
+        type="text"
+        aria-label={label}
+        placeholder={placeholder}
+        value={shown}
+        disabled={disabled}
+        className={modelInputClass}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape") {
+            setDraft(null);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+      {value && !disabled && (
+        <button
+          type="button"
+          onClick={() => {
+            setDraft(null);
+            onSave(null);
+          }}
+          className="text-2xs text-muted-foreground hover:text-foreground"
+        >
+          Inherit
+        </button>
+      )}
+    </span>
+  );
+}
 
 function modeName(mode: string): string {
   return PERMISSION_MODES.some((known) => known.id === mode) ? modeLabel(mode) : mode;
@@ -242,6 +311,63 @@ export function OrchestratorTab() {
             control={<Switch aria-label={label} checked={settings?.[key] ?? true} disabled={!ready} onCheckedChange={(on) => void save({ [key]: on })} />}
           /></CardRow>
         ))}
+      </Card>
+      <Card title="Swarm">
+        <CardRow><RegisteredSetting setting="orchestrator.swarmCoordinatorModel"
+          control={
+            <ModelOverrideField
+              label="Default coordinator model"
+              placeholder="Inherit active tab"
+              value={settings?.swarmCoordinatorModel}
+              disabled={!ready}
+              onSave={(value) => void save({ swarmCoordinatorModel: value })}
+            />
+          }
+        /></CardRow>
+        <CardRow><RegisteredSetting setting="orchestrator.swarmWorkerModel"
+          control={
+            <ModelOverrideField
+              label="Default worker model"
+              placeholder="Inherit coordinator"
+              value={settings?.swarmWorkerModel}
+              disabled={!ready}
+              onSave={(value) => void save({ swarmWorkerModel: value })}
+            />
+          }
+        /></CardRow>
+        <CardRow><RegisteredSetting setting="orchestrator.swarmWorkspaceMode"
+          control={
+            <select
+              aria-label="Default worker workspace"
+              className={selectClass}
+              value={settings?.swarmWorkspaceMode ?? "share"}
+              disabled={!ready}
+              onChange={(event) =>
+                void save({
+                  swarmWorkspaceMode: event.target.value as "inherit" | "share" | "branch",
+                })
+              }
+            >
+              {SWARM_WORKSPACE_MODES.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          }
+        /></CardRow>
+        <CardRow><RegisteredSetting setting="orchestrator.swarmMaxMembers"
+          control={
+            <NumberField
+              label="Max swarm members"
+              value={settings?.swarmMaxMembers ?? DEFAULT_SWARM_MEMBERS}
+              min={MIN_SWARM_MEMBERS}
+              max={MAX_SWARM_MEMBERS}
+              disabled={!ready}
+              onSave={(value) => value !== null && void save({ swarmMaxMembers: value })}
+            />
+          }
+        /></CardRow>
       </Card>
       <RegisteredSetting setting="orchestrator.routing">
         <div><RoutingTableSettings settings={settings} save={(patch) => void save(patch)} /></div>

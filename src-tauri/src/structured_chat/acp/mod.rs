@@ -1,0 +1,702 @@
+//! Dialect-driven structured ACP v1/v2 stdio driver & launch registry.
+//!
+//! Supports Google Antigravity (`agy acp` — Gemini 4 Neon, Carbon, Argon, 3.8
+//! Flash & plan Claude/GPT models), OpenCode 1.x/2.x (OpenRouter & 235+
+//! providers), Cursor, Grok Build, Gemini CLI, GitHub Copilot, Kiro, Hermes,
+//! Goose, Cline, Devin, omp, Kimi, Kilo, Qwen, Droid, Auggie, MiMo, CodeBuddy,
+//! dsh, fx, and any spec-compliant ACP Registry or local custom ACP command.
+
+pub mod dialect;
+pub mod dialects;
+pub mod discovery;
+pub mod protocol;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+
+use serde_json::Value;
+
+pub use dialect::{AcpDialect, AcpLaunchSpec, PermissionDisposition, SessionLossDisposition};
+pub use dialects::{dialect_for, launch_spec_for};
+pub use discovery::{cached_models, discover_acp_models, invalidate_cache};
+pub use protocol::{AcpParseOutput, AcpProtocol};
+
+use crate::structured_chat::provider::{
+    apply_custom_route_env, apply_login_path, OllamaOverrideConfig, ProviderCapabilities,
+    ProviderKind, StdioChild, StructuredEvent, StructuredProvider, StructuredSessionConfig,
+};
+use crate::structured_chat::runtime_request::RuntimeRequestResolution;
+
+/// Normalize an Ollama host URL into an OpenAI-compatible `/v1` base URL.
+pub fn normalize_ollama_openai_base_url(host: &str) -> String {
+    let trimmed = host.trim().trim_end_matches('/');
+    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    if with_scheme.ends_with("/v1") {
+        with_scheme
+    } else {
+        format!("{with_scheme}/v1")
+    }
+}
+
+/// Apply local Ollama / OpenAI-compatible environment variables to a command.
+pub fn apply_ollama_env(command: &mut Command, ollama: &OllamaOverrideConfig) {
+    let host = ollama.host.trim();
+    if host.is_empty() {
+        return;
+    }
+    let openai_base = normalize_ollama_openai_base_url(host);
+    let api_key = ollama
+        .api_key
+        .as_deref()
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or("ollama");
+
+    command.env("OLLAMA_HOST", host);
+    command.env("OLLAMA_API_BASE", host);
+    command.env("OPENAI_BASE_URL", &openai_base);
+    command.env("OPENAI_API_BASE", &openai_base);
+    command.env("OPENAI_API_KEY", api_key);
+    if let Some(model) = ollama.model.as_deref().filter(|m| !m.trim().is_empty()) {
+        command.env("OLLAMA_MODEL", model);
+    }
+}
+
+/// Resolve an ACP provider's binary path, checking explicit override, `binpath`,
+/// and the dialect's well-known home install directories (e.g. `~/.local/bin`,
+/// `~/.grok/bin`, `~/.opencode/bin`, `~/.hermes/hermes-agent/venv/bin`).
+pub fn resolve_provider_binary(
+    provider: &ProviderKind,
+    override_binary: Option<&PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(path) = override_binary {
+        return Some(path.clone());
+    }
+    let spec = launch_spec_for(provider);
+    let name = if matches!(provider, ProviderKind::Acp(_)) {
+        provider.default_binary()
+    } else {
+        spec.default_binary
+    };
+    if let Some(found) = crate::binpath::resolve(name) {
+        return Some(found);
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in spec.home_install_dirs {
+            let candidate = home.join(rel).join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            #[cfg(windows)]
+            {
+                let exe = home.join(rel).join(format!("{name}.exe"));
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Build the structured stdio command for any ACP provider (or Pi fallback)
+/// using its registered [`AcpDialect`], injecting env scrubbing, Ollama
+/// overrides, and custom gateway/OpenRouter routes cleanly.
+pub fn build_acp_command(config: &StructuredSessionConfig) -> Command {
+    let dialect = dialect_for(&config.provider);
+    let binary = resolve_provider_binary(&config.provider, config.binary.as_ref())
+        .unwrap_or_else(|| PathBuf::from(config.provider.default_binary()));
+    let mut cmd = Command::new(&binary);
+    cmd.current_dir(&config.cwd);
+
+    // Dialect env scrubbing runs first so explicit config.env / routes can layer on top.
+    dialect.configure_env(&mut cmd, config);
+
+    for arg in &config.extra_args {
+        cmd.arg(arg);
+    }
+
+    if config.provider == ProviderKind::Pi {
+        cmd.args(["--mode", "rpc"]);
+        if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
+            cmd.args(["--model", model]);
+        }
+    } else {
+        for arg in dialect.build_args(config) {
+            cmd.arg(arg);
+        }
+    }
+
+    for (k, v) in &config.env {
+        cmd.env(k, v);
+    }
+    apply_login_path(&mut cmd, &binary, &config.env);
+    if let Some(ollama) = &config.ollama {
+        apply_ollama_env(&mut cmd, ollama);
+    }
+    if let Some(route) = &config.custom_route {
+        apply_custom_route_env(&mut cmd, &config.provider, route);
+    }
+    cmd
+}
+
+/// Live ACP stdio driver implementing [`StructuredProvider`].
+pub struct AcpStdioDriver {
+    provider: ProviderKind,
+    child: StdioChild,
+    protocol: Arc<Mutex<AcpProtocol>>,
+    alive: Arc<AtomicBool>,
+}
+
+impl AcpStdioDriver {
+    pub fn spawn<F, E>(
+        config: &StructuredSessionConfig,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        let protocol = Arc::new(Mutex::new(AcpProtocol::new(config)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let on_event = Arc::new(on_event);
+        let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
+            Arc::new(Mutex::new(None));
+
+        let mut cmd = build_acp_command(config);
+        let proto_reader = Arc::clone(&protocol);
+        let alive_exit = Arc::clone(&alive);
+        let on_event_reader = Arc::clone(&on_event);
+        let stdin_reader = Arc::clone(&stdin_slot);
+
+        let child = StdioChild::spawn(
+            &mut cmd,
+            move |line| {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    return;
+                };
+                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                let parsed = {
+                    let mut p = proto_reader.lock().unwrap_or_else(|e| e.into_inner());
+                    p.parse_frame(&value, now_ms)
+                };
+                if !parsed.outbound_frames.is_empty() {
+                    if let Some(stdin) = stdin_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        for frame in parsed.outbound_frames {
+                            let _ = stdin.write_json(&frame);
+                        }
+                    }
+                }
+                for ev in parsed.events {
+                    on_event_reader(ev);
+                }
+            },
+            move |code, stderr| {
+                alive_exit.store(false, Ordering::SeqCst);
+                on_exit(code, stderr);
+            },
+        )?;
+
+        *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+
+        let init = protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .build_initialize();
+        child.stdin.write_json(&init)?;
+
+        Ok(Self {
+            provider: config.provider.clone(),
+            child,
+            protocol,
+            alive,
+        })
+    }
+
+    pub fn capabilities_static(provider: &ProviderKind) -> ProviderCapabilities {
+        let spec = launch_spec_for(provider);
+        ProviderCapabilities {
+            provider: provider.as_str().to_string(),
+            transport: if *provider == ProviderKind::Pi {
+                "pi_rpc_stdio".to_string()
+            } else {
+                "acp_jsonrpc_stdio".to_string()
+            },
+            token_streaming: true,
+            thinking_streaming: true,
+            structured_approvals: true,
+            structured_questions: spec.supports_elicitation_forms,
+            structured_cancel: true,
+            pooled_server: false,
+            ollama_override: spec.supports_ollama_override,
+            uses_pty: false,
+            supports_steering: spec.prompt_steers,
+            supports_thinking_levels: spec.supports_thinking_levels,
+            supports_elicitation_forms: spec.supports_elicitation_forms,
+            supports_subagents: spec.supports_subagents,
+            supports_reactive_wakeups: spec.reactive_wakeups,
+            supports_dynamic_models: true,
+            supports_openrouter: spec.supports_openrouter,
+        }
+    }
+}
+
+impl StructuredProvider for AcpStdioDriver {
+    fn kind(&self) -> ProviderKind {
+        self.provider.clone()
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        Self::capabilities_static(&self.provider)
+    }
+
+    fn send_prompt(&self, prompt: &str) -> anyhow::Result<()> {
+        let maybe_frame = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .build_prompt(prompt);
+        if let Some(frame) = maybe_frame {
+            self.child.stdin.write_json(&frame)?;
+        }
+        Ok(())
+    }
+
+    fn respond_request(
+        &self,
+        request_id: &str,
+        resolution: &RuntimeRequestResolution,
+    ) -> anyhow::Result<()> {
+        let maybe_frame = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .build_permission_response(request_id, resolution);
+        if let Some(frame) = maybe_frame {
+            self.child.stdin.write_json(&frame)?;
+        }
+        Ok(())
+    }
+
+    fn cancel_turn(&self) -> anyhow::Result<bool> {
+        let (cancelled_replies, cancel_frame) = {
+            let mut proto = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
+            (proto.drain_cancelled_requests(), proto.build_cancel())
+        };
+        for reply in cancelled_replies {
+            let _ = self.child.stdin.write_json(&reply);
+        }
+        if let Some(frame) = cancel_frame {
+            self.child.stdin.write_json(&frame)?;
+            return Ok(true);
+        }
+        Ok(self.child.send_interrupt_signal())
+    }
+
+    fn close(&self) -> anyhow::Result<()> {
+        self.alive.store(false, Ordering::SeqCst);
+        self.child.retire();
+        Ok(())
+    }
+
+    fn provider_session_id(&self) -> Option<String> {
+        self.protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_id()
+            .map(str::to_owned)
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst) && self.child.is_alive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::structured_chat::provider::{CustomRouteConfig, SubagentState};
+    use crate::structured_chat::runtime_request::RuntimeRequestKind;
+    use serde_json::json;
+    use std::collections::{BTreeMap, HashMap};
+    use std::path::PathBuf;
+
+    fn sample_cfg(provider: ProviderKind) -> StructuredSessionConfig {
+        StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider,
+            cwd: PathBuf::from("/tmp/repo"),
+            binary: None,
+            model: Some("gemini-4-neon".into()),
+            effort: Some("high".into()),
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        }
+    }
+
+    #[test]
+    fn ollama_base_url_normalizes_cleanly() {
+        assert_eq!(
+            normalize_ollama_openai_base_url("127.0.0.1:11434"),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            normalize_ollama_openai_base_url("http://localhost:11434/"),
+            "http://localhost:11434/v1"
+        );
+        assert_eq!(
+            normalize_ollama_openai_base_url("https://ollama.lan/v1"),
+            "https://ollama.lan/v1"
+        );
+    }
+
+    #[test]
+    fn antigravity_command_disables_auto_update_and_isolates_secondary_account() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.account_key = "work-google".into();
+        cfg.auth_method = Some("oauth-personal".into());
+        let cmd = build_acp_command(&cfg);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["acp"]);
+        let envs: HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("AGY_CLI_DISABLE_AUTO_UPDATE").and_then(|v| v.as_deref()),
+            Some("true")
+        );
+        assert_eq!(
+            envs.get("AGY_ACP_FORCE_FILE_STORAGE").and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        assert_eq!(
+            envs.get("SSH_CONNECTION").and_then(|v| v.as_deref()),
+            Some("127.0.0.1 0 127.0.0.1 0")
+        );
+        assert!(envs.get("GEMINI_HOME").and_then(|v| v.as_deref()).is_some());
+        // Ambient GEMINI_API_KEY was scrubbed (removed -> Some(None)).
+        assert_eq!(envs.get("GEMINI_API_KEY"), Some(&None));
+    }
+
+    #[test]
+    fn antigravity_protocol_discovers_gemini_4_neon_and_collapses_efforts() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.system_prompt_append = Some("Always cite file paths.".into());
+        let mut proto = AcpProtocol::new(&cfg);
+
+        let init = proto.build_initialize();
+        assert_eq!(init["params"]["protocolVersion"], 2);
+        assert_eq!(init["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+        assert!(init["params"]["clientCapabilities"]["elicitation"]["form"].is_object());
+
+        // Queue prompt before handshake completes.
+        assert!(proto.build_prompt("Explain Neon").is_none());
+
+        // 1. Initialize response -> triggers `authenticate` for oauth-personal.
+        let r1 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 2,
+                    "agentInfo": { "name": "antigravity-acp", "version": "1.5.22" },
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": { "resume": {} },
+                        "_meta": { "antigravity": { "systemPrompt": { "append": true } } }
+                    },
+                    "authMethods": [
+                        { "id": "oauth-personal", "name": "Google" },
+                        { "id": "gemini-api-key", "name": "API Key" }
+                    ]
+                }
+            }),
+            100,
+        );
+        assert_eq!(r1.outbound_frames.len(), 1);
+        assert_eq!(r1.outbound_frames[0]["method"], "authenticate");
+        assert_eq!(r1.outbound_frames[0]["params"]["methodId"], "oauth-personal");
+
+        // 2. Authenticate response -> triggers `session/new` with systemPrompt append.
+        let r2 = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": 2, "result": {} }), 101);
+        assert_eq!(r2.outbound_frames.len(), 1);
+        assert_eq!(r2.outbound_frames[0]["method"], "session/new");
+        assert_eq!(
+            r2.outbound_frames[0]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
+            "Always cite file paths."
+        );
+
+        // 3. session/new response with Gemini 4 Neon + Carbon + gateway colon variants + thought_level.
+        let r3 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": {
+                    "sessionId": "agy-ses-99",
+                    "modes": { "availableModes": [{ "id": "default" }, { "id": "auto" }] },
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "category": "model",
+                            "type": "select",
+                            "currentValue": "gemini-4-neon",
+                            "options": [
+                                { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                                { "value": "gemini-4-carbon", "name": "Gemini 4 Carbon" },
+                                { "value": "custom-gw:low", "name": "Custom GW (Low)" },
+                                { "value": "custom-gw:high", "name": "Custom GW (High)" }
+                            ]
+                        },
+                        {
+                            "id": "thinking_level",
+                            "category": "thought_level",
+                            "type": "select",
+                            "currentValue": "high",
+                            "options": [
+                                { "value": "low", "name": "Low" },
+                                { "value": "medium", "name": "Medium" },
+                                { "value": "high", "name": "High" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+            102,
+        );
+        let cfg_ev = r3
+            .events
+            .iter()
+            .find_map(|e| match e {
+                StructuredEvent::ConfigOptionsUpdated { models, thinking_levels, .. } => {
+                    Some((models.clone(), thinking_levels.clone()))
+                }
+                _ => None,
+            })
+            .expect("expected ConfigOptionsUpdated");
+        assert!(cfg_ev.0.iter().any(|m| m.id == "gemini-4-neon" && m.is_default));
+        let gw = cfg_ev.0.iter().find(|m| m.id == "custom-gw").expect("collapsed colon family");
+        assert_eq!(gw.label, "Custom GW");
+        assert_eq!(gw.efforts, vec!["low", "high"]);
+        assert_eq!(cfg_ev.1, vec!["low", "medium", "high"]);
+    }
+
+    #[test]
+    fn antigravity_never_auto_approves_interaction_questions_and_parses_elicitation_forms() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.permission_mode = Some("full-access".into());
+        let mut proto = AcpProtocol::new(&cfg);
+
+        // Even in full-access, `interaction_*` MUST prompt the user.
+        let r_q = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "req-q",
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "toolCallId": "interaction_42", "title": "Choose deploy target" },
+                    "options": [
+                        { "optionId": "opt_staging", "name": "Staging" },
+                        { "optionId": "opt_prod", "name": "Production" }
+                    ]
+                }
+            }),
+            200,
+        );
+        assert!(r_q.outbound_frames.is_empty(), "must not auto-approve interaction_*");
+        assert!(matches!(
+            &r_q.events[0],
+            StructuredEvent::RuntimeRequest { request } if request.kind == RuntimeRequestKind::Question
+        ));
+
+        let mut ans = HashMap::new();
+        ans.insert("interaction_42".into(), "Staging".into());
+        let reply = proto
+            .build_permission_response("req-q", &RuntimeRequestResolution::Answers { answers: ans })
+            .unwrap();
+        assert_eq!(reply["result"]["outcome"]["optionId"], "opt_staging");
+
+        // Elicitation form with numeric q1/q2/q10 sort & q1_other folding.
+        let r_form = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "req-form",
+                "method": "elicitation/create",
+                "params": {
+                    "mode": "form",
+                    "message": "The agent has 2 questions.",
+                    "requestedSchema": {
+                        "properties": {
+                            "q10": { "type": "string", "title": "Tenth?", "enum": ["Yes", "No"] },
+                            "q1": { "type": "string", "title": "First?", "enum": ["A", "B"] },
+                            "q1_other": { "type": "string", "title": "Other" }
+                        }
+                    }
+                }
+            }),
+            201,
+        );
+        match &r_form.events[0] {
+            StructuredEvent::RuntimeRequest { request } => {
+                assert_eq!(request.questions.len(), 2);
+                assert_eq!(request.questions[0].id, "q1");
+                assert!(request.questions[0].free_text);
+                assert_eq!(request.questions[1].id, "q10");
+            }
+            other => panic!("expected Question request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn antigravity_normalizes_tools_maps_subagents_and_recovers_poisoned_session() {
+        let mut proto = AcpProtocol::new(&sample_cfg(ProviderKind::Antigravity));
+        // Relayed subagent tool call `<uuid>:<call-id>` is filtered out.
+        let r_relayed = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "11111111-2222-3333-4444-555555555555:call_9",
+                        "kind": "execute",
+                        "rawInput": { "CommandLine": "ls" }
+                    }
+                }
+            }),
+            300,
+        );
+        assert!(r_relayed.events.is_empty());
+
+        // Normal command tool normalizes PascalCase CommandLine/Cwd.
+        let r_tool = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call_1",
+                        "kind": "execute",
+                        "rawInput": { "CommandLine": "cargo test", "Cwd": "/tmp" }
+                    }
+                }
+            }),
+            301,
+        );
+        match &r_tool.events[0] {
+            StructuredEvent::ToolUse { name, input, .. } => {
+                assert_eq!(name, "execute");
+                assert_eq!(input["command"], "cargo test");
+                assert_eq!(input["cwd"], "/tmp");
+            }
+            other => panic!("expected ToolUse, got {other:?}"),
+        }
+
+        // Subagent child update maps to SubagentUpdate.
+        let r_sub = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "antigravity/session/child_update",
+                "params": {
+                    "rootSessionId": "root-1",
+                    "childSessionId": "child-7",
+                    "label": "Codebase Researcher",
+                    "type": "status",
+                    "state": "working",
+                    "tokens": 1200
+                }
+            }),
+            302,
+        );
+        assert!(matches!(
+            &r_sub.events[0],
+            StructuredEvent::SubagentUpdate { child_id, state: SubagentState::Working, tokens: Some(1200), .. } if child_id == "child-7"
+        ));
+
+        // Retry notice is suppressed from TokenDelta and emitted as RetryNotice.
+        let r_retry = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "⚠ Model produced invalid output." }
+                    }
+                }
+            }),
+            303,
+        );
+        assert!(matches!(&r_retry.events[0], StructuredEvent::RetryNotice { .. }));
+    }
+
+    #[test]
+    fn custom_route_and_tier1_dialects_build_expected_commands() {
+        let mut grok_cfg = sample_cfg(ProviderKind::Grok);
+        grok_cfg.permission_mode = Some("full-access".into());
+        let grok_cmd = build_acp_command(&grok_cfg);
+        let grok_args: Vec<String> = grok_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(grok_args.contains(&"agent".to_string()));
+        assert!(grok_args.contains(&"--always-approve".to_string()));
+        assert_eq!(grok_args.last().map(String::as_str), Some("stdio"));
+
+        let mut oc_cfg = sample_cfg(ProviderKind::OpenCode);
+        oc_cfg.custom_route = Some(CustomRouteConfig {
+            provider_id: Some("openrouter".into()),
+            base_url: Some("https://openrouter.ai/api/v1".into()),
+            api_key: Some("sk-or-test".into()),
+            model: None,
+        });
+        let oc_cmd = build_acp_command(&oc_cfg);
+        let envs: HashMap<String, String> = oc_cmd
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(envs.get("OPENCODE_CLIENT").map(String::as_str), Some("acp"));
+        assert_eq!(envs.get("OPENROUTER_API_KEY").map(String::as_str), Some("sk-or-test"));
+        assert_eq!(
+            envs.get("OPENAI_BASE_URL").map(String::as_str),
+            Some("https://openrouter.ai/api/v1")
+        );
+    }
+}

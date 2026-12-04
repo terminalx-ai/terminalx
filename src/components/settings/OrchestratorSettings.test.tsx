@@ -587,3 +587,35 @@ describe("a repository's own routing table (PRO-275)", () => {
     expect(patches()).toEqual([{ project: "/repo", resetRouting: true }]);
   });
 });
+
+describe("Settings → Orchestrator → Swarm defaults (PRO-624)", () => {
+  it("renders Swarm default settings and saves coordinator/worker model, workspace mode, and max members", async () => {
+    render(<OrchestratorTab />);
+    const swarmCard = screen.getByRole("group", { name: "Swarm" });
+    const coordInput = within(swarmCard).getByRole("textbox", { name: "Default coordinator model" }) as HTMLInputElement;
+    const workerInput = within(swarmCard).getByRole("textbox", { name: "Default worker model" }) as HTMLInputElement;
+    const workspaceSelect = within(swarmCard).getByRole("combobox", { name: "Default worker workspace" }) as HTMLSelectElement;
+    const maxMembers = limit("Max swarm members");
+
+    await waitFor(() => expect(coordInput.disabled).toBe(false));
+    expect(coordInput.placeholder).toBe("Inherit active tab");
+    expect(workerInput.placeholder).toBe("Inherit coordinator");
+    expect(workspaceSelect.value).toBe("share");
+    expect(maxMembers.value).toBe("6");
+
+    fireEvent.change(coordInput, { target: { value: "custom-coord-model" } });
+    fireEvent.blur(coordInput);
+    await waitFor(() => expect(stored.swarmCoordinatorModel).toBe("custom-coord-model"));
+
+    fireEvent.change(workerInput, { target: { value: "custom-worker-model" } });
+    fireEvent.blur(workerInput);
+    await waitFor(() => expect(stored.swarmWorkerModel).toBe("custom-worker-model"));
+
+    fireEvent.change(workspaceSelect, { target: { value: "branch" } });
+    await waitFor(() => expect(stored.swarmWorkspaceMode).toBe("branch"));
+
+    fireEvent.change(maxMembers, { target: { value: "10" } });
+    fireEvent.blur(maxMembers);
+    await waitFor(() => expect(stored.swarmMaxMembers).toBe(10));
+  });
+});

@@ -9,9 +9,11 @@
 //! - `ProviderRelaySpool` (`seq` + `acked_seq`) & unpersisted 16 KiB `CommandOutputHub` (`relay_spool`)
 //! - Unified `RuntimeRequestStore` with `live -> message` recovery (`runtime_request`)
 
+pub mod acp;
 pub mod acp_stdio;
 pub mod claude_stdio;
 pub mod codex_pool;
+pub mod pi_rpc;
 pub mod provider;
 pub mod relay_spool;
 pub mod runtime_request;
@@ -28,6 +30,7 @@ use crate::structured_chat::codex_pool::{
     CodexPoolStats, CodexServerPool, PooledCodexDriver, SharedCodexServer,
     DEFAULT_CODEX_POOL_IDLE_TTL, DEFAULT_CODEX_POOL_MAX_SERVERS,
 };
+use crate::structured_chat::pi_rpc::PiRpcDriver;
 use crate::structured_chat::provider::{
     ProviderCapabilities, ProviderKind, StructuredDecision, StructuredEvent, StructuredProvider,
     StructuredSessionConfig, StructuredTurnStatus,
@@ -335,10 +338,11 @@ impl StructuredChatEngine {
                     PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?;
                 Ok(Arc::new(driver))
             }
-            ProviderKind::OpenCode
-            | ProviderKind::Gemini
-            | ProviderKind::Pi
-            | ProviderKind::Acp(_) => {
+            ProviderKind::Pi => {
+                let driver = PiRpcDriver::spawn(config, dispatch_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+            _ => {
                 let driver = AcpStdioDriver::spawn(config, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
             }
@@ -527,17 +531,21 @@ impl StructuredChatEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .len();
+        let mut providers = Vec::with_capacity(ProviderKind::built_ins().len());
+        for kind in ProviderKind::built_ins() {
+            let cap = match kind {
+                ProviderKind::Claude => ClaudeStdioDriver::capabilities_static(),
+                ProviderKind::Codex => PooledCodexDriver::capabilities_static(),
+                ProviderKind::Pi => PiRpcDriver::capabilities_static(),
+                other => AcpStdioDriver::capabilities_static(&other),
+            };
+            providers.push(cap);
+        }
         EngineCapabilities {
             structured_default: !experimental.experimental_legacy_pty_agent,
             experimental_chat_terminal_handoff: experimental.experimental_chat_terminal_handoff,
             experimental_legacy_pty_agent: experimental.experimental_legacy_pty_agent,
-            providers: vec![
-                ClaudeStdioDriver::capabilities_static(),
-                PooledCodexDriver::capabilities_static(),
-                AcpStdioDriver::capabilities_static(&ProviderKind::OpenCode),
-                AcpStdioDriver::capabilities_static(&ProviderKind::Gemini),
-                AcpStdioDriver::capabilities_static(&ProviderKind::Pi),
-            ],
+            providers,
             codex_pool: self.codex_pool.stats(),
             active_sessions,
         }
@@ -774,6 +782,32 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
             text: text.clone(),
             handoff: None,
         }],
+        StructuredEvent::SubagentUpdate {
+            child_id,
+            label,
+            state,
+            tokens,
+            error,
+        } => {
+            let name = label.as_deref().unwrap_or(child_id.as_str());
+            let mut summary = format!("Subagent {name}: {state:?}");
+            if let Some(t) = tokens {
+                summary.push_str(&format!(" ({t} tokens)"));
+            }
+            if let Some(err) = error {
+                summary.push_str(&format!(" — {err}"));
+            }
+            vec![Payload::Status {
+                text: summary,
+                handoff: None,
+            }]
+        }
+        StructuredEvent::ConfigOptionsUpdated { .. }
+        | StructuredEvent::SlashCommandsUpdated { .. } => Vec::new(),
+        StructuredEvent::RetryNotice { cause } => vec![Payload::Status {
+            text: format!("Provider retrying: {cause}"),
+            handoff: None,
+        }],
     }
 }
 
@@ -868,6 +902,12 @@ done
             env: Default::default(),
             extra_args: Vec::new(),
             ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
         };
 
         let info = engine.start_session(cfg, None).unwrap();

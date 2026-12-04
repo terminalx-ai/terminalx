@@ -13,7 +13,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
-import { LocalGitHubConnection } from "@/components/changes/GitRecovery";
+import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/changes/GitRecovery";
 import { AgentsPanel } from "./AgentsPanel";
 import { Markdown } from "@/components/chat/Markdown";
 import { cn } from "@/lib/cn";
@@ -25,6 +25,8 @@ import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
 import { api, errorMessage, gh, USAGE_REFRESH_MINUTES, type AccountGithubIdentity, type BrowserRuntimeStatus, type CliToolStatus, type SkillInstallStatus } from "@/lib/api";
 import { GitHubSignInSheet } from "./GitHubSignInSheet";
 import { LinearAccountRow } from "./LinearManageDialog";
+import { JiraAccountRow } from "./JiraAccountRow";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { PortForwardingSettings } from "./PortForwardingSettings";
 import { ComputerUseRows } from "./ComputerUseSettings";
 import changelog from "../../../CHANGELOG.md?raw";
@@ -237,7 +239,7 @@ export function GeneralTab() {
         control={<textarea aria-label="Fix errors instructions" value={prefs.fixErrorsInstructions} maxLength={8000} rows={3}
           onChange={(event) => setPrefs({ fixErrorsInstructions: event.target.value })}
           placeholder="For example: run the affected tests before committing."
-          className="w-full resize-y rounded-md border border-border bg-well px-2 py-1.5 text-xs outline-none focus:border-ring" />}
+          className="w-full resize-y rounded-control border border-border-control bg-surface-subtle px-2.5 py-2 text-xs outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20" />}
       />
       <RegisteredSetting setting="general.autocorrect"
         control={<Switch aria-label="Autocorrect" checked={prefs.autocorrect} onCheckedChange={(v) => setPrefs({ autocorrect: v })} />}
@@ -365,7 +367,7 @@ const MODES: { value: Mode; label: string; icon: typeof Moon }[] = [
 function ModeSelect({ value, disabled, onChange }: { value: Mode; disabled: boolean; onChange: (mode: Mode) => void }) {
   const Icon = (MODES.find((m) => m.value === value) ?? MODES[0]).icon;
   return (
-    <span className={cn("relative inline-flex h-7 w-[120px] items-center rounded-md bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40", disabled && "opacity-50")}>
+    <span className={cn("relative inline-flex h-7 w-[120px] items-center rounded-control border border-border-control bg-surface-subtle text-xs transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-ring/40", disabled && "opacity-50")}>
       <Icon aria-hidden className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
       <select aria-label="Mode" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as Mode)}
         className="h-full w-full cursor-default appearance-none bg-transparent pl-7 pr-7 text-xs text-foreground outline-none disabled:cursor-not-allowed">
@@ -489,10 +491,10 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
           }
         />
       )}
-      <RegisteredSetting setting="agents.cliSkill"><div className="flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2.5">
+      <RegisteredSetting setting="agents.cliSkill"><div className="tx-card-calm flex items-center justify-between gap-3 px-3.5 py-3">
         <div className="min-w-0">
           <div className="text-sm font-medium">TerminalX agent skill</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
             Install the terminalx-cli and computer-use discovery stubs for Claude Code and Codex. The CLI serves the complete version-matched guides.
           </p>
           {skillError && <div className="mt-1 text-xs text-destructive">{skillError}</div>}
@@ -503,7 +505,7 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
         </Button>
       </div></RegisteredSetting>
       <RegisteredSetting setting="agents.followUps" control={
-        <select aria-label="Follow-ups while the agent works" value={prefs.followUps} onChange={e => setPrefs({ followUps: e.target.value as "now" | "hold" })} className="rounded-md border border-hairline bg-background px-2 py-1 text-xs">
+        <select aria-label="Follow-ups while the agent works" value={prefs.followUps} onChange={e => setPrefs({ followUps: e.target.value as "now" | "hold" })} className="h-7 rounded-control border border-border-control bg-surface-subtle px-2.5 text-xs text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40">
           <option value="now">Send to the agent now</option>
           <option value="hold">Hold until the turn ends</option>
         </select>
@@ -522,6 +524,9 @@ export function IntegrationsTab() {
   const activeOrgId = account.state === "signed-in" ? account.identity?.organizationId ?? null : null;
   const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
   const [githubManageOpen, setGithubManageOpen] = useState(false);
+  const experimentalSettings = useExperimentalSettings();
+  const jiraOn = experimentalSettings?.jira === true;
+  const gitlabOn = experimentalSettings?.gitlab === true;
 
   const loadGithub = async (refresh = false) => {
     try {
@@ -577,6 +582,22 @@ export function IntegrationsTab() {
             <LinearAccountRow variant="connections" revision={revision} />
           </div>
         </RegisteredSetting>
+        {jiraOn && (
+          <RegisteredSetting setting="integrations.jira">
+            <div>
+              <JiraAccountRow revision={revision} />
+            </div>
+          </RegisteredSetting>
+        )}
+        {gitlabOn && (
+          <RegisteredSetting setting="integrations.gitlab">
+            <div className="py-3">
+              <div className="text-xs font-medium">GitLab</div>
+              <p className="mt-0.5 text-xs text-muted-foreground">Merge requests go through the GitLab CLI (glab). Sign in with <code className="font-mono">glab auth login</code> in a terminal.</p>
+              <LocalGitLabConnection />
+            </div>
+          </RegisteredSetting>
+        )}
       </div>
 
       <PortForwardingSettings revision={revision} />
@@ -588,7 +609,9 @@ export function AboutTab({ row }: { row?: string | null }) {
   const [version, setVersion] = useState("");
   const [showDiagnostics, setShowDiagnostics] = useState(() => row === "about.diagnostics");
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion("dev"));
+    getVersion()
+      .then((value) => setVersion(typeof value === "string" ? value : value != null ? String(value) : "dev"))
+      .catch(() => setVersion("dev"));
   }, []);
   useEffect(() => {
     if (row === "about.diagnostics") setShowDiagnostics(true);
@@ -607,15 +630,17 @@ export function AboutTab({ row }: { row?: string | null }) {
 
   return (
     <div className="flex flex-col gap-4 text-sm">
-      <RegisteredSetting setting="about.version"><div>
-        <div className="text-base font-semibold">TerminalX</div>
-        <div className="text-muted-foreground">Version {version || "…"}</div>
-        <p className="mt-1 text-muted-foreground">A workbench for coding agents. Every session is a git worktree; every tab is an agent.</p>
-        <p className="mt-2 text-xs text-faint">
+      <RegisteredSetting setting="about.version"><div className="tx-card-calm p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-base font-semibold tracking-tight text-foreground">TerminalX</div>
+          <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">Version {version || "…"}</span>
+        </div>
+        <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">A workbench for coding agents. Every session is a git worktree; every tab is an agent.</p>
+        <p className="mt-2.5 text-xs text-faint">
           MIT licensed.{" "}
           <button
             type="button"
-            className="inline-flex items-center gap-1 underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
+            className="inline-flex items-center gap-1 underline decoration-hairline-strong underline-offset-2 transition-colors hover:text-foreground"
             onClick={() => void openExternalWebUrl(repoFile("THIRD-PARTY-NOTICES.md"))}
           >
             Third-party notices <ExternalLink className="size-3" />
@@ -630,7 +655,7 @@ export function AboutTab({ row }: { row?: string | null }) {
       <AboutHelpSection onOpenDiagnostics={() => setShowDiagnostics(true)} />
 
       <div>
-        <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">What's new</div>
+        <div className="mb-1.5 text-2xs font-medium uppercase tracking-[0.07em] text-faint">What&apos;s new</div>
         <RegisteredSetting setting="about.changelog"><Changelog /></RegisteredSetting>
       </div>
     </div>
@@ -652,7 +677,7 @@ function Changelog() {
   const earlier = RELEASES.length - FIRST_SHOWN;
   return (
     <div className="flex flex-col gap-2">
-      <div className="prose-chat rounded-lg bg-well px-3 py-2 text-xs">
+      <div className="tx-card-calm prose-chat px-4 py-3 text-xs">
         <Markdown text={(all ? RELEASES : RELEASES.slice(0, FIRST_SHOWN)).join("\n")} webLinksOnly remoteImages={false} />
       </div>
       {!all && earlier > 0 && (

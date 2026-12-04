@@ -2591,6 +2591,13 @@ pub async fn project_start_defaults(parent: Option<String>) -> CmdResult<crate::
         .map_err(err)
 }
 
+/// The start screen's "Found on this computer": repositories Claude Code and
+/// Codex record that are not projects yet. Read-only; see `found_projects`.
+#[tauri::command]
+pub async fn projects_found() -> CmdResult<Vec<crate::found_projects::FoundProject>> {
+    tauri::async_runtime::spawn_blocking(crate::found_projects::found).await.map_err(err)
+}
+
 /// "Create a project": a new Git repository at `parent/name` holding `template`'s
 /// files in one first commit on `main`, returned as a path to add.
 #[tauri::command]
@@ -3558,6 +3565,35 @@ pub async fn skill_detail(dir_path: String) -> CmdResult<crate::skills::SkillDet
         .map_err(err)?
 }
 
+/// Download the repository at `url` (https only) and say which skills it
+/// holds and where each would go. `id` names the download for a cancel.
+#[tauri::command]
+pub async fn skill_install_preview(window: tauri::WebviewWindow, id: String, url: String, folder: Option<String>) -> CmdResult<crate::skill_install::InstallPreview> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(crate::github_process::queued(move || crate::skill_install::preview(&id, &url, folder.as_deref()).map_err(err)))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub fn skill_install_cancel(id: String) {
+    crate::skill_install::cancel(&id);
+}
+
+/// Put a preview away without installing; its download is removed.
+#[tauri::command]
+pub async fn skill_install_discard(token: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::skill_install::discard(&token)).await.map_err(err)
+}
+
+/// Install the previewed skill in `folder` for `agents`, backing up a skill
+/// of that name first. The download is removed afterwards either way.
+#[tauri::command]
+pub async fn skill_install_apply(window: tauri::WebviewWindow, token: String, folder: String, agents: Vec<crate::skill_install::Agent>) -> CmdResult<Vec<crate::agent_configs::Written>> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::skill_install::apply(&token, &folder, &agents).map_err(err)).await.map_err(err)?
+}
+
 /// MCP servers, slash commands and skills in Claude Code's and Codex's own
 /// homes, side by side (PRO-153).
 #[tauri::command]
@@ -4497,9 +4533,17 @@ pub async fn git_add_remote(window: tauri::WebviewWindow, cwd: String, url: Stri
     tauri::async_runtime::spawn_blocking(move || git::add_remote(Path::new(&cwd), &url).map_err(err)).await.map_err(err)?
 }
 
+/// The GitLab CLI's sign-in, for Settings → Integrations while
+/// Settings → Experimental → GitLab is on.
+#[tauri::command]
+pub async fn glab_connection_status() -> CmdResult<crate::github::ConnectionStatus> {
+    use crate::forge::Forge;
+    github_work(move || crate::forge::gitlab::GitlabForge.connection_status(None).map_err(err)).await.map_err(err)?
+}
+
 #[tauri::command]
 pub async fn gh_connection_status(cwd: Option<String>) -> CmdResult<crate::github::ConnectionStatus> {
-    github_work(move || crate::github::connection_status(cwd.as_deref().map(Path::new))).await.map_err(err)
+    github_work(move || crate::forge::for_project(cwd.as_deref().map(Path::new)).and_then(|forge| forge.connection_status(cwd.as_deref().map(Path::new))).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4798,7 +4842,7 @@ pub async fn pr_associations_batch(session_keys: Vec<String>) -> CmdResult<std::
 
 #[tauri::command]
 pub async fn pr_list(cwd: String, branch: String, authority: Option<crate::data_privacy::Ticket>) -> CmdResult<Vec<crate::github::PullRequest>> {
-    github_action_work(authority, move || crate::github::panel_prs_for_branch(Path::new(&cwd), &branch).map_err(err)).await.map_err(err)?
+    github_action_work(authority, move || crate::forge::for_project(Some(Path::new(&cwd))).and_then(|forge| forge.prs_for_branch(Path::new(&cwd), &branch)).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4808,7 +4852,7 @@ pub async fn pr_landed(cwd: String) -> CmdResult<crate::landed::Landed> {
 
 #[tauri::command]
 pub async fn pr_details(cwd: String, number: u64, url: Option<String>, authority: Option<crate::data_privacy::Ticket>) -> CmdResult<crate::github::PullRequest> {
-    github_action_work(authority, move || crate::github::panel_pr_details(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
+    github_action_work(authority, move || crate::forge::for_project(Some(Path::new(&cwd))).and_then(|forge| forge.pr_details(Path::new(&cwd), number, url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 /// Capture once at the start of a desktop Actions click/shortcut. The owner
@@ -4874,9 +4918,14 @@ pub async fn pr_review_reply(url: String, thread_id: String, body: String) -> Cm
 #[tauri::command]
 pub async fn pr_create(cwd: String, title: String, body: String, base: Option<String>, draft: bool, session_id: Option<String>) -> CmdResult<String> {
     github_work(move || {
-        let url = crate::github::create_pr(Path::new(&cwd), &title, &body, base.as_deref(), draft).map_err(err)?;
+        let forge = crate::forge::for_project(Some(Path::new(&cwd))).map_err(err)?;
+        let url = forge.create_pr(Path::new(&cwd), &title, &body, base.as_deref(), draft).map_err(err)?;
         if let Some(session) = session_id {
-            crate::pr_associations::record_local(&session, Path::new(&cwd), &url, &crate::git::current_branch(Path::new(&cwd)).unwrap_or_default())
+            let record = match forge.kind() {
+                crate::forge::ForgeKind::Github => crate::pr_associations::record_local,
+                crate::forge::ForgeKind::Gitlab => crate::pr_associations::record_local_gitlab,
+            };
+            record(&session, Path::new(&cwd), &url, &crate::git::current_branch(Path::new(&cwd)).unwrap_or_default())
                 .map_err(|error| format!("Created {url}, but saving its session association failed: {error:#}"))?;
         }
         Ok(url)
@@ -4887,12 +4936,12 @@ pub async fn pr_create(cwd: String, title: String, body: String, base: Option<St
 
 #[tauri::command]
 pub async fn pr_merge(cwd: String, number: u64, method: String, url: Option<String>, head_sha: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::merge_associated_pr_at(Path::new(&cwd), number, &method, url.as_deref(), head_sha.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::for_project(Some(Path::new(&cwd))).and_then(|forge| forge.merge(Path::new(&cwd), number, &method, url.as_deref(), head_sha.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
 pub async fn pr_set_auto_merge(cwd: String, number: u64, enable: bool, method: Option<String>, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::set_auto_merge(Path::new(&cwd), number, enable, method.as_deref(), url.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::github_only(Path::new(&cwd)).and_then(|()| crate::github::set_auto_merge(Path::new(&cwd), number, enable, method.as_deref(), url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -4926,12 +4975,12 @@ pub async fn graphite_sync(cwd: String) -> CmdResult<crate::graphite::GraphiteSy
 
 #[tauri::command]
 pub async fn pr_delete_branch(cwd: String, number: u64, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::delete_merged_branch(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::github_only(Path::new(&cwd)).and_then(|()| crate::github::delete_merged_branch(Path::new(&cwd), number, url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
 pub async fn pr_ready(cwd: String, number: u64, url: Option<String>) -> CmdResult<()> {
-    github_work(move || crate::github::ready_associated_pr(Path::new(&cwd), number, url.as_deref()).map_err(err)).await.map_err(err)?
+    github_work(move || crate::forge::github_only(Path::new(&cwd)).and_then(|()| crate::github::ready_associated_pr(Path::new(&cwd), number, url.as_deref())).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -5661,6 +5710,11 @@ pub async fn issues_list(project_path: String, provider: String, filter: crate::
     github_work(move || match provider.as_str() {
         "github" => crate::issues::github_list(Path::new(&project_path), &filter).map_err(err),
         "linear" => crate::issues::linear_list(&linear_key()?, &filter).map_err(err),
+        // The Jira project's key is named where Linear's team is.
+        "jira" => {
+            let project_key = filter.team_id.clone().filter(|key| !key.trim().is_empty()).ok_or_else(|| "Name the Jira project to list, such as ENG.".to_string())?;
+            crate::issues::jira::jira_list(&project_key, &filter).map_err(err)
+        }
         other => Err(format!("unknown issue provider {other}")),
     })
     .await
@@ -5858,6 +5912,35 @@ pub async fn linear_oauth_cancel(window: tauri::WebviewWindow) -> CmdResult<Line
     })
     .await
     .map_err(err)
+}
+
+/// Jira's connection as Settings shows it: the site, the e-mail and who the
+/// token belongs to, never the token.
+#[tauri::command]
+pub async fn jira_status(window: tauri::WebviewWindow) -> CmdResult<crate::issues::jira::JiraStatus> {
+    require_main_window(&window)?;
+    // Off, Jira is not asked.
+    tauri::async_runtime::spawn_blocking(|| crate::issues::jira::status().map_err(err)).await.map_err(err)?
+}
+
+/// Keep Jira credentials once Jira accepts them; nothing is kept otherwise.
+#[tauri::command]
+pub async fn jira_set_credentials(window: tauri::WebviewWindow, site: String, email: String, token: String) -> CmdResult<crate::issues::jira::JiraStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::issues::jira::connect(&crate::keychain::Keychain, &site, &email, &token).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn jira_clear(window: tauri::WebviewWindow) -> CmdResult<crate::issues::jira::JiraStatus> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::issues::jira::clear_credentials_from(&crate::keychain::Keychain).map_err(err)?;
+        Ok(crate::issues::jira::JiraStatus::default())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -7850,12 +7933,18 @@ pub async fn set_experimental_settings(
     orchestrator_runs: Option<bool>,
     local_vm_tasks: Option<bool>,
     opencode: Option<bool>,
+    cursor: Option<bool>,
+    custom_agents: Option<bool>,
+    jira: Option<bool>,
+    gitlab: Option<bool>,
     bots: Option<bool>,
     matrix_working_indicator: Option<bool>,
     agent_tools_mcp: Option<bool>,
+    agent_session_tools_mcp: Option<bool>,
     graphite_stacks: Option<bool>,
     experimental_chat_terminal_handoff: Option<bool>,
     experimental_legacy_pty_agent: Option<bool>,
+    computer_use_own_app: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -7870,6 +7959,18 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = opencode {
         settings.experimental.opencode = on;
+    }
+    if let Some(on) = cursor {
+        settings.experimental.cursor = on;
+    }
+    if let Some(on) = custom_agents {
+        settings.experimental.custom_agents = on;
+    }
+    if let Some(on) = jira {
+        settings.experimental.jira = on;
+    }
+    if let Some(on) = gitlab {
+        settings.experimental.gitlab = on;
     }
     if let Some(on) = native_codex {
         settings.experimental.native_codex = on;
@@ -7889,6 +7990,9 @@ pub async fn set_experimental_settings(
     if let Some(on) = agent_tools_mcp {
         settings.experimental.agent_tools_mcp = on;
     }
+    if let Some(on) = agent_session_tools_mcp {
+        settings.experimental.agent_session_tools_mcp = on;
+    }
     if let Some(on) = graphite_stacks {
         settings.experimental.graphite_stacks = on;
     }
@@ -7897,6 +8001,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = experimental_legacy_pty_agent {
         settings.experimental.experimental_legacy_pty_agent = on;
+    }
+    if let Some(on) = computer_use_own_app {
+        settings.experimental.computer_use_own_app = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched
@@ -8040,6 +8147,203 @@ pub async fn structured_chat_command_output(
     let engine = std::sync::Arc::clone(&state.structured_chat);
     tauri::async_runtime::spawn_blocking(move || {
         Ok(engine.command_output(&session_id, &tab_id, &call_id))
+    })
+    .await
+    .map_err(err)?
+}
+
+// ---------------------------------------------------------------- Multi-harness
+
+#[tauri::command]
+pub async fn structured_chat_discover_models(
+    harness: String,
+    account_key: Option<String>,
+    force_refresh: Option<bool>,
+) -> CmdResult<Vec<crate::structured_chat::provider::DiscoveredModel>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let kind = crate::structured_chat::provider::ProviderKind::from_harness(&harness);
+        let auth_cfg = if kind == crate::structured_chat::provider::ProviderKind::Antigravity {
+            Some(crate::agent_accounts::antigravity_login::load_auth_config(
+                account_key.as_deref().unwrap_or("local"),
+            ))
+        } else {
+            None
+        };
+        crate::structured_chat::acp::discover_acp_models(
+            &kind,
+            account_key.as_deref(),
+            auth_cfg.as_ref().map(|c| c.auth_method.as_str()),
+            None,
+            force_refresh.unwrap_or(false),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_start(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::start_sign_in(
+            account_key.as_deref().unwrap_or("local"),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_complete(
+    flow_id: String,
+    pasted: String,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::complete_sign_in(&flow_id, &pasted).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_cancel(
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(crate::agent_accounts::antigravity_login::cancel_sign_in())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_in_status(
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(crate::agent_accounts::antigravity_login::sign_in_status())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_auth_config(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::agent_accounts::antigravity_login::load_auth_config(
+            account_key.as_deref().unwrap_or("local"),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_set_auth_config(
+    account_key: Option<String>,
+    auth_method: crate::agent_accounts::antigravity_login::AntigravityAuthMethod,
+    gcp_project: Option<String>,
+    gcp_location: Option<String>,
+    has_api_key: Option<bool>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::save_auth_config(
+            account_key.as_deref().unwrap_or("local"),
+            auth_method,
+            gcp_project,
+            gcp_location,
+            has_api_key.unwrap_or(false),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_save_api_key(
+    account_key: Option<String>,
+    api_key: String,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::save_api_key(
+            account_key.as_deref().unwrap_or("local"),
+            &api_key,
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_remove_api_key(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravityAuthConfig> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::remove_api_key(
+            account_key.as_deref().unwrap_or("local"),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_sign_out(
+    account_key: Option<String>,
+) -> CmdResult<crate::agent_accounts::antigravity_login::AntigravitySignInStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_accounts::antigravity_login::sign_out(
+            account_key.as_deref().unwrap_or("local"),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn antigravity_usage(
+    account_key: Option<String>,
+    force_refresh: Option<bool>,
+) -> CmdResult<crate::status::usage::antigravity::AntigravityUsageSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::status::usage::antigravity::fetch_antigravity_usage(
+            account_key.as_deref().unwrap_or("local"),
+            force_refresh.unwrap_or(false),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn openrouter_usage(
+    base_url: Option<String>,
+) -> CmdResult<crate::status::usage::antigravity::OpenRouterUsageSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::status::usage::antigravity::fetch_openrouter_usage(
+            None,
+            base_url.as_deref(),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn acp_registry_list(
+    include_remote: Option<bool>,
+) -> CmdResult<Vec<crate::harness::acp_registry::AcpRegistryEntry>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::harness::acp_registry::fetch_registry(
+            include_remote.unwrap_or(false),
+        ))
     })
     .await
     .map_err(err)?
@@ -8488,6 +8792,15 @@ pub struct OrchestratorPatch {
     /// Take every override away: "Reset to defaults".
     #[serde(default)]
     reset_routing: bool,
+    /// Swarm defaults (PRO-624); app-wide only.
+    #[serde(default, deserialize_with = "given")]
+    swarm_coordinator_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_worker_model: Option<Option<String>>,
+    #[serde(default)]
+    swarm_workspace_mode: Option<String>,
+    #[serde(default)]
+    swarm_max_members: Option<u32>,
 }
 
 /// A field that is present, even as `null`, is `Some`: absent is "leave it".
@@ -8547,6 +8860,23 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             return Err(format!("Workers cannot run in {mode}."));
         }
     }
+    if let Some(mode) = &patch.swarm_workspace_mode {
+        if !crate::store::settings::SWARM_WORKSPACE_MODES.contains(&mode.as_str()) {
+            return Err(format!(
+                "Swarm worker workspace mode must be one of {}, not {mode}.",
+                crate::store::settings::SWARM_WORKSPACE_MODES.join(", ")
+            ));
+        }
+    }
+    if let Some(max_members) = patch.swarm_max_members {
+        if !crate::store::settings::valid_swarm_max_members(max_members) {
+            return Err(format!(
+                "Max swarm members must be from {} to {}, not {max_members}.",
+                crate::store::settings::MIN_SWARM_MAX_MEMBERS,
+                crate::store::settings::MAX_SWARM_MAX_MEMBERS,
+            ));
+        }
+    }
     // Every cell is checked before anything is stored.
     use crate::orchestration::routing::{default_route, Route, AGENTS, KINDS};
     let mut cells: Vec<(&str, &str, Option<Route>)> = Vec::new();
@@ -8584,6 +8914,13 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             if patch.reask_verifier.is_some() || patch.accept_base_failures.is_some() || patch.lead_when_ladder_ends.is_some() || patch.resume_after_reset.is_some() || patch.lead_takes_over.is_some() {
                 return Err("What a run decides on its own, and whether the lead takes blocked pieces over, are set for the whole app, not for one project.".into());
             }
+            if patch.swarm_coordinator_model.is_some()
+                || patch.swarm_worker_model.is_some()
+                || patch.swarm_workspace_mode.is_some()
+                || patch.swarm_max_members.is_some()
+            {
+                return Err("Swarm defaults are set for the whole app, not for one project.".into());
+            }
             if let Some(value) = patch.review_diff_lines { project.review_diff_lines = value; }
             if let Some(value) = patch.tries_per_piece { project.tries_per_piece = value; }
             if let Some(value) = patch.effort_ceiling { project.effort_ceiling = value; }
@@ -8612,6 +8949,20 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             if let Some(value) = patch.lead_when_ladder_ends { orchestrator.lead_when_ladder_ends = value; }
             if let Some(value) = patch.resume_after_reset { orchestrator.resume_after_reset = value; }
             if let Some(value) = patch.lead_takes_over { orchestrator.lead_takes_over = value; }
+            if let Some(value) = patch.swarm_coordinator_model {
+                orchestrator.swarm_coordinator_model = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_worker_model {
+                orchestrator.swarm_worker_model = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_workspace_mode { orchestrator.swarm_workspace_mode = value; }
+            if let Some(value) = patch.swarm_max_members { orchestrator.swarm_max_members = value; }
         }
     }
     store::settings::save(&settings).map_err(err)?;

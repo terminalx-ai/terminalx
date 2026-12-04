@@ -157,7 +157,7 @@ export const SETTINGS_ROWS = [
   defineSetting({
     id: "about.updates", section: "about", title: "Updates",
     description: "Beta gets builds earlier. Either way nothing installs without your say-so.",
-    searchTerms: ["about", "updates"], scope: "user",
+    searchTerms: ["about", "updates", "channel", "release", "rollout", "canary", "downgrade", "beta", "stable"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.updateChannel" },
   }),
   defineSetting({
@@ -271,7 +271,7 @@ export const SETTINGS_ROWS = [
   defineSetting({
     id: "about.checkUpdates", section: "about", title: "Check for updates",
     description: "Check for a new version and choose when to install it.",
-    searchTerms: ["about", "check", "for", "updates"], scope: "user",
+    searchTerms: ["about", "check", "for", "updates", "rollout", "canary", "release", "safety", "watchdog", "remote update"], scope: "user",
     storage: { kind: "action", location: "Signed update feed" }, layout: "content",
   }),
   defineSetting({
@@ -649,7 +649,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "mcp.servers", section: "mcp", title: "MCP servers",
-    description: "MCP servers for Claude Code and Codex on this Mac: added by URL or command, imported from the agents’ own settings, or shared by your organization.",
+    description: `MCP servers for Claude Code and Codex on ${thisComputer}: added by URL or command, imported from the agents’ own settings, or shared by your organization.`,
     searchTerms: ["mcp", "model context protocol", "servers", "tools", "oauth", "bearer", "token", "headers", "import", "claude", "codex", "shared"], scope: "user",
     storage: { kind: "file", location: `$TERMINALX_HOME/mcp-servers.json (servers); ${secretStore} (tokens); ~/.claude.json and ~/.codex/config.toml (written)` }, layout: "content", hideDescription: true,
   }),
@@ -678,6 +678,30 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.opencode" },
   }),
   defineSetting({
+    id: "experimental.cursor", section: "experimental", title: "Cursor",
+    description: "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
+    searchTerms: ["experimental", "cursor", "cursor-agent", "acp", "agent"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.cursor" },
+  }),
+  defineSetting({
+    id: "experimental.customAgents", section: "experimental", title: "Custom ACP agents",
+    description: "Add agents that speak ACP in Settings → Agents: a name, the program, its arguments and its variables. Each runs with your permissions, so TerminalX asks you to approve it when you add or change it, and a changed one does not start until you approve it again.",
+    searchTerms: ["experimental", "custom", "acp", "agent client protocol", "agent", "command"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.customAgents" },
+  }),
+  defineSetting({
+    id: "experimental.jira", section: "experimental", title: "Jira",
+    description: "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",
+    searchTerms: ["experimental", "jira", "atlassian", "issues", "tracker"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.jira" },
+  }),
+  defineSetting({
+    id: "experimental.gitlab", section: "experimental", title: "GitLab",
+    description: "Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself. Off, such a project offers local merges only.",
+    searchTerms: ["experimental", "gitlab", "merge requests", "pull requests", "forge"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.gitlab" },
+  }),
+  defineSetting({
     id: "experimental.localVmTasks", section: "experimental", title: "Local VM tasks",
     description: LOCAL_VM_TASKS_DESCRIPTION,
     searchTerms: ["experimental", "local vm", "vm", "virtual machine", "computer", "desktop", "tasks", "guest", "linux", "macos"], scope: "user",
@@ -697,9 +721,15 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "experimental.agentToolsMcp", section: "experimental", title: "Agent tools over MCP",
-    description: "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+    description: "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
     searchTerms: ["experimental", "mcp", "agent", "tools", "terminalx", "claude", "codex", "progress", "diff"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
+  }),
+  defineSetting({
+    id: "experimental.agentSessionToolsMcp", section: "experimental", title: "Let agents start and prompt sessions",
+    description: "Add four tools to the built-in MCP tools for new tabs: start a session, send a prompt to another session, rename a session and archive sessions. A tab in plan, manual or accept-edits mode still cannot use them.",
+    searchTerms: ["experimental", "mcp", "agent", "tools", "sessions", "start", "prompt", "send", "rename", "archive", "orchestrate"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentSessionToolsMcp" },
   }),
   defineSetting({
     id: "experimental.graphiteStacks", section: "experimental", title: "Graphite stacks",
@@ -718,6 +748,12 @@ export const SETTINGS_ROWS = [
     description: "Launch new Claude, Codex, and ACP chat tabs in the legacy PTY-first agent engine instead of structured stdio. Off by default.",
     searchTerms: ["experimental", "legacy", "pty", "structured", "stdio", "agent", "claude", "codex", "acp"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.experimentalLegacyPtyAgent" },
+  }),
+  defineSetting({
+    id: "experimental.computerUseOwnApp", section: "experimental", title: "Computer Use on TerminalX",
+    description: "Allow Computer Use to observe and operate TerminalX's own windows. On by default; turn off to block agents from reading, screenshotting, or clicking TerminalX's own windows.",
+    searchTerms: ["experimental", "computer use", "own app", "self", "terminalx", "windows", "accessibility", "screenshot"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.computerUseOwnApp" },
   }),
   defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
@@ -832,6 +868,30 @@ export const SETTINGS_ROWS = [
     description: "The model tier and effort each kind of piece starts on, for Claude Code workers and for Codex workers. A piece that falls short is retried on more effort, then on the next model up.",
     searchTerms: ["orchestrator", "routing", "table", "model", "effort", "tier", "kind", "haiku", "sonnet", "opus", "fable", "luna", "terra", "sol", "astra", "escalate", "retry"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.routing" }, layout: "content",
+  }),
+  defineSetting({
+    id: "orchestrator.swarmCoordinatorModel", section: "orchestrator", title: "Default coordinator model",
+    description: "Leave empty to inherit the active tab's model when starting a /swarm.",
+    searchTerms: ["orchestrator", "swarm", "coordinator", "model", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmCoordinatorModel" },
+  }),
+  defineSetting({
+    id: "orchestrator.swarmWorkerModel", section: "orchestrator", title: "Default worker model",
+    description: "Leave empty so new swarm workers inherit the coordinator's model.",
+    searchTerms: ["orchestrator", "swarm", "worker", "model", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkerModel" },
+  }),
+  defineSetting({
+    id: "orchestrator.swarmWorkspaceMode", section: "orchestrator", title: "Default worker workspace",
+    description: "Where new swarm workers edit files: shared checkout, isolated git worktree, or branch clone.",
+    searchTerms: ["orchestrator", "swarm", "workspace", "worktree", "inherit", "share", "branch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkspaceMode" },
+  }),
+  defineSetting({
+    id: "orchestrator.swarmMaxMembers", section: "orchestrator", title: "Max swarm members",
+    description: "Maximum coordinator plus workers allowed in a single swarm (2 to 16, default 6).",
+    searchTerms: ["orchestrator", "swarm", "members", "workers", "limit", "max"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmMaxMembers" },
   }),
   // PRO-375: data privacy mode moved from General to Account; links to its old id still open it (MOVED_ROWS).
   defineSetting({
@@ -1063,6 +1123,18 @@ export const SETTINGS_ROWS = [
     description: "Connect Linear with OAuth or a personal API key for Linear issues.",
     searchTerms: ["integrations", "connections", "linear", "oauth"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#linearApiKey" }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.jira", section: "integrations", title: "Jira",
+    description: "Connect a Jira Cloud site with your e-mail and an API token to read its issues. Shown while Settings → Experimental → Jira is on.",
+    searchTerms: ["integrations", "connections", "jira", "atlassian", "api token"], scope: "user",
+    storage: { kind: "system", location: secretStore }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.gitlab", section: "integrations", title: "GitLab",
+    description: "Merge requests go through the GitLab CLI (glab) and its sign-in. Shown while Settings → Experimental → GitLab is on.",
+    searchTerms: ["integrations", "connections", "gitlab", "glab", "merge requests"], scope: "user",
+    storage: { kind: "system", location: "GitLab CLI credentials" }, layout: "content",
   }),
   defineSetting({
     id: "integrations.portForwardingOneAtATime", section: "integrations", title: "One workspace at a time",

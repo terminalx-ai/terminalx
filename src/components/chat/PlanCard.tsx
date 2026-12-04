@@ -204,21 +204,21 @@ export function PlanCard({
         data-plan-card
         data-toast-avoid=""
         data-testid="plan-card-empty"
-        className="animate-fade-in overflow-hidden rounded-xl border border-hairline-strong bg-popover outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <div className="flex min-w-0 items-center gap-2.5 px-4 py-2.5" data-testid="ask-header">
-          <span className="flex shrink-0 items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-warning">
-            <ListChecks className="size-3.5" />
+          <span className="tx-status-pill tx-pill-waiting shrink-0 text-2xs uppercase tracking-wide">
+            <ListChecks className="size-3" />
             Proposed plan
           </span>
           <span className="text-sm font-medium leading-snug text-foreground">The plan came back empty</span>
           {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
         </div>
-        <div className="border-t border-hairline px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+        <div className="border-t border-border-subtle px-4 py-3 text-xs leading-relaxed text-muted-foreground">
           The agent tried to exit plan mode without proposing a plan. Ask it to write the plan again, or leave plan mode to continue normally.
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline bg-veil-card px-3 py-2">
-          {aside && <div className="mr-auto flex items-center gap-1.5 pl-1">{aside}</div>}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle bg-veil-card px-4 py-2.5">
+          {aside && <div className="mr-auto flex items-center gap-1.5">{aside}</div>}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5" data-ask-actions>
             <Button size="sm" variant="outline" disabled={disabled} title={blockedReason ?? undefined} onClick={leavePlan}>
               Leave plan mode
@@ -249,11 +249,11 @@ export function PlanCard({
           approvePrimary();
         }
       }}
-      className="animate-fade-in overflow-hidden rounded-xl border border-hairline-strong bg-popover outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5" data-testid="ask-header">
-        <span className="flex shrink-0 items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-info">
-          <ListChecks className="size-3.5" />
+        <span className="tx-status-pill tx-pill-working shrink-0 text-2xs uppercase tracking-wide">
+          <ListChecks className="size-3" />
           Proposed plan
         </span>
         {savedName && (
@@ -281,14 +281,14 @@ export function PlanCard({
         role="region"
         aria-label="Proposed plan"
         tabIndex={0}
-        className="max-h-[26rem] overflow-y-auto scrollbar-thin border-t border-hairline px-4 py-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="max-h-[26rem] overflow-y-auto scrollbar-thin border-t border-border-subtle px-4 py-3.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         data-testid="plan-card-body"
       >
         <Markdown text={plan} linkContext={linkContext} remoteImages={false} />
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline bg-veil-card px-3 py-2">
-        <div className="mr-auto flex items-center gap-1.5 pl-1">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle bg-veil-card px-4 py-2.5">
+        <div className="mr-auto flex items-center gap-1.5">
           {aside ?? <span className="text-xs text-muted-foreground">Send feedback below to request changes.</span>}
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5" data-ask-actions>
@@ -378,8 +378,8 @@ export function ReadOnlyPlanCard({
   const total = codexPlan ? codexPlan.steps.length : 0;
 
   return (
-    <div className="my-2 overflow-hidden rounded-xl border border-hairline bg-card" data-testid="readonly-plan-card">
-      <div className="flex items-center gap-2 border-b border-hairline px-3.5 py-2">
+    <div className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="readonly-plan-card">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2">
         <ListChecks className="size-3.5 shrink-0 text-info" />
         <span className="text-xs font-medium text-foreground">{label}</span>
         {codexPlan && total > 0 && (

@@ -13,6 +13,9 @@ import { forgetConversationState, sendHeldMessages } from "@mobile/state/convers
 import { RelayOuterError } from "./transport/relay-client";
 
 const mocks = vi.hoisted(() => ({
+  os: "web",
+  clipboardImage: null as string | null,
+  offered: [] as string[],
   params: { sessionId: "worktree", tabId: "claude", hostId: "mac" },
   storage: new Map<string, string>(),
   app: {} as any,
@@ -40,7 +43,7 @@ vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => mocks.app }));
 vi.mock("@mobile/cloud/CloudProvider", () => ({ useCloudCatalog: () => null, useCatalogSnapshot: () => ({ organizations: [], loading: false, error: null, refreshedAt: null, saved: false, titles: {}, deletesOrganizations: false }) }));
 vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: {} }) }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `uuid-${++mocks.uuids}` }));
-vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(), hasImageAsync: async () => mocks.clipboardImage !== null, getImageAsync: async () => mocks.clipboardImage === null ? null : { data: `data:image/jpeg;base64,${mocks.clipboardImage}`, size: { width: 1, height: 1 } } }));
 vi.mock("expo-document-picker", () => ({ getDocumentAsync: vi.fn() }));
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn() }));
 vi.mock("expo-file-system", () => ({ File: class {} }));
@@ -55,7 +58,7 @@ vi.mock("@react-native-async-storage/async-storage", () => ({ default: {
 } }));
 // The + chooser: the test picks a file unless it chose the photo library (the chooser itself: ui/choices.test.ts).
 vi.mock("@mobile/ui/choices", () => ({
-  showChoices: (_title: string, choices: readonly string[], choose: (choice: string) => void) => { if (choices.includes(mocks.sheetChoice)) choose(mocks.sheetChoice); },
+  showChoices: (_title: string, choices: readonly string[], choose: (choice: string) => void) => { mocks.offered = [...choices]; if (choices.includes(mocks.sheetChoice)) choose(mocks.sheetChoice); },
 }));
 vi.mock("react-native", () => {
   const Box = ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => <div role={accessibilityRole === "link" ? "link" : undefined}>{children}</div>;
@@ -73,7 +76,7 @@ vi.mock("react-native", () => {
     ActivityIndicator: () => null,
     Alert: { alert: (...args: unknown[]) => mocks.alert(...args) },
     Modal: ({ visible, children }: any) => visible ? <div role="dialog">{children}</div> : null, Image: () => null, RefreshControl: () => null,
-    Platform: { OS: "web", select: ({ default: fallback }: any) => fallback },
+    Platform: { get OS() { return mocks.os; }, select: ({ default: fallback }: any) => fallback },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     // A long press is a right-click here.
     Pressable: ({ children, onPress, onLongPress, disabled, accessibilityLabel, accessibilityState, accessibilityHint, hitSlop }: any) => <button disabled={disabled} aria-label={accessibilityLabel} data-hitslop={hitSlop === undefined ? undefined : JSON.stringify(hitSlop)} aria-pressed={accessibilityState?.selected} aria-expanded={accessibilityState?.expanded} aria-description={accessibilityHint} onClick={onPress} onContextMenu={onLongPress ? (event) => { event.preventDefault(); onLongPress(); } : undefined}>{children}</button>,
@@ -124,6 +127,8 @@ beforeEach(() => {
   mocks.scrollToOffset.mockClear();
   mocks.initialBatchOnly = false;
   mocks.sheetChoice = "Choose File";
+  mocks.os = "web";
+  mocks.clipboardImage = null;
   mocks.uuids = 0;
   mocks.setParams.mockImplementation((params) => Object.assign(mocks.params, params));
   mocks.app = {
@@ -395,6 +400,24 @@ describe("messages for the agent and worktree notes (#541)", () => {
     await act(async () => { input().blur(); });
     await click("Send");
     expect(mocks.app.api.sendSession).toHaveBeenCalledWith("claude", "", [{ mediaType: "image/jpeg", data: "anBn", name: "Pasted image.jpg" }], expect.any(String));
+  });
+
+  it("pastes the clipboard's image from the + button on Android, where the keyboard cannot", async () => {
+    mocks.os = "android";
+    mocks.sheetChoice = "Paste Image";
+    await render(); await click("Add attachment");
+    expect(document.body.textContent).toContain("There is no image on the clipboard to paste.");
+    mocks.clipboardImage = "anBn";
+    await click("Add attachment"); await click("Send");
+    expect(mocks.app.api.sendSession).toHaveBeenCalledWith("claude", "", [{ mediaType: "image/jpeg", data: "anBn", name: "Pasted image.jpg" }], expect.any(String));
+  });
+
+  it("offers no Paste Image from the + button where the keyboard pastes images", async () => {
+    await render(); await click("Add attachment");
+    expect(mocks.offered).toEqual(["Photo Library", "Choose File", "Worktree note"]);
+    mocks.os = "android";
+    await render(); await click("Add attachment");
+    expect(mocks.offered).toEqual(["Photo Library", "Choose File", "Paste Image", "Worktree note"]);
   });
 
   it("sends the text and its attachments in one message", async () => {
@@ -831,11 +854,11 @@ describe("mobile conversation navigation", () => {
     mocks.app = { ...mocks.app, connectionStage: "unreachable", connectionAttempt: 12 };
     await render();
     expect(() => button("Try again")).toThrow();
-    expect(container.textContent).not.toContain("Waiting for Mac…");
+    expect(container.textContent).not.toContain("Waiting for your computer…");
     // 15 s on (the app's one clock), the phone says it waits for the Mac, and Try again tries now and counts afresh.
     mocks.app = { ...mocks.app, connectionWaiting: true };
     await render();
-    expect(container.textContent).toContain("Waiting for Mac…");
+    expect(container.textContent).toContain("Waiting for your computer…");
     expect(container.textContent).toContain("Can’t reach Mac. Messages show once it connects.");
     expect(input().placeholder).toBe("Message sends when connected");
     await click("Try again");
@@ -844,7 +867,7 @@ describe("mobile conversation navigation", () => {
     mocks.app = { ...mocks.app, connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, connectionEpoch: 2 };
     await render();
     expect(container.textContent).toContain("claude transcript");
-    expect(container.textContent).not.toContain("Waiting for Mac…");
+    expect(container.textContent).not.toContain("Waiting for your computer…");
     expect(() => button("Try again")).toThrow();
   });
 

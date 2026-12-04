@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   appendSwarmMessage,
+  extractChannelMentions,
   extractMentions,
   filterSwarmMessages,
   filterSwarmWorkers,
@@ -9,6 +10,7 @@ import {
   GENERAL_THREAD_ID,
   getSwarmStatusCounts,
   getUnreadCount,
+  getWorkerEffectiveModel,
   groupMessagesByThread,
   markSwarmBoardRead,
   parseDoneMarker,
@@ -227,5 +229,31 @@ describe("swarmBoard (PRO-616)", () => {
     const read = markSwarmBoardRead(next);
     expect(read.lastReadSeq).toBe(5);
     expect(getUnreadCount(read)).toBe(0);
+  });
+
+  it("tokenizes @#channel mentions alongside @mentions and resolves effective worker models", () => {
+    const raw = "@coordinator @#frontend-ui check #4 and @#backend";
+    const segments = tokenizeMessageContent(raw);
+    expect(segments.map((s) => s.value).join("")).toBe(raw);
+    expect(segments.filter((s) => s.kind === "channel")).toEqual([
+      { kind: "channel", value: "@#frontend-ui", channel: "frontend-ui" },
+      { kind: "channel", value: "@#backend", channel: "backend" },
+    ]);
+    expect(extractChannelMentions(raw)).toEqual(["frontend-ui", "backend"]);
+
+    expect(
+      getWorkerEffectiveModel({
+        model: "fallback-model",
+        desiredModel: "desired-model",
+        appliedModel: "applied-model",
+      }),
+    ).toBe("applied-model");
+    expect(
+      getWorkerEffectiveModel({
+        model: "fallback-model",
+        desiredModel: "desired-model",
+      }),
+    ).toBe("desired-model");
+    expect(getWorkerEffectiveModel({ model: "fallback-model" })).toBe("fallback-model");
   });
 });

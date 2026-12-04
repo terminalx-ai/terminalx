@@ -19,7 +19,7 @@ import { cn } from "@/lib/cn";
 import { chooseMode } from "@/lib/dialogs";
 import { registerFileDropTarget } from "@/lib/fileDrop";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
-import { START_ACTIONS, attachProject, openRecentProject, projectStartDialogOpen, recentProjects, type StartAction } from "@/lib/projectStart";
+import { START_ACTIONS, attachProject, openRecentProject, projectStart, projectStartDialogOpen, recentProjects, type FoundProject, type StartAction } from "@/lib/projectStart";
 import { repoFile } from "@/lib/repo";
 import { homeShort, useHome } from "@/lib/homePath";
 import { ago } from "@/lib/time";
@@ -213,6 +213,7 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
                   })}
                 </div>
                 <RecentProjects busy={busy !== null} onError={setError} />
+                <FoundProjects busy={busy !== null} onError={setError} />
               </Step>
             )}
 
@@ -304,6 +305,67 @@ function RecentProjects({ busy, onError }: { busy: boolean; onError: (message: s
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+const FOUND_AGENTS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
+
+/**
+ * Under the recent projects: repositories Claude Code or Codex has already
+ * worked in on this computer that are not projects yet, each added and opened
+ * with one click, as a recent project is. Nothing is added until then. The
+ * list is asked for again whenever the projects change, so one that was just
+ * added leaves it; with none found, nothing is shown.
+ */
+function FoundProjects({ busy, onError }: { busy: boolean; onError: (message: string | null) => void }) {
+  const store = useSessionStore();
+  const home = useHome();
+  const [found, setFound] = useState<FoundProject[]>([]);
+  const [opening, setOpening] = useState<string | null>(null);
+  const added = JSON.stringify(store.projects.map((project) => project.path));
+  useEffect(() => {
+    let current = true;
+    projectStart.found().then(
+      (list) => { if (current) setFound(list); },
+      () => { if (current) setFound([]); },
+    );
+    return () => { current = false; };
+  }, [added]);
+  if (!found.length) return null;
+  const open = async (path: string) => {
+    onError(null);
+    setOpening(path);
+    try {
+      await openRecentProject(path);
+    } catch (cause) {
+      onError(errorMessage(cause));
+    } finally {
+      setOpening(null);
+    }
+  };
+  return (
+    <div className="mt-3.5 text-xs" data-testid="found-projects">
+      <h3 id="found-projects-title" className="font-normal text-faint">Found on {thisComputer}</h3>
+      <ul aria-labelledby="found-projects-title" className="mt-1.5 grid gap-0.5">
+        {found.map((project) => (
+          <li key={project.path}>
+            <button
+              type="button"
+              disabled={busy || opening !== null}
+              onClick={() => void open(project.path)}
+              aria-label={`Add ${project.name}`}
+              title={project.path}
+              className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
+            >
+              {opening === project.path ? <Loader2 aria-hidden className="size-[14px] shrink-0 animate-spin text-muted-foreground" /> : <FolderGit2 aria-hidden className="size-[14px] shrink-0 text-muted-foreground" />}
+              <span className="shrink-0 font-medium">{project.name}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{homeShort(project.path, home)}</span>
+              <span className="shrink-0 text-faint">{project.agents.map((agent) => FOUND_AGENTS[agent] ?? agent).join(", ")}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

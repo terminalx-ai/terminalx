@@ -11,8 +11,8 @@
 //! loading automatically verifies and recovers the previous valid authenticated
 //! generation from the sibling slot.
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng as AeadOsRng, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
 use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const SNAPSHOT_MAGIC: &[u8; 8] = b"TXSNAP01";
 const SNAPSHOT_AAD_DOMAIN: &[u8] = b"terminalx-snapshot-v1";
@@ -42,18 +42,17 @@ impl SnapshotKey {
 
     /// Generate a fresh random 256-bit key using the OS CSPRNG.
     pub fn generate() -> Self {
-        let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
-        Self(bytes)
+        let key = Zeroizing::new(Aes256Gcm::generate_key(&mut AeadOsRng));
+        Self((*key).into())
     }
 
     /// Derive a 256-bit snapshot key from input key material and optional salt via HKDF-SHA256.
     pub fn derive(ikm: &[u8], salt: Option<&[u8]>) -> Self {
         let hk = Hkdf::<Sha256>::new(salt, ikm);
-        let mut okm = [0u8; 32];
-        hk.expand(KEY_HKDF_INFO, &mut okm)
+        let mut okm = Zeroizing::new(Key::<Aes256Gcm>::default());
+        hk.expand(KEY_HKDF_INFO, okm.as_mut_slice())
             .expect("32-byte HKDF-SHA256 output is always valid");
-        Self(okm)
+        Self((*okm).into())
     }
 
     /// Read or initialize an owner-only 32-byte key file on disk.
@@ -436,15 +435,14 @@ fn encrypt_envelope(
     let plaintext = serde_json::to_vec(payload)
         .map_err(|e| SnapshotError::Serialization(e.to_string()))?;
 
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Aes256Gcm::generate_nonce(&mut AeadOsRng);
     let aad = build_aad(&payload.session_id, &payload.pane_id, payload.generation);
 
     let cipher = Aes256Gcm::new_from_slice(key.as_bytes())
         .map_err(|_| SnapshotError::EncryptionFailed)?;
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &nonce,
             Payload {
                 msg: &plaintext,
                 aad: &aad,
@@ -459,7 +457,7 @@ fn encrypt_envelope(
     let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
     out.extend_from_slice(SNAPSHOT_MAGIC);
     out.extend_from_slice(&payload.generation.to_be_bytes());
-    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(nonce.as_slice());
     out.extend_from_slice(&(ciphertext.len() as u32).to_be_bytes());
     out.extend_from_slice(&ciphertext);
     Ok(out)

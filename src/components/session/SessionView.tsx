@@ -1157,7 +1157,7 @@ export const SessionView = memo(function SessionView({
                         ? { pageId: selected.id }
                         : undefined
                 }
-                className="w-10 @max-[360px]/session-header:w-8 [&>svg]:size-5"
+                className="size-7 px-0"
               />
             )}
             {!compact && (

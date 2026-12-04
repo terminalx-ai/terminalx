@@ -30,8 +30,8 @@ export type TerminalxMcpToolName = (typeof TERMINALX_MCP_TOOLS)[number];
 const TERMINALX_TOOL_SET: ReadonlySet<string> = new Set(TERMINALX_MCP_TOOLS);
 
 /**
- * Normalize a Claude/Codex MCP tool call name into one of TerminalX's 6 built-in
- * tool names (`mcp__terminalx__update_progress`, `terminalx__update_progress`,
+ * Normalize a Claude/Codex MCP tool call name into one of the built-in
+ * tool names that have a card here (`mcp__terminalx__update_progress`, `terminalx__update_progress`,
  * `terminalx.update_progress`, `terminalx/update_progress`, or bare `update_progress`).
  */
 export function terminalxMcpToolName(name: string): TerminalxMcpToolName | null {
@@ -114,8 +114,8 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
   const updatedAt = formatClock(call.endedTs ?? call.startedTs);
 
   return (
-    <div className="my-2 overflow-hidden rounded-xl border border-hairline bg-card" data-testid="progress-card">
-      <div className="flex items-center gap-2 border-b border-hairline px-3.5 py-2">
+    <div className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="progress-card">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2">
         {isError ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-label="Error" />
         ) : isDone ? (
@@ -199,13 +199,13 @@ export function WorkspaceDiffCard({ call, defaultOpen = false }: ToolCardProps) 
   const expandable = !pending && !!diffText;
 
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-hairline bg-card" data-testid="terminalx-workspace-diff-card">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-workspace-diff-card">
       <button
         type="button"
         disabled={!expandable}
         onClick={() => expandable && setOpen((o) => !o)}
         aria-expanded={expandable ? open : undefined}
-        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs", expandable && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
@@ -251,13 +251,13 @@ export function TerminalOutputCard({ call, defaultOpen = false }: ToolCardProps)
   const expandable = !pending && !!output;
 
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-hairline bg-card" data-testid="terminalx-terminal-output-card">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-terminal-output-card">
       <button
         type="button"
         disabled={!expandable}
         onClick={() => expandable && setOpen((o) => !o)}
         aria-expanded={expandable ? open : undefined}
-        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs", expandable && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
@@ -299,13 +299,13 @@ export function DiffCommentsCard({ call, defaultOpen = false }: ToolCardProps) {
   const expandable = !pending && (comments.length > 0 || (failed && !!call.result?.text));
 
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-hairline bg-card" data-testid="terminalx-diff-comments-card">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-diff-comments-card">
       <button
         type="button"
         disabled={!expandable}
         onClick={() => expandable && setOpen((o) => !o)}
         aria-expanded={expandable ? open : undefined}
-        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs", expandable && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
@@ -362,7 +362,7 @@ export function OpenBrowserTabCard({ call, sessionId }: ToolCardProps) {
   const title = readString(input, "title") ?? (result ? readString(result, "title") : null);
 
   return (
-    <div className="my-1 flex items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-2 text-xs" data-testid="terminalx-open-browser-card">
+    <div className="my-1.5 flex items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs" data-testid="terminalx-open-browser-card">
       <McpServerBadge name="terminalx" builtIn className="size-4" />
       {pending ? (
         <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
@@ -409,8 +409,8 @@ export function AskUserQuestionCard({ call }: ToolCardProps) {
     : [];
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-lg border border-hairline bg-card" data-testid="terminalx-ask-question-card">
-      <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-xs">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-ask-question-card">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2 text-xs">
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />

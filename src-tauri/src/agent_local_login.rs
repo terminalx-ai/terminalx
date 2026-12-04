@@ -191,6 +191,9 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 /// may read another program's item, so the wait is long enough to answer.
 #[cfg(target_os = "macos")]
 fn claude_keychain(service: &str) -> Result<Zeroizing<String>, LocalLoginError> {
+    if crate::keychain::is_ephemeral_dev_store() {
+        return Err(LocalLoginError::NotFound);
+    }
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};

@@ -139,10 +139,17 @@ describe("machine states", () => {
   it("says the machine in use in the words every screen uses (#983)", () => {
     const one = (connection: ConnectionState) => machineList(input({ hosts: [stored("a")], activeHostId: "a", connection })).paired[0]!;
     const states: ConnectionState[] = ["connecting", "connected", "waiting", "offline", "held"];
-    expect(states.map((state) => one(state).state)).toEqual(["Connecting…", "Connected", "Waiting for Mac…", "No internet", "Disconnected on your computer · tap to reconnect"]);
+    expect(states.map((state) => one(state).state)).toEqual(["Connecting…", "Connected", "Waiting for your computer…", "No internet", "Disconnected on your computer · tap to reconnect"]);
     expect(states.map((state) => one(state).tone)).toEqual(["unknown", "connected", "attention", "unknown", "attention"]);
     // None of the old words: attempt counts, "Can’t connect", "Reconnecting".
     for (const state of states) expect(one(state).state).not.toMatch(/attempt|Can’t|Reconnecting|retrying/);
+  });
+
+  it("waits for the machine in use by what its system calls a computer", () => {
+    const waiting = (platform: string | undefined) => machineList(input({ hosts: [stored("a", { platform })], activeHostId: "a", connection: "waiting" })).paired[0]!.state;
+    expect(waiting("windows")).toBe("Waiting for your PC…");
+    expect(waiting("macos")).toBe("Waiting for your Mac…");
+    expect(waiting(undefined)).toBe("Waiting for your computer…");
   });
 
   it("says a machine left disconnected on its side the same way when it is not in use", () => {

@@ -2,12 +2,13 @@
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useDictation, WAVE_LENGTH } from "./useDictation";
+import { recognitionAvailable, useDictation, WAVE_LENGTH } from "./useDictation";
 
 const speech = vi.hoisted(() => ({
   handlers: new Map<string, (event: any) => void>(),
-  module: { start: vi.fn(), stop: vi.fn(), abort: vi.fn(), requestPermissionsAsync: vi.fn(async () => ({ granted: true })) },
+  module: { start: vi.fn(), stop: vi.fn(), abort: vi.fn(), requestPermissionsAsync: vi.fn(async () => ({ granted: true })), isRecognitionAvailable: vi.fn(() => true) },
 }));
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("expo-speech-recognition", () => ({
   ExpoSpeechRecognitionModule: speech.module,
   useSpeechRecognitionEvent: (name: string, handler: (event: any) => void) => { speech.handlers.set(name, handler); },
@@ -93,5 +94,21 @@ describe("a long dictation", () => {
     await act(async () => probe.current!.start());
     await emit("result", { isFinal: false, results: [{ transcript: "Fresh" }] });
     expect(said.at(-1)).toBe("Fresh");
+  });
+});
+
+describe("whether the phone can dictate", () => {
+  it("is offered on Android only with a speech recognition service", () => {
+    speech.module.isRecognitionAvailable.mockReturnValueOnce(false);
+    expect(recognitionAvailable("android")).toBe(false);
+    speech.module.isRecognitionAvailable.mockReturnValueOnce(true);
+    expect(recognitionAvailable("android")).toBe(true);
+    speech.module.isRecognitionAvailable.mockImplementationOnce(() => { throw new Error("no service"); });
+    expect(recognitionAvailable("android")).toBe(false);
+  });
+
+  it("is always offered on iOS", () => {
+    speech.module.isRecognitionAvailable.mockReturnValueOnce(false);
+    expect(recognitionAvailable("ios")).toBe(true);
   });
 });

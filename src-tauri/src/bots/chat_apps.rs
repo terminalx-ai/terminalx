@@ -1977,13 +1977,19 @@ fn pause_while_wanted(root: &std::path::Path, bot: &str, service: &str, saved: &
     }
 }
 
-/// Take in one message for `bot` and say whether anything waits now.
-fn take_and_wake(bot_id: &str, service: &str, account: &str, message: &Incoming) {
-    let Ok(Some(bot)) = crate::store::bots::get(bot_id) else { return };
+/// Take in one message for `bot` and say whether anything waits now. What it came to, when it was taken in.
+fn take_and_wake(bot_id: &str, service: &str, account: &str, message: &Incoming) -> Option<Taken> {
+    let Ok(Some(bot)) = crate::store::bots::get(bot_id) else { return None };
     match change(|store| Ok(take_in(store, &bot, service, account, message))) {
-        Ok(Taken::Nothing) => {}
-        Ok(_) => wake(),
-        Err(error) => log::warn!("bot chat apps: take in a message to {bot_id}: {error:#}"),
+        Ok(Taken::Nothing) => Some(Taken::Nothing),
+        Ok(taken) => {
+            wake();
+            Some(taken)
+        }
+        Err(error) => {
+            log::warn!("bot chat apps: take in a message to {bot_id}: {error:#}");
+            None
+        }
     }
 }
 
@@ -2031,7 +2037,9 @@ fn poll_telegram(manager: &SessionManager, client: &super::telegram::Client, bot
                     log::warn!("bot chat apps: answer a Telegram button press for {bot}: {error}");
                 }
             }
-            message @ Incoming::Message { .. } => take_and_wake(bot, TELEGRAM, &login.account.id, &message),
+            message @ Incoming::Message { .. } => {
+                take_and_wake(bot, TELEGRAM, &login.account.id, &message);
+            }
             Incoming::Ignored => {}
         }
     }
@@ -2116,7 +2124,10 @@ fn run_slack(manager: &SessionManager, root: &std::path::Path, bot: &str, saved:
             Incoming::Message { id, chat, chat_name, direct, message, thread, sender, text, at } => {
                 let sender = slack_person(&client, &mut people, sender);
                 let chat_name = if direct || !chat_name.is_empty() { chat_name } else { client_channel_name(&client, &chat) };
-                take_and_wake(bot, SLACK, &login.account.id, &Incoming::Message { id, chat, chat_name, direct, message, thread, sender, text, at });
+                let message = Incoming::Message { id, chat, chat_name, direct, message, thread, sender, text, at };
+                if let Some(taken) = take_and_wake(bot, SLACK, &login.account.id, &message) {
+                    note_for_duties(bot, &taken, &message);
+                }
             }
             Incoming::Press { chat, message, sender, data, .. } => {
                 let note = pressed(manager, SLACK, &login.account.id, &chat, &message, &sender, &data);
@@ -2140,6 +2151,19 @@ fn run_slack(manager: &SessionManager, root: &std::path::Path, bot: &str, saved:
                 backoff = (backoff * 2).min(60);
             }
         }
+    }
+}
+
+/// Keep a Slack direct message or mention for `bot`'s duties that wake on one, as well as for its chat: only one its
+/// chat accepted (`taken`), so a duty wakes for the same people the bot's chat answers (a linked chat, the person who
+/// linked it, or someone in Who can ask). Another app's post, and a sender Slack says is a bot, never wake a duty.
+pub(crate) fn note_for_duties(bot: &str, taken: &Taken, message: &Incoming) {
+    if *taken != Taken::Waiting {
+        return;
+    }
+    let Some(event) = super::wakes::slack_event(message) else { return };
+    if let Err(error) = super::wakes::note_slack(bot, event) {
+        log::warn!("bot chat apps: keep a Slack event for {bot}'s duties: {error:#}");
     }
 }
 

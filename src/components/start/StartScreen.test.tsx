@@ -13,7 +13,8 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 import type { HarnessInfo, Project } from "@/types/session";
 
-const { dragDropListener, invoke, openDialog, openUrl, store, account, sessions, signIn, prefs, setPrefs } = vi.hoisted(() => ({
+const { dragDropListener, invoke, openDialog, openUrl, store, account, sessions, signIn, prefs, setPrefs, found } = vi.hoisted(() => ({
+  found: { projects: [] as { path: string; name: string; agents: string[] }[], fails: false },
   dragDropListener: vi.fn(),
   invoke: vi.fn(),
   openDialog: vi.fn(),
@@ -62,6 +63,8 @@ beforeEach(() => {
   store.harnesses = [claude];
   store.projects = [];
   store.sessions = [];
+  found.projects = [];
+  found.fails = false;
   account.status = { state: "signed-out", identity: null };
   Object.assign(prefs, { lastMode: "manual", bypassConfirmed: false });
   sessions.addProject.mockImplementation(async (path: string) => ({ path, name: path.split("/").pop() }) as Project);
@@ -70,6 +73,10 @@ beforeEach(() => {
     if (command === "check_agent_readiness") return { state: (store.harnesses as HarnessInfo[]).find((harness) => harness.id === args?.harness)?.available ? "ready" : "missing", checkedAt: null, version: null };
     if (command === "github_repositories") return { status: "ready", repositories: [], truncated: false };
     if (command === "project_start_defaults") return { projectsDir: "/home/me/Projects", suggestedName: "my-project" };
+    if (command === "projects_found") {
+      if (found.fails) throw new Error("could not look");
+      return found.projects;
+    }
     throw new Error(`unexpected command ${command}`);
   });
 });
@@ -616,6 +623,67 @@ describe("recent projects (PRO-130)", () => {
     render(<StartScreen onOpenSettings={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Open alpha" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Not a directory: /code/alpha");
+    expect(sessions.startSessionIn).not.toHaveBeenCalled();
+  });
+});
+
+describe("projects found on this computer", () => {
+  const project = (name: string, lastOpened: string | null) => ({ kind: "git", path: `/code/${name}`, name, lastOpened }) as Project;
+
+  it("shows nothing when the agents record no repository that is not a project already, or cannot be asked", async () => {
+    const view = render(<StartScreen onOpenSettings={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Agents ready" });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("projects_found"));
+    expect(screen.queryByTestId("found-projects")).toBeNull();
+    view.unmount();
+
+    found.fails = true;
+    render(<StartScreen onOpenSettings={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Agents ready" });
+    expect(screen.queryByTestId("found-projects")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("lists what was found under the recent projects, with its path and the agents that know it", async () => {
+    found.projects = [
+      { path: "/code/api", name: "api", agents: ["claude", "codex"] },
+      { path: "/code/web", name: "web", agents: ["codex"] },
+    ];
+    render(<StartScreen onOpenSettings={vi.fn()} />);
+    const list = await screen.findByRole("list", { name: "Found on this computer" });
+    const rows = within(list).getAllByRole("button");
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Add api", "Add web"]);
+    expect(rows[0].textContent).toContain("/code/api");
+    expect(rows[0].textContent).toContain("Claude Code, Codex");
+    expect(rows[1].textContent).toContain("Codex");
+    expect(rows[1].textContent).not.toContain("Claude Code");
+    // Nothing is added by listing.
+    expect(sessions.addProject).not.toHaveBeenCalled();
+  });
+
+  it("adds one and opens its new-session view with one click, and asks again once the projects change", async () => {
+    found.projects = [{ path: "/code/api", name: "api", agents: ["claude"] }];
+    const view = render(<StartScreen onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add api" }));
+    await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/code/api", null));
+    expect(sessions.addProject).toHaveBeenCalledWith("/code/api");
+    expect(setPrefs).toHaveBeenCalledWith({ lastProject: "/code/api" });
+
+    // The project is one now, so the next answer leaves it out and the list goes.
+    const asked = invoke.mock.calls.filter(([command]) => command === "projects_found").length;
+    store.projects = [project("api", "2026-11-19T11:00:00Z")];
+    found.projects = [];
+    view.rerender(<StartScreen onOpenSettings={vi.fn()} />);
+    await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === "projects_found").length).toBe(asked + 1));
+    await waitFor(() => expect(screen.queryByTestId("found-projects")).toBeNull());
+  });
+
+  it("says why when a found folder cannot be added", async () => {
+    found.projects = [{ path: "/code/api", name: "api", agents: ["claude"] }];
+    sessions.addProject.mockRejectedValue(new Error("Not a directory: /code/api"));
+    render(<StartScreen onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add api" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Not a directory: /code/api");
     expect(sessions.startSessionIn).not.toHaveBeenCalled();
   });
 });

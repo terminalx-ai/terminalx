@@ -17,6 +17,7 @@ import {
   Radio,
   Square,
   Volume2,
+  X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
@@ -36,6 +37,8 @@ export interface VoiceModeBarProps {
   onChangeInputMode?: (mode: VoiceInputMode) => void;
   onPushToTalkDown?: () => void;
   onPushToTalkUp?: () => void;
+  /** Optional dismiss handler when mounted as a collapsible drawer above the composer. */
+  onClose?: () => void;
   className?: string;
 }
 
@@ -46,28 +49,28 @@ const PHASE_META: Record<
   idle: {
     label: "Idle",
     announcement: "Voice mode idle",
-    badgeClass: "border-hairline bg-well text-muted-foreground",
+    badgeClass: "border-pill-neutral-border bg-pill-neutral-bg text-pill-neutral-fg",
   },
   listening: {
     label: "Listening",
     announcement: "Voice mode listening for speech",
-    badgeClass: "border-accent/30 bg-accent/10 text-accent",
+    badgeClass: "border-accent/30 bg-accent/12 text-accent",
   },
   processing: {
     label: "Processing",
     announcement: "Processing spoken request",
-    badgeClass: "border-warning/30 bg-warning/10 text-warning",
+    badgeClass: "border-pill-waiting-border bg-pill-waiting-bg text-pill-waiting-fg",
     spin: true,
   },
   speaking: {
     label: "Speaking",
     announcement: "Agent speaking — interrupt anytime",
-    badgeClass: "border-success/30 bg-success/10 text-success",
+    badgeClass: "border-pill-success-border bg-pill-success-bg text-pill-success-fg",
   },
   interrupted: {
     label: "Interrupted",
     announcement: "Agent speech interrupted by barge-in",
-    badgeClass: "border-destructive/30 bg-destructive/10 text-destructive",
+    badgeClass: "border-pill-error-border bg-pill-error-bg text-pill-error-fg",
   },
 };
 
@@ -99,13 +102,13 @@ function engineBadgeMeta(engine: VoiceEngineKind, state: VoiceModeState) {
       title: models
         ? `Local ONNX runtime (${models})`
         : "Local ONNX VAD + STT engine",
-      className: "border-accent/30 bg-accent/10 text-accent",
+      className: "border-accent/30 bg-accent/12 text-accent",
     };
   }
   return {
     label: "OS Speech",
     title: "Operating system speech recognition engine",
-    className: "border-hairline bg-well text-muted-foreground",
+    className: "border-border-subtle bg-surface-subtle text-muted-foreground",
   };
 }
 
@@ -117,6 +120,7 @@ export function VoiceModeBar({
   onChangeInputMode,
   onPushToTalkDown,
   onPushToTalkUp,
+  onClose,
   className,
 }: VoiceModeBarProps) {
   const phaseMeta = PHASE_META[state.phase];
@@ -138,18 +142,26 @@ export function VoiceModeBar({
     <section
       role="region"
       aria-label="Full-duplex voice mode"
+      data-testid="voice-mode-bar"
+      data-voice-phase={state.phase}
       className={cn(
-        "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-surface px-3 py-2 text-xs text-foreground shadow-surface",
+        "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-border-control bg-composer px-3 py-2 text-xs text-foreground shadow-elevated animate-fade-in",
         className,
       )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <Button
-          variant={state.enabled ? "accent" : "outline"}
+          variant="outline"
           size="sm"
           onClick={onToggleActive}
           aria-pressed={state.enabled}
           aria-label={state.enabled ? "Stop voice mode" : "Start voice mode"}
+          className={cn(
+            "shrink-0 rounded-control transition-colors",
+            state.enabled
+              ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-destructive/15 hover:text-destructive"
+              : "border-border-control bg-surface-subtle text-foreground hover:bg-surface-hover",
+          )}
         >
           <Radio className="size-3.5" aria-hidden="true" />
           <span>{state.enabled ? "End Voice" : "Voice Mode"}</span>
@@ -181,7 +193,8 @@ export function VoiceModeBar({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={levelPercent}
-            className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-well sm:block"
+            title={isPtt ? "Hold to talk · release to send" : "Speak naturally · interrupt anytime"}
+            className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-well ring-1 ring-border-subtle sm:block"
           >
             <div
               className="h-full rounded-full bg-accent transition-[width] duration-75"
@@ -194,7 +207,7 @@ export function VoiceModeBar({
           <p
             data-testid="voice-live-subtitle"
             className={cn(
-              "min-w-0 truncate text-xs",
+              "min-w-0 flex-1 truncate text-xs",
               state.error ? "text-destructive" : "text-muted-foreground",
             )}
           >
@@ -206,8 +219,8 @@ export function VoiceModeBar({
       <div className="flex shrink-0 items-center gap-1.5">
         {onChangeInputMode && (
           <Button
-            variant="ghost"
-            size="xs"
+            variant="outline"
+            size="sm"
             onClick={() =>
               onChangeInputMode(isPtt ? "hands-free" : "push-to-talk")
             }
@@ -217,6 +230,10 @@ export function VoiceModeBar({
                 ? "Switch to hands-free voice detection"
                 : "Switch to push-to-talk mode"
             }
+            className={cn(
+              "rounded-control border-border-control bg-surface-subtle text-foreground hover:bg-surface-hover",
+              isPtt && "border-accent/35 bg-accent/10 text-accent hover:bg-accent/15",
+            )}
           >
             {isPtt ? "Push-to-Talk" : "Hands-Free"}
           </Button>
@@ -224,7 +241,7 @@ export function VoiceModeBar({
 
         {state.enabled && isPtt && (
           <Button
-            variant={state.isPushToTalkPressed ? "accent" : "secondary"}
+            variant={state.isPushToTalkPressed ? "accent" : "outline"}
             size="sm"
             disabled={state.isMuted}
             onPointerDown={() => onPushToTalkDown?.()}
@@ -246,6 +263,10 @@ export function VoiceModeBar({
             }}
             aria-pressed={state.isPushToTalkPressed}
             aria-label="Hold to talk"
+            className={cn(
+              "rounded-control",
+              !state.isPushToTalkPressed && "border-border-control bg-surface-subtle hover:bg-surface-hover",
+            )}
           >
             <Mic className="size-3.5" aria-hidden="true" />
             <span>{state.isPushToTalkPressed ? "Talking..." : "Hold to Talk"}</span>
@@ -253,12 +274,16 @@ export function VoiceModeBar({
         )}
 
         <Button
-          variant={state.isMuted ? "destructive" : "secondary"}
+          variant={state.isMuted ? "destructive" : "outline"}
           size="sm"
           onClick={onToggleMute}
           disabled={!state.enabled}
           aria-pressed={state.isMuted}
           aria-label={state.isMuted ? "Unmute microphone" : "Mute microphone"}
+          className={cn(
+            "rounded-control",
+            !state.isMuted && "border-border-control bg-surface-subtle text-foreground hover:bg-surface-hover",
+          )}
         >
           {state.isMuted ? (
             <MicOff className="size-3.5" aria-hidden="true" />
@@ -274,10 +299,27 @@ export function VoiceModeBar({
           onClick={onInterrupt}
           disabled={!canInterrupt}
           aria-label="Interrupt agent speech"
+          className={cn(
+            "rounded-control",
+            !canInterrupt && "border-border-control bg-surface-subtle text-muted-foreground",
+          )}
         >
           <Square className="size-3.5" aria-hidden="true" />
           <span>Interrupt</span>
         </Button>
+
+        {onClose && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={onClose}
+            aria-label="Hide voice mode bar"
+            title="Hide voice mode bar"
+            data-testid="voice-mode-close"
+          >
+            <X className="size-3" aria-hidden="true" />
+          </Button>
+        )}
       </div>
     </section>
   );

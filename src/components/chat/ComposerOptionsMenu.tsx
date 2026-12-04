@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, AtSign, Bookmark, Check, Ellipsis, Link2, MessageCircleQuestion, Mic, Paperclip, Shield, Sparkles } from "@/icons";
+import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, Check, Ellipsis, Link2, MessageCircleQuestion, Mic, Paperclip, Shield, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -40,6 +40,9 @@ export function ComposerOptionsMenu({
   onRestoreStash,
   onToggleSideQuestion,
   sideQuestionOpen = false,
+  onToggleVoiceMode,
+  voiceModeActive = false,
+  voiceBarOpen = false,
 }: {
   disabled?: boolean;
   narrow?: boolean;
@@ -63,6 +66,9 @@ export function ComposerOptionsMenu({
   onRestoreStash?: () => void;
   onToggleSideQuestion?: () => void;
   sideQuestionOpen?: boolean;
+  onToggleVoiceMode?: () => void;
+  voiceModeActive?: boolean;
+  voiceBarOpen?: boolean;
 }) {
   const menu = useRowMenu();
   const hasComposerEntries = Boolean(
@@ -71,9 +77,10 @@ export function ComposerOptionsMenu({
       (hasSnippets && onOpenSnippets) ||
       onStashDraft ||
       (stashedCount > 0 && onRestoreStash) ||
-      onToggleSideQuestion,
+      onToggleSideQuestion ||
+      (onToggleVoiceMode && (voiceModeActive || voiceBarOpen)),
   );
-  const hasOverflowEntries = Boolean(narrow && (onMentionFile || onAttachFiles || onOpenAiEditor || onToggleDictate));
+  const hasOverflowEntries = Boolean(narrow && (onMentionFile || onAttachFiles || onOpenAiEditor || onToggleDictate || onToggleVoiceMode));
   if (!hasComposerEntries && !hasOverflowEntries) return null;
 
   return (
@@ -135,6 +142,13 @@ export function ComposerOptionsMenu({
           <DropdownMenuItem onSelect={onToggleSideQuestion} data-testid="composer-option-side-question">
             <MessageCircleQuestion aria-hidden />
             <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
+          </DropdownMenuItem>
+        )}
+        {onToggleVoiceMode && (
+          <DropdownMenuItem onSelect={onToggleVoiceMode} data-testid="composer-option-voice-mode">
+            <AudioLines aria-hidden className={voiceModeActive ? "text-accent" : undefined} />
+            <span className="flex-1">{voiceBarOpen || voiceModeActive ? "Hide voice mode" : "Voice mode"}</span>
+            {voiceModeActive && <Check aria-hidden className="size-3.5 text-accent" />}
           </DropdownMenuItem>
         )}
         {hasOverflowEntries && (

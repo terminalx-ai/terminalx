@@ -42,7 +42,7 @@ console.log("RESULT " + JSON.stringify({ calls, error, results, summary: results
 def scenario(outcomes, times=None, path=RUN_ALL, alone=()):
     """Run `rerunFailed` over first runs of `outcomes` ({name: [ok, ok again, ...]}), the names in `alone` as checks
     that ran by themselves. Returns (result, log)."""
-    done = subprocess.run(["node", "--input-type=module", "-e", SCENARIO, json.dumps([path.as_uri(), outcomes, times, list(alone)])], cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["node", "--input-type=module", "-e", SCENARIO, json.dumps([path.as_uri(), outcomes, times, list(alone)])], cwd=ROOT, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     line = next(line for line in done.stdout.splitlines() if line.startswith("RESULT "))
     return json.loads(line.removeprefix("RESULT ")), done.stdout
@@ -50,14 +50,14 @@ def scenario(outcomes, times=None, path=RUN_ALL, alone=()):
 
 def node(script):
     """What a module script prints, as JSON."""
-    done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
 
 def reruns_here(platform, only=None):
     script = f"const {{ rerunsHere }} = await import({json.dumps(RUN_ALL.as_uri())}); console.log(rerunsHere({json.dumps({'platform': platform, 'only': only})}));"
-    done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return int(done.stdout.strip())
 
@@ -177,7 +177,7 @@ class WebKitRerunTest(unittest.TestCase):
         ])
 
     def test_more_than_one_rerun_is_rejected(self):
-        source = RUN_ALL.read_text()
+        source = RUN_ALL.read_text(encoding="utf-8")
         self.assertRegex(source, r"\nexport const reruns = 1;\n")
         loosened = [
             # The number raised: run-all then refuses it, or allows a third run.
@@ -193,7 +193,7 @@ class WebKitRerunTest(unittest.TestCase):
                 self.assertNotEqual(changed, source, "the edit applies")
                 with tempfile.TemporaryDirectory() as folder:
                     copy = Path(folder) / "run-all.mjs"
-                    copy.write_text(changed)
+                    copy.write_text(changed, encoding="utf-8")
                     with self.assertRaises(AssertionError):
                         validate_one_rerun(copy)
 

@@ -62,13 +62,13 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
   );
   const headerClass = "flex w-full min-w-0 items-center gap-2 px-4 py-2 font-mono text-xs text-muted-foreground";
   return (
-    <section className={cn(!first && "border-t border-hairline")} data-testid="permission-diff-file" aria-label={to ? `${name} → ${to}` : name}>
+    <section className={cn(!first && "border-t border-border-subtle")} data-testid="permission-diff-file" aria-label={to ? `${name} → ${to}` : name}>
       {opens ? (
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className={cn(headerClass, "outline-none hover:bg-veil-card focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40")}
+          className={cn(headerClass, "outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40")}
         >
           {header}
         </button>
@@ -77,7 +77,7 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
       )}
       {open && file.note && <p className="px-4 pb-1.5 text-xs text-warning">{file.note}</p>}
       {open && shown.length > 0 && (
-        <div className="border-t border-hairline py-1 font-mono text-xs leading-[1.5]">
+        <div className="border-t border-border-subtle py-1 font-mono text-xs leading-[1.5]">
           {shown.map((line, i) => (
             <Row key={i} line={line} no={numbered ? i + 1 : null} />
           ))}

@@ -24,3 +24,17 @@ describe("prUrl (PRO-255)", () => {
     expect(openPrTargetLabel("graphite")).toBe("Open in Graphite");
   });
 });
+
+describe("prUrl on GitLab", () => {
+  const mr = "https://gitlab.com/acme/platform/app/-/merge_requests/7";
+
+  it("names the forge on the button, GitHub unchanged", () => {
+    expect(openPrTargetLabel("github", "github")).toBe("Open on GitHub");
+    expect(openPrTargetLabel("graphite", "github")).toBe("Open in Graphite");
+    expect(openPrTargetLabel("github", "gitlab")).toBe("Open on GitLab");
+    expect(openPrTargetLabel("linear", "gitlab")).toBe("Open in Linear");
+    // Graphite reviews GitHub's pull requests only: a merge request opens on GitLab.
+    expect(openPrTargetLabel("graphite", "gitlab")).toBe("Open on GitLab");
+    expect(prExternalUrl(mr, "graphite")).toBe(mr);
+  });
+});

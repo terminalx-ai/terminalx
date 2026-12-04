@@ -69,7 +69,7 @@ Usage:
       [--title TEXT] [--name NAME] [--experimental-codex-stdio] [--report] [--parent SESSION|--no-parent]
       [--worktree|--on-main] [--model MODEL] [--effort EFFORT] [--mode MODE] [--account ACCOUNT] [--json]
   terminalx sessions create --project PROJECT --agent AGENT --issue ISSUE [--prompt TEXT]
-      [--provider github|linear] [--auto-merge|--no-auto-merge]
+      [--provider github|linear|jira] [--auto-merge|--no-auto-merge]
       [--resolve-conflicts|--no-resolve-conflicts] [--no-pipeline]
       [--title TEXT] [--name NAME] [--on-main] [--parent SESSION|--no-parent]
       [--model MODEL] [--effort EFFORT] [--mode MODE] [--account ACCOUNT] [--json]
@@ -140,9 +140,9 @@ Usage:
   terminalx worktrees rename WORKTREE --name NAME [--project PROJECT] [--json]
   terminalx worktrees delete WORKTREE [--project PROJECT] --dry-run [--sessions ID,ID] [--json]
   terminalx worktrees delete WORKTREE [--project PROJECT] --yes [--sessions ID,ID] [--force] [--json]
-  terminalx issues list --project PROJECT [--provider github|linear]
+  terminalx issues list --project PROJECT [--provider github|linear|jira]
       [--assigned-to-me] [--team ID] [--search TEXT] [--json]
-  terminalx issues view ISSUE [--project PROJECT] [--provider github|linear] [--comments] [--json]
+  terminalx issues view ISSUE [--project PROJECT] [--provider github|linear|jira] [--comments] [--json]
   terminalx issues comment ISSUE --body TEXT|--body-file PATH [--project PROJECT] [--json]
   terminalx issues status ISSUE --to STATE [--reason completed|not_planned] [--project PROJECT] [--json]
   terminalx issues assign ISSUE (--to USER... | --me | --none) [--project PROJECT] [--json]
@@ -1473,8 +1473,12 @@ fn parse_issues(tokens: &mut Tokens, stdin: &mut dyn FnMut() -> Result<String, C
         return Err(invalid(format!("Unknown issues command {command}. Use list, view, comment, status, assign, label or create.")));
     }
     let provider = tokens.option("--provider")?;
-    if let Some(provider) = provider.as_deref().filter(|provider| !matches!(*provider, "github" | "linear")) {
-        return Err(invalid(format!("--provider takes github or linear, not {provider}.")));
+    if let Some(provider) = provider.as_deref().filter(|provider| !matches!(*provider, "github" | "linear" | "jira")) {
+        return Err(invalid(format!("--provider takes github, linear or jira, not {provider}.")));
+    }
+    // Jira is read only.
+    if provider.as_deref() == Some("jira") && command != "view" {
+        return Err(invalid(crate::issues::jira::READ_ONLY));
     }
     let mut params = json!({"provider": provider});
     if command == "create" {
@@ -1536,7 +1540,11 @@ fn parse_issues(tokens: &mut Tokens, stdin: &mut dyn FnMut() -> Result<String, C
     }
     if command != "create" {
         let issue = tokens.required_front("issue")?;
-        let (provider, _) = crate::issues::parse_issue_reference(&issue, params["provider"].as_str()).map_err(invalid)?;
+        // The app holds the Jira site; here a browse link is read on its own site, and the app checks it.
+        let (provider, _) = crate::issues::parse_issue_reference_on(&issue, params["provider"].as_str(), || crate::issues::jira::link_site(&issue)).map_err(invalid)?;
+        if provider == "jira" && command != "view" {
+            return Err(invalid(crate::issues::jira::READ_ONLY));
+        }
         if provider == "linear" && !params["reason"].is_null() {
             return Err(invalid("--reason is for closing a GitHub issue; a Linear issue moves to one of its team's states."));
         }
@@ -2969,11 +2977,37 @@ mod tests {
         assert!(issue_error(&["issues", "view"]).contains("Missing issue"));
         assert!(issue_error(&["issues", "view", "not an issue"]).contains("is not an issue"));
         assert!(issue_error(&["issues", "view", "PRO-42", "--provider", "github"]).contains("is a Linear issue"));
-        assert!(issue_error(&["issues", "view", "12", "--provider", "jira"]).contains("github or linear"));
+        assert!(issue_error(&["issues", "view", "12", "--provider", "gitlab"]).contains("github, linear or jira"));
+        assert!(issue_error(&["issues", "view", "12", "--provider", "jira"]).contains("is a GitHub issue"));
         assert!(issue_error(&["issues", "view", "12", "13"]).contains("Unexpected argument 13"));
         assert!(issue_error(&["issues", "close", "12"]).contains("Unknown issues command close"));
         // The list keeps its exact request.
         assert_eq!(rpc_of(&["issues", "list", "--project", "raccoon"]).1, json!({"project": "raccoon", "provider": null, "assignedToMe": false, "team": null, "search": null}));
+    }
+
+    #[test]
+    fn jira_issues_are_listed_and_viewed_but_never_changed_from_the_command_line() {
+        assert_eq!(
+            rpc_of(&["issues", "list", "--project", "raccoon", "--provider", "jira", "--team", "ENG", "--assigned-to-me"]).1,
+            json!({"project": "raccoon", "provider": "jira", "assignedToMe": true, "team": "ENG", "search": null})
+        );
+        let (command, params, _) = issue_rpc(&["issues", "view", "ENG-42", "--provider", "jira"]);
+        assert_eq!((command.as_str(), params), ("issues.view", json!({"issue": "ENG-42", "provider": "jira", "project": null, "comments": false})));
+        // A browse link is read on its own site here; the app checks it against the connected one.
+        let (_, params, _) = issue_rpc(&["issues", "view", "https://acme.atlassian.net/browse/ENG-42"]);
+        assert_eq!(params["issue"], json!("https://acme.atlassian.net/browse/ENG-42"));
+        for write in [
+            &["issues", "comment", "ENG-42", "--provider", "jira", "--body", "x"][..],
+            &["issues", "status", "ENG-42", "--provider", "jira", "--to", "Done"],
+            &["issues", "assign", "ENG-42", "--provider", "jira", "--me"],
+            &["issues", "label", "ENG-42", "--provider", "jira", "--add", "bug"],
+            &["issues", "create", "--provider", "jira", "--project", "raccoon", "--title", "x"],
+            &["issues", "comment", "https://acme.atlassian.net/browse/ENG-42", "--body", "x"],
+        ] {
+            assert_eq!(issue_error(write), "Jira issues are read-only in TerminalX.", "{write:?}");
+        }
+        let (_, params, _) = rpc_of(&["sessions", "create", "--project", "raccoon", "--agent", "codex", "--issue", "ENG-42", "--provider", "jira", "--no-pipeline"]);
+        assert_eq!((&params["issue"], &params["provider"]), (&json!("ENG-42"), &json!("jira")));
     }
 
     fn a_comment_comes_from_the_command_line_a_file_or_standard_input() {

@@ -378,4 +378,39 @@ describe("continuing on another account", () => {
     expect(button.disabled).toBe(true);
     expect(screen.getByTestId("account-switch-error").textContent).toContain("Wait for the turn to end");
   });
+
+  it("mounts SecretRequestCard in RecoveryBanner for pending 1Password secret requests with Stop session and never leaks raw secrets", () => {
+    const leaked = "sk_live_RECOVERY_BANNER_MUST_NOT_LEAK";
+    const secretAsk: PendingAsk = {
+      seq: 2,
+      kind: "permission",
+      requestId: "sec-banner-1",
+      toolUseId: "tu-sec-banner",
+      toolName: "secret_request",
+      input: {
+        opUri: "op://Engineering/Stripe/API/secret_key",
+        envVar: "STRIPE_API_KEY",
+        command: "pnpm deploy:prod",
+        reason: "Inject deploy key",
+        requestedScopes: ["secrets:read"],
+        parentScopes: ["secrets:read", "deploy:prod"],
+        secret: leaked,
+        value: leaked,
+      },
+      options: [
+        { id: "allow_once", kind: "allow_once", label: "Allow" },
+        { id: "deny", kind: "deny", label: "Deny" },
+      ],
+    };
+    const p = props();
+    const { container } = render(<RecoveryBanner {...p} waiting asks={[secretAsk]} />);
+    expect(screen.getByTestId("secret-request-approval")).toBeTruthy();
+    expect(screen.getByTestId("secret-request-card")).toBeTruthy();
+    expect(screen.getByTestId("secret-request-scopes").textContent).toContain("secrets:read");
+    expect(container.textContent).not.toContain(leaked);
+    fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
+    expect(p.onStop).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(p.onPermission).toHaveBeenCalledWith("sec-banner-1", "deny");
+  });
 });

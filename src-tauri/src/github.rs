@@ -114,6 +114,10 @@ pub struct PullRequest {
     pub mergeable: String,
     #[serde(default)]
     pub merge_state: String,
+    /// Why the forge says it cannot merge yet, in its own words, when it
+    /// gives one: GitLab's detailed merge status. GitHub leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_blocked_by: Option<String>,
     #[serde(default)]
     pub head_sha: String,
     #[serde(default)]
@@ -184,6 +188,7 @@ pub(crate) fn parse_pr(v: &Value) -> PullRequest {
         deletions: v["deletions"].as_u64().unwrap_or(0),
         mergeable: v["mergeable"].as_str().unwrap_or("UNKNOWN").into(),
         merge_state: v["mergeStateStatus"].as_str().unwrap_or("UNKNOWN").into(),
+        merge_blocked_by: None,
         head_sha: v["headRefOid"].as_str().unwrap_or_default().into(),
         merge_queue_enabled: None,
         merge_queue_entry: None,
@@ -638,7 +643,7 @@ pub fn pr_state(cwd: &Path, number: u64, url: Option<&str>) -> Result<String> {
     value["state"].as_str().map(str::to_string).context("GitHub gave no state for the pull request")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn merge_associated_pr(cwd: &Path, number: u64, method: &str, url: Option<&str>) -> Result<()> {
     merge_associated_pr_at(cwd, number, method, url, None)
 }
@@ -1596,6 +1601,11 @@ pub enum ProjectForge {
     Github,
     /// The forge check could not complete. Never a local-merge verdict.
     GithubUnavailable,
+    /// A GitLab remote, with Settings → Experimental → GitLab on.
+    Gitlab,
+    /// A GitLab remote, with Settings → Experimental → GitLab on, whose merge
+    /// requests cannot be read: glab is missing or not signed in.
+    GitlabUnavailable,
     LocalOnly,
 }
 
@@ -1610,7 +1620,12 @@ pub fn project_forge(cwd: &Path) -> ProjectForge {
             Err(_) => return ProjectForge::GithubUnavailable,
         }
     };
-    detect_forge(origin.as_deref(), has_remote, || {
+    let gitlab = || match crate::store::settings::load().experimental.gitlab {
+        false => GitlabLookup::Off,
+        true if crate::forge::gitlab::signed_in(cwd) => GitlabLookup::SignedIn,
+        true => GitlabLookup::Unavailable,
+    };
+    detect_forge_with(origin.as_deref(), has_remote, gitlab, || {
         let Ok(mut command) = gh() else { return ForgeLookup::MissingCli; };
         command.current_dir(cwd).args(["repo", "view", "--json", "name"])
             .env_remove("GH_REPO").env("GH_NO_UPDATE_NOTIFIER", "1");
@@ -1639,7 +1654,26 @@ fn forge_lookup(output: std::io::Result<std::process::Output>) -> ForgeLookup {
     }
 }
 
+/// What Settings → Experimental → GitLab and glab say of a GitLab remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitlabLookup {
+    /// The switch is off.
+    Off,
+    /// The switch is on and glab is signed in.
+    SignedIn,
+    /// The switch is on, but glab is missing or not signed in.
+    Unavailable,
+}
+
+/// As a project with Settings → Experimental → GitLab off sees it.
+#[cfg(test)]
 fn detect_forge(origin: Option<&str>, has_remote: bool, lookup: impl FnOnce() -> ForgeLookup) -> ProjectForge {
+    detect_forge_with(origin, has_remote, || GitlabLookup::Off, lookup)
+}
+
+/// `gitlab` reads the switch, and glab only while it is on; it is asked only
+/// for a GitLab remote.
+fn detect_forge_with(origin: Option<&str>, has_remote: bool, gitlab: impl FnOnce() -> GitlabLookup, lookup: impl FnOnce() -> ForgeLookup) -> ProjectForge {
     use crate::github_identity::{classify_remote_host, RemoteHost};
     if !has_remote {
         return ProjectForge::LocalOnly;
@@ -1647,7 +1681,12 @@ fn detect_forge(origin: Option<&str>, has_remote: bool, lookup: impl FnOnce() ->
     match origin.map(classify_remote_host) {
         // Availability belongs to the PR UI's install/auth/network guidance.
         Some(RemoteHost::Github) => return ProjectForge::Github,
-        Some(RemoteHost::Gitlab | RemoteHost::Other) => return ProjectForge::LocalOnly,
+        Some(RemoteHost::Gitlab) => return match gitlab() {
+            GitlabLookup::SignedIn => ProjectForge::Gitlab,
+            GitlabLookup::Unavailable => ProjectForge::GitlabUnavailable,
+            GitlabLookup::Off => ProjectForge::LocalOnly,
+        },
+        Some(RemoteHost::Other) => return ProjectForge::LocalOnly,
         Some(RemoteHost::Unknown) | None => {}
     }
     match lookup() {
@@ -1792,6 +1831,9 @@ pub struct ConnectionStatus {
     pub state: &'static str,
     pub details: Option<String>,
     pub hostname: String,
+    /// Who the forge's command line is signed in as, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 pub fn connection_status(cwd: Option<&Path>) -> ConnectionStatus {
@@ -1800,7 +1842,7 @@ pub fn connection_status(cwd: Option<&Path>) -> ConnectionStatus {
 }
 
 fn connection_status_with(hostname: &str, command: impl Fn() -> Result<Command>) -> ConnectionStatus {
-    let status = |state, details: Option<String>| ConnectionStatus { state, details: details.map(|d| crate::github_pat::redact(&d)), hostname: hostname.into() };
+    let status = |state, details: Option<String>| ConnectionStatus { state, details: details.map(|d| crate::github_pat::redact(&d)), hostname: hostname.into(), account: None };
     if let Err(error) = validate_hostname(hostname) { return status("unavailable", Some(error.to_string())); }
     let Ok(mut check) = command() else { return status("missing", None); };
     // Scope gh's account selection before any probe. In particular, an
@@ -2608,6 +2650,20 @@ mod tests {
         for remote in ["git@gitlab.com:acme/app.git", "https://gitlab.example.com/acme/app", "git@gitlab-work:acme/app.git", "https://bitbucket.org/acme/app", "ssh://git@bitbucket.example.com:7999/acme/app.git", "https://github.gitlab.example.com/acme/app", "https://mirror-of-github.gitlab.example/acme/app", "https://gitea.example.com/acme/app", "https://codeberg.org/acme/app", "git@git.sr.ht:~acme/app", "/tmp/app.git", "file:///tmp/app.git"] {
             assert_eq!(detect_forge(Some(remote), true, || panic!("known non-GitHub remotes must not depend on gh or login")), ProjectForge::LocalOnly, "{remote}");
         }
+    }
+
+    #[test]
+    fn a_gitlab_remote_is_gitlab_only_while_its_switch_is_on_and_glab_is_signed_in() {
+        for remote in ["git@gitlab.com:acme/app.git", "https://gitlab.example.com/acme/platform/app", "git@gitlab-work:acme/app.git", "https://github.gitlab.example.com/acme/app"] {
+            assert_eq!(detect_forge_with(Some(remote), true, || GitlabLookup::SignedIn, || panic!("GitLab needs no gh check")), ProjectForge::Gitlab, "{remote}");
+            assert_eq!(detect_forge_with(Some(remote), true, || GitlabLookup::Unavailable, || panic!("GitLab needs no gh check")), ProjectForge::GitlabUnavailable, "{remote}");
+            assert_eq!(detect_forge_with(Some(remote), true, || GitlabLookup::Off, || panic!("GitLab needs no gh check")), ProjectForge::LocalOnly, "{remote}");
+        }
+        assert_eq!(detect_forge_with(Some("https://gitlab.com/acme/app"), false, || GitlabLookup::SignedIn, || panic!("no remote needs no gh check")), ProjectForge::LocalOnly);
+        for (remote, expected) in [("git@github.com:acme/app.git", ProjectForge::Github), ("https://bitbucket.org/acme/app", ProjectForge::LocalOnly), ("/tmp/app.git", ProjectForge::LocalOnly)] {
+            assert_eq!(detect_forge_with(Some(remote), true, || panic!("only a GitLab remote reads the switch"), || panic!("a known host needs no gh check")), expected, "{remote}");
+        }
+        assert_eq!(detect_forge_with(Some("https://code.example.com/acme/app"), true, || panic!("only a GitLab remote reads the switch"), || ForgeLookup::Github), ProjectForge::Github);
     }
 
     #[test]

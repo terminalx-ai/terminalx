@@ -414,7 +414,10 @@ describe("Settings dismissal", () => {
     render(<SettingsPage initialTab="appearance" onBack={onBack} />);
 
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    const back = screen.getByRole("button", { name: "Back to app" });
+    expect(back.className).toContain("whitespace-nowrap");
+    expect(back.className).toContain("shrink-0");
+    fireEvent.click(back);
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 

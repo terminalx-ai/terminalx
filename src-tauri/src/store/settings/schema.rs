@@ -45,6 +45,9 @@ pub(crate) enum Rule {
     BoolOrNull,
     /// Fixed remote -> local port mappings (PRO-189).
     FixedPortMappings,
+    /// The ACP agents a person added (`super::CustomAgent`): each an object of
+    /// strings, with `args` a list of strings and `env` an object of strings.
+    CustomAgents,
 }
 
 pub(crate) struct Constraint {
@@ -126,6 +129,16 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     cap("orchestrator.projects.*.budgetPoints", 100.0, PERCENT),
     cap("orchestrator.windowCeiling", 100.0, PERCENT),
     cap("orchestrator.projects.*.windowCeiling", 100.0, PERCENT),
+    // PRO-624: Swarm Mode defaults.
+    Constraint { key: "orchestrator.swarmCoordinatorModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.swarmWorkerModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    one_of("orchestrator.swarmWorkspaceMode", &super::SWARM_WORKSPACE_MODES),
+    whole(
+        "orchestrator.swarmMaxMembers",
+        super::MIN_SWARM_MAX_MEMBERS,
+        super::MAX_SWARM_MAX_MEMBERS,
+        "expected a number of swarm members from 2 to 16",
+    ),
     whole("floating.retentionDays", 0, super::MAX_RETENTION_DAYS, "expected days from 0 to 3650"),
     // Turned off is written as null, and null is not "use the default".
     Constraint { key: "floating.shortcut", rule: Rule::StringOrNull, why: "expected a string" },
@@ -142,6 +155,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
         rule: Rule::FixedPortMappings,
         why: "expected fixed port mappings with ports from 1 to 65535 and no duplicates",
     },
+    Constraint { key: "agents.custom", rule: Rule::CustomAgents, why: "expected a list of agents, each with a name, a command, a list of args and an env object of strings" },
     whole(
         "terminal.scrollbackMb",
         super::MIN_TERMINAL_SCROLLBACK_MB,
@@ -197,6 +211,14 @@ impl Rule {
                 }
                 true
             }
+            Rule::CustomAgents => value.as_array().is_some_and(|items| items.iter().all(|item| item.as_object().is_some_and(|agent| agent.iter().all(|(key, field)| match key.as_str() {
+                "id" | "name" | "command" => field.is_string(),
+                // Written by earlier development builds, and not read.
+                "approved" => true,
+                "args" => field.as_array().is_some_and(|args| args.iter().all(Value::is_string)),
+                "env" => field.as_object().is_some_and(|env| env.values().all(Value::is_string)),
+                _ => false,
+            })))),
         }
     }
 }
@@ -255,6 +277,21 @@ pub(crate) mod generator {
                             "remotePort": {"type": "integer", "minimum": 1, "maximum": 65535},
                             "localPort": {"type": "integer", "minimum": 1, "maximum": 65535},
                             "note": {"type": "string"}
+                        }
+                    }
+                }),
+                Rule::CustomAgents => json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "id": {"type": "string"},
+                            "name": {"type": "string"},
+                            "command": {"type": "string"},
+                            "args": {"type": "array", "items": {"type": "string"}},
+                            "env": {"type": "object", "additionalProperties": {"type": "string"}},
+                            "approved": {"description": "Not read: approvals are kept outside this file."}
                         }
                     }
                 }),

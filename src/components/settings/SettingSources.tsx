@@ -131,9 +131,9 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
   const reveal = () => void prepare().then(() => revealSettingsPath(current.path, current.displayPath), (error: unknown) => showError(`Couldn’t create ${current.displayPath}`, error));
   const copy = () => void copyText(current.path).catch((error: unknown) => showError("Couldn’t copy the path", error));
   const openIn = (index: number) => { const app = OPEN_IN[index]; if (!app) return; if (app.editor) open(current, app.editor); else reveal(); };
-  const part = "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-xs outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
+  const part = "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const targets = [user, ...ordered];
-  return <div data-open-settings-file="" className={cn("flex min-w-0 items-stretch overflow-hidden rounded-md hairline", broken ? "text-destructive" : "text-foreground", menu && "bg-veil-raised")}>
+  return <div data-open-settings-file="" className={cn("flex min-w-0 items-stretch overflow-hidden rounded-control border border-border-control bg-surface-subtle", broken ? "text-destructive" : "text-foreground", menu && "bg-surface-hover")}>
     <button type="button" onClick={() => open(current)} className={cn(part, "min-w-0 gap-1.5 px-2.5 [&_svg]:size-3.5 [&_svg]:shrink-0")}>
       <FileJson aria-hidden className={broken ? "text-destructive" : "text-muted-foreground"} />
       {/* A long path is cut, never the strip's other buttons (the window's own, on Windows and Linux). */}
@@ -220,7 +220,7 @@ export function CantSaveToast({ settingTitle }: {
     reset.current = window.setTimeout(() => setCopy("idle"), 2000);
   };
   // In the window's notice column with the toasts, so the two never land on each other (#1499).
-  return <InNoticeColumn><div role="alert" aria-labelledby="cant-save-title" data-cant-save="" className="pointer-events-auto flex w-full items-start gap-2.5 rounded-xl bg-popover p-3 text-sm text-card-foreground shadow-surface hairline animate-fade-in">
+  return <InNoticeColumn><div role="alert" aria-labelledby="cant-save-title" data-cant-save="" className="pointer-events-auto flex w-full items-start gap-2.5 rounded-xl bg-popover p-3.5 text-sm text-card-foreground tx-elevated animate-fade-in">
     <AlertCircle aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
     <div className="min-w-0 flex-1">
       <div id="cant-save-title" className="font-medium">{title}</div>
@@ -252,8 +252,8 @@ export const LAYERED_BADGES: readonly SourceBadgeKind[] = ["managed", "project",
 /** The badges a page can show, and what each means. Only badges this build produces are listed. */
 export function BadgeLegend({ kinds }: { kinds: readonly SourceBadgeKind[] }) {
   if (!kinds.length) return null;
-  return <section aria-label="Badges" className="mt-8 rounded-lg p-4 hairline">
-    <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-faint">Badges</h3>
+  return <section aria-label="Badges" className="tx-card-calm mt-8 p-4">
+    <h3 className="mb-2.5 text-2xs font-medium uppercase tracking-[0.07em] text-faint">Badges</h3>
     <ul className="flex flex-col gap-2">
       {kinds.map((kind) => <li key={kind} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><SourceBadge kind={kind} />{LEGEND[kind]}</li>)}
     </ul>

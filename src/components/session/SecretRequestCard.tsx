@@ -1,7 +1,9 @@
-import { useId, useRef, useState } from "react";
-import { EyeOff, KeyRound } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
+import { EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
+import { cn } from "@/lib/cn";
+import type { ToolCall } from "@/lib/transcript";
 
 export type SecretRequestCardState = "pending" | "approved" | "denied" | "expired";
 
@@ -45,10 +47,25 @@ export interface SecretRequestCardProps {
   readonly request: SecretRequestCardData;
   /** Missing or unrecognized state renders as unavailable, never implicitly pending. */
   readonly state?: SecretRequestCardState;
+  readonly busy?: boolean;
+  readonly blockedReason?: string | null;
+  readonly aside?: ReactNode;
+  readonly meta?: string | null;
+  readonly scopes?: readonly string[];
   readonly onApprove?: (requestId: string) => void;
   readonly onDeny?: (requestId: string) => void;
   readonly onDecision?: (decision: SecretRequestDecision) => void;
 }
+
+export interface ParsedOpSecretUri {
+  readonly vault: string;
+  readonly item: string;
+  readonly section?: string;
+  readonly field: string;
+}
+
+const SECRET_REQUEST_TOOL_RE =
+  /^(?:secret_request|secretrequest|inject_secret|1password_secret|onepassword_secret|op_secret_request|terminalx_secrets\.secret_request|terminalx\.secret\.(?:request|inject)|mcp__[a-z0-9_-]*(?:secret|1password|terminalx)[a-z0-9_-]*__(?:secret_request|inject_secret))$/i;
 
 const FORBIDDEN_ENV_VARS = new Set([
   "BASH_ENV",
@@ -95,10 +112,120 @@ export function isValidOpSecretUri(uri: unknown): uri is string {
   );
 }
 
+/** Parses a validated `op://<vault>/<item>[/<section>]/<field>` reference into safe display segments. */
+export function parseOpSecretUri(uri: unknown): ParsedOpSecretUri | null {
+  if (!isValidOpSecretUri(uri)) return null;
+  const segments = uri.slice(5).split("/");
+  if (segments.length === 3) {
+    return { vault: segments[0], item: segments[1], field: segments[2] };
+  }
+  return { vault: segments[0], item: segments[1], section: segments[2], field: segments[3] };
+}
+
 /** Validates a POSIX target env var identifier and rejects protected loader/shell variables. */
 export function isValidTargetEnvVar(name: unknown): name is string {
   if (typeof name !== "string" || !ENV_VAR_RE.test(name)) return false;
   return !FORBIDDEN_ENV_VARS.has(name.toUpperCase());
+}
+
+/** Whether a tool name explicitly identifies a 1Password secret injection request. */
+export function isSecretRequestToolName(toolName?: string | null): boolean {
+  if (typeof toolName !== "string") return false;
+  return SECRET_REQUEST_TOOL_RE.test(toolName.trim());
+}
+
+function readRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readStringField(record: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) return value;
+  }
+  return "";
+}
+
+/** Reconstructs an `op://` URI from either a string field or Rust's serialized `OpSecretRef`. */
+function extractOpUri(record: Record<string, unknown>): string {
+  const direct = readStringField(record, "opUri", "op_uri", "secretUri", "secret_uri");
+  if (direct) return direct;
+  const ref = readRecord(record.secretRef ?? record.secret_ref);
+  if (!ref) return "";
+  const vault = readStringField(ref, "vault");
+  const item = readStringField(ref, "item");
+  const section = readStringField(ref, "section");
+  const field = readStringField(ref, "field");
+  if (!vault || !item || !field) return "";
+  return section ? `op://${vault}/${item}/${section}/${field}` : `op://${vault}/${item}/${field}`;
+}
+
+function parseRequestState(raw: unknown, fallback: SecretRequestCardState, expiresAtMs?: unknown): SecretRequestCardState {
+  const status = typeof raw === "string"
+    ? raw
+    : typeof readRecord(raw)?.status === "string"
+      ? String(readRecord(raw)?.status)
+      : null;
+  if (status === "approved" || status === "denied" || status === "expired" || status === "pending") {
+    if (status === "pending" && typeof expiresAtMs === "number" && Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
+      return "expired";
+    }
+    return status;
+  }
+  if (fallback === "pending" && typeof expiresAtMs === "number" && Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
+    return "expired";
+  }
+  return fallback;
+}
+
+/**
+ * Extracts allowlisted metadata from a historical/in-flight 1Password secret tool call so
+ * `ToolCallRow` renders `SecretRequestCard` and never exposes raw tool result text.
+ */
+export function extractSecretRequestFromToolCall(
+  call: ToolCall,
+  fallbackAgent?: string,
+): { readonly data: SecretRequestCardData; readonly state: SecretRequestCardState } | null {
+  const input = readRecord(call.input);
+  const byToolName = isSecretRequestToolName(call.name);
+  const opUri = input ? extractOpUri(input) : "";
+  const envVar = input ? readStringField(input, "envVar", "env_var", "targetEnvVar", "target_env_var") : "";
+  if (!byToolName && !(opUri && envVar)) return null;
+
+  const command = (input ? readStringField(input, "command", "cmd") : "") || call.title?.trim() || "";
+  const reason = (input ? readStringField(input, "reason", "justification", "description") : "") || "";
+  const requestingAgent = (input ? readStringField(input, "requestingAgent", "requesting_agent", "agent") : "")
+    || call.subagent?.label?.trim()
+    || fallbackAgent?.trim()
+    || undefined;
+  const requestId = (input ? readStringField(input, "requestId", "request_id") : "") || call.callId;
+
+  let derived: SecretRequestCardState = "pending";
+  if (call.result) {
+    if (call.result.isError) {
+      derived = /expir/i.test(call.result.text) ? "expired" : "denied";
+    } else {
+      derived = "approved";
+    }
+  } else if (call.abandoned) {
+    derived = "expired";
+  }
+
+  const state = parseRequestState(input?.status, derived, input?.expiresAtMs ?? input?.expires_at_ms);
+
+  return {
+    data: Object.freeze({
+      requestId,
+      opUri,
+      envVar,
+      command,
+      reason,
+      ...(requestingAgent ? { requestingAgent } : {}),
+    }),
+    state,
+  };
 }
 
 function escapeUntrusted(value: unknown): string {
@@ -116,9 +243,21 @@ const STATUS_LABELS: Record<SecretRequestCardState, string> = {
   expired: "Expired",
 };
 
+const STATE_PILL_CLASS: Record<SecretRequestCardState, string> = {
+  pending: "tx-pill-waiting",
+  approved: "tx-pill-success",
+  denied: "tx-pill-error",
+  expired: "tx-pill-neutral",
+};
+
 export function SecretRequestCard({
   request,
   state,
+  busy: externalBusy = false,
+  blockedReason = null,
+  aside,
+  meta = null,
+  scopes,
   onApprove,
   onDeny,
   onDecision,
@@ -136,7 +275,8 @@ export function SecretRequestCard({
     ? request.requestingAgent
     : null;
 
-  const validUri = isValidOpSecretUri(opUri);
+  const parsedUri = parseOpSecretUri(opUri);
+  const validUri = parsedUri !== null;
   const validEnvVar = isValidTargetEnvVar(envVar);
   const complete = requestId.trim().length > 0
     && validUri
@@ -144,13 +284,16 @@ export function SecretRequestCard({
     && command.trim().length > 0
     && reason.trim().length > 0;
 
-  const busy = decided.current.has(requestId);
+  const blocked = Boolean(blockedReason);
+  const busy = externalBusy || decided.current.has(requestId);
   const hasApproveHandler = Boolean(onApprove || onDecision);
   const hasDenyHandler = Boolean(onDeny || onDecision);
-  const statusLabel = state && Object.hasOwn(STATUS_LABELS, state) ? STATUS_LABELS[state] : "Unavailable";
+  const validState = state && Object.hasOwn(STATUS_LABELS, state) ? state : null;
+  const statusLabel = validState ? STATUS_LABELS[validState] : "Unavailable";
+  const pillClass = validState ? STATE_PILL_CLASS[validState] : "tx-pill-neutral";
 
   function handleAction(kind: "approve" | "deny") {
-    if (state !== "pending" || busy) return;
+    if (state !== "pending" || busy || blocked) return;
     if (kind === "approve" && (!complete || !hasApproveHandler)) return;
     if (kind === "deny" && !hasDenyHandler) return;
 
@@ -176,37 +319,60 @@ export function SecretRequestCard({
     <section
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-disclosure`}
-      className="overflow-hidden rounded-xl border border-hairline-strong bg-card"
+      data-ask-card
+      data-toast-avoid=""
+      data-testid="secret-request-card"
+      data-secret-state={validState ?? "unavailable"}
+      className="animate-fade-in overflow-hidden rounded-panel border border-border-control bg-popover shadow-elevated"
     >
-      <div className="px-4 pb-3.5 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="inline-flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-warning">
-            <KeyRound className="size-3.5" aria-hidden="true" />
-            1Password Secret Injection
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
+        <p className={cn("tx-status-pill text-2xs uppercase tracking-wide", pillClass)}>
+          <KeyRound className="size-3" aria-hidden="true" />
+          1Password Secret Injection
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {meta && (
+            <span className="min-w-0 truncate text-xs text-faint" title={meta} data-testid="secret-request-meta">
+              {meta}
+            </span>
+          )}
           <Chip
             data-testid="secret-context-badge"
-            className="border-hairline-strong bg-well text-foreground"
+            className="border-border-control bg-surface-subtle text-foreground"
           >
             <EyeOff className="size-3" aria-hidden="true" />
             Hidden from agent context
           </Chip>
         </div>
+      </div>
 
-        <h3 id={`${id}-title`} className="mt-1.5 text-sm font-medium text-foreground">
+      <div className="px-4 py-3.5">
+        <h3 id={`${id}-title`} className="text-sm font-medium leading-snug text-foreground">
           Inject secret into child process environment?
         </h3>
         <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">
           {statusLabel}
         </p>
 
-        <dl className="mt-3 space-y-2 text-xs">
+        {parsedUri && (
+          <div
+            data-testid="secret-ref-segments"
+            className="mt-3 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground"
+          >
+            <SegmentPill label="Vault" value={parsedUri.vault} />
+            <SegmentPill label="Item" value={parsedUri.item} />
+            {parsedUri.section && <SegmentPill label="Section" value={parsedUri.section} />}
+            <SegmentPill label="Field" value={parsedUri.field} />
+          </div>
+        )}
+
+        <dl className="mt-3 space-y-2.5 text-xs">
           <DetailCode label="1Password reference" value={opUri} />
           <DetailCode label="Target environment variable" value={envVar} />
           <DetailCode label="Requesting command" value={command} />
           <div>
             <dt className="font-medium text-muted-foreground">Reason</dt>
-            <dd className="mt-0.5 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+            <dd className="mt-0.5 whitespace-pre-wrap leading-relaxed text-foreground [overflow-wrap:anywhere]">
               {escapeUntrusted(reason)}
             </dd>
           </div>
@@ -218,16 +384,37 @@ export function SecretRequestCard({
               </dd>
             </div>
           )}
+          {scopes && scopes.length > 0 && (
+            <div>
+              <dt className="font-medium text-muted-foreground">Requested scopes</dt>
+              <dd className="mt-1 flex flex-wrap gap-1.5" data-testid="secret-request-scopes">
+                {scopes.map((scope) => (
+                  <span
+                    key={scope}
+                    className="rounded-control border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-2xs text-foreground"
+                  >
+                    {escapeUntrusted(scope)}
+                  </span>
+                ))}
+              </dd>
+            </div>
+          )}
         </dl>
 
-        <p id={`${id}-disclosure`} className="mt-3 text-xs text-muted-foreground">
-          The resolved secret value is injected directly into the isolated child process environment
-          and is never shown in this card, stored in transcripts, or exposed to the agent&apos;s LLM
-          context.
+        <p
+          id={`${id}-disclosure`}
+          className="mt-3.5 flex items-start gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+        >
+          <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
+          <span>
+            The resolved secret value is injected directly into the isolated child process environment
+            and is never shown in this card, stored in transcripts, or exposed to the agent&apos;s LLM
+            context.
+          </span>
         </p>
 
         {state === "pending" && !complete && (
-          <p className="mt-2 text-xs text-warning">
+          <p className="mt-2.5 text-xs text-warning">
             {!validUri
               ? "Invalid 1Password reference URI. Expected op://<vault>/<item>[/<section>]/<field>."
               : !validEnvVar
@@ -238,26 +425,45 @@ export function SecretRequestCard({
       </div>
 
       {state === "pending" && (
-        <div className="flex flex-wrap justify-end gap-1.5 border-t border-hairline bg-veil-card px-3 py-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!hasDenyHandler || busy}
-            onClick={() => handleAction("deny")}
-          >
-            Deny
-          </Button>
-          <Button
-            size="sm"
-            variant="accent"
-            disabled={!hasApproveHandler || busy || !complete}
-            onClick={() => handleAction("approve")}
-          >
-            Approve &amp; Inject
-          </Button>
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle bg-veil-card px-4 py-2.5">
+          {aside && <div className="mr-auto flex items-center gap-1.5">{aside}</div>}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!hasDenyHandler || busy || blocked}
+              title={blockedReason ?? undefined}
+              onClick={() => handleAction("deny")}
+            >
+              Deny
+            </Button>
+            <Button
+              size="sm"
+              variant={blocked ? "outline" : "accent"}
+              disabled={!hasApproveHandler || busy || blocked || !complete}
+              title={blockedReason ?? undefined}
+              onClick={() => handleAction("approve")}
+            >
+              Approve &amp; Inject
+            </Button>
+          </div>
         </div>
       )}
+      {blocked && state === "pending" && (
+        <p className="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">
+          {blockedReason}
+        </p>
+      )}
     </section>
+  );
+}
+
+function SegmentPill({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 rounded-control border border-border-subtle bg-surface-subtle px-2 py-0.5">
+      <span className="text-faint">{label}</span>
+      <span className="truncate font-mono text-foreground">{escapeUntrusted(value)}</span>
+    </span>
   );
 }
 
@@ -268,7 +474,7 @@ function DetailCode({ label, value }: { label: string; value: string }) {
       <dd className="mt-0.5">
         <code
           dir="ltr"
-          className="block whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
+          className="block whitespace-pre-wrap rounded-control border border-border-subtle bg-well px-2.5 py-1.5 font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"
         >
           {escapeUntrusted(value)}
         </code>

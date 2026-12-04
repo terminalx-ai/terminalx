@@ -82,11 +82,9 @@ export function AgentSetup({ harness, value, checking, onRefresh, headless = fal
           </Button>
         </div>
         <p className="mt-2 text-faint">Or run it in a terminal of your own:</p>
-      </> : <p className="mt-2 text-muted-foreground">{!command
-        ? `Install ${harness.name} with its setup guide, then sign in.`
-        : install
-        ? "Open a terminal and run this command to install the provider's CLI, then sign in."
-        : state === "signed_out" ? `Open a terminal and run this command to sign in to ${harness.name}.`
+      </> : <p className="mt-2 text-muted-foreground">{install
+        ? command ? "Open a terminal and run this command to install the provider's CLI, then sign in." : `Install ${harness.name} with its setup guide, then sign in.`
+        : state === "signed_out" ? command ? `Open a terminal and run this command to sign in to ${harness.name}.` : `Sign in to ${harness.name} as its setup guide says, then check again.`
         : "The login could not be verified. You can continue if your CLI already works, or sign in and check again."}</p>}
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
         {command && <>
@@ -103,9 +101,12 @@ export function AgentSetup({ harness, value, checking, onRefresh, headless = fal
   </section>;
 }
 
-/** The command that moves an agent on when it is run by hand: its install, or its sign-in. */
+/** Each agent's own sign-in command. An agent not named here has none the app knows. */
+const LOGIN_COMMANDS: Record<string, string> = { claude: "claude auth login", codex: "codex login" };
+
+/** The command that moves an agent on when it is run by hand: its install, or its sign-in; empty when none is known. */
 function setupCommand(harness: HarnessInfo, state: AgentReadiness["state"]): string {
-  return state === "missing" ? harness.installHint : harness.id === "codex" ? "codex login" : "claude auth login";
+  return state === "missing" ? harness.installHint : LOGIN_COMMANDS[harness.id] ?? "";
 }
 
 /** "Ready", as the first-run screen marks an agent that can run. */
@@ -151,7 +152,9 @@ export function AgentSetupCard({ harness, value, checking }: { harness: HarnessI
           </Button> : null}
       </div>
       {active ? <SetupRun harness={harness} flow={flow} card /> : state !== "ready" && !harness.installable && <div className="mt-2 text-xs text-muted-foreground">
-        <p>{!command ? "Install it with its setup guide, then sign in." : install ? "Open a terminal and run this command to install it, then sign in." : `Open a terminal and run this command to sign in to ${harness.name}.`}</p>
+        <p>{install
+          ? command ? "Open a terminal and run this command to install it, then sign in." : "Install it with its setup guide, then sign in."
+          : command ? `Open a terminal and run this command to sign in to ${harness.name}.` : "Its login could not be checked. If it is not signed in, its setup guide says how."}</p>
         <div className="mt-1.5 flex flex-wrap items-center gap-2">
           {command && <code className="min-w-0 break-all rounded bg-background px-2 py-1">{command}</code>}
           {command && <Button type="button" size="sm" variant="outline" onClick={() => {

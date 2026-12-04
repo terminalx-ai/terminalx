@@ -697,5 +697,7 @@ mod tests {
         // save_copy refuses writing into TERMINALX_HOME.
         let internal = store::root().unwrap().join("settings.json");
         assert!(save_copy(&stored[0].path, &internal.to_string_lossy()).is_err());
+        let approvals = store::root().unwrap().join("custom-agent-trust.json");
+        assert!(save_copy(&stored[0].path, &approvals.to_string_lossy()).is_err());
     }
 }

@@ -15,7 +15,7 @@ import type { Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
-import { clearComposerSendError, composerSendScope, hasArrived, useComposerSend } from "@/lib/composerSends";
+import { clearComposerSendError, composerSendScope, finishComposerSend, hasArrived, returnToDraft, useComposerSend } from "@/lib/composerSends";
 import { getDraft, setDraft, useDraft } from "@/lib/drafts";
 import { showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
@@ -34,6 +34,7 @@ import { Chat } from "@/components/chat/Chat";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
+import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
 import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
@@ -84,6 +85,7 @@ import { LocalVmTasks } from "@/components/localVm/LocalVmTasks";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useWorkspaceSetup } from "@/lib/workspaceSetup";
 import { useProjectForge } from "@/lib/projectForge";
+import { isGitlab } from "@/lib/forgeWords";
 import { announceReadiness, checkAgentReadiness, useSignInReadiness } from "@/lib/agentReadiness";
 import { AccountGoneNotice, AccountSwitchNote, tabAccountId, useAccountSwitch } from "@/components/session/AccountSwitch";
 import { agentAccounts, supportsHeadlessSignIn, waitForSignIn, type AgentAccountLoginStarted } from "@/lib/agentAccounts";
@@ -596,6 +598,53 @@ export function TabView({
     [backend, local, ptyFirst, session, tab, followUps, setError],
   );
 
+  // Explicit mid-turn dispatch from `TurnTrackPill` (`Queue` | `Steer` | `Interrupt`, PRO-611).
+  const sendWithTrack = useCallback(
+    async (track: TurnTrackMode, text: string, images: ImageInput[], files?: FileInput[]) => {
+      if (blockedRef.current) throw new Error(blockedRef.current);
+      const planAsk = openPlanAskRef.current;
+      if (planAsk && text.trim() && !images.length && !files?.length) {
+        setError(null);
+        await answerPermissionRef.current(planAsk.requestId, "deny", text.trim());
+        return;
+      }
+      currentLogin.current.cancelled = true;
+      setLoginPending(null);
+      setError(null);
+      setBusyRefused(null);
+      setStopped(false);
+
+      if (
+        track === "steer"
+        && backend.caps.steer
+        && !images.length
+        && !files?.length
+        && !/^\s*[/!]/.test(text)
+        && goalCommand(text) === null
+      ) {
+        await backend.steer(tab.id, text);
+        return;
+      }
+
+      if (backend.changeHeldQueue && (!files?.length || backend.storeFiles)) {
+        const stored = files?.length && backend.storeFiles ? await backend.storeFiles(files) : undefined;
+        const out = await backend.changeHeldQueue(tab.id, {
+          type: "enqueue",
+          text,
+          images,
+          ...(stored?.length ? { files: stored } : {}),
+          sendNow: track === "interrupt",
+        });
+        for (const ev of out.events) applyEvent(ev);
+        if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+        return;
+      }
+
+      await send(text, images, track === "interrupt", files);
+    },
+    [backend, tab.id, send, setError],
+  );
+
   // TerminalX app slash commands (/clear, /restart, /plan, /compact, /fast, /add-dir) (PRO-211).
   const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, args: string): Promise<boolean> => {
     if (blockedRef.current || !local) return false;
@@ -674,6 +723,13 @@ export function TabView({
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
   const sending = useMemo(() => (pendingMessage && !readOnly && !hasArrived(events, pendingMessage) ? pendingMessage : null), [pendingMessage, events, readOnly]);
+  const cancelPendingSend = useCallback(() => {
+    const pendingOp = sendState.pending;
+    if (!pendingOp) return;
+    const text = pendingOp.message?.text ?? "";
+    finishComposerSend(sendScope, pendingOp);
+    if (text) returnToDraft(tab.id, text);
+  }, [sendScope, sendState.pending, tab.id]);
 
   // A message the agent dropped unanswered (#722) goes again as a new message, as it was sent, images and all.
   // Like a recovery, it is sent through the backend: a failure must not land in the composer's draft.
@@ -1327,10 +1383,11 @@ export function TabView({
     if (local && v) noteComposerTyping(session.id, tab.id);
   }, [viewError, tab.id, collabLive, shared, local, session.id]);
   const handoffs = useMemo(
-    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || forge !== "localOnly", session.id),
+    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || (forge !== "localOnly" && !isGitlab(forge)), session.id),
     [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id],
   );
-  const canSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live && (!backend.changeHeldQueue || followUps === "hold"));
+  const composerCanSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live);
+  const canSteer = !!(composerCanSteer && (!backend.changeHeldQueue || followUps === "hold"));
 
   // What the worktree's branch changes, over the composer: a local chat on its own branch.
 
@@ -1370,6 +1427,7 @@ export function TabView({
       onLeavePlanMode={handleLeavePlanMode}
       onSendQueuedNow={backend.sendQueuedNow && !gate?.blocked ? sendQueuedNow : undefined}
       sending={sending}
+      onCancelSending={sending ? cancelPendingSend : undefined}
       pending={outbox && chatPending.length > 0 && (
         <CloudPendingMessages
           messages={chatPending}
@@ -1463,6 +1521,9 @@ export function TabView({
             remote: !local,
             attachFiles: backend.caps.files,
             busy: live,
+            canSteer: composerCanSteer,
+            queuedCount: heldQueue.items.length,
+            onSendWithTrack: sendWithTrack,
             onDraftChange,
             onSend: send,
             sentAfter,
@@ -1641,13 +1702,13 @@ export function TabView({
       />
     )}
     {views.waiting[tab.id] && (
-      <div role="status" className="flex shrink-0 items-center gap-2 bg-veil px-3 py-1.5 text-xs" data-testid="terminal-view-pending">
+      <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-1.5 text-xs" data-testid="terminal-view-pending">
         <span className="min-w-0 flex-1">Terminal view will open when Codex finishes this turn. You can interrupt the turn to open it sooner.</span>
         <Button variant="ghost" size="xs" onClick={() => cancelTerminalView(tab.id)}>Stay in chat</Button>
       </div>
     )}
     {viewRefusal && (
-      <div role="alert" className="flex shrink-0 items-center gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border bg-pill-waiting-bg px-4 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
         <span className="min-w-0 flex-1">{viewRefusal}</span>
         <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => clearTabViewError(tab.id)}>
           <X />
@@ -1665,7 +1726,7 @@ export function TabView({
     {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} />}
     {earlier.length > 0 && (
       // The tab held other conversations before this one: another agent was run in its terminal, or the same one on something else.
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1 text-xs text-muted-foreground" data-testid="tab-conversations">
+      <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-1.5 text-xs text-muted-foreground" data-testid="tab-conversations">
         <History className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">
           {viewing ? `Reading an earlier conversation with ${agentName(viewing.harness)}` : `${earlier.length} earlier conversation${earlier.length === 1 ? "" : "s"} in this tab`}
@@ -1700,18 +1761,18 @@ export function TabView({
         </DropdownMenu>
       </div>
     )}
-    {stopped && !terminalTab && <div role="status" className="flex items-center gap-2 border-b border-hairline p-3 text-xs">
-      Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.
+    {stopped && !terminalTab && <div role="status" className="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2.5 text-xs">
+      <span className="min-w-0 flex-1 text-muted-foreground">Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.</span>
       <Button size="sm" disabled={recovering} onClick={(e) => { actions.pressedWith(inputOf(e)); void retry(undefined, "chat"); }}>Resume safely</Button>
       <Button size="sm" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue here</Button>
     </div>}
-    {permissionNotice && <p role="status" className="shrink-0 border-b border-hairline px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
+    {permissionNotice && <p role="status" className="shrink-0 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
     {terminalMode && banner("top")}
-    {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-hairline px-4 py-2 text-xs text-muted-foreground">
+    {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>
     </div>}
-    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center gap-2 border-b border-hairline px-4 py-2 text-xs text-muted-foreground">
+    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
       <GitFork className="size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 truncate">{forkNotice(tab)}</span>
     </div>}

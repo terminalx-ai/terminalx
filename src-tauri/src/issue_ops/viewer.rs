@@ -12,7 +12,14 @@ pub fn viewer(target: &Target) -> OpResult<IssueUser> {
     match target {
         Target::Github { cwd, .. } => github(cwd),
         Target::Linear { key } => linear(key),
+        Target::Jira { creds } => jira(creds),
     }
+}
+
+/// The account the Jira token belongs to, by its account id.
+fn jira(creds: &crate::issues::jira::JiraCredentials) -> OpResult<IssueUser> {
+    let me = crate::issues::jira::jira_viewer(creds).map_err(|_| IssueOpError::new(IssueOpErrorKind::NotSignedIn, Provider::Jira))?;
+    Ok(IssueUser { id: me.account_id, name: me.display_name, login: None, avatar_url: None })
 }
 
 fn github(cwd: &Path) -> OpResult<IssueUser> {
@@ -94,6 +101,7 @@ mod tests {
                 match &target {
                     Target::Github { cwd, .. } => crate::issues::github_details(cwd, id).unwrap().assignees,
                     Target::Linear { key } => crate::issues::linear_details(key, id).unwrap().assignees,
+                    Target::Jira { .. } => unreachable!("only GitHub and Linear are checked live"),
                 }
                 .into_iter()
                 .map(|user| user.id)

@@ -104,12 +104,32 @@ pub(crate) fn write_carried_frame(
 pub struct SpawnPlan {
     pub program: std::path::PathBuf,
     pub args: Vec<String>,
+    /// Variables the agent is given. The app's own for the tab are set after
+    /// them, so they win.
+    pub env: Vec<(String, String)>,
 }
 
 /// The binary a harness id runs, and how it is asked to speak ACP.
 pub fn spawn_plan(binary: &str) -> Option<SpawnPlan> {
     let program = crate::binpath::resolve(binary)?;
-    Some(SpawnPlan { program, args: vec!["acp".into()] })
+    Some(SpawnPlan { program, args: vec!["acp".into()], env: Vec::new() })
+}
+
+/// A custom agent's program, its arguments and its variables, as approved.
+pub fn custom_spawn_plan(agent: &crate::store::settings::CustomAgent) -> SpawnPlan {
+    SpawnPlan { program: agent.command.clone().into(), args: agent.args.clone(), env: agent.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect() }
+}
+
+/// What starts the ACP agent of a tab on `harness`, or why it may not start.
+pub fn launch_plan(harness: &str) -> anyhow::Result<SpawnPlan> {
+    match crate::harness::HarnessId::parse(harness) {
+        crate::harness::HarnessId::Acp(binary) => spawn_plan(&binary).ok_or_else(|| anyhow::anyhow!("{binary} is not installed. Install it and log in, then try again.")),
+        crate::harness::HarnessId::Custom(id) => {
+            let settings = crate::store::settings::load();
+            crate::harness::custom::approved(&settings, &id).map(custom_spawn_plan)
+        }
+        _ => anyhow::bail!("That agent does not speak ACP."),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +179,9 @@ pub struct Acp {
     pub writing: Option<u64>,
     pub deferred_writes: Vec<(Action, Option<crate::data_privacy::Ticket>)>,
     cwd: String,
+    /// The MCP servers the session opens with, in ACP's stdio shape
+    /// (`mcp_server::acp_mcp_servers`); empty when the tab gets none.
+    mcp_servers: Vec<Value>,
     pub model: Option<String>,
     /// The model the agent last said the session is on, when it says.
     agent_model: Option<String>,
@@ -199,6 +222,12 @@ fn tool_type(kind: &str) -> ToolType {
 impl Acp {
     pub fn new(cwd: &str, resume: Option<String>, model: Option<String>, mode: &str) -> Self {
         Self { cwd: cwd.into(), resume, model, mode: mode.into(), ..Default::default() }
+    }
+
+    /// The MCP servers to open the session with (`session/new`, `session/load`).
+    pub fn with_mcp_servers(mut self, servers: Vec<Value>) -> Self {
+        self.mcp_servers = servers;
+        self
     }
 
     /// A carried opening may not be borrowed by a different queued sender.
@@ -500,9 +529,9 @@ impl Acp {
     fn open_session(&mut self) -> Action {
         if let (Some(id), true) = (self.resume.clone(), self.load_supported) {
             self.loading = true;
-            Action::Write(self.request("session/load", json!({"sessionId": id, "cwd": self.cwd, "mcpServers": []}), Pending::SessionLoad))
+            Action::Write(self.request("session/load", json!({"sessionId": id, "cwd": self.cwd, "mcpServers": self.mcp_servers}), Pending::SessionLoad))
         } else {
-            Action::Write(self.request("session/new", json!({"cwd": self.cwd, "mcpServers": []}), Pending::SessionNew))
+            Action::Write(self.request("session/new", json!({"cwd": self.cwd, "mcpServers": self.mcp_servers}), Pending::SessionNew))
         }
     }
 
@@ -1272,7 +1301,7 @@ fn write_relative_confined(root: &std::path::Path, relative: &std::path::Path, b
     let final_path = crate::win::fs::final_path(&file)?;
     let actual = crate::paths::simplified(&final_path);
     let expected_root = crate::paths::simplified(root);
-    anyhow::ensure!(actual.starts_with(&expected_root), "target escaped workspace root");
+    anyhow::ensure!(actual.starts_with(expected_root), "target escaped workspace root");
     file.set_len(0)?;
     file.write_all(bytes)?;
     file.flush()?;
@@ -1282,6 +1311,41 @@ fn write_relative_confined(root: &std::path::Path, relative: &std::path::Path, b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A custom agent starts as approved: its program, its arguments and its
+    /// variables. Off, or changed since, it does not start.
+    #[test]
+    fn a_custom_agent_launches_its_own_program_args_and_env() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("my-agent");
+        std::fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let draft = crate::harness::custom::Draft {
+            name: "My Agent".into(), command: program.to_string_lossy().into_owned(), args: vec!["serve".into(), "--acp".into()],
+            env: std::collections::BTreeMap::from([("MY_TOKEN".into(), "t".into())]), ..Default::default()
+        };
+        let mut settings = crate::store::settings::load();
+        settings.agents.custom.push(crate::harness::custom::validate(&draft, &[]).unwrap());
+        crate::harness::custom::record_approval(&settings.agents.custom[0], &settings.agents.custom).unwrap();
+        crate::store::settings::save(&settings).unwrap();
+        let refusal = |harness: &str| match launch_plan(harness) { Ok(_) => String::new(), Err(error) => error.to_string() };
+        assert!(refusal("acp:my-agent").contains("Settings → Experimental"));
+        settings.experimental.custom_agents = true;
+        crate::store::settings::save(&settings).unwrap();
+        let Ok(plan) = launch_plan("acp:my-agent") else { panic!("{}", refusal("acp:my-agent")) };
+        assert_eq!(plan.program, crate::paths::canonicalize(&program).unwrap());
+        assert_eq!(plan.args, ["serve", "--acp"]);
+        assert_eq!(plan.env, [("MY_TOKEN".to_owned(), "t".to_owned())]);
+        settings.agents.custom[0].args.push("--more".into());
+        crate::store::settings::save(&settings).unwrap();
+        assert!(refusal("acp:my-agent").contains("Approve it again"));
+        assert!(!refusal("claude").is_empty());
+    }
 
     fn writes(actions: &[Action]) -> Vec<Value> {
         actions.iter().filter_map(|a| match a {
@@ -1357,6 +1421,25 @@ mod tests {
         let prompt = w.iter().find(|x| x["method"] == "session/prompt").expect("prompt sent");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "hello");
         assert!(emits(&acts).iter().any(|p| matches!(p, Payload::TurnStarted { .. })));
+    }
+
+    /// The MCP servers a tab is given reach the agent when its session opens,
+    /// new or loaded; a tab given none sends an empty list, as the protocol asks.
+    #[test]
+    fn the_sessions_mcp_servers_are_sent_when_it_opens_new_or_loaded() {
+        let servers = vec![json!({"name": "terminalx", "command": "/bin/raccoon", "args": ["mcp"], "env": [{"name": "RACCOON_TAB_ID", "value": "t1"}]})];
+        let opened_with = |resume: Option<&str>, load: bool, servers: Vec<Value>| {
+            let mut a = Acp::new("/tmp/x", resume.map(String::from), None, "auto").with_mcp_servers(servers);
+            a.start("hi".into(), vec![]);
+            let acts = a.handle(&json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":load}}}).to_string());
+            writes(&acts).into_iter().find(|w| w["method"] == "session/new" || w["method"] == "session/load").expect("session opened")
+        };
+        let new = opened_with(None, false, servers.clone());
+        assert_eq!((new["method"].as_str(), &new["params"]["mcpServers"]), (Some("session/new"), &json!(servers)));
+        let loaded = opened_with(Some("s0"), true, servers.clone());
+        assert_eq!((loaded["method"].as_str(), &loaded["params"]["mcpServers"]), (Some("session/load"), &json!(servers)));
+        let none = opened_with(None, false, Vec::new());
+        assert_eq!(none["params"]["mcpServers"], json!([]));
     }
 
     fn signals(actions: &[Action]) -> Vec<Signal> {

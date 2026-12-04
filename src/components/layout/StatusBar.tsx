@@ -80,17 +80,17 @@ export function StatusBar({
           ref={ref}
           data-status-bar
           data-tier={tier}
-          className="flex h-[22px] shrink-0 items-center justify-between gap-1 overflow-hidden border-t border-hairline bg-background/70 px-2 text-2xs leading-none text-muted-foreground"
+          className="flex h-(--chrome-bar-h) shrink-0 items-center justify-between gap-1.5 overflow-hidden border-t border-border-subtle bg-chrome/85 px-2.5 text-2xs leading-none text-muted-foreground"
         >
           <div className="flex min-w-0 flex-1 items-center overflow-hidden">
             {settings.visible ? <UsageCluster tier={tier} onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} /> : null}
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
             {settings.visible && keepAwake.holding ? (
               <WithTooltip label={keepAwake.reasons.length ? `Keeping awake — ${keepAwake.reasons.join("; ")}` : "Keeping this Mac awake"}>
                 <span
                   data-testid="status-keeping-awake"
-                  className="inline-flex h-[19px] items-center gap-1 rounded px-1.5 text-2xs leading-[18px] text-muted-foreground"
+                  className="tx-status-pill tx-pill-success h-[18px] text-2xs"
                 >
                   <span aria-hidden className="size-1.5 rounded-full bg-add" />
                   {tier !== "icon" ? "Keeping awake" : <span className="sr-only">Keeping awake</span>}
@@ -168,7 +168,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
   if (!settings.resources) return null;
   if (!resourcesAvailable) return (
     <button type="button" aria-label="Resources unavailable" onClick={() => void refreshResourceSample()}
-      disabled={resourcesRefreshing} className="h-[19px] rounded px-1.5 text-muted-foreground hover:bg-veil-raised">
+      disabled={resourcesRefreshing} className="h-[19px] rounded-sm px-1.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground">
       Resources unavailable
     </button>
   );
@@ -219,12 +219,12 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
         <PopoverPrimitive.Trigger asChild>
           <button
             type="button"
-            className="h-[19px] rounded px-1.5 leading-[18px] text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50"
+            className="inline-flex h-[19px] items-center gap-1 rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
             aria-label={`${resources.agentCount} live agents using ${formatBytes(resources.rssBytes)}`}
           >
             <span className="tabular-nums">{resources.agentCount} {resources.agentCount === 1 ? "agent" : "agents"}</span>
-            {resources.orphanCount > 0 ? <span className="ml-1 text-warning">({resources.orphanCount})</span> : null}
-            {!narrow ? <span className={cn("tabular-nums", pressureClass)}> · {formatBytes(resources.rssBytes)}</span> : null}
+            {resources.orphanCount > 0 ? <span className="text-warning tabular-nums">({resources.orphanCount})</span> : null}
+            {!narrow ? <span className={cn("tabular-nums", pressureClass)}>· {formatBytes(resources.rssBytes)}</span> : null}
           </button>
         </PopoverPrimitive.Trigger>
         <PopoverPrimitive.Portal>
@@ -235,37 +235,37 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
             collisionPadding={8}
             data-status-context-exempt
             onContextMenu={(event) => { suppressNativeContextMenu(event); event.stopPropagation(); }}
-            className="z-(--z-menu) flex max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[26rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
+            className="z-(--z-menu) flex max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[26rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline outline-none data-[state=open]:animate-fade-in"
           >
             <div className="mb-2.5 flex items-center gap-2">
               <div>
-                <div className="text-xs font-medium">App resources</div>
+                <div className="text-xs font-medium text-foreground">App resources</div>
                 <div className="mt-0.5 text-2xs text-faint">Processes owned by the background runtime</div>
               </div>
               <button
                 type="button"
                 aria-label="Refresh resources"
                 onClick={() => void refreshResourceSample()}
-                className="ml-auto rounded-md p-1 text-faint hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                className="ml-auto rounded-control p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
               >
                 <RefreshCw className={cn("size-3.5", resourcesRefreshing && "animate-spin")} />
               </button>
             </div>
 
-            <div className="mb-2 grid grid-cols-3 gap-px overflow-hidden rounded-lg bg-hairline">
-              <div className="bg-well px-2 py-1.5">
-                <div className="text-3xs uppercase tracking-wide text-faint">Agents</div>
-                <div className="mt-0.5 text-xs tabular-nums">{resources.agentCount}</div>
+            <div className="mb-2.5 grid grid-cols-3 divide-x divide-hairline overflow-hidden rounded-control bg-surface-subtle ring-1 ring-inset ring-border-subtle">
+              <div className="px-2.5 py-2">
+                <div className="text-3xs uppercase tracking-wider text-faint">Agents</div>
+                <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{resources.agentCount}</div>
               </div>
               <WithTooltip label="CPU can exceed 100% when work spans more than one core.">
-                <div className="bg-well px-2 py-1.5">
-                  <div className="text-3xs uppercase tracking-wide text-faint">CPU</div>
-                  <div className="mt-0.5 text-xs tabular-nums">{formatCpu(resourceSample?.totalCpuPercent ?? null)}</div>
+                <div className="px-2.5 py-2">
+                  <div className="text-3xs uppercase tracking-wider text-faint">CPU</div>
+                  <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatCpu(resourceSample?.totalCpuPercent ?? null)}</div>
                 </div>
               </WithTooltip>
-              <div className="bg-well px-2 py-1.5">
-                <div className="text-3xs uppercase tracking-wide text-faint">Σ RSS</div>
-                <div className="mt-0.5 text-xs tabular-nums">{formatBytes(resourceSample?.totalRssBytes ?? null)}</div>
+              <div className="px-2.5 py-2">
+                <div className="text-3xs uppercase tracking-wider text-faint">Σ RSS</div>
+                <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatBytes(resourceSample?.totalRssBytes ?? null)}</div>
               </div>
             </div>
 
@@ -339,7 +339,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
               </span>
               <span>{resourceSample?.host.cores ?? "—"} cores</span>
             </div>
-            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
+            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-control bg-pill-error-bg px-2.5 py-1.5 text-2xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>
@@ -675,7 +675,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
-          className="h-[19px] min-w-0 max-w-full overflow-hidden rounded px-1 leading-[18px] text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50"
+          className="h-[19px] min-w-0 max-w-full overflow-hidden rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
           aria-label={usageLabel}
         >
           {groups.length ? (
@@ -736,7 +736,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
           data-usage-popover
           data-status-context-exempt
           onContextMenu={(event) => { suppressNativeContextMenu(event); event.stopPropagation(); }}
-          className="relative z-(--z-menu) flex max-h-[var(--radix-popover-content-available-height)] w-[380px] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto rounded-xl bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none scrollbar-thin data-[state=open]:animate-fade-in"
+          className="relative z-(--z-menu) flex max-h-[var(--radix-popover-content-available-height)] w-[380px] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline outline-none scrollbar-thin data-[state=open]:animate-fade-in"
         >
           <div className="flex items-center gap-2 px-1 pb-3">
             <div className="min-w-0 flex-1">
@@ -758,7 +758,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
               aria-label="Refresh usage"
               disabled={usageRefreshing}
               onClick={() => void refreshUsage(true)}
-              className="flex size-6 items-center justify-center rounded-md text-faint hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+              className="flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
             >
               <RefreshCw className={cn("size-3.5", usageRefreshing && "animate-spin")} />
             </button>
@@ -771,12 +771,12 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                   title={notice.raw || undefined}
                   data-usage-notice={notice.tone}
                   className={cn(
-                    "flex items-start gap-2 rounded-lg px-2.5 py-2 ring-1 ring-inset",
-                    notice.tone === "warning" ? "bg-warning/8 ring-warning/15" : "bg-well/60 ring-hairline",
+                    "flex items-start gap-2 rounded-control px-2.5 py-2 ring-1 ring-inset",
+                    notice.tone === "warning" ? "bg-pill-waiting-bg ring-pill-waiting-border" : "bg-surface-subtle ring-border-subtle",
                   )}
                 >
                   {notice.tone === "warning"
-                    ? <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" aria-hidden />
+                    ? <TriangleAlert className="mt-px size-3.5 shrink-0 text-pill-waiting-fg" aria-hidden />
                     : <History className="mt-px size-3.5 shrink-0 text-faint" aria-hidden />}
                   <div className="min-w-0 text-xs leading-snug">
                     <div className="text-foreground">{notice.title}</div>
@@ -787,7 +787,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
             </div>
           ) : null}
           {windows.length ? (
-            <ul className="overflow-hidden rounded-lg bg-well/50 ring-1 ring-inset ring-hairline">
+            <ul className="overflow-hidden rounded-control bg-surface-subtle ring-1 ring-inset ring-border-subtle">
               {groups.map(({ agent, windows: agentWindows, tightest }, index) => {
                 // Compact pairs the tightest window's percent with that window's own reset;
                 // Detailed lists every window, so its headline reset is the soonest one.
@@ -802,7 +802,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                       aria-label={`${agentName(agent)}${reset == null ? "" : `, ${usageResetLabel(reset, now)}`}`}
                       onClick={() => setDetailAgent((current) => current === agent ? null : agent)}
                       className={cn(
-                        "group/agent flex w-full flex-col gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:bg-veil-raised",
+                        "group/agent flex w-full flex-col gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover",
                         detailAgent === agent && "bg-selected hover:bg-selected",
                       )}
                     >
@@ -810,7 +810,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                         <AgentMark id={agent} className="size-3.5 shrink-0" decorative brand />
                         <span className="text-xs font-medium text-foreground">{agentName(agent)}</span>
                         {lastKnown ? (
-                          <span className="rounded px-1 py-px text-2xs font-medium text-muted-foreground ring-1 ring-inset ring-hairline-strong" title="These numbers are from the last successful refresh">
+                          <span className="tx-status-pill tx-pill-neutral text-2xs" title="These numbers are from the last successful refresh">
                             Last known
                           </span>
                         ) : null}
@@ -906,7 +906,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
             This uses one rate-limit reset and immediately resets every eligible Codex usage window.
           </DialogDescription>
         </DialogHeader>
-        {resetError ? <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{resetError}</div> : null}
+        {resetError ? <div role="alert" className="rounded-control bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{resetError}</div> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setResetConfirmOpen(false)} disabled={resetting}>Cancel</Button>
           <Button onClick={() => void confirmReset()} disabled={resetting}>
@@ -962,7 +962,7 @@ function AgentUsageDetail({
   const stuck = (refresh?.refused ?? []).filter((refused) => refused.reason !== "olderObservation"
     && windows.some((window) => window.key === refused.key && window.updatedAt <= answeredAt));
   return (
-    <aside data-usage-detail={agent} className="absolute bottom-0 left-[calc(100%+6px)] max-h-[var(--radix-popover-content-available-height)] w-[300px] overflow-y-auto rounded-xl bg-popover p-3 text-popover-foreground shadow-surface hairline scrollbar-thin max-[760px]:static max-[760px]:mt-2 max-[760px]:w-full">
+    <aside data-usage-detail={agent} className="absolute bottom-0 left-[calc(100%+6px)] max-h-[var(--radix-popover-content-available-height)] w-[300px] overflow-y-auto rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline scrollbar-thin max-[760px]:static max-[760px]:mt-2 max-[760px]:w-full">
       <div className="flex items-center gap-2">
         <AgentMark id={agent} className="size-4 text-muted-foreground" decorative brand />
         <span className="text-xs font-medium">{agentName(agent)}</span>

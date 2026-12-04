@@ -918,7 +918,7 @@ pub(crate) fn save_in(deps: &Deps, input: Input) -> Result<Listing> {
             key.clone()
         }
         None => {
-            ensure!(state.servers.len() < MAX_SERVERS, "This Mac has {MAX_SERVERS} MCP servers already.");
+            ensure!(state.servers.len() < MAX_SERVERS, "{}", crate::platform_profile::localize(&format!("This Mac has {MAX_SERVERS} MCP servers already.")));
             local_key(&uuid::Uuid::new_v4().simple().to_string()[..12])
         }
     };
@@ -1171,7 +1171,7 @@ pub(crate) fn import_in(deps: &Deps, from_codex: bool) -> Result<Imported> {
             continue;
         }
         if state.servers.len() >= MAX_SERVERS {
-            skipped.push((candidate.name.clone(), format!("this Mac has {MAX_SERVERS} servers already")));
+            skipped.push((candidate.name.clone(), crate::platform_profile::localize(&format!("this Mac has {MAX_SERVERS} servers already"))));
             continue;
         }
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
@@ -1350,7 +1350,7 @@ pub(crate) fn sign_in_in(deps: &Deps, key: &str, http: &dyn probe::Http, open: &
         (server, client)
     };
     ensure!(server.auth == Auth::Oauth, "This server does not sign in with OAuth.");
-    ensure!(server.live(), "Add this server first; it is not in use on this Mac.");
+    ensure!(server.live(), "{}", crate::platform_profile::localize("Add this server first; it is not in use on this Mac."));
     let Target::Url(url) = parse_target(&server.target)? else { bail!("Only a URL server signs in.") };
     let client_secret = match &client {
         Some(_) => deps.secrets.get(SERVICE, &client_secret_account(key))?.and_then(|s| String::from_utf8(s).ok()),

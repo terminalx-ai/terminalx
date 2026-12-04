@@ -12,13 +12,34 @@ import { listen } from "@tauri-apps/api/event";
 import {
   markSwarmBoardRead,
   normalizeHandle,
+  type PublishedSwarmOverview,
   type SwarmBoardState,
   type SwarmGoalThread,
+  type SwarmHostStats,
   type SwarmMachineTarget,
   type SwarmMessage,
+  type SwarmOverview,
+  type SwarmOverviewGoal,
+  type SwarmOverviewTask,
+  type SwarmOverviewTaskProgress,
+  type SwarmOverviewTaskState,
+  type SwarmOverviewThread,
+  type SwarmWakeMode,
   type SwarmWorker,
   type SwarmWorkerState,
 } from "@/lib/swarmBoard";
+
+export type {
+  PublishedSwarmOverview,
+  SwarmHostStats,
+  SwarmOverview,
+  SwarmOverviewGoal,
+  SwarmOverviewTask,
+  SwarmOverviewTaskProgress,
+  SwarmOverviewTaskState,
+  SwarmOverviewThread,
+  SwarmWakeMode,
+};
 
 export const SWARM_BOARD_EVENT = "swarm_board_event";
 
@@ -62,6 +83,8 @@ export interface SwarmSnapshot extends SwarmBoardState {
   rootDir: string;
   workers: SwarmMember[];
   tasks: SwarmPlanTask[];
+  overview?: PublishedSwarmOverview | null;
+  hostStats?: SwarmHostStats | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -113,12 +136,33 @@ export type SwarmBoardEvent =
       goal: string;
       tasks: SwarmPlanTask[];
       threads: SwarmGoalThread[];
+    }
+  | {
+      kind: "overviewPublished";
+      swarmId: string;
+      overview: PublishedSwarmOverview;
+    }
+  | {
+      kind: "memberModelSwitched";
+      swarmId: string;
+      name: string;
+      model: string;
+      desiredModel?: string;
+      appliedModel?: string;
+    }
+  | {
+      kind: "hostStatsUpdated";
+      swarmId: string;
+      hostStats: SwarmHostStats;
     };
 
 export interface CreateSwarmInput {
   title: string;
   goal: string;
   rootDir: string;
+  coordinatorModel?: string;
+  sessionId?: string;
+  tabId?: string;
 }
 
 export interface AddSwarmWorkerInput {
@@ -160,11 +204,15 @@ export interface UpdateSwarmPlanInput {
 // ---------------------------------------------------------------------------
 
 export async function createSwarm(input: CreateSwarmInput): Promise<SwarmSnapshot> {
-  return invoke<SwarmSnapshot>("swarm_create", {
+  const payload: Record<string, unknown> = {
     title: input.title,
     goal: input.goal,
     rootDir: input.rootDir,
-  });
+  };
+  if (input.coordinatorModel !== undefined) payload.coordinatorModel = input.coordinatorModel;
+  if (input.sessionId !== undefined) payload.sessionId = input.sessionId;
+  if (input.tabId !== undefined) payload.tabId = input.tabId;
+  return invoke<SwarmSnapshot>("swarm_create", payload);
 }
 
 export async function listSwarms(): Promise<SwarmSummary[]> {
@@ -237,6 +285,40 @@ export async function killSwarmWorker(swarmId: string, name: string): Promise<Sw
   return invoke<SwarmMember>("swarm_kill_worker", {
     swarmId,
     name,
+  });
+}
+
+export async function switchSwarmWorkerModel(
+  swarmId: string,
+  name: string,
+  model: string,
+): Promise<SwarmMember> {
+  return invoke<SwarmMember>("swarm_switch_model", {
+    swarmId,
+    name,
+    model,
+  });
+}
+
+export async function publishSwarmOverview(
+  swarmId: string,
+  overview: SwarmOverview,
+): Promise<PublishedSwarmOverview> {
+  return invoke<PublishedSwarmOverview>("swarm_publish_overview", {
+    swarmId,
+    overview,
+  });
+}
+
+export async function getSwarmOverview(swarmId: string): Promise<PublishedSwarmOverview | null> {
+  return invoke<PublishedSwarmOverview | null>("swarm_get_overview", {
+    swarmId,
+  });
+}
+
+export async function getSwarmHostStats(swarmId: string): Promise<SwarmHostStats | null> {
+  return invoke<SwarmHostStats | null>("swarm_host_stats", {
+    swarmId,
   });
 }
 
@@ -338,6 +420,37 @@ export function applySwarmBoardEvent(
         tasks: event.tasks,
         threads: event.threads,
       };
+
+    case "overviewPublished":
+      return {
+        ...snapshot,
+        overview: event.overview,
+        updatedAt: event.overview.updatedAt || snapshot.updatedAt,
+      };
+
+    case "memberModelSwitched": {
+      const target = normalizeHandle(event.name);
+      const workers = snapshot.workers.map((w) =>
+        normalizeHandle(w.name) === target
+          ? {
+              ...w,
+              model: event.appliedModel || event.desiredModel || event.model,
+              desiredModel: event.desiredModel ?? event.model,
+              ...(event.appliedModel !== undefined ? { appliedModel: event.appliedModel } : {}),
+            }
+          : w,
+      );
+      return {
+        ...snapshot,
+        workers,
+      };
+    }
+
+    case "hostStatsUpdated":
+      return {
+        ...snapshot,
+        hostStats: event.hostStats,
+      };
   }
 }
 
@@ -348,8 +461,10 @@ export function applySwarmBoardEvent(
 export interface UseLiveSwarmBoardResult {
   /** Direct `SwarmBoardState` view ready to pass into `SwarmBoardView`. */
   state: SwarmBoardState | null;
-  /** Full backend snapshot including `goal`, `rootDir`, and `tasks`. */
+  /** Full backend snapshot including `goal`, `rootDir`, `tasks`, `overview`, and `hostStats`. */
   snapshot: SwarmSnapshot | null;
+  overview: PublishedSwarmOverview | null;
+  hostStats: SwarmHostStats | null;
   loading: boolean;
   error: string | null;
   sendMessage: (
@@ -368,7 +483,12 @@ export interface UseLiveSwarmBoardResult {
     name: string,
     state: SwarmWorkerState,
   ) => Promise<SwarmMember | null>;
+  switchWorkerModel: (
+    name: string,
+    model: string,
+  ) => Promise<SwarmMember | null>;
   killWorker: (name: string) => Promise<SwarmMember | null>;
+  publishOverview: (overview: SwarmOverview) => Promise<PublishedSwarmOverview | null>;
   markRead: (upToSeq?: number) => void;
   refresh: () => Promise<void>;
 }
@@ -540,6 +660,45 @@ export function useLiveSwarmBoard(
     [swarmId],
   );
 
+  const switchWorkerModel = useCallback(
+    async (name: string, model: string): Promise<SwarmMember | null> => {
+      if (!swarmId || !model.trim()) return null;
+      const member = await switchSwarmWorkerModel(swarmId, name, model.trim());
+      setSnapshot((prev) =>
+        prev
+          ? applySwarmBoardEvent(prev, {
+              kind: "memberModelSwitched",
+              swarmId,
+              name: member.name,
+              model: member.model,
+              desiredModel: member.desiredModel ?? model.trim(),
+              appliedModel: member.appliedModel,
+            })
+          : prev,
+      );
+      return member;
+    },
+    [swarmId],
+  );
+
+  const publishOverview = useCallback(
+    async (overview: SwarmOverview): Promise<PublishedSwarmOverview | null> => {
+      if (!swarmId) return null;
+      const published = await publishSwarmOverview(swarmId, overview);
+      setSnapshot((prev) =>
+        prev
+          ? applySwarmBoardEvent(prev, {
+              kind: "overviewPublished",
+              swarmId,
+              overview: published,
+            })
+          : prev,
+      );
+      return published;
+    },
+    [swarmId],
+  );
+
   const markRead = useCallback((upToSeq?: number) => {
     setSnapshot((prev) => {
       if (!prev) return prev;
@@ -552,12 +711,16 @@ export function useLiveSwarmBoard(
   return {
     state: snapshot,
     snapshot,
+    overview: snapshot?.overview ?? null,
+    hostStats: snapshot?.hostStats ?? null,
     loading,
     error,
     sendMessage,
     addWorker,
     updateMemberState,
+    switchWorkerModel,
     killWorker,
+    publishOverview,
     markRead,
     refresh: loadSnapshot,
   };

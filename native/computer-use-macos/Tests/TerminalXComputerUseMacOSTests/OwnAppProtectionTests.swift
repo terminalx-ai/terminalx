@@ -98,4 +98,23 @@ final class OwnAppProtectionTests: XCTestCase {
             XCTAssertFalse(OwnAppProtection.isBlockedBundleId(allowed), "Expected \(String(describing: allowed)) not to be blocked")
         }
     }
+
+    func testAllowOwnAppSettingLiftsOwnerAndReleaseProtectionWhileKeepingPasswordManagersBlocked() {
+        XCTAssertNil(OwnAppProtection.protectedReason(
+            targetPid: 142,
+            targetBundleId: "com.terminalx.next",
+            owner: releaseOwner,
+            ownWindowsAllowedForTests: false,
+            allowOwnApp: true
+        ))
+        XCTAssertNil(OwnAppProtection.protectedReason(
+            targetPid: 500,
+            targetBundleId: "com.terminalx.next.dev",
+            owner: devOwner,
+            ownWindowsAllowedForTests: false,
+            allowOwnApp: true
+        ))
+        XCTAssertTrue(OwnAppProtection.isBlockedBundleId("com.1password.1password"))
+        XCTAssertTrue(OwnAppProtection.isBlockedBundleId("com.apple.passwords"))
+    }
 }

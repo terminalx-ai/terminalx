@@ -145,4 +145,35 @@ describe("NotificationSettingsStatusCard (PRO-607 Settings → Notifications)", 
     });
     expect(mocks.invoke).toHaveBeenCalledWith("open_notification_settings");
   });
+
+  it("renders crisp status pills for denied, ask, DND, and granted notification states", () => {
+    window.__TERMINALX_PLATFORM__ = "macos";
+    const { rerender } = render(
+      <NotificationSettingsStatusCard
+        status={{ permission: "denied", doNotDisturb: false, settingsDeepLinkSupported: true }}
+      />,
+    );
+    expect(screen.getByRole("alert").querySelector("[data-notification-status-pill]")?.textContent).toBe("Blocked");
+
+    rerender(
+      <NotificationSettingsStatusCard
+        status={{ permission: "ask", doNotDisturb: false, settingsDeepLinkSupported: true }}
+      />,
+    );
+    expect(screen.getByRole("status").querySelector("[data-notification-status-pill]")?.textContent).toBe("Not set");
+
+    rerender(
+      <NotificationSettingsStatusCard
+        status={{ permission: "granted", doNotDisturb: true, settingsDeepLinkSupported: true }}
+      />,
+    );
+    expect(screen.getByRole("status").querySelector("[data-notification-status-pill]")?.textContent).toBe("Paused");
+
+    rerender(
+      <NotificationSettingsStatusCard
+        status={{ permission: "granted", doNotDisturb: false, settingsDeepLinkSupported: true }}
+      />,
+    );
+    expect(screen.getByRole("status").querySelector("[data-notification-status-pill]")?.textContent).toBe("Allowed");
+  });
 });

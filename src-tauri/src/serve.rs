@@ -179,6 +179,7 @@ pub fn main() -> i32 {
     #[cfg(target_os = "linux")]
     if let Some(code) = crate::run_pty_supervisor() { return code; }
     if crate::startup::probe_cli() { return 0; }
+    if let Some(code) = crate::mcp_server::run_mcp_cli() { return code; }
     if let Some(code) = crate::cloud_browser::run_stdio_cli() { return code; }
     #[cfg(unix)]
     if let Some(code) = crate::local_vm::attachment::run_stdio_cli() { return code; }
@@ -701,6 +702,8 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         Arc::new(crate::status::StatusState::default()),
         control_endpoint.clone(),
     );
+    // Load persisted swarms so turn completions wake/auto-park members across restarts.
+    let _ = manager.swarm_host();
     if cfg!(target_os = "macos") && options.runtime_kind == RuntimeKind::Local && !options.self_test {
         if let Err(error) = crate::startup::start(manager.clone(), sink.clone(), handed_over) { log::error!("start local startup monitor: {error:#}"); }
     }

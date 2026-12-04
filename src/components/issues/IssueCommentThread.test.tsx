@@ -15,6 +15,8 @@ vi.mock("@/components/ui/tooltip", () => ({
 import { mouseClick } from "@/test/press";
 import { createIssueOpsMock, githubIssueFixture, linearIssueFixture, type IssueOpsMock } from "@/test/issueOpsMock";
 import type { IssueComment, IssueProvider } from "@/lib/issueOps";
+/** The trackers these tests cover; Jira is read only and has no thread or fields to edit. */
+type Tracker = Exclude<IssueProvider, "jira">;
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -26,7 +28,7 @@ const fixtures = { github: githubIssueFixture(), linear: linearIssueFixture() };
 let issues: IssueOpsMock;
 
 /** `count` comments, the viewer's own every third one. */
-function manyComments(provider: IssueProvider, count: number): IssueComment[] {
+function manyComments(provider: Tracker, count: number): IssueComment[] {
   return Array.from({ length: count }, (_, index) => ({
     id: `${provider}-${index + 1}`,
     author: index % 3 === 0 ? { id: "me", name: "Me" } : { id: "other", name: "Other" },
@@ -42,7 +44,7 @@ function backend(seed?: Parameters<typeof createIssueOpsMock>[0]) {
   invoke.mockImplementation((command: string, args?: Record<string, unknown>) => issues.handle(command, args) ?? Promise.resolve(undefined));
 }
 
-function renderThread(provider: IssueProvider, refreshKey = 0) {
+function renderThread(provider: Tracker, refreshKey = 0) {
   const issue = fixtures[provider];
   return render(<IssueCommentThread projectPath="/repo" provider={provider} issueId={issue.id} refreshKey={refreshKey} />);
 }

@@ -29,7 +29,7 @@ name: Connection state (22.01)
 - launchApp:
     arguments: { fixtureScenario: waiting }
 - runFlow: steps/open-chat.yaml
-- assertVisible: ".*Waiting for Mac….*"
+- assertVisible: ".*Waiting for your (Mac|PC|computer)….*"
 - takeScreenshot: 22.01-4-still-not-connected
 - launchApp:
     arguments: { fixtureScenario: offline }

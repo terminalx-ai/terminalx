@@ -120,30 +120,94 @@ pub fn claude_fallback() -> Vec<Model> {
 /// by design.
 pub fn catalog() -> Vec<Model> {
     let mut out = claude_fallback();
+    let agy_efforts = ["low", "medium", "high"];
     out.extend([
+        // Google Antigravity fallback catalog (overridden by live `agy acp` configOptions discovery).
+        m("antigravity", "gemini-4-neon", "Gemini 4 Neon", &agy_efforts, Some("high"), true),
+        m("antigravity", "gemini-4-carbon", "Gemini 4 Carbon", &agy_efforts, Some("high"), false),
+        m("antigravity", "gemini-4-argon", "Gemini 4 Argon", &agy_efforts, Some("high"), false),
+        m("antigravity", "gemini-3.8-flash", "Gemini 3.8 Flash", &agy_efforts, Some("high"), false),
+        // Cursor
         m("cursor", "auto", "Auto", &[], None, true),
         m("cursor", "sonnet-4.5", "Sonnet 4.5", &[], None, false),
         m("cursor", "sonnet-4.5-thinking", "Sonnet 4.5 Thinking", &[], None, false),
         m("cursor", "opus-4.5", "Opus 4.5", &[], None, false),
         m("cursor", "gpt-5", "GPT-5", &[], None, false),
+        // OpenCode (OpenRouter + 235+ providers; live configured models spliced in `offered`)
         m("opencode", "", "Default", &[], None, true),
+        m("opencode", "openrouter/deepseek/deepseek-v4", "DeepSeek V4 (OpenRouter)", &[], None, false),
         m("opencode", "anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5", &[], None, false),
         m("opencode", "anthropic/claude-opus-4-5", "Claude Opus 4.5", &[], None, false),
         m("opencode", "openai/gpt-5", "GPT-5", &[], None, false),
+        // Pi & omp (OpenRouter + multi-provider)
+        m("pi", "", "Default", &["low", "medium", "high"], None, true),
+        m("omp", "", "Default", &["low", "medium", "high"], None, true),
+        // Grok Build
+        m("grok", "grok-4", "Grok 4", &["low", "medium", "high"], Some("high"), true),
+        m("grok", "grok-code-fast-1", "Grok Code Fast 1", &[], None, false),
+        // Gemini CLI
+        m("gemini", "gemini-2.5-pro", "Gemini 2.5 Pro", &["low", "medium", "high"], Some("high"), true),
+        m("gemini", "gemini-2.5-flash", "Gemini 2.5 Flash", &[], None, false),
+        // Tier-1 ACP harnesses (live models discovered dynamically via ACP `configOptions`)
+        m("copilot", "", "Default", &[], None, true),
+        m("kiro", "", "Default", &[], None, true),
+        m("hermes", "", "Default", &["low", "medium", "high"], None, true),
+        m("goose", "", "Default", &[], None, true),
+        m("cline", "", "Default", &["low", "medium", "high"], None, true),
+        m("devin", "", "Default", &["low", "medium", "high"], None, true),
+        m("kimi", "", "Default", &["low", "medium", "high"], None, true),
+        m("kilo", "", "Default", &["low", "medium", "high"], None, true),
+        m("qwen", "", "Default", &["low", "medium", "high"], None, true),
+        m("droid", "", "Default", &["low", "medium", "high"], None, true),
+        m("auggie", "", "Default", &[], None, true),
+        m("mimo", "", "Default", &["low", "medium", "high"], None, true),
+        m("codebuddy", "", "Default", &[], None, true),
+        m("dsh", "", "Default", &["low", "medium", "high"], None, true),
+        m("fx", "", "Default", &["low", "medium", "high"], None, true),
     ]);
     out
 }
 
-/// The list the pickers see: Claude's models first, then the models this
-/// account can actually run on Codex, then whatever else is static — minus the
-/// harnesses the UI does not offer, which is decided in one place
-/// (`harness::HIDDEN_HARNESSES`) rather than by leaving them out of the
-/// catalogue. A tab already on a hidden harness keeps its stored model id; the
-/// pickers just have nothing to offer it.
+fn from_discovered(harness: &str, items: Vec<crate::structured_chat::provider::DiscoveredModel>) -> Vec<Model> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, d)| Model {
+            id: d.id,
+            label: d.label,
+            harness: harness.to_string(),
+            efforts: d.efforts,
+            default_effort: d.default_effort,
+            accepts_images: true,
+            is_default: d.is_default || idx == 0,
+            upgrade: None,
+            description: d.description,
+            alias: false,
+            resolved: None,
+        })
+        .collect()
+}
+
+/// The list the pickers see: Claude's models first, then Codex, then Antigravity
+/// (live discovered models when cached, otherwise fallback), OpenCode (with
+/// OpenRouter & configured providers), and all other Multi-harness providers.
 pub fn offered(claude: Vec<Model>, codex: Vec<Model>) -> Vec<Model> {
     let mut out = if claude.is_empty() { claude_fallback() } else { claude };
     out.extend(codex);
-    out.extend(catalog().into_iter().filter(|m| m.harness != "claude" && m.harness != "opencode"));
+
+    let agy_live = crate::structured_chat::acp::cached_models(
+        &crate::structured_chat::provider::ProviderKind::Antigravity,
+    );
+    let has_agy_live = !agy_live.is_empty();
+    if has_agy_live {
+        out.extend(from_discovered("antigravity", agy_live));
+    }
+
+    out.extend(catalog().into_iter().filter(|m| {
+        m.harness != "claude"
+            && m.harness != "opencode"
+            && !(has_agy_live && m.harness == "antigravity")
+    }));
     let experimental = crate::store::settings::load().experimental;
     if crate::harness::visible_with("opencode", &experimental) {
         out.extend(opencode(crate::harness::opencode::manage::picker_models()));
@@ -220,17 +284,17 @@ mod tests {
     }
 
     #[test]
-    fn the_pickers_are_not_offered_a_hidden_harness() {
-        let hidden = crate::harness::HIDDEN_HARNESSES;
-        // The catalogue still carries them, so unhiding is one line.
-        for h in hidden {
-            assert!(catalog().iter().any(|m| &m.harness == h), "{h} models should still be in the catalog");
-        }
+    fn multi_harness_catalog_includes_antigravity_neon_and_all_primary_harnesses() {
         let offered = offered(Vec::new(), vec![m("codex", "gpt-5.6-codex", "GPT-5.6 Codex", &[], None, true)]);
-        assert!(offered.iter().all(|m| !hidden.contains(&m.harness.as_str())));
-        // Claude first, then the account's Codex models.
         assert_eq!(offered.first().map(|m| m.harness.as_str()), Some("claude"));
-        assert_eq!(offered.last().map(|m| m.harness.as_str()), Some("codex"));
+        assert!(offered.iter().any(|m| m.harness == "codex"));
+        assert!(offered.iter().any(|m| m.harness == "antigravity" && m.id == "gemini-4-neon"));
+        assert!(offered.iter().any(|m| m.harness == "opencode"));
+        assert!(offered.iter().any(|m| m.harness == "cursor"));
+        assert!(offered.iter().any(|m| m.harness == "pi"));
+        assert!(offered.iter().any(|m| m.harness == "grok"));
+        assert!(offered.iter().any(|m| m.harness == "gemini"));
+        assert!(offered.iter().any(|m| m.harness == "copilot"));
     }
 
     #[test]

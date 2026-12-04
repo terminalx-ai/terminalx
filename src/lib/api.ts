@@ -42,7 +42,7 @@ import type {
   LeftoverProgress,
   LeftoverRemoval,
 } from "@/types/session";
-import type { DiscoveredSkill, SkillDetail } from "@/types/skills";
+import type { DiscoveredSkill, SkillDetail, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 import type { AgentConfigChange, AgentConfigComparison, AgentConfigPreview, AgentConfigWritten } from "@/types/agentConfigs";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
 import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate, PauseHeld } from "@/types/bots";
@@ -333,7 +333,8 @@ export interface PaneAgent {
  * `terminal:<pane id>` or `browser:<page id>` (`tabKey` in `@/lib/tabLayouts`).
  */
 export interface TabPane {
-  id: "left" | "right";
+  /** "left" and "right" are the two a layout saved before more panes had; then "third" and "fourth". The order of `panes` is the order on screen. */
+  id: string;
   tabs: string[];
   active: string | null;
 }
@@ -350,7 +351,10 @@ export interface TabLayout {
   /** Optional for layouts saved before split panes. Preserved by the backend's extension fields. */
   panes?: TabPane[];
   focusedPane?: TabPane["id"];
+  /** Two panes: the first one's share of the width. */
   splitRatio?: number;
+  /** Three or more panes: each one's share of the width, by pane id. */
+  paneSizes?: Record<string, number>;
 }
 
 /** An agent tab the reader closed, kept with its conversation so it can be reopened. */
@@ -3263,6 +3267,15 @@ export const skills = {
   list: (projectPath?: string | null, refresh = false) =>
     invoke<DiscoveredSkill[]>("list_skills", { projectPath: projectPath ?? null, refresh }),
   detail: (dirPath: string) => invoke<SkillDetail>("skill_detail", { dirPath }),
+  /** Download an https:// repository and list the skills it holds; `id` names the download for a cancel. */
+  installPreview: (id: string, url: string, folder: string | null) =>
+    invoke<SkillInstallPreview>("skill_install_preview", { id, url, folder }),
+  installCancel: (id: string) => invoke<void>("skill_install_cancel", { id }),
+  /** Put a preview away without installing; its download is removed. */
+  installDiscard: (token: string) => invoke<void>("skill_install_discard", { token }),
+  /** Install the previewed skill in `folder` for `agents`; a skill of that name is backed up first. */
+  install: (token: string, folder: string, agents: SkillInstallAgent[]) =>
+    invoke<SkillInstalled[]>("skill_install_apply", { token, folder, agents }),
 };
 
 /** Copy MCP servers, slash commands and skills between Claude Code and Codex (PRO-153). */
@@ -3298,7 +3311,8 @@ export interface BranchContributor {
   last: string;
 }
 
-export type ProjectForge = "github" | "githubUnavailable" | "localOnly";
+/** `gitlab` and `gitlabUnavailable` (glab missing or signed out) only with Settings → Experimental → GitLab on. */
+export type ProjectForge = "github" | "githubUnavailable" | "gitlab" | "gitlabUnavailable" | "localOnly";
 
 /** A checkout's branch against the branch it merges into, read from refs already here. */
 export interface BranchOverview {
@@ -3348,6 +3362,8 @@ export interface PullRequest {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** Absent on older workspace runtimes. */
   mergeState?: string;
+  /** Why the forge says it cannot merge yet, in its own words: GitLab's detailed merge status. */
+  mergeBlockedBy?: string | null;
   mergeQueueEnabled?: boolean | null;
   mergeQueueEntry?: { position: number; state: string } | null;
   autoMergeEnabled?: boolean;
@@ -3438,6 +3454,8 @@ export interface GitHubConnectionStatus {
   state: "missing" | "signed_out" | "connected" | "unavailable";
   details: string | null;
   hostname?: string;
+  /** Who the forge's command line is signed in as, when it says (GitLab). */
+  account?: string | null;
 }
 
 export interface AccountGithubIdentity {
@@ -3479,6 +3497,11 @@ export interface ActiveForwardWorkspace {
   workspaceId?: string | null;
   forwardCount: number;
 }
+
+/** The GitLab CLI, for Settings → Integrations while Settings → Experimental → GitLab is on. */
+export const glab = {
+  connectionStatus: () => invoke<GitHubConnectionStatus>("glab_connection_status"),
+};
 
 export const gh = {
   checkAuthority: () => invoke<CheckAuthority>("pr_check_authority"),
@@ -3868,7 +3891,8 @@ export interface IssueTeam {
   name: string;
 }
 export interface Issue {
-  provider: "github" | "linear";
+  /** `jira` only with Settings → Experimental → Jira on; Jira issues are read only. */
+  provider: "github" | "linear" | "jira";
   id: string;
   nodeId?: string | null;
   identifier: string;
@@ -3887,6 +3911,8 @@ export interface Issue {
   updatedAt: string;
   body?: string | null;
   team?: IssueTeam | null;
+  /** Jira's priority by name (`High`); the other trackers leave it out. */
+  priorityName?: string | null;
 }
 /** Who has the issue: the reader, nobody, or someone as assignees are named (the GitHub login, the Linear user id). */
 export type AssigneeFilter = { kind: "me" } | { kind: "unassigned" } | { kind: "person"; id: string };
@@ -3915,8 +3941,21 @@ export interface LinearStatus {
   connecting?: boolean;
   lastError?: string | null;
 }
+/** Jira's connection as Settings shows it; the API token never comes back. */
+export interface JiraStatus {
+  connected: boolean;
+  site?: string | null;
+  email?: string | null;
+  /** Who the token belongs to, as Jira names them. */
+  viewer?: string | null;
+  lastError?: string | null;
+}
 export const issues = {
   list: (projectPath: string, provider: string, filter: IssueFilter) => invoke<Issue[]>("issues_list", { projectPath, provider, filter }),
+  jiraStatus: () => invoke<JiraStatus>("jira_status"),
+  /** Kept only once Jira accepts them. */
+  jiraSetCredentials: (site: string, email: string, token: string) => invoke<JiraStatus>("jira_set_credentials", { site, email, token }),
+  jiraClear: () => invoke<JiraStatus>("jira_clear"),
   details: (projectPath: string, provider: string, id: string) => invoke<Issue>("issue_details", { projectPath, provider, id }),
   linearStatus: () => invoke<LinearStatus>("linear_status"),
   linearSetApiKey: (key: string) => invoke<LinearStatus>("linear_set_api_key", { key }),
@@ -3936,7 +3975,7 @@ export interface WorkClaim {
   /** Opaque: one person's one session, the same from each of their machines. Absent from an older server. */
   key?: string | null;
   scope: string;
-  issue: { provider: "github" | "linear"; id: string; identifier: string };
+  issue: { provider: "github" | "linear" | "jira"; id: string; identifier: string };
   person: { name: string; you: boolean };
   device?: { id: string; label: string } | null;
   sessionId?: string | null;
@@ -4137,19 +4176,64 @@ export interface ExperimentalSettings {
   localVmTasks?: boolean;
   /** Offer OpenCode: Settings → Agents with its providers and models, the agent pickers and the model picker (PRO-157). */
   opencode?: boolean;
+  /** Offer Cursor's agent (cursor-agent): Settings → Agents, the agent pickers and the model picker. */
+  cursor?: boolean;
+  /** ACP agents the person adds in Settings → Agents, each run from a program they approve. */
+  customAgents?: boolean;
+  /** Jira Cloud as a read-only issue tracker on the Issues page. */
+  jira?: boolean;
+  /** GitLab merge requests in the side panel for a project whose remote is on GitLab. */
+  gitlab?: boolean;
   /** Bots, AI employees with standing roles (PRO-459). Off, the app shows nothing of them and `terminalx bots` says so. */
   bots?: boolean;
   /** Animated matrix status grid for working sessions in the sidebar and Overview (PRO-172). */
   matrixWorkingIndicator?: boolean;
-  /** Expose TerminalX's built-in workspace tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
+  /** Expose TerminalX's built-in tools over MCP (`raccoon mcp`) to new Claude Code and Codex tabs (PRO-229). */
   agentToolsMcp?: boolean;
+  /** Add the tools that start, prompt, rename and archive sessions to that MCP server, for new tabs. Off by default. */
+  agentSessionToolsMcp?: boolean;
   /** Detect gt stacks in the active local workspace and run gt stack sync (PRO-259). */
   graphiteStacks?: boolean;
   /** Show the Chat↔Terminal (--resume) handoff toggle on agent tabs (PRO-606). Default OFF. */
   experimentalChatTerminalHandoff?: boolean;
   /** Launch new Claude, Codex, and ACP tabs in legacy PTY-first agent mode instead of structured stdio (PRO-606). Default OFF. */
   experimentalLegacyPtyAgent?: boolean;
+  /** Allow Computer Use to observe and operate TerminalX's own windows. Default ON. */
+  computerUseOwnApp?: boolean;
 }
+
+/** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
+export interface CustomAgent {
+  /** `acp:` and a slug of the name: the agent's harness id. */
+  id: string;
+  name: string;
+  /** The program's full path. */
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/** A saved agent as Settings → Agents lists it: `approved` is false when it changed since the person approved it, or never was. */
+export interface CustomAgentListed extends CustomAgent {
+  approved: boolean;
+}
+
+/** What the Add or Edit dialog sends; `id` names the agent being edited. */
+export interface CustomAgentDraft {
+  id?: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/** Custom ACP agents (Settings → Experimental → Custom ACP agents). Saving asks the person to approve in a native dialog. */
+export const customAgents = {
+  list: () => invoke<CustomAgentListed[]>("custom_agents"),
+  /** The saved agent, or `null` when the person did not approve it and nothing was saved. */
+  save: (agent: CustomAgentDraft) => invoke<CustomAgent | null>("custom_agent_save", { agent }),
+  remove: (id: string) => invoke<void>("custom_agent_remove", { id }),
+};
 
 /** Read when a tab is made: a change applies to new sessions, not to existing ones. */
 export const experimental = {
@@ -4161,14 +4245,21 @@ export const experimental = {
   setOrchestratorRuns: (orchestratorRuns: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { orchestratorRuns }),
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
   setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
+  setCursor: (cursor: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { cursor }),
+  setCustomAgents: (customAgents: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { customAgents }),
+  setJira: (jira: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { jira }),
+  setGitlab: (gitlab: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { gitlab }),
   setBots: (bots: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { bots }),
   setMatrixWorkingIndicator: (matrixWorkingIndicator: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { matrixWorkingIndicator }),
   setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
+  setAgentSessionToolsMcp: (agentSessionToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentSessionToolsMcp }),
   setGraphiteStacks: (graphiteStacks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { graphiteStacks }),
   setExperimentalChatTerminalHandoff: (experimentalChatTerminalHandoff: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { experimentalChatTerminalHandoff }),
   setExperimentalLegacyPtyAgent: (experimentalLegacyPtyAgent: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { experimentalLegacyPtyAgent }),
+  setComputerUseOwnApp: (computerUseOwnApp: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { computerUseOwnApp }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
@@ -4195,6 +4286,13 @@ export interface StructuredChatCapabilities {
     pooledServer: boolean;
     ollamaOverride: boolean;
     usesPty: boolean;
+    supportsSteering?: boolean;
+    supportsThinkingLevels?: boolean;
+    supportsElicitationForms?: boolean;
+    supportsSubagents?: boolean;
+    supportsReactiveWakeups?: boolean;
+    supportsDynamicModels?: boolean;
+    supportsOpenrouter?: boolean;
   }>;
   codexPool: {
     totalServers: number;
@@ -4206,7 +4304,76 @@ export interface StructuredChatCapabilities {
   activeSessions: number;
 }
 
-/** Unified structured stdio chat engine commands (PRO-606). */
+export interface DiscoveredProviderModel {
+  id: string;
+  label: string;
+  description?: string;
+  efforts: string[];
+  defaultEffort?: string;
+  isDefault: boolean;
+}
+
+export type AntigravityAuthMethod =
+  | "oauth-personal"
+  | "oauth-business"
+  | "gemini-api-key"
+  | "agent-platform";
+
+export interface AntigravityAuthConfig {
+  accountKey: string;
+  authMethod: AntigravityAuthMethod;
+  gcpProject?: string;
+  gcpLocation?: string;
+  hasApiKey: boolean;
+  apiKeyMasked?: string;
+}
+
+export interface AntigravitySignInStatus {
+  flowId: string | null;
+  accountKey: string;
+  phase: "idle" | "starting" | "waiting" | "verifying" | "signed_in" | "failed" | "cancelled";
+  authorizationUrl?: string;
+  redirectUri?: string;
+  error?: string;
+}
+
+export interface AntigravityAllowance {
+  label: string;
+  usedPercent: number;
+  resetAt?: string;
+}
+
+export interface AntigravityUsageSnapshot {
+  available: boolean;
+  rawOutput?: string;
+  allowances: AntigravityAllowance[];
+  error?: string;
+}
+
+export interface OpenRouterUsageSnapshot {
+  connected: boolean;
+  label?: string;
+  usageUsd?: number;
+  limitUsd?: number;
+  limitRemainingUsd?: number;
+  isFreeTier: boolean;
+  error?: string;
+}
+
+export interface AcpRegistryEntry {
+  id: string;
+  name: string;
+  description: string;
+  command: string;
+  args: string[];
+  version?: string;
+  homepage?: string;
+  installHint?: string;
+  supportsOpenrouter: boolean;
+  builtIn: boolean;
+}
+
+/** Unified structured stdio chat engine commands (PRO-606 + Multi-harness). */
 export const structuredChat = {
   start: (config: Record<string, unknown>) => invoke<Record<string, unknown>>("structured_chat_start", { config }),
   send: (sessionId: string, tabId: string, prompt: string) =>
@@ -4222,6 +4389,45 @@ export const structuredChat = {
     invoke<Record<string, unknown>>("structured_chat_replay", { sessionId, tabId, sinceSeq, ackSeq }),
   commandOutput: (sessionId: string, tabId: string, callId: string) =>
     invoke<Record<string, unknown> | null>("structured_chat_command_output", { sessionId, tabId, callId }),
+  discoverModels: (harness: string, accountKey?: string, forceRefresh = false) =>
+    invoke<DiscoveredProviderModel[]>("structured_chat_discover_models", { harness, accountKey, forceRefresh }),
+};
+
+/** Google Antigravity (`agy acp`) terminal-free auth, config & usage commands. */
+export const antigravity = {
+  signInStart: (accountKey = "local") =>
+    invoke<AntigravitySignInStatus>("antigravity_sign_in_start", { accountKey }),
+  signInComplete: (flowId: string, pasted: string) =>
+    invoke<AntigravitySignInStatus>("antigravity_sign_in_complete", { flowId, pasted }),
+  signInCancel: () => invoke<AntigravitySignInStatus>("antigravity_sign_in_cancel"),
+  signInStatus: () => invoke<AntigravitySignInStatus>("antigravity_sign_in_status"),
+  authConfig: (accountKey = "local") =>
+    invoke<AntigravityAuthConfig>("antigravity_auth_config", { accountKey }),
+  setAuthConfig: (params: {
+    accountKey?: string;
+    authMethod: AntigravityAuthMethod;
+    gcpProject?: string;
+    gcpLocation?: string;
+    hasApiKey?: boolean;
+  }) => invoke<AntigravityAuthConfig>("antigravity_set_auth_config", params),
+  saveApiKey: (apiKey: string, accountKey = "local") =>
+    invoke<AntigravityAuthConfig>("antigravity_save_api_key", { accountKey, apiKey }),
+  removeApiKey: (accountKey = "local") =>
+    invoke<AntigravityAuthConfig>("antigravity_remove_api_key", { accountKey }),
+  signOut: (accountKey = "local") =>
+    invoke<AntigravitySignInStatus>("antigravity_sign_out", { accountKey }),
+  usage: (accountKey = "local", forceRefresh = false) =>
+    invoke<AntigravityUsageSnapshot>("antigravity_usage", { accountKey, forceRefresh }),
+};
+
+/** OpenRouter credit balance & usage probe (`/api/v1/key`). */
+export const openrouterUsage = {
+  fetch: (baseUrl?: string) => invoke<OpenRouterUsageSnapshot>("openrouter_usage", { baseUrl }),
+};
+
+/** Official ACP Registry catalog & curated built-in ACP agents. */
+export const acpRegistry = {
+  list: (includeRemote = false) => invoke<AcpRegistryEntry[]>("acp_registry_list", { includeRemote }),
 };
 
 /** Orchestration runs (PRO-274). Approve, stop and edit are the person's: no `terminalx` command approves a run. */

@@ -26,6 +26,15 @@ const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
 const LINEAR_INTEGRATION_RECOVERY: &str =
     "Add an API key in TerminalX Settings → Integrations.";
+/// Why a session started from a Jira issue has no pipeline.
+const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no issue pipeline: TerminalX reads Jira issues only.";
+const JIRA_INTEGRATION_RECOVERY: &str =
+    "Turn on Settings → Experimental → Jira, then connect your site in TerminalX Settings → Integrations.";
+
+/// The Jira credentials to read with, or why there are none.
+fn jira_connection() -> Result<crate::issues::jira::JiraCredentials, ControlError> {
+    crate::issues::jira::connection().map_err(|error| ControlError::new("integration_unavailable", error.to_string(), Some(JIRA_INTEGRATION_RECOVERY.into())))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -493,7 +502,16 @@ impl ControlService {
 
     fn execute(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
         // PRO-158: who publishes is settled here, never taken from what the command says.
-        let params = if command == "artifacts.publish" { self.with_proved_caller(params) } else { params };
+        let params = if command == "artifacts.publish" {
+            self.with_proved_caller(params)
+        } else if matches!(
+            command,
+            "mcp.manage_swarm" | "mcp.post_message" | "mcp.read_board" | "mcp.swarm_wait"
+        ) {
+            self.with_verified_swarm_caller(params)
+        } else {
+            params
+        };
         #[cfg(unix)]
         if let Some(guest) = &self.guest {
             if command != "local_vm.guest" {
@@ -512,6 +530,9 @@ impl ControlService {
         let window_proc = self.local_lifetime.as_ref().and_then(|lifetime| self.window_process(lifetime));
         let caller = Caller::of(&self.manager, &params);
         caller.gate_with_window(command, &params, window_proc)?;
+        if command == "send" {
+            refuse_prompting_itself(&caller, &params)?;
+        }
         #[cfg(unix)]
         if command == "local_vm.request" {
             if !self.local_vm_available { return Err(ControlError::new("unsupported","This owner has no Local VM controller; no operation was sent.",None::<String>)); }
@@ -1760,6 +1781,38 @@ impl ControlService {
         params
     }
 
+    /// Resolve the authenticated `(session, tab)` identity for Swarm MCP tools strictly
+    /// from the tab's scoped capability token (or OS peer-PID placement), preventing
+    /// any agent from spoofing another member's handle or tab identity (PRO-622).
+    fn with_verified_swarm_caller(&self, mut params: Value) -> Value {
+        let verified = if let Some(cap) = crate::hooks::caller_capability() {
+            Some((cap.session_id, cap.tab_id))
+        } else {
+            match crate::hooks::caller() {
+                #[cfg(unix)]
+                crate::hooks::Peer::Pid(pid) => match self.manager.session_of_process(pid).ok().flatten() {
+                    Some(crate::session::Placed { session: Some(s), tab: Some(t) }) => Some((s, t)),
+                    _ => None,
+                },
+                crate::hooks::Peer::InProcess => {
+                    let s = params["caller"]["session"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let t = params["caller"]["tab"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    s.zip(t).map(|(s, t)| (s.to_string(), t.to_string()))
+                }
+                _ => None,
+            }
+        };
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert(
+                "verifiedCaller".into(),
+                verified.map_or(Value::Null, |(session, tab)| {
+                    json!({ "session": session, "tab": tab })
+                }),
+            );
+        }
+        params
+    }
+
     fn has_webview(&self) -> bool {
         #[cfg(feature = "desktop")]
         return self.desktop.is_some();
@@ -2081,6 +2134,7 @@ impl ControlService {
                 Some(if available.install_hint.is_empty() { format!("Install it with its setup guide: {}", available.install_url) } else { available.install_hint }),
             ));
         }
+        refuse_unapproved_custom_agent(&p.agent)?;
         if let Some(mode) = p.mode.as_deref() {
             if !matches!(
                 mode,
@@ -2116,6 +2170,9 @@ impl ControlService {
                         return Err(ControlError::new("unsupported", "This runtime cannot start a local issue session.", Some("Start it from the Issues page, or update TerminalX.".into())));
                     }
                     issue = Some(issue_for_session(&project.path, reference, p.provider.as_deref())?);
+                    if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
+                        return Err(ControlError::invalid(format!("{JIRA_NO_PIPELINE} Drop the pipeline switches.")));
+                    }
                 }
                 crate::session_ops::create_named_session_blocking_on(
                     &*self.sink,
@@ -2167,10 +2224,15 @@ impl ControlService {
         };
         let mut pipeline = Value::Null;
         let mut pipeline_note = Value::Null;
+        // The pipeline closes GitHub and Linear issues; a Jira issue's session ends at the code.
+        let jira_issue = issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira");
+        if jira_issue {
+            pipeline_note = json!(JIRA_NO_PIPELINE);
+        }
         // A session not started from an issue gets a pipeline only where the project turned a switch on.
         let pipeline_default = crate::store::projects::issue_pipeline_settings(&entry.project_path).is_ok_and(|settings| settings.enabled && (settings.auto_merge == Some(true) || settings.resolve_conflicts == Some(true)));
         // A worker hands its result to its lead, not to a pipeline of its own.
-        if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report {
+        if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
             match self.start_pipeline(&entry.id, &tab.id, p.auto_merge, p.resolve_conflicts, issue.as_ref().and_then(|issue| issue.body.as_deref())) {
                 Ok((started, brief)) => {
                     prompt = format!("{prompt}\n\n{brief}");
@@ -2853,6 +2915,12 @@ impl ControlService {
                     })?;
                 crate::issues::linear_list(&key, &filter)
             }
+            // The Jira project is named where Linear's team is.
+            "jira" => {
+                let project_key = filter.team_id.clone().ok_or_else(|| ControlError::invalid("A Jira list needs the project's key: pass --team with it, such as --team ENG."))?;
+                let creds = jira_connection()?;
+                crate::issues::jira::jira_list_with(&creds, &project_key, &filter)
+            }
             other => {
                 return Err(ControlError::invalid(format!(
                     "Unknown issue provider {other}."
@@ -2896,14 +2964,27 @@ fn issue_operation(questions: Option<&crate::issue_control::Ask>, command: &str,
                 let (provider, id) = crate::issues::parse_issue_reference(reference, named.as_deref()).map_err(ControlError::invalid)?;
                 (provider, Some(id))
             }
-            None if action == "create" => (if named.as_deref() == Some("linear") { "linear" } else { "github" }, None),
+            None if action == "create" => match named.as_deref() {
+                Some("linear") => ("linear", None),
+                Some("jira") => ("jira", None),
+                _ => ("github", None),
+            },
             None => return Err(ControlError::invalid("Missing issue.")),
         };
+        // Jira is read only, and a write to one of its issues never falls back to GitHub.
+        if provider == "jira" && action != "view" {
+            return Err(crate::issue_control::op_error(crate::issue_ops::IssueOpError::jira_read_only()));
+        }
         let project = issue_project(&params, &caller)?;
         if let Some(reference) = &reference {
             refuse_other_repository(&project.path, reference)?;
         }
-        let target = Target::resolve(Path::new(&project.path), if provider == "linear" { Provider::Linear } else { Provider::Github }).map_err(crate::issue_control::op_error)?;
+        let kind = match provider {
+            "linear" => Provider::Linear,
+            "jira" => Provider::Jira,
+            _ => Provider::Github,
+        };
+        let target = Target::resolve(Path::new(&project.path), kind).map_err(crate::issue_control::op_error)?;
         // Shown in the question as the caller's claim, never trusted.
         let session = caller.session.as_deref().and_then(|session| resolve_session(session).ok());
         let gate = |write: &Write, subject: &str, _issue_repo: Option<&str>| {
@@ -3001,6 +3082,10 @@ fn cloud_issue_start(mut params: Value) -> Result<Value, ControlError> {
         return Err(ControlError::invalid("Only a cloud project with a GitHub repository has issues to start from."));
     }
     let issue = issue_for_session(&project, &reference, optional_string(&params, "provider").as_deref())?;
+    // A cloud workspace carries an issue on into its pipeline, which a Jira issue never enters.
+    if issue.reference.provider == "jira" {
+        return Err(ControlError::invalid("A Jira issue starts a session on this computer only. Start it from a local project."));
+    }
     // From an issue the prompt is the issue itself, with anything the caller added after it.
     let extra = optional_string(&params, "prompt").unwrap_or_default();
     let prompt = if extra.trim().is_empty() { issue.prompt } else { format!("{}\n\n{}", issue.prompt, extra.trim()) };
@@ -3034,6 +3119,8 @@ fn issue_for_session(project_path: &str, reference: &str, provider: Option<&str>
             ControlError::new("integration_unavailable", "Linear is not connected.", Some(LINEAR_INTEGRATION_RECOVERY.into()))
         })?;
         crate::issues::linear_details(&key, &id)
+    } else if provider == "jira" {
+        crate::issues::jira::jira_details_with(&jira_connection()?, &id)
     } else {
         crate::issues::github_details(Path::new(project_path), &id)
     }
@@ -3790,6 +3877,10 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "mcp.update_progress",
     "mcp.open_browser_tab",
     "mcp.ask_user_question",
+    "mcp.manage_swarm",
+    "mcp.post_message",
+    "mcp.read_board",
+    "mcp.swarm_wait",
     "artifacts.list",
     "issues.list",
     "issues.view",
@@ -3816,6 +3907,13 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "vm.inventory",
     "vm.status",
 ];
+
+/// Whether `command` is one of the verified read-only commands: for a tool
+/// that forwards one to prove it reads only.
+#[cfg(test)]
+pub(crate) fn is_read_only_command(command: &str) -> bool {
+    READ_ONLY_COMMANDS.contains(&command)
+}
 
 /// Bot self-service commands scoped to the calling bot itself.
 const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
@@ -4715,6 +4813,41 @@ fn resolve_lead(sessions: &[SessionEntry], selector: &str) -> Result<Lead, Contr
             Ok(Lead { session_id: selector.to_owned(), title: None, exists: false })
         }
         Err(error) => Err(error),
+    }
+}
+
+/// A person-added agent that may not start (not approved as it is, changed
+/// since, or the switch off) is refused before any session or worktree is
+/// made, with the reason the launch would give.
+fn refuse_unapproved_custom_agent(agent: &str) -> Result<(), ControlError> {
+    if !matches!(crate::harness::HarnessId::parse(agent), crate::harness::HarnessId::Custom(_)) {
+        return Ok(());
+    }
+    let settings = crate::store::settings::load();
+    crate::harness::custom::approved(&settings, agent).map(|_| ()).map_err(|why| {
+        ControlError::new("agent_not_approved", why.to_string(), Some("Approve it in Settings → Agents.".into()))
+    })
+}
+
+/// `send` from a tab's agent to that same tab is refused: the prompt would
+/// wait behind the turn that sent it. Who asks is the authenticated tab token,
+/// or where the kernel placed the process, never what the request says. A
+/// target that cannot be resolved is left for `send` to report.
+fn refuse_prompting_itself(caller: &Caller, params: &Value) -> Result<(), ControlError> {
+    let own = match (&caller.cap, &caller.placed) {
+        (Some(cap), _) => Some((cap.session_id.clone(), cap.tab_id.clone())),
+        (None, Some(placed)) => placed.session.clone().zip(placed.tab.clone()),
+        (None, None) => None,
+    };
+    let Some((session, tab)) = own else { return Ok(()) };
+    let Some(selector) = optional_string(params, "target") else { return Ok(()) };
+    match resolve_target(&selector) {
+        Ok(target) if target.session.id == session && target.tab.id == tab => Err(ControlError::new(
+            "forbidden",
+            "A tab cannot send a prompt to itself: it would wait behind the turn that sent it.",
+            Some("Send it to another session's tab, or start a new session.".into()),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -7102,6 +7235,66 @@ mod tests {
         assert!(projects::list().unwrap().0.is_empty());
     }
 
+    /// A person-added agent that was never approved is refused before any
+    /// session exists, with the reason, not after one was made.
+    #[test]
+    fn an_unapproved_custom_agent_is_refused_before_a_session_is_made() {
+        let _home = crate::store::temp_home();
+        let program = crate::paths::canonicalize(std::env::current_exe().unwrap()).unwrap().to_string_lossy().into_owned();
+        let mut settings = crate::store::settings::load();
+        settings.experimental.custom_agents = true;
+        settings.agents.custom = vec![crate::store::settings::CustomAgent {
+            id: "acp:written-by-hand".into(),
+            name: "Written by hand".into(),
+            command: program,
+            args: Vec::new(),
+            env: Default::default(),
+        }];
+        crate::store::settings::save(&settings).unwrap();
+        let (service, _sink) = headless_service();
+        let before = index::load().unwrap().len();
+        let refused = service.execute("sessions.create", json!({"quick": true, "agent": "acp:written-by-hand", "prompt": "hi"}), "r").unwrap_err();
+        assert_eq!(refused.code, "agent_not_approved", "{refused:?}");
+        assert!(refused.message.contains("never approved here"), "{refused:?}");
+        assert_eq!(index::load().unwrap().len(), before, "no session was made");
+    }
+
+    /// A tab's agent cannot prompt its own tab, by session or by tab: the
+    /// prompt would wait behind the very turn that sent it. Another tab can be.
+    #[test]
+    fn a_tab_cannot_send_a_prompt_to_itself() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let new = || crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "test", "tab": {"harness": "codex"},
+        })).unwrap()).unwrap();
+        let (own, other) = (new(), new());
+        let (service, _sink) = headless_service();
+        let cap = crate::hooks::TabCapability {
+            session_id: own.id.clone(),
+            tab_id: own.tabs[0].id.clone(),
+            launch_id: "l1".into(),
+            permission_mode: "bypassPermissions".into(),
+            bot_id: None,
+            bot_access: None,
+            orchestration_role: "standard".into(),
+        };
+        crate::hooks::with_caller_capability(Some(cap), || {
+            for target in [own.id.clone(), own.tabs[0].id.clone()] {
+                let refused = service.execute("send", json!({"target": target, "text": "hi"}), "r").unwrap_err();
+                assert_eq!(refused.code, "forbidden", "{refused:?}");
+                assert!(refused.message.contains("itself"), "{refused:?}");
+            }
+            let caller = Caller::of(&service.manager, &json!({}));
+            assert!(refuse_prompting_itself(&caller, &json!({"target": other.id, "text": "hi"})).is_ok(), "another session may be prompted");
+            assert!(refuse_prompting_itself(&caller, &json!({"target": "no-such-session", "text": "hi"})).is_ok(), "an unknown target is reported by send itself");
+        });
+        // Outside any tab (the window, a person's terminal) nothing is refused for this.
+        let anyone = Caller::of(&service.manager, &json!({}));
+        assert!(refuse_prompting_itself(&anyone, &json!({"target": own.id, "text": "hi"})).is_ok());
+    }
+
     #[test]
     fn the_cli_pins_and_unpins_the_persisted_sidebar_session() {
         let _home = crate::store::temp_home();
@@ -8409,6 +8602,10 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "control_issue_tests.rs"]
 mod issue_tests;
+
+#[cfg(test)]
+#[path = "control_jira_tests.rs"]
+mod jira_tests;
 
 #[cfg(test)]
 #[path = "control_wait_tests.rs"]

@@ -11,6 +11,7 @@ import { LocalVmTaskRecovery } from "./LocalVmTaskRecovery";
 import { LocalVmTaskQuestion } from "./LocalVmTaskQuestion";
 import { recoveryStorageKey } from "./recovery";
 
+import { thisComputer } from "@/lib/platform";
 export function artifactHref(artifact: LocalVmArtifactContent): string | null {
   if (typeof artifact.content === "string") return `data:text/plain;charset=utf-8,${encodeURIComponent(artifact.content)}`;
   if (typeof artifact.contentBase64 === "string" && /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/.test(artifact.contentBase64)) return `data:application/octet-stream;base64,${artifact.contentBase64}`;
@@ -172,9 +173,9 @@ export function LocalVmTaskCard({ task, destinationRoot, readOnly, manualControl
         }}>Abandon task</Button></DialogFooter>
       </DialogContent></Dialog>
       <Dialog open={!!patch} onOpenChange={(open) => { if (!open) { setPatch(null); setPatchError(null); } }}><DialogContent>
-        <DialogHeader><DialogTitle>Import patch into this Mac?</DialogTitle><DialogDescription>This explicitly changes files and the Git index in the destination below. The backend checks the patch against the destination and reports conflicts. Inspect the artifact first; a conflict requires manual resolution. Guest files are never opened as host paths.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Import patch into {thisComputer}?</DialogTitle><DialogDescription>This explicitly changes files and the Git index in the destination below. The backend checks the patch against the destination and reports conflicts. Inspect the artifact first; a conflict requires manual resolution. Guest files are never opened as host paths.</DialogDescription></DialogHeader>
         <p className="break-all text-xs">{patch?.name} · {task.target.environmentId} / {task.target.generation} / {task.target.workspaceId} / {task.target.taskId}</p>
-        <label className="block space-y-1 text-xs"><span>Destination project directory on this Mac</span><input className={localVmFieldClass} value={patchRoot} disabled={!!busy} onChange={(event) => { setPatchRoot(event.target.value); setPatchError(null); }} /></label>
+        <label className="block space-y-1 text-xs"><span>Destination project directory on {thisComputer}</span><input className={localVmFieldClass} value={patchRoot} disabled={!!busy} onChange={(event) => { setPatchRoot(event.target.value); setPatchError(null); }} /></label>
         {patchError ? <p role="alert" className="text-xs text-destructive">{patchError}</p> : null}
         <DialogFooter><Button variant="ghost" onClick={() => { setPatch(null); setPatchError(null); }}>Cancel import</Button><Button disabled={!!busy || readOnly || !patchRoot.trim()} onClick={() => {
           const selected = patch;

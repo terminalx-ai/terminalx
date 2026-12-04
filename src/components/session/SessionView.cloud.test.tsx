@@ -583,7 +583,7 @@ describe("transfer to local", () => {
     mocks.readiness = { "other-org": ["cloud.workspaces.transfer-to-local.v1"] };
     runtime.transfer = true;
     await openConnected();
-    expect(screen.queryByRole("button", { name: "Move to this Mac…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Move to this computer…" })).toBeNull();
   });
 
   it("offers the action to a manager with readiness and the negotiated attachment", async () => {
@@ -591,8 +591,8 @@ describe("transfer to local", () => {
     mocks.readiness = { [ORG]: ["cloud.workspaces.transfer-to-local.v1"] };
     runtime.transfer = true;
     await openConnected();
-    fireEvent.click(await screen.findByRole("button", { name: "Move to this Mac…" }));
-    expect(await screen.findByRole("dialog", { name: /^Move .+ to this Mac$/ })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Move to this computer…" }));
+    expect(await screen.findByRole("dialog", { name: /^Move .+ to this computer$/ })).toBeTruthy();
     expect(runtime.sent.some(({ method }) => method === "transfer.open")).toBe(false);
   });
 });

@@ -195,6 +195,38 @@ displays. `pnpm --dir mobile ios:simulator` now fixes `APP_VARIANT=production`
 through prebuild/build and verifies packaged icons before installing; install
 Pillow before using it. The development `ios` command still uses its D badge.
 
+## The phone app on Android
+
+A local release build, from `mobile/`:
+
+```sh
+pnpm exec expo prebuild --platform android --clean
+cd android && ./gradlew assembleRelease
+```
+
+`--clean` deletes `mobile/android/` first, so anything changed there by hand
+(`local.properties`, signing) goes with it. The Windows build notes are in
+[mobile/README.md](../mobile/README.md#android). The EAS `production` profile
+in `mobile/eas.json` builds an app bundle instead of an APK.
+
+The version comes from `mobile/app.json` (`eas.json` sets
+`appVersionSource` to `local`). `ios.buildNumber` and `android.versionCode`
+rise together for every store build: Play refuses a `versionCode` it has seen,
+and `mobile/src/state/app-version.test.ts` fails when the two differ.
+
+The generated `mobile/android/app/build.gradle` signs a release build with the
+debug key (`signingConfigs.debug`, `android/app/debug.keystore`), so a local
+`assembleRelease` is for testing on a phone. A store upload still needs an
+upload key of its own and an app listing in the Play Console; `eas.json`
+configures no store submission.
+
+The splash screen (`expo-splash-screen` in `app.json`) draws the white glyph
+from `assets/adaptive-icon.png` on `#111111`, the launcher icon's background,
+and expo-router hides it once the first screen is up. The same glyph is the
+themed icon layer (`android.adaptiveIcon.monochromeImage`) that Android 13 and
+later tint; the development build keeps it, since a monochrome layer shows only
+shape and the D badge would be a blank disc.
+
 ## Build
 
 A release is built, notarized and published by the release pipeline below.

@@ -1,5 +1,106 @@
 # TerminalX changelog
 
+## 0.2.48
+
+- Swarm Mode: agents in a run share a live message board, an `@mention`
+  wakes the agent named, each works in its own git worktree, and `/swarm`
+  starts one. The run view gains Swarm Board and Task DAG tabs (PRO-614,
+  PRO-615, PRO-616, #1747).
+- Workspaces: local and cloud workspaces go through one RPC client with an
+  offline replica cache; previews of `artifact://` links open sandboxed, and
+  a loopback proxy reaches a remote machine's dev servers (PRO-614, PRO-615,
+  #1747).
+- Browser: pick a rendered React component and attach its source
+  `file:line` to a note (PRO-615, #1747).
+- Voice Mode: talk with an agent hands-free in the composer, with the reply
+  spoken back, on the desktop and the phone (PRO-617, #1747).
+- Updates: canary rollouts, guards against downgrades, signature and ARM64
+  checks before installing, and stray agent processes are cleaned up on
+  Linux; Settings → About shows the rollout (PRO-618, #1747).
+- Secrets: an agent can ask for a 1Password `op://` secret, which you approve
+  in the chat; scoped DPoP tokens; Docker, Compose and NixOS packaging for
+  self-hosting (PRO-619, #1747).
+- Phone: an open desktop window no longer rejects the background runtime's
+  cloud sign-in refresh ("This request does not belong to the current
+  desktop attachment") (#1747).
+- Computer use can observe and operate TerminalX's own windows; turn it off
+  in Settings → Experimental → Computer Use on TerminalX. Password managers
+  stay blocked either way (#1748).
+- Settings → About no longer crashes with "e.trim is not a function" when
+  the app's version comes back in an unexpected form (#1749).
+
+## 0.2.47
+
+- Chat: a structured chat engine for Claude Code (stream-json), Codex (a
+  pooled app-server) and ACP agents, with recovery of a reply that was cut
+  off and a stall watchdog. Switching a tab between Chat and Terminal and
+  the legacy PTY mode are now behind Settings → Experimental, off by default
+  (PRO-606, #1742).
+- Faster turns: checkpoints are taken after a turn in the background, git
+  work goes through a three-lane limiter, Codex's help and version output is
+  cached, and a context-limit stop offers "Compact in place" (PRO-605,
+  #1742).
+- Sign-in: re-authenticating a local account is no longer blocked, a chat's
+  recovery banner signs in inline, and a Claude sign-in that keeps failing
+  stops retrying instead of looping (PRO-610, #1742).
+- Notifications: clicking one focuses its session, the app tells when macOS
+  alerts or Focus hide them and links to System Settings, sounds are
+  coalesced, and the pane flashes its rim (PRO-607, #1742).
+- SSH machines: add a machine from `~/.ssh/config` in one click; TerminalX
+  deploys its runtime there, signs agents in through a relay, and fails over
+  between machines (PRO-608, #1742).
+- Phone: code and diff viewers, copyable code blocks, notifications
+  dismissed on one device are dismissed on the others, and an offline cache
+  of sessions (PRO-609, #1742).
+- Up to four panes side by side, each keeping its width (#1746).
+- Built-in MCP server: agents can create, prompt, rename and archive
+  sessions with the tab's own token (a tab cannot prompt itself), and ACP
+  agents now get the server too (#1746).
+- Browser: pick a page element and attach its selector, text and HTML to a
+  note (#1746).
+- Behind Settings → Experimental, off by default: custom ACP agents added in
+  Settings and approved in a native dialog, Cursor, read-only Jira issues,
+  Slack direct messages and mentions that wake bot duties, and GitLab merge
+  requests through `glab` (#1746).
+- Settings: Agent tools over MCP names all eleven built-in tools (#1741).
+- Cloud desktop: a whole XFCE session with a panel, menu, wallpaper, file
+  manager and terminal, with Chrome and the terminal side by side; the
+  terminal now opens with the runtime's shell (PRO-206, #1738).
+- Dependency updates: `cookie` 0.18.3 (#1740) and `ws` 8.23.0 (#1739).
+
+## 0.2.46
+
+- Skills: install a skill from a Git repository (#1735).
+- Start screen: below Recent projects, up to five repositories that Claude
+  Code and Codex already work in on this computer, added as a project in one
+  click (#1735).
+- Built-in MCP server: five read-only tools list projects, sessions,
+  worktrees and issues, held to the same rules as the `terminalx` commands
+  they mirror (#1734, #1735).
+- Editor and diff view highlight eleven more languages: Go, Java, C and C++,
+  YAML, TOML, shell, SQL, Ruby, PHP, Swift and Kotlin (#1732).
+- Windows and Linux: about 35 more strings say "this PC" or "this computer"
+  instead of "this Mac", and Clippy and the test build pass on Windows
+  (#1733).
+- Relay: a runtime whose relay connection went silent after a network
+  change, NAT expiry or relay restart now notices and reconnects, and the
+  phone recovers faster (#1736).
+- Cloud desktop: while a workspace is still installing the desktop
+  programs, the Desktop tab says it is being set up instead of "Not
+  available in this workspace image" (PRO-206, #1737).
+- Codex app-server tabs: a cloud browser approval card that timed out no
+  longer sends a stray answer or leaves the tab on Waiting (PRO-209, #1730);
+  a model route switch keeps its mark until the old connection ends and
+  announces the move only when it worked (PRO-310, #1731).
+- Phone on Android: connect to a computer paired on the local network, Paste
+  Image from the + menu, a notification icon, a dark splash screen and themed
+  icon, long choice lists in a sheet, and Dictate only where speech
+  recognition exists (#1727, #1728, #1729).
+- Phone: "Waiting for your PC…", "your Mac…" or "your computer…" by the
+  paired machine's system instead of always "Waiting for Mac…" (#1728).
+- First-run and Windows fixes (#1732); Python tests run on Windows, and the
+  docs cover the Android phone build (#1729).
+
 ## 0.2.45
 
 - Phone: saved sessions open straight away while the connection to the Mac

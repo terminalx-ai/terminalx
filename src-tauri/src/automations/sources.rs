@@ -1461,11 +1461,15 @@ fn poll<G: Into<Gated>>(
     if plan.looped > 0 {
         record_source_error(app, automation, AutomationTrigger::Event, &crate::bots::wakes::looped_text())?;
     }
-    // What every duty waiting for messages has now seen is let go of.
+    // What every duty waiting for messages, or for Slack, has now seen is let go of.
     if let (AutomationEventSource::Bot(source), Some(owner)) = (&trigger.source, crate::bots::duties::owner(automation)) {
         if source.kind == "botMessage" {
             if let Err(error) = crate::bots::wakes::release(&owner.id) {
                 log::warn!("bot messages for {}: {error:#}", owner.id);
+            }
+        } else if crate::bots::wakes::SLACK_KINDS.contains(&source.kind.as_str()) {
+            if let Err(error) = crate::bots::wakes::release_slack(&owner.id) {
+                log::warn!("bot Slack events for {}: {error:#}", owner.id);
             }
         }
     }
