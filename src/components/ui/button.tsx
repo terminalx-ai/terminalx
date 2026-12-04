@@ -8,23 +8,23 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground shadow-button hover:opacity-90",
-        secondary: "bg-secondary text-secondary-foreground shadow-surface hover:bg-veil-strong",
+        secondary: "bg-secondary text-secondary-foreground shadow-hairline hover:bg-selected hover:text-foreground",
         ghost: "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
         outline: "border-border bg-transparent text-foreground hover:bg-veil-raised",
         destructive: "bg-destructive/15 text-destructive hover:bg-destructive/25",
         // The red action of a confirmation (design 17.01): solid, so it is the one button that reads as the point of no return.
         danger: "bg-destructive text-destructive-foreground hover:opacity-90",
         accent: "bg-accent text-accent-foreground shadow-button hover:opacity-90",
-        link: "text-foreground underline-offset-4 hover:underline",
+        link: "text-link underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-8 rounded-lg px-3 text-xs [&_svg]:size-4",
-        sm: "h-7 rounded-md px-2.5 text-xs [&_svg]:size-3.5",
-        xs: "h-6 rounded-md px-2 text-2xs [&_svg]:size-3",
-        lg: "h-9 rounded-lg px-4 text-sm [&_svg]:size-4",
-        icon: "size-8 rounded-lg [&_svg]:size-4",
-        "icon-sm": "size-7 rounded-md [&_svg]:size-3.5",
-        "icon-xs": "size-6 rounded-md [&_svg]:size-3.5",
+        default: "h-8 rounded-full px-3.5 text-xs [&_svg]:size-4",
+        sm: "h-7 rounded-full px-3 text-xs [&_svg]:size-3.5",
+        xs: "h-6 rounded-full px-2.5 text-2xs [&_svg]:size-3",
+        lg: "h-9 rounded-full px-4.5 text-sm [&_svg]:size-4",
+        icon: "size-8 rounded-full [&_svg]:size-4",
+        "icon-sm": "size-7 rounded-full [&_svg]:size-3.5",
+        "icon-xs": "size-6 rounded-full [&_svg]:size-3.5",
       },
     },
     defaultVariants: {

@@ -37,7 +37,7 @@ export const DropdownMenuRadioGroup = Prim.RadioGroup;
 const COLLISION_PADDING = 8;
 
 const contentClass =
-  "z-(--z-menu) min-w-[10rem] overflow-hidden rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-menu-in";
+  "z-(--z-menu) min-w-[10rem] overflow-hidden rounded-card bg-popover p-1.5 text-popover-foreground shadow-elevated hairline animate-menu-in";
 
 export const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof Prim.Content>,
@@ -61,7 +61,7 @@ export const DropdownMenuSubContent = React.forwardRef<
 DropdownMenuSubContent.displayName = "DropdownMenuSubContent";
 
 const itemClass =
-  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-xs outline-none data-[highlighted]:bg-veil-strong data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
+  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs outline-none data-[highlighted]:bg-veil-strong data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /** A row that opens a submenu, styled as an item; the arrow at its end says so. */
 export const DropdownMenuSubTrigger = React.forwardRef<

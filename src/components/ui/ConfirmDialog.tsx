@@ -45,7 +45,7 @@ export function ConfirmDialog({ open, title, children, action, cancel = "Cancel"
         data-confirm-dialog
         showClose={false}
         width={long ? "max-w-[30rem]" : "max-w-[22rem]"}
-        className="p-4"
+        className="p-5"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           (destructive ? cancelButton : actionButton).current?.focus();

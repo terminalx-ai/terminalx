@@ -10,7 +10,7 @@ export const Switch = React.forwardRef<
   <SwitchPrimitive.Root
     ref={ref}
     className={cn(
-      "peer inline-flex shrink-0 items-center rounded-full border border-transparent transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-accent data-[state=unchecked]:bg-(--switch-off)",
+      "peer inline-flex shrink-0 items-center rounded-full border border-transparent transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-accent data-[state=unchecked]:bg-(--switch-off) data-[state=unchecked]:shadow-hairline",
       // 36×20 as designed (PRO-374); sm stays the compact size for dense lists.
       size === "md" ? "h-5 w-9" : "h-3 w-5",
       className,
@@ -79,7 +79,7 @@ export function Segmented<T extends string>({
       tabIndex={disabled ? -1 : 0}
       onKeyDown={onKey}
       className={cn(
-        "relative inline-grid min-w-max shrink-0 h-7 rounded-md bg-well p-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "relative inline-grid min-w-max shrink-0 h-7 rounded-full bg-well p-0.5 text-xs hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         disabled && "opacity-50",
         className,
       )}
@@ -89,7 +89,7 @@ export function Segmented<T extends string>({
     >
       {!packed && <div
         aria-hidden
-        className="absolute top-0.5 bottom-0.5 rounded-[5px] bg-(--surface-thumb) shadow-button transition-transform duration-150"
+        className="absolute top-0.5 bottom-0.5 rounded-full bg-(--surface-thumb) shadow-hairline transition-transform duration-150"
         style={{
           width: `calc((100% - 4px) / ${options.length})`,
           left: 2,
@@ -108,9 +108,9 @@ export function Segmented<T extends string>({
           disabled={disabled || o.disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            "relative z-10 whitespace-nowrap rounded-[5px] px-2.5 font-medium transition-colors",
+            "relative z-10 whitespace-nowrap rounded-full px-3 font-medium transition-colors",
             o.value === value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-            packed && o.value === value && "bg-(--surface-thumb) shadow-button",
+            packed && o.value === value && "bg-(--surface-thumb) shadow-hairline",
             o.disabled && "cursor-not-allowed opacity-40 hover:text-muted-foreground",
           )}
         >
@@ -148,13 +148,13 @@ export function SettingRow({
         <div className="min-w-0">
           {titleAccessory ? (
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <div id={id} className="text-xs font-medium">
+              <div id={id} className="text-sm font-medium">
                 {label}
               </div>
               {titleAccessory}
             </div>
           ) : (
-            <div id={id} className="text-xs font-medium">
+            <div id={id} className="text-sm font-medium">
               {label}
             </div>
           )}
