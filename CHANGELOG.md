@@ -1,5 +1,34 @@
 # TerminalX changelog
 
+## 0.2.48
+
+- Swarm Mode: agents in a run share a live message board, an `@mention`
+  wakes the agent named, each works in its own git worktree, and `/swarm`
+  starts one. The run view gains Swarm Board and Task DAG tabs (PRO-614,
+  PRO-615, PRO-616, #1747).
+- Workspaces: local and cloud workspaces go through one RPC client with an
+  offline replica cache; previews of `artifact://` links open sandboxed, and
+  a loopback proxy reaches a remote machine's dev servers (PRO-614, PRO-615,
+  #1747).
+- Browser: pick a rendered React component and attach its source
+  `file:line` to a note (PRO-615, #1747).
+- Voice Mode: talk with an agent hands-free in the composer, with the reply
+  spoken back, on the desktop and the phone (PRO-617, #1747).
+- Updates: canary rollouts, guards against downgrades, signature and ARM64
+  checks before installing, and stray agent processes are cleaned up on
+  Linux; Settings → About shows the rollout (PRO-618, #1747).
+- Secrets: an agent can ask for a 1Password `op://` secret, which you approve
+  in the chat; scoped DPoP tokens; Docker, Compose and NixOS packaging for
+  self-hosting (PRO-619, #1747).
+- Phone: an open desktop window no longer rejects the background runtime's
+  cloud sign-in refresh ("This request does not belong to the current
+  desktop attachment") (#1747).
+- Computer use can observe and operate TerminalX's own windows; turn it off
+  in Settings → Experimental → Computer Use on TerminalX. Password managers
+  stay blocked either way (#1748).
+- Settings → About no longer crashes with "e.trim is not a function" when
+  the app's version comes back in an unexpected form (#1749).
+
 ## 0.2.47
 
 - Chat: a structured chat engine for Claude Code (stream-json), Codex (a
