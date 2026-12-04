@@ -187,4 +187,171 @@ describe("SwarmBoardView (PRO-616)", () => {
     fireEvent.click(mentionBtn);
     expect(screen.getByTestId("active-mention-filter").textContent).toContain("@p3-rpc");
   });
+
+  it("renders structured Overview facts (goal, tasks, progress, threads, revision) without fabricating state", () => {
+    // Without a published overview, switching to Overview shows an honest empty state
+    const { rerender } = render(<SwarmBoardView state={mockBoardState} />);
+    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+    expect(screen.getByTestId("swarm-overview-empty")).toBeTruthy();
+
+    // With a published overview, renders revision badge, goal, threads, tasks, owners, progress, and notes
+    const stateWithOverview: SwarmBoardState = {
+      ...mockBoardState,
+      overview: {
+        revision: 4,
+        source: "coordinator",
+        updatedAt: "2026-12-03T18:20:00Z",
+        overview: {
+          version: 1,
+          goal: {
+            title: "Ship AntiMatter V2 Swarm Board",
+            line: "Overview, Live Roster, and Hive graph wired to host telemetry",
+          },
+          tasks: [
+            {
+              id: "task-ui",
+              title: "Render structured overview",
+              owners: ["p3-orchestration"],
+              state: "active",
+              progress: { done: 2, total: 3 },
+              note: "Hive graph next",
+            },
+            {
+              id: "task-rpc",
+              title: "Verify RPC contract",
+              owners: ["p3-rpc"],
+              state: "blocked",
+              note: "Waiting for schema confirmation",
+            },
+            {
+              id: "task-unstated",
+              title: "Pending triage task",
+              owners: ["coordinator"],
+            },
+          ],
+          threads: [
+            {
+              id: "th-ui",
+              title: "Frontend Delivery",
+              goal: "Ship board views",
+              tasks: ["task-ui"],
+            },
+          ],
+        },
+      },
+      hostStats: {
+        busy: true,
+        toolEvents: 14,
+        toolFailures: 2,
+        errors: 1,
+      },
+    };
+
+    rerender(<SwarmBoardView state={stateWithOverview} />);
+    expect(screen.getByTestId("swarm-overview-revision").textContent).toContain("rev #4");
+    expect(screen.getByTestId("swarm-overview-goal").textContent).toContain(
+      "Ship AntiMatter V2 Swarm Board",
+    );
+    expect(screen.getByTestId("swarm-overview-thread-th-ui").textContent).toContain(
+      "Frontend Delivery",
+    );
+
+    const uiTask = screen.getByTestId("swarm-overview-task-task-ui");
+    expect(uiTask.getAttribute("data-task-state")).toBe("active");
+    expect(uiTask.textContent).toContain("2/3");
+    expect(uiTask.textContent).toContain("@p3-orchestration");
+    expect(uiTask.textContent).toContain("Hive graph next");
+
+    const unstatedTask = screen.getByTestId("swarm-overview-task-task-unstated");
+    expect(unstatedTask.getAttribute("data-task-state")).toBe("unspecified");
+
+    expect(screen.getByTestId("swarm-host-stats").textContent).toContain("14 tools");
+    expect(screen.getByTestId("swarm-host-tool-failures").textContent).toContain("2 failed");
+    expect(screen.getByTestId("swarm-host-errors").textContent).toContain("1 err");
+  });
+
+  it("renders the Hive mention graph with weighted edges and supports inline Add/Switch/Kill roster controls", async () => {
+    const onAddWorker = vi.fn();
+    const onSwitchWorkerModel = vi.fn();
+    const onKillWorker = vi.fn();
+    const onSelectWorker = vi.fn();
+
+    const stateWithChannel: SwarmBoardState = {
+      ...mockBoardState,
+      messages: [
+        ...mockBoardState.messages,
+        {
+          seq: 4,
+          sender: "p3-orchestration",
+          text: "@#frontend-ui @coordinator synced graph styles",
+          createdAt: "2026-12-03T18:12:00Z",
+          threadId: "t-dag",
+        },
+      ],
+    };
+
+    render(
+      <SwarmBoardView
+        state={stateWithChannel}
+        onAddWorker={onAddWorker}
+        onSwitchWorkerModel={onSwitchWorkerModel}
+        onKillWorker={onKillWorker}
+        onSelectWorker={onSelectWorker}
+      />,
+    );
+
+    // @#channel token rendered on Board feed
+    expect(screen.getByRole("button", { name: "@#frontend-ui" })).toBeTruthy();
+
+    // Switch to Hive tab -> nodes and weighted mention edges render
+    fireEvent.click(screen.getByTestId("swarm-tab-hive"));
+    expect(screen.getByTestId("swarm-hive-graph")).toBeTruthy();
+    expect(screen.getByTestId("swarm-hive-node-coordinator")).toBeTruthy();
+    expect(screen.getByTestId("swarm-hive-node-p3-orchestration")).toBeTruthy();
+    expect(screen.getByTestId("swarm-hive-edge-p3-orchestration-p3-rpc")).toBeTruthy();
+    expect(
+      screen.getByTestId("swarm-hive-edge-p3-orchestration-coordinator").getAttribute("data-weight"),
+    ).toBe("1");
+
+    // Clicking a node invokes onSelectWorker
+    fireEvent.click(screen.getByTestId("swarm-hive-node-p3-rpc"));
+    expect(onSelectWorker).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "p3-rpc" }),
+    );
+
+    // Inline + Add Worker
+    fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
+    fireEvent.change(screen.getByTestId("swarm-add-worker-name"), {
+      target: { value: "verifier" },
+    });
+    fireEvent.change(screen.getByTestId("swarm-add-worker-model"), {
+      target: { value: "custom-fast" },
+    });
+    fireEvent.change(screen.getByTestId("swarm-add-worker-workspace"), {
+      target: { value: "branch" },
+    });
+    fireEvent.change(screen.getByTestId("swarm-add-worker-brief"), {
+      target: { value: "Run verification suite" },
+    });
+    fireEvent.click(screen.getByTestId("swarm-add-worker-submit"));
+    expect(onAddWorker).toHaveBeenCalledWith({
+      name: "verifier",
+      model: "custom-fast",
+      workspaceMode: "branch",
+      brief: "Run verification suite",
+    });
+
+    // Inline Switch Model on p3-orchestration
+    fireEvent.click(screen.getByTestId("swarm-switch-model-btn-p3-orchestration"));
+    fireEvent.change(screen.getByTestId("swarm-switch-model-input-p3-orchestration"), {
+      target: { value: "next-gen-model" },
+    });
+    fireEvent.click(screen.getByTestId("swarm-switch-model-save-p3-orchestration"));
+    expect(onSwitchWorkerModel).toHaveBeenCalledWith("p3-orchestration", "next-gen-model");
+
+    // Inline Kill on p3-rpc (and coordinator has no Kill button)
+    expect(screen.queryByTestId("swarm-kill-worker-btn-coordinator")).toBeNull();
+    fireEvent.click(screen.getByTestId("swarm-kill-worker-btn-p3-rpc"));
+    expect(onKillWorker).toHaveBeenCalledWith("p3-rpc");
+  });
 });

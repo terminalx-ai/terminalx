@@ -522,6 +522,11 @@ export interface OrchestratorSettings {
   acceptBaseFailures: boolean;
   leadWhenLadderEnds: boolean;
   resumeAfterReset: boolean;
+  /** Optional Swarm defaults (PRO-624): null/absent inherits the active tab or coordinator model. */
+  swarmCoordinatorModel?: string | null;
+  swarmWorkerModel?: string | null;
+  swarmWorkspaceMode?: "inherit" | "share" | "branch";
+  swarmMaxMembers?: number;
   projects: Record<string, ProjectOrchestratorSettings>;
 }
 
@@ -593,4 +598,9 @@ export interface OrchestratorPatch {
   acceptBaseFailures?: boolean;
   leadWhenLadderEnds?: boolean;
   resumeAfterReset?: boolean;
+  /** Swarm defaults (PRO-624). */
+  swarmCoordinatorModel?: string | null;
+  swarmWorkerModel?: string | null;
+  swarmWorkspaceMode?: "inherit" | "share" | "branch";
+  swarmMaxMembers?: number;
 }

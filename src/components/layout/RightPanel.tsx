@@ -12,6 +12,10 @@ import { FileTree } from "@/components/files/FileTree";
 import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
+import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
+import { useActiveSwarmId } from "@/lib/swarmCommand";
+import type { SwarmWorker } from "@/lib/swarmBoard";
+import { openTarget, setActiveTab } from "@/lib/sessions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
@@ -71,6 +75,7 @@ const TABS: { id: PanelTab; label: string; shortcut?: ShortcutId }[] = [
   { id: "changes", label: "Changes", shortcut: "panel.changes" },
   { id: "branch", label: "Checks", shortcut: "panel.repository" },
   { id: "files", label: "Files", shortcut: "panel.files" },
+  { id: "swarm", label: "Swarm" },
   { id: "browser", label: "Browser" },
   { id: "ports", label: "Ports" },
   { id: "computer", label: "Computer" },
@@ -162,6 +167,20 @@ export const RightPanel = memo(function RightPanel({
   dock?: ReactNode;
 }) {
   const prefs = usePrefs();
+  const activeSwarmId = useActiveSwarmId();
+  const handleSelectSwarmWorker = useCallback(
+    (worker: SwarmWorker) => {
+      if (!worker.tabId) return;
+      const targetSessionId = worker.sessionId ?? sessionId;
+      if (!targetSessionId) return;
+      if (worker.sessionId && worker.sessionId !== sessionId) {
+        openTarget({ sessionId: worker.sessionId, tabId: worker.tabId });
+      } else {
+        void setActiveTab(targetSessionId, worker.tabId).catch(() => {});
+      }
+    },
+    [sessionId],
+  );
   // A session's panel reopens on the tab it last showed (PRO-130), after a switch to another session or a relaunch.
   // Null until a tab is picked: the first one depends on the Git source, which a cloud session learns after drawing.
   // The panel stays mounted from one session to the next, so the pick is kept with the session it was made in.
@@ -200,7 +219,9 @@ export const RightPanel = memo(function RightPanel({
   const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
   const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
   const tab: PanelTab =
-    selectedTab === "artifacts"
+    selectedTab === "swarm"
+      ? "swarm"
+      : selectedTab === "artifacts"
       ? hasArtifactsTab
         ? "artifacts"
         : fallback
@@ -347,7 +368,7 @@ export const RightPanel = memo(function RightPanel({
       />
       <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline px-2">
         <div role="tablist" aria-label="Panel views" className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none">
-          {TABS.filter((t) => (t.id === "artifacts" ? hasArtifactsTab : t.id === "ports" ? !!ports : t.id === "computer" ? computer : t.id === "browser" ? browser && !!sessionId : isGit || t.id === "files")).map((t) => (
+          {TABS.filter((t) => (t.id === "swarm" ? true : t.id === "artifacts" ? hasArtifactsTab : t.id === "ports" ? !!ports : t.id === "computer" ? computer : t.id === "browser" ? browser && !!sessionId : isGit || t.id === "files")).map((t) => (
             <WithTooltip key={t.id} label={t.id === "branch" && checksMark === "failed" ? "Checks · failing" : t.label} shortcut={t.shortcut}>
               <button
                 type="button"
@@ -360,6 +381,14 @@ export const RightPanel = memo(function RightPanel({
                 )}
               >
                 {t.label}
+                {t.id === "swarm" && activeSwarmId && (
+                  <span
+                    className="ml-1.5 inline-block size-1.5 rounded-full bg-accent"
+                    role="img"
+                    aria-label="active swarm"
+                    data-testid="panel-swarm-active"
+                  />
+                )}
                 {t.id === "ports" && portsCount > 0 && (
                   <span className="ml-1 font-normal tabular-nums text-faint" data-testid="panel-ports-count">
                     {portsCount}
@@ -479,6 +508,17 @@ export const RightPanel = memo(function RightPanel({
         {computer && tab === "computer" && <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />}
         {/* Only while shown: it streams the page. */}
         {browser && sessionId && tab === "browser" && <BrowserPanel sessionId={sessionId} cwd={cwd} active />}
+        {/* First-class live Swarm Board tab (PRO-624). */}
+        {tab === "swarm" && (
+          <div className="h-full" data-testid="panel-swarm">
+            <LiveSwarmBoard
+              key={`${activeSwarmId ?? "none"}:${refreshTick}`}
+              swarmId={activeSwarmId}
+              onSelectWorker={handleSelectSwarmWorker}
+              className="h-full rounded-none border-0"
+            />
+          </div>
+        )}
         <div className={cn("h-full", tab !== "files" && "hidden")}>
           <FileTree
             key={refreshTick}

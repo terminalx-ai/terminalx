@@ -1,19 +1,45 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-const { workStatus, gitPanelMounted, filesMounted } = vi.hoisted(() => ({ workStatus: vi.fn(), gitPanelMounted: vi.fn(), filesMounted: vi.fn() }));
+const { workStatus, gitPanelMounted, filesMounted, liveSwarmMounted, setActiveTabMock, openTargetMock } = vi.hoisted(() => ({
+  workStatus: vi.fn(),
+  gitPanelMounted: vi.fn(),
+  filesMounted: vi.fn(),
+  liveSwarmMounted: vi.fn(),
+  setActiveTabMock: vi.fn(async () => {}),
+  openTargetMock: vi.fn(),
+}));
 vi.mock("@/lib/api", () => ({ api: { workStatus, reviewRange: vi.fn(() => new Promise(() => {})) }, errorMessage: String }));
 vi.mock("@/lib/prefs", () => ({ usePrefs: () => ({ panelWidth: 360 }), getPrefs: () => ({ sidebarShowArchived: false }), setPrefs: vi.fn() }));
 vi.mock("@/lib/hotkeys", () => ({ useHotkey: vi.fn(), keycaps: () => [], useShortcut: vi.fn(), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
 vi.mock("@/lib/dialogs", () => ({ openSettle: vi.fn(), openWorkspaceDelete: vi.fn() }));
+vi.mock("@/lib/sessions", () => ({ setActiveTab: setActiveTabMock, openTarget: openTargetMock }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/components/changes/ChangesPanel", () => ({ ChangesPanel: () => { gitPanelMounted(); return <div>Commit changes</div>; } }));
 vi.mock("@/components/changes/BranchTab", () => ({ BranchTab: ({ branch }: { branch: unknown }) => { gitPanelMounted(); return <div>{branch ? "Branch overview" : "Pull request only"}</div>; } }));
 vi.mock("@/components/files/FileTree", () => ({ FileTree: (props: { active: boolean; isGit: boolean }) => { filesMounted(props); return <div>Folder files</div>; } }));
+vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
+  LiveSwarmBoard: (props: { swarmId: string | null; onSelectWorker?: (w: { id: string; name: string; tabId?: string; sessionId?: string }) => void }) => {
+    liveSwarmMounted(props);
+    return (
+      <div data-testid="mock-live-swarm-board">
+        Swarm:{props.swarmId ?? "none"}
+        <button
+          type="button"
+          onClick={() => props.onSelectWorker?.({ id: "w1", name: "worker-1", tabId: "tab-worker-1" })}
+        >
+          Jump worker
+        </button>
+      </div>
+    );
+  },
+}));
 const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
+const { setActiveSwarmId } = await import("@/lib/swarmCommand");
+const { resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
 const { RightPanel } = await import("./RightPanel");
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); setActiveSwarmId(null); resetPanelTabs(); });
 
 it("shows files without mounting Git panels or resolving branch labels for folders", () => {
   render(<RightPanel cwd="/tmp/folder" isGit={false} labelMode="base" />);
@@ -29,8 +55,8 @@ it("shows files without mounting Git panels or resolving branch labels for folde
 it("preserves Git panels when switching back from a folder", () => {
   const view = render(<RightPanel cwd="/tmp/folder" isGit={false} />);
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" />);
-  // Changes (the commit box and history) and Checks (the pull request and its checks) are tabs of their own (PRO-394).
-  expect(screen.getAllByRole("button").map((b) => b.textContent).filter(Boolean)).toEqual(["Changes", "Checks", "Files"]);
+  // Changes (the commit box and history) and Checks (the pull request and its checks) are tabs of their own (PRO-394), alongside Files and Swarm (PRO-624).
+  expect(screen.getAllByRole("button").map((b) => b.textContent).filter(Boolean)).toEqual(["Changes", "Checks", "Files", "Swarm"]);
   expect(screen.queryAllByRole("tab")).toHaveLength(0);
   expect(gitPanelMounted).toHaveBeenCalledTimes(2);
   expect(screen.getByText("Branch overview")).toBeTruthy();
@@ -64,4 +90,17 @@ it("keeps panel tabs in a scrollable tablist with Refresh pinned outside and sup
   expect(separator.tabIndex).toBe(0);
   fireEvent.keyDown(separator, { key: "ArrowLeft" });
   expect(document.documentElement.style.getPropertyValue("--panel-w")).toBe("376px");
+});
+
+it("renders the first-class Swarm tab synced with activeSwarmId and focuses worker tabs on click", () => {
+  setActiveSwarmId("swarm-live-77");
+  showPanelTab("swarm");
+  render(<RightPanel cwd="/repo" isGit sessionId="session-1" />);
+
+  expect(screen.getByTestId("panel-swarm")).toBeTruthy();
+  expect(screen.getByTestId("mock-live-swarm-board").textContent).toContain("Swarm:swarm-live-77");
+  expect(screen.getByTestId("panel-swarm-active")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Jump worker" }));
+  expect(setActiveTabMock).toHaveBeenCalledWith("session-1", "tab-worker-1");
 });

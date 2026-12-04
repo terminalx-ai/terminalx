@@ -1,13 +1,15 @@
 /**
- * Minimal live-connected wrapper bridging `useLiveSwarmBoard` directly into
- * `SwarmBoardView` (PRO-616).
- *
- * Intentionally unmounted from main app chrome so UI styling & placement can
- * be finished independently without merge conflicts.
+ * Live-connected Swarm Board wrapper bridging `useLiveSwarmBoard` directly into
+ * `SwarmBoardView` (PRO-616 / PRO-624).
  */
 
 import { Button } from "@/components/ui/button";
-import { SwarmBoardView, type SwarmMessageDraft } from "@/components/orchestration/SwarmBoardView";
+import {
+  SwarmBoardView,
+  type AddWorkerDraft,
+  type SwarmBoardTab,
+  type SwarmMessageDraft,
+} from "@/components/orchestration/SwarmBoardView";
 import { cn } from "@/lib/cn";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { useLiveSwarmBoard } from "@/lib/swarmClient";
@@ -15,6 +17,7 @@ import { useLiveSwarmBoard } from "@/lib/swarmClient";
 export interface LiveSwarmBoardProps {
   swarmId: string | null;
   currentHandle?: string;
+  initialTab?: SwarmBoardTab;
   onSelectWorker?: (worker: SwarmWorker) => void;
   className?: string;
 }
@@ -22,13 +25,23 @@ export interface LiveSwarmBoardProps {
 export function LiveSwarmBoard({
   swarmId,
   currentHandle = "coordinator",
+  initialTab,
   onSelectWorker,
   className,
 }: LiveSwarmBoardProps) {
-  const { state, loading, error, sendMessage, markRead, refresh } = useLiveSwarmBoard(
-    swarmId,
-    currentHandle,
-  );
+  const {
+    state,
+    overview,
+    hostStats,
+    loading,
+    error,
+    sendMessage,
+    addWorker,
+    switchWorkerModel,
+    killWorker,
+    markRead,
+    refresh,
+  } = useLiveSwarmBoard(swarmId, currentHandle);
 
   if (!swarmId) {
     return (
@@ -88,13 +101,28 @@ export function LiveSwarmBoard({
     });
   };
 
+  const handleAddWorker = async (draft: AddWorkerDraft) => {
+    await addWorker({
+      name: draft.name,
+      brief: draft.brief,
+      model: draft.model,
+      workspaceMode: draft.workspaceMode,
+    });
+  };
+
   return (
     <SwarmBoardView
       state={state}
+      overview={overview}
+      hostStats={hostStats}
+      initialTab={initialTab}
       currentHandle={currentHandle}
       onSendMessage={handleSendMessage}
       onMarkRead={markRead}
       onSelectWorker={onSelectWorker}
+      onAddWorker={handleAddWorker}
+      onSwitchWorkerModel={switchWorkerModel}
+      onKillWorker={killWorker}
       className={className}
     />
   );

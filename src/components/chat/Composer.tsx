@@ -11,13 +11,15 @@ import { ArchiveRestore, ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, Fi
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
-  bootstrapSwarmFromCommand,
+  buildSwarmCoordinatorPrompt,
+  deriveSwarmTitle,
   MAX_SWARM_WORKERS,
   notifySwarmLaunched,
   parseSwarmCommand,
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
-import type { SwarmSnapshot } from "@/lib/swarmClient";
+import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
+import { showPanelTab } from "@/lib/panelTab";
 import { openSettingRow } from "@/lib/settingsLinks";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -1012,14 +1014,49 @@ export function Composer({
       }
       setSwarmError(null);
       try {
-        const snapshot = await bootstrapSwarmFromCommand(text, {
-          rootDir: cwd || ".",
-          defaultModel: tab.model || undefined,
+        const store = getSessionStore();
+        const sessionId =
+          store.sessions.find((s) => s.tabs.some((t) => t.id === tab.id))?.id ??
+          store.selectedSessionId ??
+          undefined;
+        const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
+        const rootDir = cwd || ".";
+        const snapshot = await createSwarm({
+          title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
+          goal: parsedSwarm.goal,
+          rootDir,
+          ...(coordinatorModel ? { coordinatorModel } : {}),
+          ...(sessionId ? { sessionId } : {}),
+          tabId: tab.id,
         });
         notifySwarmLaunched(snapshot);
+        showPanelTab("swarm");
         onSwarmCreated?.(snapshot);
+
+        const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
+          swarmId: snapshot.swarmId,
+          tabModel: coordinatorModel ?? null,
+          title: snapshot.title,
+          rootDir,
+        });
+        const images = attach.setAside();
         onDraftChange("");
+        if (pasteChips.length > 0) {
+          setPasteChips([]);
+          setExpandedPasteId(null);
+        }
         ref.current?.focus({ preventScroll: true });
+        try {
+          if (images.files.length) {
+            await onSend(coordinatorPrompt, images.images, false, images.files);
+          } else {
+            await onSend(coordinatorPrompt, images.images);
+          }
+          images.settle(true);
+        } catch (sendError) {
+          images.settle(false);
+          throw sendError;
+        }
       } catch (error) {
         showError("Couldn't start swarm", error);
       }
