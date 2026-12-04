@@ -127,7 +127,7 @@ export function WorkspaceActionItems({
       {present && reassign && current && <DropdownMenuItem onSelect={() => onLifecycle({ item: current, action: "reassign" })}><Users /> Reassign to…</DropdownMenuItem>}
       {present && workspaceWebUrl(workspace, orgSlug) && (
         <DropdownMenuItem onSelect={() => void run(async () => { await copyWorkspaceLink(workspace, orgSlug); })}>
-          <Link /> Copy link <span className="ml-auto text-[10px] text-faint">{copyKeys.join("")}</span>
+          <Link /> Copy link <span className="ml-auto text-2xs text-faint">{copyKeys.join("")}</span>
         </DropdownMenuItem>
       )}
       {shareable && shareBlocked && (

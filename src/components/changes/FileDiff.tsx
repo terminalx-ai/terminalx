@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { MediaPreview } from "@/components/editor/MediaPane";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
-import { Check, Copy, FileText, FileX2 } from "@/icons";
+import { Check, Copy, Crosshair, FileText, FileX2 } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { diffFileKey, useDiffOptions } from "@/lib/diffOptions";
@@ -15,6 +15,8 @@ import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
 import { bindingText } from "@/lib/shortcuts";
 import { DiffPane } from "./DiffPane";
 import { EmptyState } from "./EmptyState";
+import { ImageRegionAnnotator } from "./ImageRegionAnnotator";
+import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 
 /** What a read returns in place of a file over the text preview limit. */
 export const TOO_LARGE = "<file too large to show>";
@@ -75,16 +77,21 @@ type FileDiffProps = {
   staging?: { staged: boolean; disabled?: boolean; onHunk: (index: number) => void };
   /** A centre editor also needs this snapshot for Entire file and disk-change warnings. */
   text?: { before: string; after: string };
+  /** Active chat tab id for injecting image region annotations directly into the session composer. */
+  reviewTabId?: string | null;
+  /** Optional callback override when sending image region annotations to chat. */
+  onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
 };
 export function FileDiff(props: FileDiffProps) {
   return <FileDiffContent key={JSON.stringify([props.source.key, props.path, props.oldPath, props.base, props.head, props.revision, props.staging?.staged])} {...props} />;
 }
 
-function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, staging, chrome = true, stats, onOpenFile, size }: FileDiffProps) {
+function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, staging, chrome = true, stats, onOpenFile, size, reviewTabId, onSendImageAnnotationsToChat }: FileDiffProps) {
   const fileKey = diffFileKey(source.key, path);
   const options = useDiffOptions(fileKey);
   const kind = diffMediaKind(path);
   const [raw, setRaw] = useState(false);
+  const [annotatingImage, setAnnotatingImage] = useState(false);
   const [pair, setPair] = useState<Pair | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
@@ -162,6 +169,12 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {staging && source.applyHunk && Array.from({ length: hunks }, (_, index) => <Button key={index} size="xs" variant="ghost" disabled={staging.disabled} onClick={() => staging.onHunk(index)}>{staging.staged ? "Unstage" : "Stage"} hunk {index + 1}</Button>)}
         {kind === "svg" && pair?.kind === "text" && <Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button>}
+        {kind === "image" && pair?.kind === "media" && pair.after && (
+          <Button size="xs" variant={annotatingImage ? "accent" : "secondary"} aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
+            <Crosshair />
+            {annotatingImage ? "Done annotating" : "Annotate"}
+          </Button>
+        )}
         {copy && <Button size="icon-xs" variant="ghost" aria-label="Copy file contents" title="Copy file contents" onClick={copy}>{copied ? <Check /> : <Copy />}</Button>}
         {textView && <DiffModeToggle />}
         {externalPath && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={path} />}
@@ -169,12 +182,32 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       </div>
     </div>}
     {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}
+    {!chrome && kind === "image" && pair?.kind === "media" && pair.after && (
+      <div className="flex shrink-0 justify-end border-b border-hairline px-3 py-1">
+        <Button size="xs" variant={annotatingImage ? "accent" : "secondary"} aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
+          <Crosshair />
+          {annotatingImage ? "Done annotating" : "Annotate"}
+        </Button>
+      </div>
+    )}
     {copyStatus && <p role="status" className={cn("px-3 py-1 text-xs", copyStatus === "Copied file" ? "sr-only" : "text-muted-foreground")}>{copyStatus}</p>}
     {error ? <div role="alert" className="p-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
       : !pair ? <div role="status" className="p-3 text-xs">Loading file diff…</div>
       : pair.kind === "large" ? <TooLargeState path={path} size={pair.size ?? size} onOpenFile={onOpenFile} />
       : pair.kind === "text" && (pair.before.includes("\0") || pair.after.includes("\0")) ? <p className="p-3 text-xs text-muted-foreground">Binary file changed.</p>
       : pair.kind === "text" && textView ? <div className="min-h-0 flex-1"><DiffPane workspace={source.key} path={path} before={pair.before} after={pair.after} base={base} originalPath={oldPath} mode={options.mode} wrap={options.wrap} hideWhitespace={options.hideWhitespace} /></div>
+      : annotatingImage && kind === "image" && pair.kind === "media" && pair.after ? (
+        <div className="min-h-0 flex-1 overflow-auto p-3 scrollbar-thin">
+          <ImageRegionAnnotator
+            src={`data:${pair.after.mime};base64,${pair.after.data}`}
+            alt={`Annotate ${path}`}
+            imageId={path}
+            imageLabel={path}
+            reviewTabId={reviewTabId}
+            onSendToChat={onSendImageAnnotationsToChat}
+          />
+        </div>
+      )
       : <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-hairline">
         {(["before", "after"] as const).map((side) => <section key={side} aria-label={side === "before" ? "Before" : "After"} className="flex min-h-0 min-w-0 flex-col">
           <h4 className="shrink-0 border-b border-hairline px-2 py-1 text-xs text-muted-foreground">{side === "before" ? "Before" : "After"}</h4>

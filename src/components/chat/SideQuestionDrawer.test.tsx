@@ -1,0 +1,226 @@
+import "@testing-library/dom";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
+import type { Turn } from "@/lib/transcript";
+import type { TabEntry } from "@/types/session";
+import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
+import { resetComposerDraftsForTest } from "@/lib/composerDrafts";
+import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
+import { SideQuestionDrawer } from "./SideQuestionDrawer";
+
+const { dragDropListener, invoke, openDialog } = vi.hoisted(() => ({
+  dragDropListener: vi.fn(),
+  invoke: vi.fn(),
+  openDialog: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: dragDropListener }),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
+vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/chat/Dictation", () => ({
+  DictationStatus: () => null,
+  MicButton: () => null,
+  useDictationInto: () => ({ dictating: false, available: false, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
+  useDictationShortcuts: vi.fn(),
+}));
+vi.mock("@/lib/hotkeys", () => ({ keycaps: () => [], useHotkey: vi.fn(), useShortcut: vi.fn(), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
+vi.mock("@/lib/models", async (original) => ({
+  ...(await original<typeof import("@/lib/models")>()),
+  EFFORT_LABEL: { low: "Low", medium: "Medium", high: "High" },
+  PERMISSION_MODES: [{ id: "auto", label: "Auto", hint: "" }],
+  refreshModels: vi.fn(),
+  upgradeHint: () => null,
+  useModels: () => [],
+  useModelsLoaded: () => true,
+}));
+vi.mock("@/lib/dialogs", () => ({ chooseMode: vi.fn() }));
+
+const { Composer } = await import("./Composer");
+const { resetComposerHistory } = await import("./useComposerHistory");
+
+const sampleTurns: Turn[] = [
+  {
+    key: "turn-1",
+    seq: 1,
+    ts: "2026-12-03T00:00:00Z",
+    prompt: { text: "Check why websocket reconnects twice", ts: "2026-12-03T00:00:00Z", seq: 1 },
+    work: [{ kind: "text", key: "t-1", text: "Two listeners were attached on mount.", seq: 2 }],
+    finalText: "Two listeners were attached on mount.",
+    toolCount: 0,
+    editedFiles: 0,
+    live: false,
+  },
+];
+
+const tab: TabEntry = {
+  id: "tab-pro611",
+  harness: "claude",
+  model: "claude-opus-5-5",
+  effort: "medium",
+  permissionMode: "auto",
+  status: "idle",
+  created: "2026-12-03T00:00:00Z",
+  modified: "2026-12-03T00:00:00Z",
+};
+
+beforeEach(() => {
+  resetSideQuestionsForTest();
+  resetComposerDraftsForTest(true);
+  resetModelLoadoutsForTest(true);
+  resetComposerHistory();
+  dragDropListener.mockResolvedValue(vi.fn());
+  invoke.mockReset();
+  invoke.mockResolvedValue([]);
+});
+
+afterEach(() => {
+  cleanup();
+  resetSideQuestionsForTest();
+  resetComposerDraftsForTest(true);
+  resetModelLoadoutsForTest(true);
+});
+
+describe("SideQuestionDrawer (PRO-611)", () => {
+  it("inspects bounded snapshot, runs side question while main turn is busy, and inserts answer into draft", async () => {
+    const onAsk = vi.fn(async () => "Guard reconnect with an AbortController in useEffect cleanup.");
+    const onInsertIntoDraft = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <SideQuestionDrawer
+        sessionId="sess-sq-1"
+        open
+        onClose={onClose}
+        turns={sampleTurns}
+        onAsk={onAsk}
+        onInsertIntoDraft={onInsertIntoDraft}
+        mainTurnBusy
+      />,
+    );
+
+    expect(screen.getByTestId("side-question-drawer")).toBeTruthy();
+    expect(screen.getByText("Main turn keeps running")).toBeTruthy();
+
+    // Toggle snapshot preview.
+    fireEvent.click(screen.getByTestId("side-question-snapshot-toggle"));
+    expect(screen.getByTestId("side-question-snapshot-preview").textContent).toContain(
+      "Check why websocket reconnects twice",
+    );
+
+    // Ask a side question.
+    const input = screen.getByTestId("side-question-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Best way to guard reconnect?" } });
+    fireEvent.click(screen.getByTestId("side-question-submit"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("side-question-msg-assistant").textContent).toContain(
+        "Guard reconnect with an AbortController",
+      ),
+    );
+    expect(onAsk).toHaveBeenCalledOnce();
+
+    // Insert answer back into main draft.
+    fireEvent.click(screen.getByText("Insert into draft"));
+    expect(onInsertIntoDraft).toHaveBeenCalledWith(
+      "Guard reconnect with an AbortController in useEffect cleanup.",
+    );
+
+    // Escape closes the drawer.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Composer PRO-611 end-to-end integration", () => {
+  it("integrates paste-as-chip, Cmd+S stashed drafts, TurnTrackPill, Alt+1..5 loadouts, and SideQuestionDrawer", async () => {
+    setModelLoadoutSlot(2, { provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4" });
+    const onSend = vi.fn();
+    const onSendWithTrack = vi.fn();
+    const onApplyModelLoadout = vi.fn();
+    const onAskSideQuestion = vi.fn(async () => "Use exponential backoff capped at 30s.");
+
+    function IntegratedHarness({ busy = false }: { busy?: boolean }) {
+      const [draft, setDraft] = useState("");
+      return (
+        <Composer
+          tab={tab}
+          busy={busy}
+          followUps="hold"
+          turns={sampleTurns}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={onSend}
+          onSendWithTrack={onSendWithTrack}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={vi.fn()}
+          pasteAsChip
+          onApplyModelLoadout={onApplyModelLoadout}
+          onAskSideQuestion={onAskSideQuestion}
+        />
+      );
+    }
+
+    const { rerender } = render(<IntegratedHarness busy={false} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    // 1. Large paste converts to paste chip with preview & expand.
+    const bigSnippet = Array.from({ length: 18 }, (_, i) => `log line ${i}`).join("\n");
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [],
+        getData: (type: string) => (type === "text/plain" ? bigSnippet : ""),
+      },
+    });
+    expect(screen.getByTestId("paste-chips-bar")).toBeTruthy();
+
+    // 2. Cmd+S stashes draft + paste chip; Cmd+S on empty composer restores both.
+    fireEvent.change(box, { target: { value: "Investigate logs", selectionStart: 16 } });
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+    expect(box.value).toBe("");
+    expect(screen.queryByTestId("paste-chips-bar")).toBeNull();
+    expect(screen.getByTestId("stashed-draft-banner")).toBeTruthy();
+
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+    expect(box.value).toBe("Investigate logs");
+    expect(screen.getByTestId("paste-chips-bar")).toBeTruthy();
+
+    // 3. Alt+2 applies 5-slot keyboard loadout Slot 2.
+    fireEvent.keyDown(box, { key: "2", code: "Digit2", altKey: true });
+    expect(onApplyModelLoadout).toHaveBeenCalledWith(
+      { provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4" },
+      2,
+    );
+
+    // 4. Side Question drawer opens while main turn is busy, answers, and inserts into main draft.
+    rerender(<IntegratedHarness busy />);
+    expect(screen.getByTestId("turn-track-pill")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("side-question-trigger"));
+    const sqInput = screen.getByTestId("side-question-input");
+    fireEvent.change(sqInput, { target: { value: "Backoff cap?" } });
+    fireEvent.click(screen.getByTestId("side-question-submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId("side-question-msg-assistant").textContent).toContain("30s"),
+    );
+    fireEvent.click(screen.getByText("Insert into draft"));
+    expect(box.value).toContain("Use exponential backoff capped at 30s.");
+
+    // 5. Switch TurnTrackPill to Interrupt and send: expands paste chip and invokes onSendWithTrack("interrupt", ...).
+    fireEvent.click(screen.getByTestId("turn-track-interrupt"));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(onSendWithTrack).toHaveBeenCalledWith(
+      "interrupt",
+      expect.stringContaining("log line 17"),
+      [],
+      undefined,
+    );
+  });
+});

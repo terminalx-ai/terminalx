@@ -1,4 +1,4 @@
-import { AtSign, Bookmark, Check, Ellipsis, Link2, Mic, Paperclip, Shield, Sparkles } from "@/icons";
+import { Archive, ArchiveRestore, AtSign, Bookmark, Check, Ellipsis, Link2, MessageCircleQuestion, Mic, Paperclip, Shield, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -34,6 +34,12 @@ export function ComposerOptionsMenu({
   aiEditorDisabled = false,
   onToggleDictate,
   dictating = false,
+  onStashDraft,
+  canStashDraft = false,
+  stashedCount = 0,
+  onRestoreStash,
+  onToggleSideQuestion,
+  sideQuestionOpen = false,
 }: {
   disabled?: boolean;
   narrow?: boolean;
@@ -51,9 +57,22 @@ export function ComposerOptionsMenu({
   aiEditorDisabled?: boolean;
   onToggleDictate?: () => void;
   dictating?: boolean;
+  onStashDraft?: () => void;
+  canStashDraft?: boolean;
+  stashedCount?: number;
+  onRestoreStash?: () => void;
+  onToggleSideQuestion?: () => void;
+  sideQuestionOpen?: boolean;
 }) {
   const menu = useRowMenu();
-  const hasComposerEntries = Boolean(onLinkIssue || (canPlanMode && onTogglePlanMode) || (hasSnippets && onOpenSnippets));
+  const hasComposerEntries = Boolean(
+    onLinkIssue ||
+      (canPlanMode && onTogglePlanMode) ||
+      (hasSnippets && onOpenSnippets) ||
+      onStashDraft ||
+      (stashedCount > 0 && onRestoreStash) ||
+      onToggleSideQuestion,
+  );
   const hasOverflowEntries = Boolean(narrow && (onMentionFile || onAttachFiles || onOpenAiEditor || onToggleDictate));
   if (!hasComposerEntries && !hasOverflowEntries) return null;
 
@@ -98,6 +117,24 @@ export function ComposerOptionsMenu({
             <Bookmark aria-hidden />
             <span className="flex-1">Add snippet</span>
             {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{snippetsShortcut}</span>}
+          </DropdownMenuItem>
+        )}
+        {onStashDraft && (
+          <DropdownMenuItem disabled={!canStashDraft} onSelect={onStashDraft} data-testid="composer-option-stash-draft">
+            <Archive aria-hidden />
+            <span className="flex-1">Stash draft</span>
+          </DropdownMenuItem>
+        )}
+        {stashedCount > 0 && onRestoreStash && (
+          <DropdownMenuItem onSelect={onRestoreStash} data-testid="composer-option-restore-stash">
+            <ArchiveRestore aria-hidden />
+            <span className="flex-1">Restore stashed draft ({stashedCount})</span>
+          </DropdownMenuItem>
+        )}
+        {onToggleSideQuestion && (
+          <DropdownMenuItem onSelect={onToggleSideQuestion} data-testid="composer-option-side-question">
+            <MessageCircleQuestion aria-hidden />
+            <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
           </DropdownMenuItem>
         )}
         {hasOverflowEntries && (

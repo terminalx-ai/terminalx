@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
 import type { ChangedFile, CommitInfo } from "@/types/session";
 import { FileDiff } from "./FileDiff";
+import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 import { useDiffOptions } from "@/lib/diffOptions";
 import { ReviewFileList } from "./ReviewFileList";
 import { AddRemote, GitError } from "./GitRecovery";
@@ -26,7 +27,7 @@ export type RepoView = "uncommitted" | "history";
  * writes, and each refetches. `source` is a cloud repository (PRO-27);
  * without it this is the local checkout at `cwd`.
  */
-export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange: setSub, author, embedded = false, onReviewCommit, revision = 0, onOpenDiff, openFileAction }: {
+export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange: setSub, author, embedded = false, onReviewCommit, revision = 0, onOpenDiff, openFileAction, reviewTabId, onSendImageAnnotationsToChat }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   onOpenDiff?: (file: ChangedFile, range: ChangeRange) => void;
   cwd?: string;
@@ -40,6 +41,8 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
   embedded?: boolean;
   onReviewCommit?: (sha: string) => void;
   revision?: number;
+  reviewTabId?: string | null;
+  onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
 }) {
   const source = useMemo(() => given ?? localGitSource(cwd ?? ""), [given, cwd]);
   const selectedSource = useRef({ source, generation: 0 });
@@ -319,6 +322,8 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
           {current && head && <div className="min-h-0 flex-1">
             <FileDiff key={current.blobHash ?? revision} source={source} path={current.path} oldPath={current.oldPath} base={selectedStaged ? head : index ?? head} head={selectedStaged ? index : null} revision={tick} onDiscard={source.discard && writable ? () => askDiscard(current) : undefined}
               onOpenFile={current.status !== "deleted" ? openFileAction?.(current.path) : undefined}
+              reviewTabId={reviewTabId}
+              onSendImageAnnotationsToChat={onSendImageAnnotationsToChat}
               staging={source.applyHunk ? { staged: selectedStaged, disabled: !!busy, onHunk: applyHunk } : undefined} />
           </div>}
         </>

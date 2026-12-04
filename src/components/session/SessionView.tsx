@@ -30,7 +30,7 @@ import type { SessionEntry } from "@/types/session";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
 import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
-import { LazyTabBody, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
+import { LazyTabBody, SplitPaneMenuButton, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
 import { EmptySession } from "./EmptySession";
 import { TabAccountLabel, TabActions } from "./TabStrip";
 import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
@@ -1134,6 +1134,13 @@ export const SessionView = memo(function SessionView({
                   <SquareTerminal />
                 </Button>
               </WithTooltip>
+            )}
+            {tabsInPanes && !start && !compact && !paneLayout.showStrip && (
+              <SplitPaneMenuButton
+                workspace={paneLayout.row.workspace}
+                initialKind={selected?.kind === "terminal" ? "terminal" : "chat"}
+                initialPayload={selected?.kind === "terminal" ? { terminalId: selected.id } : selected?.kind === "agent" ? { tabId: selected.id } : undefined}
+              />
             )}
             {!compact && (
               <WithTooltip label={prefs.panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">

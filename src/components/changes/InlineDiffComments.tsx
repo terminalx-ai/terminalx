@@ -1,0 +1,460 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, CheckCircle2, Copy, MessageSquarePlus, Pencil, RotateCcw, Send, Trash2, X } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
+import {
+  formatInlineDiffCommentsPrompt,
+  formatLineRangeLabel,
+  normalizeLineRange,
+  type DiffLineSide,
+  type InlineDiffComment,
+  type InlineLineRange,
+} from "@/lib/diffReview";
+
+// ---------------------------------------------------------------------------
+// Interactive Line-Range Selection Hook
+// ---------------------------------------------------------------------------
+
+export interface LineRangeSelectionState {
+  /** Currently selected range (single-line or multi-line). */
+  readonly selection: InlineLineRange | null;
+  /** True while dragging across gutter line buttons. */
+  readonly dragging: boolean;
+  startRange: (filePath: string, side: DiffLineSide, line: number, shiftKey?: boolean) => void;
+  extendRange: (filePath: string, side: DiffLineSide, line: number) => void;
+  finishRange: () => void;
+  clearSelection: () => void;
+  isLineSelected: (filePath: string, side: DiffLineSide, line: number | null) => boolean;
+}
+
+/**
+ * Manages single-line click, Shift+click range extension, and pointer-drag
+ * multi-line selection across diff gutter lines.
+ */
+export function useLineRangeSelection(): LineRangeSelectionState {
+  const [selection, setSelection] = useState<InlineLineRange | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const anchorRef = useRef<{ filePath: string; side: DiffLineSide; line: number } | null>(null);
+
+  const startRange = useCallback(
+    (filePath: string, side: DiffLineSide, line: number, shiftKey = false) => {
+      if (
+        shiftKey &&
+        anchorRef.current &&
+        anchorRef.current.filePath === filePath &&
+        anchorRef.current.side === side
+      ) {
+        const norm = normalizeLineRange(anchorRef.current.line, line);
+        setSelection({ filePath, side, startLine: norm.startLine, endLine: norm.endLine });
+        setDragging(false);
+        return;
+      }
+      anchorRef.current = { filePath, side, line };
+      setSelection({ filePath, side, startLine: line, endLine: line });
+      setDragging(true);
+    },
+    [],
+  );
+
+  const extendRange = useCallback((filePath: string, side: DiffLineSide, line: number) => {
+    const anchor = anchorRef.current;
+    if (!anchor || anchor.filePath !== filePath || anchor.side !== side) return;
+    const norm = normalizeLineRange(anchor.line, line);
+    setSelection({ filePath, side, startLine: norm.startLine, endLine: norm.endLine });
+  }, []);
+
+  const finishRange = useCallback(() => {
+    setDragging(false);
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    anchorRef.current = null;
+    setDragging(false);
+    setSelection(null);
+  }, []);
+
+  const isLineSelected = useCallback(
+    (filePath: string, side: DiffLineSide, line: number | null) => {
+      if (!selection || line === null) return false;
+      return (
+        selection.filePath === filePath &&
+        selection.side === side &&
+        line >= selection.startLine &&
+        line <= selection.endLine
+      );
+    },
+    [selection],
+  );
+
+  useEffect(() => {
+    if (!dragging) return;
+    const onPointerUp = () => setDragging(false);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("mouseup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("mouseup", onPointerUp);
+    };
+  }, [dragging]);
+
+  return {
+    selection,
+    dragging,
+    startRange,
+    extendRange,
+    finishRange,
+    clearSelection,
+    isLineSelected,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Line-Range Gutter Trigger Button
+// ---------------------------------------------------------------------------
+
+export interface LineRangeGutterButtonProps {
+  filePath: string;
+  side: DiffLineSide;
+  lineNumber: number;
+  selected?: boolean;
+  onStartRange: (filePath: string, side: DiffLineSide, line: number, shiftKey: boolean) => void;
+  onExtendRange: (filePath: string, side: DiffLineSide, line: number) => void;
+  onFinishRange: () => void;
+  dragging?: boolean;
+}
+
+export function LineRangeGutterButton({
+  filePath,
+  side,
+  lineNumber,
+  selected = false,
+  onStartRange,
+  onExtendRange,
+  onFinishRange,
+  dragging = false,
+}: LineRangeGutterButtonProps) {
+  return (
+    <button
+      type="button"
+      aria-label={`Comment on ${filePath} line ${lineNumber} (${side})`}
+      title={`Click to comment on line ${lineNumber}; Shift-click or drag for a line range`}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        onStartRange(filePath, side, lineNumber, e.shiftKey);
+      }}
+      onMouseEnter={() => {
+        if (dragging) onExtendRange(filePath, side, lineNumber);
+      }}
+      onMouseUp={() => onFinishRange()}
+      onClick={(e) => {
+        // Support keyboard activation (Enter/Space) and click-based tests.
+        if (e.detail === 0) {
+          onStartRange(filePath, side, lineNumber, e.shiftKey);
+          onFinishRange();
+        }
+      }}
+      className={cn(
+        "grid size-4 shrink-0 place-items-center rounded text-2xs transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+        selected
+          ? "bg-accent text-accent-foreground opacity-100"
+          : "bg-accent/15 text-accent opacity-0 hover:bg-accent hover:text-accent-foreground group-hover/line:opacity-100",
+      )}
+    >
+      <MessageSquarePlus aria-hidden className="size-3" />
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Inline Comment Composer Box
+// ---------------------------------------------------------------------------
+
+export interface InlineCommentComposerProps {
+  range: InlineLineRange;
+  codeExcerpt?: string;
+  initialBody?: string;
+  submitLabel?: string;
+  onSubmit: (body: string) => void;
+  onCancel: () => void;
+  className?: string;
+}
+
+export function InlineCommentComposer({
+  range,
+  codeExcerpt,
+  initialBody = "",
+  submitLabel = "Add comment",
+  onSubmit,
+  onCancel,
+  className,
+}: InlineCommentComposerProps) {
+  const [body, setBody] = useState(initialBody);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, [range.filePath, range.side, range.startLine, range.endLine]);
+
+  const handleSubmit = () => {
+    const trimmed = body.trim();
+    if (!trimmed) return;
+    onSubmit(trimmed);
+    setBody("");
+  };
+
+  return (
+    <div
+      data-testid="inline-comment-composer"
+      className={cn(
+        "mx-3 my-2 rounded-lg border border-accent/40 bg-background p-2.5 shadow-surface",
+        className,
+      )}
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+        <span className="truncate font-mono">
+          {range.filePath}:<strong className="text-foreground">{formatLineRangeLabel(range)}</strong>
+        </span>
+        <button
+          type="button"
+          aria-label="Cancel comment"
+          onClick={onCancel}
+          className="rounded p-0.5 text-faint hover:bg-veil-raised hover:text-foreground"
+        >
+          <X aria-hidden className="size-3.5" />
+        </button>
+      </div>
+
+      {codeExcerpt && (
+        <pre className="mb-2 max-h-24 overflow-auto rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground">
+          {codeExcerpt}
+        </pre>
+      )}
+
+      <textarea
+        ref={textareaRef}
+        aria-label={`Review comment for ${range.filePath} ${formatLineRangeLabel(range)}`}
+        rows={3}
+        placeholder="Leave a review comment… (Cmd/Ctrl+Enter to save)"
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
+          } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            handleSubmit();
+          }
+        }}
+        className="w-full resize-y rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+      />
+
+      <div className="mt-2 flex items-center justify-end gap-1.5">
+        <Button size="xs" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          size="xs"
+          variant="accent"
+          disabled={!body.trim()}
+          onClick={handleSubmit}
+        >
+          {submitLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Inline Comment Thread Card
+// ---------------------------------------------------------------------------
+
+export interface InlineCommentThreadCardProps {
+  comment: InlineDiffComment;
+  onUpdate: (id: string, body: string) => void;
+  onDelete: (id: string) => void;
+  onToggleResolve: (id: string) => void;
+  className?: string;
+}
+
+export function InlineCommentThreadCard({
+  comment,
+  onUpdate,
+  onDelete,
+  onToggleResolve,
+  className,
+}: InlineCommentThreadCardProps) {
+  const [editing, setEditing] = useState(false);
+
+  if (editing) {
+    return (
+      <InlineCommentComposer
+        range={{
+          filePath: comment.filePath,
+          side: comment.side,
+          startLine: comment.startLine,
+          endLine: comment.endLine,
+        }}
+        codeExcerpt={comment.codeExcerpt}
+        initialBody={comment.body}
+        submitLabel="Save changes"
+        onSubmit={(nextBody) => {
+          onUpdate(comment.id, nextBody);
+          setEditing(false);
+        }}
+        onCancel={() => setEditing(false)}
+        className={className}
+      />
+    );
+  }
+
+  return (
+    <article
+      data-testid={`inline-comment-card-${comment.id}`}
+      className={cn(
+        "mx-3 my-1.5 rounded-lg border px-2.5 py-2 text-xs",
+        comment.resolved
+          ? "border-hairline bg-well/60 opacity-75"
+          : "border-hairline-strong bg-background shadow-surface",
+        className,
+      )}
+    >
+      <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+        <span className="rounded bg-well px-1.5 py-0.5 font-mono text-foreground">
+          {formatLineRangeLabel(comment)}
+        </span>
+        <span className="truncate font-mono text-faint">{comment.filePath}</span>
+        {comment.resolved && (
+          <span className="inline-flex items-center gap-0.5 rounded bg-add/15 px-1.5 py-0.5 font-medium text-add">
+            <CheckCircle2 aria-hidden className="size-2.5" />
+            Resolved
+          </span>
+        )}
+        {comment.sentAt !== undefined && !comment.resolved && (
+          <span className="rounded bg-info/15 px-1.5 py-0.5 font-medium text-info">
+            Sent to chat
+          </span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={comment.resolved ? "Reopen comment" : "Resolve comment"}
+            title={comment.resolved ? "Reopen comment" : "Resolve comment"}
+            onClick={() => onToggleResolve(comment.id)}
+          >
+            {comment.resolved ? <RotateCcw /> : <Check />}
+          </Button>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Edit comment"
+            title="Edit comment"
+            onClick={() => setEditing(true)}
+          >
+            <Pencil />
+          </Button>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Delete comment"
+            title="Delete comment"
+            onClick={() => onDelete(comment.id)}
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      </div>
+
+      {comment.codeExcerpt && (
+        <pre className="mt-1.5 max-h-20 overflow-auto rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground">
+          {comment.codeExcerpt}
+        </pre>
+      )}
+
+      <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+        {comment.body}
+      </p>
+    </article>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pending Review Comments Action Bar ("Send N review comments to Chat")
+// ---------------------------------------------------------------------------
+
+export interface PendingReviewCommentsBarProps {
+  comments: readonly InlineDiffComment[];
+  onSendToChat: (prompt: string, sentComments: readonly InlineDiffComment[]) => void;
+  onCopyPrompt?: (prompt: string) => void;
+  onClearAll?: () => void;
+  disabled?: boolean;
+  className?: string;
+}
+
+export function PendingReviewCommentsBar({
+  comments,
+  onSendToChat,
+  onCopyPrompt,
+  onClearAll,
+  disabled = false,
+  className,
+}: PendingReviewCommentsBarProps) {
+  const pending = comments.filter((c) => !c.resolved && c.sentAt === undefined);
+  const [copied, setCopied] = useState(false);
+
+  if (pending.length === 0) return null;
+
+  const label =
+    pending.length === 1
+      ? "Send 1 review comment to Chat"
+      : `Send ${pending.length} review comments to Chat`;
+
+  const handleSend = () => {
+    const prompt = formatInlineDiffCommentsPrompt(pending);
+    if (!prompt) return;
+    onSendToChat(prompt, pending);
+  };
+
+  const handleCopy = () => {
+    if (!onCopyPrompt) return;
+    const prompt = formatInlineDiffCommentsPrompt(pending);
+    if (!prompt) return;
+    onCopyPrompt(prompt);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div
+      data-testid="pending-review-comments-bar"
+      className={cn(
+        "flex flex-wrap items-center gap-2 border-t border-hairline bg-well px-3 py-2 text-xs",
+        className,
+      )}
+    >
+      <span className="font-medium text-foreground tabular-nums">
+        {pending.length} pending review {pending.length === 1 ? "comment" : "comments"}
+      </span>
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {onClearAll && (
+          <Button size="xs" variant="ghost" onClick={onClearAll}>
+            Clear
+          </Button>
+        )}
+        {onCopyPrompt && (
+          <Button size="xs" variant="outline" onClick={handleCopy}>
+            {copied ? <Check /> : <Copy />}
+            {copied ? "Copied" : "Copy prompt"}
+          </Button>
+        )}
+        <Button size="xs" variant="accent" disabled={disabled} onClick={handleSend}>
+          <Send />
+          {label}
+        </Button>
+      </div>
+    </div>
+  );
+}

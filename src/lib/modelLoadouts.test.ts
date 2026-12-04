@@ -1,0 +1,128 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  applyModelLoadoutSlot,
+  assignNextEmptyLoadoutSlot,
+  clearModelLoadoutSlot,
+  filterUnifiedModels,
+  findLoadoutSlotFor,
+  formatLoadoutSummary,
+  getFavoriteModels,
+  getModelLoadoutSlot,
+  getModelLoadoutSlots,
+  isFavoriteModel,
+  MODEL_LOADOUTS_STORAGE_KEY,
+  moveModelLoadoutSlot,
+  parseLoadoutHotkey,
+  reloadModelLoadoutsFromStorage,
+  resetModelLoadoutsForTest,
+  setModelLoadoutSlot,
+  toggleFavoriteModel,
+  useFavoriteModels,
+  useModelLoadoutSlots,
+  type UnifiedModelChoice,
+} from "./modelLoadouts";
+
+beforeEach(() => {
+  resetModelLoadoutsForTest(true);
+});
+
+afterEach(() => {
+  cleanup();
+  resetModelLoadoutsForTest(true);
+});
+
+describe("modelLoadouts (PRO-611)", () => {
+  it("assigns, reorders, clears, and persists 5 provider-agnostic loadout slots", () => {
+    setModelLoadoutSlot(1, { provider: "claude", model: "claude-opus-5-5", effort: "high", label: "Opus 5.5" });
+    setModelLoadoutSlot(2, { provider: "codex", model: "gpt-5.4", effort: "medium", label: "GPT-5.4" });
+    const nextIdx = assignNextEmptyLoadoutSlot({ provider: "gemini", model: "gemini-2.5-pro", effort: null, label: "Gemini 2.5 Pro" });
+    expect(nextIdx).toBe(3);
+
+    expect(getModelLoadoutSlot(1)?.provider).toBe("claude");
+    expect(getModelLoadoutSlot(2)?.provider).toBe("codex");
+    expect(getModelLoadoutSlot(3)?.provider).toBe("gemini");
+    expect(findLoadoutSlotFor("codex", "gpt-5.4", "medium")).toBe(2);
+    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Claude");
+    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Opus 5.5");
+
+    // Reorder Slot 3 -> Slot 1.
+    moveModelLoadoutSlot(3, 1);
+    expect(getModelLoadoutSlot(1)?.provider).toBe("gemini");
+    expect(getModelLoadoutSlot(2)?.provider).toBe("claude");
+    expect(getModelLoadoutSlot(3)?.provider).toBe("codex");
+
+    // Verify persistence across reload.
+    resetModelLoadoutsForTest(false);
+    reloadModelLoadoutsFromStorage(false);
+    expect(getModelLoadoutSlots().slice(0, 3).map((s) => s?.model)).toEqual([
+      "gemini-2.5-pro",
+      "claude-opus-5-5",
+      "gpt-5.4",
+    ]);
+
+    clearModelLoadoutSlot(2);
+    expect(getModelLoadoutSlot(2)).toBeNull();
+  });
+
+  it("manages provider-agnostic model favorites and prioritizes them in unified search", () => {
+    expect(toggleFavoriteModel({ provider: "opencode", model: "deepseek-r1", label: "DeepSeek R1" })).toBe(true);
+    expect(toggleFavoriteModel({ provider: "claude", model: "claude-sonnet-5-5", label: "Sonnet 5.5" })).toBe(true);
+    expect(isFavoriteModel("opencode", "deepseek-r1")).toBe(true);
+    expect(getFavoriteModels()).toHaveLength(2);
+
+    const catalog: UnifiedModelChoice[] = [
+      { provider: "codex", model: "gpt-5.4", label: "GPT-5.4" },
+      { provider: "claude", model: "claude-sonnet-5-5", label: "Sonnet 5.5" },
+      { provider: "opencode", model: "deepseek-r1", label: "DeepSeek R1" },
+    ];
+
+    // Favorites sort first.
+    const sorted = filterUnifiedModels(catalog, "");
+    expect(sorted.slice(0, 2).map((m) => m.model)).toEqual(["claude-sonnet-5-5", "deepseek-r1"]);
+    expect(sorted[2].model).toBe("gpt-5.4");
+
+    // Search matches provider name as well as model label.
+    expect(filterUnifiedModels(catalog, "codex").map((m) => m.model)).toEqual(["gpt-5.4"]);
+
+    // Toggle off removes favorite and persists.
+    expect(toggleFavoriteModel({ provider: "opencode", model: "deepseek-r1" })).toBe(false);
+    expect(isFavoriteModel("opencode", "deepseek-r1")).toBe(false);
+  });
+
+  it("parses 1..5 bare and chord hotkeys and applies loadouts through callbacks", () => {
+    expect(parseLoadoutHotkey({ key: "3", code: "Digit3", altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }, "bare")).toBe(3);
+    expect(parseLoadoutHotkey({ key: "3", code: "Digit3", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, "bare")).toBeNull();
+    expect(parseLoadoutHotkey({ key: "™", code: "Digit2", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, "chord")).toBe(2);
+    expect(parseLoadoutHotkey({ key: "5", code: "Digit5", altKey: false, ctrlKey: true, metaKey: true, shiftKey: false }, "chord")).toBe(5);
+    expect(parseLoadoutHotkey({ key: "6", code: "Digit6", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, "chord")).toBeNull();
+
+    setModelLoadoutSlot(4, { provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4" });
+    const onSelectProvider = vi.fn();
+    const onSelectModel = vi.fn();
+    const onSelectEffort = vi.fn();
+    const applied = applyModelLoadoutSlot(4, { onSelectProvider, onSelectModel, onSelectEffort });
+    expect(applied?.model).toBe("gpt-5.4");
+    expect(onSelectProvider).toHaveBeenCalledWith("codex");
+    expect(onSelectModel).toHaveBeenCalledWith("gpt-5.4");
+    expect(onSelectEffort).toHaveBeenCalledWith("high");
+
+    // Empty slot returns null and invokes nothing.
+    expect(applyModelLoadoutSlot(5, { onSelectModel: vi.fn() })).toBeNull();
+  });
+
+  it("recovers from corrupt storage and updates React hooks reactively", () => {
+    localStorage.setItem(MODEL_LOADOUTS_STORAGE_KEY, "corrupt{{{");
+    reloadModelLoadoutsFromStorage(false);
+    expect(getModelLoadoutSlots()).toEqual([null, null, null, null, null]);
+
+    const { result: slotsHook } = renderHook(() => useModelLoadoutSlots());
+    const { result: favsHook } = renderHook(() => useFavoriteModels());
+    act(() => {
+      setModelLoadoutSlot(1, { provider: "claude", model: "claude-opus-5-5", effort: "medium", label: "Opus 5.5" });
+      toggleFavoriteModel({ provider: "claude", model: "claude-opus-5-5", label: "Opus 5.5" });
+    });
+    expect(slotsHook.current[0]?.model).toBe("claude-opus-5-5");
+    expect(favsHook.current).toHaveLength(1);
+  });
+});

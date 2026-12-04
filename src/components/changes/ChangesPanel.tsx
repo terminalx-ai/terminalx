@@ -8,9 +8,11 @@ import { changeRange, type ChangeRange } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/controls";
 import { ArrowDown, ArrowLeft, CircleDot, GitCommitHorizontal, Layers, Loader2, MessageSquare } from "@/icons";
 import type { AgentEvent } from "@/types/events";
 import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
+import { CombinedDiffView } from "./CombinedDiffView";
 import { FileDiff } from "./FileDiff";
 import { useDiffOptions } from "@/lib/diffOptions";
 import { ReviewFileList } from "./ReviewFileList";
@@ -28,6 +30,9 @@ import { focusAdjacentComment, onUncommittedScope, startOnDemandReview } from "@
 import { matchesShortcut } from "@/lib/shortcuts";
 import { onStackChangesScope } from "@/lib/stackScope";
 import { useViewedChanges } from "@/lib/viewedChanges";
+import { useSessionStore } from "@/lib/sessions";
+import type { InlineDiffComment } from "@/lib/diffReview";
+import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 import { useAgentTab } from "./useAgentTab";
 import { onThreadJump, onThreadJumpFallback, pendingThreadJump, setPendingThreadJump, threadCounts, threadFile, type ThreadView } from "@/lib/reviewThreads";
 import { useSessionThreads } from "./ReviewThreads";
@@ -38,6 +43,10 @@ import { useSessionThreads } from "./ReviewThreads";
  */
 export const ChangesPanel = memo(function ChangesPanel(props: {
   reviewTabId?: string | null;
+  /** Optional override when sending inline diff comments from CombinedDiffView to chat. */
+  onSendCommentsToChat?: (prompt: string, comments: readonly InlineDiffComment[]) => void;
+  /** Optional override when sending image region annotations from FileDiff to chat. */
+  onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
   /** Supplied by the workspace host only when file access is available. */
   openFileAction?: (path: string) => (() => void) | undefined;
   cwd?: string;
@@ -52,15 +61,22 @@ export const ChangesPanel = memo(function ChangesPanel(props: {
 }) {
   const source = useMemo(() => props.source ?? localGitSource(props.cwd ?? ""), [props.source, props.cwd]);
   const root = !source.cloud ? props.cwd ?? (source.key.startsWith("local:") ? source.key.slice(6) : undefined) : undefined;
-  const panel = <ScopedChanges key={source.key} {...props} source={source} sessionId={props.sessionId} editor={root ? { root, sessionId: props.sessionId ?? `checkout:${root}` } : undefined} />;
-  return props.reviewTabId ? <ReviewCommentsProvider key={source.key} source={source} active={props.active} tabId={props.reviewTabId}>{panel}</ReviewCommentsProvider> : panel;
+  const sessionTabId = useSessionStore()?.sessions?.find((s) => s.id === props.sessionId);
+  const fallbackTabId = sessionTabId ? (sessionTabId.activeTab ?? sessionTabId.tabs[0]?.id ?? null) : null;
+  // Respect explicit `null` (e.g. read-only mode); fall back to the session's active chat tab only when omitted.
+  const effectiveReviewTabId = props.reviewTabId === undefined ? fallbackTabId : props.reviewTabId;
+  const panel = <ScopedChanges key={source.key} {...props} reviewTabId={effectiveReviewTabId} source={source} sessionId={props.sessionId} editor={root ? { root, sessionId: props.sessionId ?? `checkout:${root}` } : undefined} />;
+  return effectiveReviewTabId ? <ReviewCommentsProvider key={source.key} source={source} active={props.active} tabId={effectiveReviewTabId}>{panel}</ReviewCommentsProvider> : panel;
 });
 
-function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, version, active, live, workingTree, editor, sessionId }: {
+function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, version, active, live, workingTree, editor, sessionId, reviewTabId, onSendCommentsToChat, onSendImageAnnotationsToChat }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   editor?: { root: string; sessionId: string };
   /** The session whose agent tab the merge card asks; none for a checkout without one. */
   sessionId?: string;
+  reviewTabId?: string | null;
+  onSendCommentsToChat?: (prompt: string, comments: readonly InlineDiffComment[]) => void;
+  onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
   source: GitSource;
   events: AgentEvent[];
   version: number;
@@ -98,6 +114,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   const [workStatus, setWorkStatus] = useState<WorkStatus | null>(null);
   const [pulling, setPulling] = useState(false);
   const [pullNotice, setPullNotice] = useState<string | null>(null);
+  const [diffViewMode, setDiffViewMode] = useState<"single" | "combined">("single");
   const agentTab = useAgentTab(sessionId);
   // History is the repository's view, which reads for itself. Uncommitted is too, except while a
   // merge is in progress (#736): then the merge's own view (what is the base's, what was changed
@@ -390,6 +407,18 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
         {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
           branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
+        {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && (
+          <Segmented<"single" | "combined">
+            aria-label="Diff view mode"
+            value={diffViewMode}
+            onChange={setDiffViewMode}
+            className="ml-auto h-6"
+            options={[
+              { value: "single", label: "Single", title: "Single-file diff view" },
+              { value: "combined", label: "Combined", title: "Combined multi-file diff view" },
+            ]}
+          />
+        )}
         {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
       </div>
       {behindTotal > 0 && source.canWrite && (
@@ -416,9 +445,27 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       </div>}
       {result?.mergeError && <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">Whether a merge is in progress could not be read: {result.mergeError}</div>}
       {!mergeOnly && <div className="min-h-0 flex-1">
-        {repo ? <RepoPanel openFileAction={openFileAction} onOpenDiff={onOpenDiff} source={source} active={active} revision={tick} view={repo} onViewChange={(view) => choose({ ...choice, scope: view })} onReviewCommit={(commit) => choose({ ...choice, scope: "commit", commit })} embedded /> : <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}
-          allowDiscard={choice.scope !== "commit" && choice.scope !== "checkpoint"}
-          empty={emptyState} unavailable={unavailable} onChanged={() => setTick((t) => t + 1)} />}
+        {repo ? (
+          <RepoPanel openFileAction={openFileAction} onOpenDiff={onOpenDiff} source={source} active={active} revision={tick} view={repo} onViewChange={(view) => choose({ ...choice, scope: view })} onReviewCommit={(commit) => choose({ ...choice, scope: "commit", commit })} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} embedded />
+        ) : diffViewMode === "combined" && result?.range && result.files.length > 0 ? (
+          <CombinedDiffView
+            key={`combined:${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`}
+            workspaceKey={source.key}
+            source={source}
+            changedFiles={result.files}
+            base={result.range.base}
+            head={result.range.head}
+            hideWhitespace={hideWhitespace}
+            reviewTabId={reviewTabId}
+            onSendCommentsToChat={onSendCommentsToChat}
+          />
+        ) : (
+          <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}
+            allowDiscard={choice.scope !== "commit" && choice.scope !== "checkpoint"}
+            reviewTabId={reviewTabId}
+            onSendImageAnnotationsToChat={onSendImageAnnotationsToChat}
+            empty={emptyState} unavailable={unavailable} onChanged={() => setTick((t) => t + 1)} />
+        )}
       </div>}
       {threads?.snapshot && <ReviewThreadsFooter view={threads} />}
     </div>
@@ -461,6 +508,8 @@ function ChangesBody({
   onOpenDiff,
   onChanged,
   allowDiscard,
+  reviewTabId,
+  onSendImageAnnotationsToChat,
 }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   onOpenDiff?: (file: ChangedFile, range: ChangeRange) => void;
@@ -475,6 +524,8 @@ function ChangesBody({
   unavailable: React.ReactNode;
   onChanged: () => void;
   allowDiscard: boolean;
+  reviewTabId?: string | null;
+  onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
 }) {
   const [discarding, setDiscarding] = useState<ChangedFile | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -555,7 +606,7 @@ function ChangesBody({
         <ReviewFileList workspace={source.key} base={range.base} files={files} selected={selected} onSelect={select} empty="No changes in this scope." trailing={discardAction} loading={loading} />
       </div>
       {current && <div className="min-h-0 flex-1">
-        <FileDiff onOpenFile={current.status !== "deleted" ? openFileAction?.(current.path) : undefined} source={source} path={current.path} oldPath={current.oldPath} base={range.base} head={range.head} stats={current} onDiscard={discardAction ? () => setDiscarding(current) : undefined} />
+        <FileDiff onOpenFile={current.status !== "deleted" ? openFileAction?.(current.path) : undefined} source={source} path={current.path} oldPath={current.oldPath} base={range.base} head={range.head} stats={current} onDiscard={discardAction ? () => setDiscarding(current) : undefined} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} />
       </div>}
     </div>
   );
