@@ -82,19 +82,19 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
 
   return (
     <div className="shrink-0" data-testid="attachment-toolbar">
-      <div className="@container/editor-toolbar h-8 border-b border-hairline" data-testid="editor-toolbar">
-        <div className="flex h-full items-center gap-2 overflow-x-auto px-3 text-xs">
+      <div className="@container/editor-toolbar h-8 border-b border-hairline bg-card" data-testid="editor-toolbar">
+        <div className="flex h-full items-center gap-1.5 overflow-x-auto px-2.5 text-xs scrollbar-thin">
           <Paperclip aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="flex min-w-0 flex-1 overflow-hidden font-mono text-xs text-faint" title={path} data-testid="attachment-path">
             <span className="truncate">{shown.slice(0, slash)}</span>
             <span className="min-w-0 max-w-full shrink-0 truncate">{shown.slice(slash)}</span>
           </span>
           {sent && (
-            <span className="hidden shrink-0 rounded-[5px] bg-veil-raised px-1.5 py-px text-2xs whitespace-nowrap text-muted-foreground @min-[480px]/editor-toolbar:inline" data-testid="attachment-sent">
+            <span className="hidden shrink-0 rounded-full bg-veil-raised px-1.5 py-px text-2xs whitespace-nowrap text-muted-foreground @min-[480px]/editor-toolbar:inline" data-testid="attachment-sent">
               {sent}
             </span>
           )}
-          <span className="ml-auto flex shrink-0 items-center gap-1">
+          <span className="ml-auto flex shrink-0 items-center gap-0.5">
             {markdown && onViewModeChange && (
               <Segmented<ViewMode>
                 aria-label="View"
@@ -106,11 +106,11 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
                 ]}
               />
             )}
-            <Button variant="ghost" size="xs" aria-label="Copy" title={copyContents ? `Copy the contents of ${name}` : `Copy the path of ${name}`} onClick={() => void copy()}>
+            <Button variant="ghost" size="xs" className="px-1.5" aria-label="Copy" title={copyContents ? `Copy the contents of ${name}` : `Copy the path of ${name}`} onClick={() => void copy()}>
               {done === "copied" ? <Check className="size-3.5 text-foreground" /> : <Copy className="size-3.5" />}
               <span className="hidden @min-[360px]/editor-toolbar:inline">{done === "copied" ? "Copied" : "Copy"}</span>
             </Button>
-            <Button variant="ghost" size="xs" aria-label="Download" title={`Save a copy of ${name}`} onClick={() => void download()}>
+            <Button variant="ghost" size="xs" className="px-1.5" aria-label="Download" title={`Save a copy of ${name}`} onClick={() => void download()}>
               {done === "saved" ? <Check className="size-3.5 text-foreground" /> : <Download className="size-3.5" />}
               <span className="hidden @min-[360px]/editor-toolbar:inline">{done === "saved" ? "Saved" : "Download"}</span>
             </Button>

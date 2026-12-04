@@ -160,3 +160,18 @@ it("shows the terminal moved into a populated dock and keeps its exited history"
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "New terminal" })));
   expect(shown()).toEqual([pty.spawn.mock.calls.at(-1)![0]]);
 });
+
+it("supports Onyx split terminal toggle and renders visible scrollbar-thin on the tab strip", async () => {
+  render(<TerminalDock sessionId="s1" cwd="/repo" />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "New terminal" })));
+  expect(screen.getByRole("tablist", { name: "Terminals" }).className).toContain("scrollbar-thin");
+  expect(screen.getByTestId("panel-terminal").className).toContain("bg-card");
+
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split terminal" })));
+  expect(shown()).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Clear active terminal" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Close active terminal" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Split terminal" }));
+  expect(shown()).toHaveLength(1);
+});

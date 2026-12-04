@@ -124,7 +124,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
   return <>
     {reviewPanes}
     {editors.length > 0 && collapsed && !reviewShown && (
-      <div className="flex h-full w-8 shrink-0 flex-col items-center border-l border-hairline bg-well/30 pt-1.5">
+      <div className="flex h-full w-9 shrink-0 flex-col items-center border-l border-hairline bg-card pt-2">
         <WithTooltip label={`Show ${editors.length} open file${editors.length === 1 ? "" : "s"}`}>
           <Button variant="ghost" size="icon-xs" aria-label="Show editor pane" onClick={() => setPaneCollapsed(sessionId, false)}>
             <PanelRightClose className="rotate-180" />
@@ -141,7 +141,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
       aria-hidden={collapsed || reviewShown}
       aria-label={editors.find((e) => e.id === activeId)?.name ?? "Open files"}
       className={cn(
-        "absolute inset-0 z-10 flex h-full w-full min-w-0 shrink-0 flex-col border-l border-hairline bg-background outline-none",
+        "absolute inset-0 z-10 flex h-full w-full min-w-0 shrink-0 flex-col border-l border-hairline bg-card outline-none",
         (collapsed || reviewShown) && "hidden",
         // Beside a transcript it takes a resizable share; alone (a cloud workspace's files) it fills.
         !fullWidth && "@min-[768px]/editor-host:relative @min-[768px]/editor-host:w-(--editor-w) @min-[768px]/editor-host:max-w-[calc(100%-360px)]",
@@ -176,8 +176,8 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
         }}
         className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
       />}
-      <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-hairline bg-well/40 pl-1 pr-1" role="tablist" aria-label="Open files">
-        <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline bg-card px-2" role="tablist" aria-label="Open files">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-thin">
           {editors.map((e) => {
             const isActive = e.id === activeId;
             return (
@@ -186,8 +186,8 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
                 data-attachment={"attachment" in e && e.attachment ? "" : undefined}
                 onAuxClick={(k) => k.button === 1 && void closeEditor(e.id)}
                 className={cn(
-                  "group/tab flex h-6 shrink-0 items-center gap-0.5 rounded-[5px] pl-1.5 pr-1 text-xs transition-colors",
-                  isActive ? "bg-(--surface-thumb) text-foreground shadow-button" : "text-muted-foreground hover:text-foreground",
+                  "group/tab flex h-7 shrink-0 items-center gap-0.5 rounded-full pl-2.5 pr-1 text-xs font-medium transition-colors",
+                  isActive ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
                 <button
@@ -196,7 +196,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
                   aria-selected={isActive}
                   title={"attachment" in e && e.attachment ? shortPath(e.attachment.path) : e.rel}
                   onClick={() => setActiveEditor(sessionId, e.id)}
-                  className="flex h-full min-w-0 items-center gap-1.5 rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="flex h-full min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   <FileTypeIcon name={e.name} isDir={false} size={14} />
                   <span className="max-w-[10rem] truncate">{e.name}</span>
@@ -206,7 +206,10 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
                   type="button"
                   aria-label={`Close ${e.name}`}
                   onClick={() => void closeEditor(e.id)}
-                  className="ml-0.5 rounded-sm p-0.5 text-faint opacity-0 outline-none hover:bg-veil-strong hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className={cn(
+                    "ml-0.5 rounded-full p-0.5 text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+                    isActive ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover/tab:opacity-100",
+                  )}
                 >
                   <X className="size-3" />
                 </button>
@@ -275,7 +278,7 @@ export function ReviewTab({ entry, visible, focused = visible, embedded = false 
   const mounted = entry.kind === "pr" || entry.kind === "checkLog" ? visible : everVisible || visible;
   return <div ref={root} role={embedded ? undefined : "tabpanel"} id={embedded ? undefined : tabPanelId({ kind: "review", id: entry.id })}
     aria-label={embedded ? undefined : entry.name} aria-hidden={embedded ? undefined : !visible} tabIndex={-1}
-    className={cn("absolute inset-0 z-10 flex min-h-0 flex-col bg-background outline-none", !visible && "hidden")}
+    className={cn("absolute inset-0 z-10 flex min-h-0 flex-col bg-card outline-none", !visible && "hidden")}
     onPointerDownCapture={() => setLastFocused("editor")} onFocusCapture={() => setLastFocused("editor")}>
     {mounted && (
       entry.kind === "diff" ? <DiffEditorPane entry={entry} visible={visible} />

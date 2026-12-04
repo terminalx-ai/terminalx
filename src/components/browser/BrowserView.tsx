@@ -1,6 +1,6 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
-import { ArrowLeft, ArrowRight, Crosshair, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw } from "@/icons";
+import { ArrowLeft, ArrowRight, Crosshair, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { BrowserPage } from "@/lib/api";
@@ -374,25 +374,34 @@ export function BrowserView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid={`browser-view-${page.id}`}>
-      <form onSubmit={submit} className="flex items-center gap-1 border-b border-hairline px-2 py-1">
-        <WithTooltip label="Back">
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="Back" disabled={busy != null} onClick={() => void run("back", () => navigateBrowserPage(page.id, "back"))}>
-            <ArrowLeft />
-          </Button>
-        </WithTooltip>
-        <WithTooltip label="Forward">
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="Forward" disabled={busy != null} onClick={() => void run("forward", () => navigateBrowserPage(page.id, "forward"))}>
-            <ArrowRight />
-          </Button>
-        </WithTooltip>
-        <WithTooltip label="Reload">
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="Reload" disabled={busy != null} onClick={() => void run("reload", () => navigateBrowserPage(page.id, "reload"))}>
-            <RotateCw className={cn(busy === "reload" && "animate-spin")} />
-          </Button>
-        </WithTooltip>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-well px-2 focus-within:ring-2 focus-within:ring-ring/40">
-          <Globe className="size-3.5 shrink-0 text-faint" aria-hidden />
+    <div className="flex h-full min-h-0 flex-col bg-card" data-testid={`browser-view-${page.id}`}>
+      <form onSubmit={submit} className="flex h-11 shrink-0 items-center gap-1.5 border-b border-hairline bg-card px-2.5">
+        <div className="flex shrink-0 items-center gap-0.5">
+          <WithTooltip label="Back">
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="Back" disabled={busy != null} onClick={() => void run("back", () => navigateBrowserPage(page.id, "back"))}>
+              <ArrowLeft />
+            </Button>
+          </WithTooltip>
+          <WithTooltip label="Forward">
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="Forward" disabled={busy != null} onClick={() => void run("forward", () => navigateBrowserPage(page.id, "forward"))}>
+              <ArrowRight />
+            </Button>
+          </WithTooltip>
+          <WithTooltip label="Reload">
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="Reload" disabled={busy != null} onClick={() => void run("reload", () => navigateBrowserPage(page.id, "reload"))}>
+              <RotateCw className={cn(busy === "reload" && "animate-spin")} />
+            </Button>
+          </WithTooltip>
+        </div>
+        <div
+          data-testid="browser-address-bar"
+          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-well px-3 shadow-hairline focus-within:ring-2 focus-within:ring-ring/40"
+        >
+          {isArtifact ? (
+            <Sparkles className="size-3.5 shrink-0 text-primary" aria-hidden />
+          ) : (
+            <Globe className="size-3.5 shrink-0 text-faint" aria-hidden />
+          )}
           <input
             ref={addressRef}
             aria-label="Address"
@@ -404,9 +413,14 @@ export function BrowserView({
             }}
             onBlur={() => setEditing(false)}
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint"
+            className="h-7 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint"
             placeholder="Enter a URL"
           />
+          {isArtifact && (
+            <span className="hidden shrink-0 rounded-full bg-selected px-2 py-0.5 text-2xs font-medium text-foreground shadow-hairline sm:inline-flex">
+              Artifact
+            </span>
+          )}
         </div>
         <WithTooltip label="Inspect React components and send annotations to the composer">
           <Button
@@ -417,7 +431,10 @@ export function BrowserView({
             aria-pressed={inspecting}
             onClick={toggleInspect}
             data-testid="browser-inspect-button"
-            className="h-7 shrink-0 gap-1 px-2 text-xs"
+            className={cn(
+              "h-7 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium",
+              inspecting ? "bg-selected text-foreground shadow-hairline" : "shadow-hairline",
+            )}
           >
             <Crosshair className="size-3.5" />
             <span>Inspect</span>
@@ -432,7 +449,10 @@ export function BrowserView({
             aria-pressed={annotating}
             onClick={toggleAnnotate}
             data-testid="browser-notes-button"
-            className="h-7 shrink-0 gap-1 px-2 text-xs"
+            className={cn(
+              "h-7 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium",
+              annotating && "bg-selected text-foreground shadow-hairline",
+            )}
           >
             <MessageSquarePlus className="size-3.5" />
             <span>Notes{notes.length > 0 ? ` ${notes.length}` : ""}</span>
@@ -478,12 +498,16 @@ export function BrowserView({
         data-testid="browser-surface"
       >
         {isArtifact ? (
-          <ArtifactPreviewSurface
-            url={effectiveUrl}
-            title={page.title || effectiveUrl}
-            compact={compact}
-            className="h-full w-full rounded-none border-0 shadow-none"
-          />
+          <div className="flex h-full w-full flex-col overflow-hidden p-2.5" data-testid="browser-artifact-frame">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card shadow-sheet hairline">
+              <ArtifactPreviewSurface
+                url={effectiveUrl}
+                title={page.title || effectiveUrl}
+                compact={compact}
+                className="h-full w-full rounded-none border-0 shadow-none"
+              />
+            </div>
+          </div>
         ) : (
           <PrivacyImage
             ref={imgRef}
@@ -536,7 +560,7 @@ export function BrowserView({
           />
         )}
       </div>
-      <div className="flex items-center gap-2 border-t border-hairline px-3 py-1 text-2xs text-muted-foreground">
+      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-hairline bg-card px-3 text-2xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={page.title || page.url}>
           {page.title || page.url}
         </span>
@@ -547,7 +571,7 @@ export function BrowserView({
         )}
         {error && <span role="alert" className="max-w-[40%] truncate text-destructive" title={error}>{error}</span>}
         {!compact && <span className="shrink-0 font-mono text-faint" title="Pass this id with --page to target the page from the CLI">{page.browserPageId}</span>}
-        {!compact && <span className="shrink-0 rounded-sm bg-veil-raised px-1 text-2xs text-faint">{page.profileId}</span>}
+        {!compact && <span className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint">{page.profileId}</span>}
       </div>
     </div>
   );

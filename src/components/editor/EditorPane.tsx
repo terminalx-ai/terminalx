@@ -479,6 +479,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           }),
         ];
         const view = new EditorView({ parent: el, state: EditorState.create({ doc, extensions }) });
+        view.scrollDOM.classList.add("scrollbar-thin");
         viewRef.current = view;
         if (Array.isArray(initialLang) && initialLang.length === 0) {
           void loadLanguageFor(entry.rel).then((ext) => {
@@ -608,7 +609,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   }, [visible, status, source, entry.rel, checkForChange]);
 
   return (
-    <div ref={paneRef} className="flex h-full min-h-0 flex-col">
+    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-card">
       {attachment ? (
         <AttachmentToolbar
           path={attachment.path}

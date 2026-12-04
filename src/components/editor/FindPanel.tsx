@@ -151,8 +151,8 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
           : `${counts.total}${counts.capped ? "+" : ""}`;
 
   return (
-    <div className="flex flex-col gap-1 px-2 py-1.5 font-sans text-xs" onKeyDown={onKeyDown}>
-      <div className="flex items-center gap-1">
+    <div className="flex flex-col gap-1.5 border-t border-hairline bg-card px-3 py-2 font-sans text-xs" onKeyDown={onKeyDown}>
+      <div className="flex items-center gap-1.5">
         {!readOnly && (
           <WithTooltip label={replaceOpen ? "Hide replace" : "Replace"}>
             <button
@@ -160,13 +160,13 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
               aria-label={replaceOpen ? "Hide replace" : "Show replace"}
               aria-expanded={replaceOpen}
               onClick={() => (replaceOpen ? setReplaceOpen(false) : openReplace())}
-              className="rounded-md p-0.5 text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="rounded-full p-0.5 text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
             >
               {replaceOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
             </button>
           </WithTooltip>
         )}
-        <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-well px-2 ring-ring/30 focus-within:ring-2">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-full bg-well px-3 shadow-hairline ring-ring/30 focus-within:ring-2">
           <Search className="size-3.5 shrink-0 text-faint" />
           <input
             ref={findInput}
@@ -212,8 +212,8 @@ export function FindBar({ handle }: { handle: FindPanelHandle }) {
         </WithTooltip>
       </div>
       {replaceOpen && !readOnly && (
-        <div className="flex items-center gap-1 pl-[22px]">
-          <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-well px-2 ring-ring/30 focus-within:ring-2">
+        <div className="flex items-center gap-1.5 pl-[24px]">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-full bg-well px-3 shadow-hairline ring-ring/30 focus-within:ring-2">
             <Replace className="size-3.5 shrink-0 text-faint" />
             <input
               ref={replaceInput}

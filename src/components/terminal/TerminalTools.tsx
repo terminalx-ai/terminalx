@@ -45,7 +45,7 @@ export function useTerminalKey(chord: string, frame: RefObject<HTMLElement | nul
   useHotkey(chord, handler, { enabled, global: true, priority: 10 });
 }
 
-const kbd = "rounded-sm bg-veil-strong px-1 font-sans text-2xs font-medium text-foreground/80";
+const kbd = "rounded-full bg-veil-strong px-1.5 py-px font-sans text-2xs font-medium text-foreground/80";
 
 type Toggle = "caseSensitive" | "wholeWord" | "regex";
 const TOGGLES: { key: Toggle; label: string; text: string }[] = [
@@ -224,26 +224,26 @@ export function TerminalTools({ id, shown, frame }: { id: string; shown: boolean
   const status = !query ? "" : invalid ? "Invalid pattern" : results.resultCount === 0 ? "No matches" : results.resultIndex < 0 ? `${results.resultCount}+ matches` : `${results.resultIndex + 1} of ${results.resultCount}`;
   return <>
     {/* A row of its own above the output: the card never covers a line of it. */}
-    {open && <div className="flex shrink-0 justify-end px-2 pt-2 pb-1" data-testid="terminal-find-row">
-      <div role="search" aria-label="Find in terminal" data-testid="terminal-find" className="flex w-[475px] max-w-full flex-col gap-1 rounded-lg border border-hairline bg-popover px-2 pt-1.5 pb-1.5 text-xs shadow-md focus-within:ring-2 focus-within:ring-ring/40"
+    {open && <div className="flex shrink-0 justify-end px-2.5 pt-2 pb-1" data-testid="terminal-find-row">
+      <div role="search" aria-label="Find in terminal" data-testid="terminal-find" className="flex w-[475px] max-w-full flex-col gap-1.5 rounded-2xl border border-card-edge bg-popover/95 px-3 py-2 text-xs shadow-elevated backdrop-blur-md focus-within:ring-2 focus-within:ring-ring/40"
         onKeyDown={(event) => {
           if (event.key === "Enter" && event.target === input.current) { event.preventDefault(); run(event.shiftKey ? "previous" : "next"); }
         }}>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <input ref={input} aria-label="Find in terminal" aria-invalid={invalid || undefined} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find in terminal" spellCheck={false} className="min-w-0 flex-1 bg-transparent px-1 py-1 outline-none" />
           <span role="status" className={cn("shrink-0 tabular-nums", invalid ? "text-destructive" : "text-muted-foreground")}>{status}</span>
           <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Search options">
             {TOGGLES.map((toggle) => <button key={toggle.key} type="button" aria-label={toggle.label} title={toggle.key === "caseSensitive" ? `${toggle.label} (${TERMINAL_KEYS.matchCase.label})` : toggle.label} aria-pressed={options[toggle.key]}
               onClick={() => setOptions((current) => ({ ...current, [toggle.key]: !current[toggle.key] }))}
-              className="h-6 min-w-6 rounded px-1 font-mono text-2xs text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-pressed:bg-veil-strong aria-pressed:text-foreground">{toggle.text}</button>)}
+              className="h-6 min-w-6 rounded-full px-1.5 font-mono text-2xs text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-pressed:bg-selected aria-pressed:text-foreground aria-pressed:shadow-hairline">{toggle.text}</button>)}
           </div>
           <span className="mx-0.5 h-4 w-px shrink-0 bg-hairline" aria-hidden />
-          <button type="button" aria-label="Previous match" disabled={!query} onClick={() => run("previous")} className="rounded p-1 outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"><ChevronUp className="size-3.5" /></button>
-          <button type="button" aria-label="Next match" disabled={!query} onClick={() => run("next")} className="rounded p-1 outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"><ChevronDown className="size-3.5" /></button>
-          <button type="button" aria-label="Close terminal search" onClick={close} className="rounded p-1 outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40"><X className="size-3.5" /></button>
+          <button type="button" aria-label="Previous match" disabled={!query} onClick={() => run("previous")} className="rounded-full p-1 outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"><ChevronUp className="size-3.5" /></button>
+          <button type="button" aria-label="Next match" disabled={!query} onClick={() => run("next")} className="rounded-full p-1 outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"><ChevronDown className="size-3.5" /></button>
+          <button type="button" aria-label="Close terminal search" onClick={close} className="rounded-full p-1 outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40"><X className="size-3.5" /></button>
         </div>
-        <ul aria-label="Find keys" data-testid="terminal-find-keys" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-hairline px-1 pt-1 text-2xs text-muted-foreground">
+        <ul aria-label="Find keys" data-testid="terminal-find-keys" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-hairline px-1 pt-1.5 text-2xs text-muted-foreground">
           <li><kbd className={kbd}>↵</kbd> next</li>
           <li><kbd className={kbd}>{isMac ? "⇧↵" : "Shift+Enter"}</kbd> previous</li>
           <li><kbd className={kbd}>{TERMINAL_KEYS.matchCase.label}</kbd> match case</li>
@@ -252,7 +252,7 @@ export function TerminalTools({ id, shown, frame }: { id: string; shown: boolean
       </div>
     </div>}
     {hasPill && <div ref={pill} data-testid="terminal-add-to-chat"
-      className={cn("absolute z-20 flex max-w-[90%] items-center gap-1 rounded-full border border-hairline bg-popover px-1 py-0.5 text-xs shadow-md", !place && "right-4 bottom-3")}
+      className={cn("absolute z-20 flex max-w-[90%] items-center gap-1 rounded-full border border-card-edge bg-popover/95 px-1 py-0.5 text-xs shadow-elevated backdrop-blur-md", !place && "right-4 bottom-3")}
       style={place ? { left: place.left, top: place.top } : undefined}>
       {selection.trim() && <button type="button" disabled={pending} onMouseDown={(event) => event.preventDefault()} onClick={() => void add()}
         aria-label="Add to chat" aria-keyshortcuts={TERMINAL_KEYS.addToChat.aria}

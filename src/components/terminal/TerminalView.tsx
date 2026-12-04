@@ -42,10 +42,12 @@ function cssVar(name: string): string {
 /** The terminal's palette follows the app's mode; ANSI colours are tuned per mode. */
 export function themeFor(mode: "dark" | "light") {
   const fg = terminalColorHex(cssVar("--foreground"), mode === "dark" ? "#e6e6e6" : "#222222");
-  // The terminal's own surface, opaque: programs that query the background (OSC 11)
-  // then learn the real mode instead of a transparent black. The view around the
-  // canvas is drawn in the same colour (`bg-terminal`), so there is no box.
-  const bg = terminalColorHex(cssVar("--surface-terminal"), mode === "dark" ? "#0b0b0b" : "#f7f7f5");
+  // Match the calm Onyx pane surface (--surface-card) so the terminal canvas
+  // sits edge-to-edge without a harsh box seam in either dark or light mode.
+  const bg = terminalColorHex(
+    cssVar("--surface-card") || cssVar("--surface-terminal"),
+    mode === "dark" ? "#131317" : "#ffffff",
+  );
   return mode === "dark"
     ? {
         background: bg,
@@ -196,6 +198,7 @@ export function createTerminal(mode: "dark" | "light"): TerminalInstance {
   term.loadAddon(fit);
   followTerminalTypography(term, fit);
   term.open(el);
+  el.querySelector(".xterm-viewport")?.classList.add("scrollbar-thin");
   let disposed = false;
   const onPaste = (event: ClipboardEvent) => {
     const raw = event.clipboardData?.getData("text/plain");
@@ -490,10 +493,10 @@ export function TerminalView({
   const header = redraw || !!actions || moveToDock || moveToTab;
 
   return (
-    <div ref={frame} className="group/terminal relative flex h-full w-full flex-col overflow-hidden bg-terminal" data-testid="terminal-drop-target" {...drop.zoneProps}>
+    <div ref={frame} className="group/terminal relative flex h-full w-full flex-col overflow-hidden bg-card" data-testid="terminal-drop-target" {...drop.zoneProps}>
       {/* A row of its own above the output, so no control is ever drawn over a line of it. */}
       {header && (
-        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline pr-2 pl-4 text-xs" data-testid="terminal-header">
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card pr-2.5 pl-3.5 text-xs" data-testid="terminal-header">
           <TerminalTitle id={id} />
           <div className="ml-auto flex shrink-0 items-center gap-1.5" data-testid="terminal-toolbar">
             {actions}
@@ -501,7 +504,7 @@ export function TerminalView({
             {redraw && (
               <button
                 type="button"
-                className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-hairline px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-control bg-card px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground shadow-hairline transition-colors hover:bg-veil-raised hover:text-foreground"
                 onClick={recover}
                 title="Redraw the terminal without restarting its process"
                 tabIndex={visible ? 0 : -1}
@@ -511,13 +514,13 @@ export function TerminalView({
             )}
             {shell && <button
               type="button"
-              className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-hairline px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+              className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-control bg-card px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground shadow-hairline transition-colors hover:bg-veil-raised hover:text-foreground"
               onClick={clear}
               aria-keyshortcuts={TERMINAL_KEYS.clear.aria}
               title="Clear the terminal's output and scrollback"
               tabIndex={visible ? 0 : -1}
             >
-              <Eraser className="size-3.5" aria-hidden />Clear <kbd aria-hidden className="rounded-sm bg-veil-strong px-1 font-sans text-2xs font-medium text-foreground/80">{TERMINAL_KEYS.clear.label}</kbd>
+              <Eraser className="size-3.5" aria-hidden />Clear <kbd aria-hidden className="rounded-full bg-veil-strong px-1.5 py-px font-sans text-2xs font-medium text-foreground/80">{TERMINAL_KEYS.clear.label}</kbd>
             </button>}
           </div>
         </div>
@@ -526,7 +529,7 @@ export function TerminalView({
       <EnvironmentNotice id={id} active={visible && !create} />
       {!create && <LocalTerminalLinks id={id} active={shown} />}
       {/* Clipped: until it is fitted again, a grid taller than its new box must not scroll the view and hide the rows above it. */}
-      <div ref={host} className="terminal-host min-h-0 w-full flex-1 overflow-hidden px-2 pt-1" />
+      <div ref={host} className="terminal-host min-h-0 w-full flex-1 overflow-hidden px-2.5 pt-1.5 scrollbar-thin" />
       <TerminalDropHint drop={drop} />
     </div>
   );

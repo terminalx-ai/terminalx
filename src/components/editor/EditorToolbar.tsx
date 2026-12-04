@@ -107,14 +107,14 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
   const reveal = () => void revealItemInDir(path).catch(() => {});
   const notes = [truncated && "first 4 MB shown", cloud && "cloud workspace", readOnly && "read-only", dirty && "unsaved"].filter((note): note is string => typeof note === "string");
   return (
-    <div ref={bar} className="@container/editor-toolbar h-8 shrink-0 border-b border-hairline" data-testid="editor-toolbar">
+    <div ref={bar} className="@container/editor-toolbar h-8 shrink-0 border-b border-hairline bg-card" data-testid="editor-toolbar">
       {/* Below the minimum icon width, scroll instead of crushing or overlapping controls. */}
-      <div className="flex h-full items-center gap-2 overflow-x-auto px-3 text-xs">
-        <span className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex h-full items-center gap-1.5 overflow-x-auto px-2.5 text-xs scrollbar-thin">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <FileCrumb path={path} relativePath={relativePath} />
           <FileStatusBadge change={change} />
         </span>
-        <span className="ml-auto flex shrink-0 items-center gap-1">
+        <span className="ml-auto flex shrink-0 items-center gap-0.5">
           {notes.length > 0 && (
             <span title={notes.join(" · ")} aria-label={notes.join(" · ")} className="text-faint" data-testid="editor-notes">
               <span className="hidden max-w-20 truncate @min-[290px]/editor-toolbar:block">{notes.map((note, index) => <span key={note}>{index > 0 && " · "}<span className={note === "first 4 MB shown" ? "text-warning" : undefined}>{note}</span></span>)}</span>
@@ -146,7 +146,7 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
               <FolderOpen />
             </Button>
           )}
-          <Button variant="ghost" size="xs" onClick={onSave} disabled={saveDisabled} aria-label="Save" title={`Save ${joinKeycaps(saveKeys)}`}>
+          <Button variant="ghost" size="xs" onClick={onSave} disabled={saveDisabled} aria-label="Save" title={`Save ${joinKeycaps(saveKeys)}`} className="px-1.5 @min-[440px]/editor-toolbar:px-2.5">
             <Save className="size-3.5" />
             <span className="hidden @min-[440px]/editor-toolbar:inline">Save</span>
             <kbd className="ml-1 hidden text-2xs text-faint @min-[520px]/editor-toolbar:inline">{joinKeycaps(saveKeys)}</kbd>

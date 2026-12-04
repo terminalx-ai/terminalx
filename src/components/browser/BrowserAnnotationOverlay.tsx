@@ -252,8 +252,8 @@ export function BrowserAnnotationOverlay({
       className="absolute inset-0 z-20 flex flex-col bg-background/95 backdrop-blur-xs"
     >
       {/* Annotation toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-raised px-2.5 py-1.5">
-        <div role="radiogroup" aria-label="Annotation tool" className="flex items-center gap-0.5 rounded-md bg-well p-0.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-card px-2.5 py-2">
+        <div role="radiogroup" aria-label="Annotation tool" className="flex items-center gap-0.5 rounded-full bg-well p-0.5 shadow-hairline">
           {TOOLS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -267,8 +267,8 @@ export function BrowserAnnotationOverlay({
               }}
               data-testid={`annotation-tool-${id}`}
               className={cn(
-                "flex h-6 items-center gap-1 rounded px-2 text-xs transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                tool === id ? "bg-veil-strong font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                "flex h-6 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                tool === id ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:text-foreground",
               )}
             >
               <Icon aria-hidden className="size-3.5" />
@@ -279,7 +279,7 @@ export function BrowserAnnotationOverlay({
         {hoveredSelector && (
           <span
             data-testid="annotation-hovered-selector"
-            className="max-w-48 truncate rounded bg-veil px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+            className="max-w-48 truncate rounded-full bg-veil px-2 py-0.5 font-mono text-2xs text-muted-foreground"
             title={hoveredSelector}
           >
             {hoveredSelector}
@@ -417,7 +417,7 @@ export function BrowserAnnotationOverlay({
           {draft && (
             <div
               data-testid="annotation-note-editor"
-              className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-md rounded-lg border border-hairline bg-popover p-3 shadow-lg"
+              className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-md rounded-2xl border border-card-edge bg-popover/95 p-3.5 shadow-elevated backdrop-blur-md"
             >
               <div className="mb-1.5 flex items-center gap-2 text-xs">
                 <span className="grid size-5 shrink-0 place-items-center rounded-full bg-destructive font-mono text-2xs font-semibold text-white">
@@ -469,7 +469,7 @@ export function BrowserAnnotationOverlay({
         <aside
           aria-label="Annotation notes"
           className={cn(
-            "flex shrink-0 flex-col border-hairline bg-background",
+            "flex shrink-0 flex-col border-hairline bg-card",
             compact ? "max-h-[42%] border-t" : "w-72 border-l",
           )}
         >
@@ -502,7 +502,7 @@ export function BrowserAnnotationOverlay({
                   <li
                     key={item.id}
                     data-testid={`annotation-note-item-${item.number}`}
-                    className="group rounded-md border border-hairline bg-card p-2 text-xs"
+                    className="group rounded-xl border border-hairline bg-surface-subtle p-2.5 text-xs"
                   >
                     <div className="flex items-start gap-2">
                       <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-destructive font-mono text-3xs font-semibold text-white">
