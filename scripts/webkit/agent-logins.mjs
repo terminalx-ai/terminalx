@@ -248,7 +248,7 @@ try {
   const againButtons = await list.getByRole("button", { name: /^Sign in again/ }).count();
   await check("Claude Code with several accounts (#980)", ({ text }) => ({
     "each account with its kind, default and state": text.includes("This Mac's loginSubscription") && text.includes("API keyAPI keyDefault") && text.includes("Sign in required"),
-    "only added subscriptions sign in again": againButtons === 2,
+    "all subscription accounts (including local) can sign in again (PRO-610)": againButtons === 3,
   }));
   await list.getByRole("button", { name: "Remove ada@work.example · team" }).click();
   await list.getByRole("group", { name: "Remove ada@work.example · team?" }).waitFor();

@@ -125,7 +125,7 @@ try {
         return { box, buttons, options: !!document.querySelector('[aria-label="More options"]'), overflow: document.documentElement.scrollWidth - innerWidth };
       });
       const names = row.buttons.map((b) => b.name);
-      assert.deepEqual(names, ["model-picker", "permission-mode", "Context 12% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-options-menu", "Send"].filter((n) => n !== "Dictate" || names.includes("Dictate")), `${scheme}: toolbar order ${JSON.stringify(names)}`);
+      assert.deepEqual(names, ["model-picker", "permission-mode", "Context 12% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-voice-mode-toggle", "composer-options-menu", "Send"].filter((n) => n !== "Dictate" || names.includes("Dictate")), `${scheme}: toolbar order ${JSON.stringify(names)}`);
       assert.ok(!row.options, `${scheme}: no More options menu`);
       const [modelChip, modeChip, contextButton] = row.buttons;
       assert.equal(modelChip.text, "Opus 5.5High", `${scheme}: model chip reads 'Opus 5.5 High'`);
@@ -149,7 +149,7 @@ try {
         const r = item.getBoundingClientRect();
         return { text: item.textContent, haspopup: item.getAttribute("aria-haspopup"), rect: r.toJSON() };
       }));
-      assert.deepEqual(rows.map((r) => r.text), ["AgentClaude Code", "ModelOpus 5.5", "EffortHigh"], `${scheme}: picker rows`);
+      assert.deepEqual(rows.map((r) => r.text), ["AgentClaude Code", "ModelOpus 5.5", "EffortHigh", "Loadouts (1–5)Alt+1–5"], `${scheme}: picker rows`);
       assert.ok(rows.every((r) => r.haspopup === "menu" && r.rect.height >= 24 && r.rect.height <= 36 && inside(r.rect, viewport)), `${scheme}: rows open submenus, one line each ${JSON.stringify(rows)}`);
       assert.ok(!(await menu.textContent()).includes("prompt cache"), `${scheme}: no standing cache paragraph`);
       await page.getByRole("menuitem", { name: /^Model/ }).hover();
