@@ -26,7 +26,7 @@ vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
 
 const { ProjectRail } = await import("./ProjectRail");
-const { orderConversations } = await import("./SessionSidebar");
+const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
 const store = await import("@/lib/sessions");
 const prefs = await import("@/lib/prefs");
 const selection = await import("@/lib/rowSelection");
@@ -1353,5 +1353,97 @@ describe("the Machines section (PRO-345)", () => {
     mount();
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("machines_list"));
     expect(screen.queryByTestId("machines-section")).toBeNull();
+  });
+});
+
+describe("calm sidebar status pills", () => {
+  it("maps working, waiting/approval, and error states to crisp pills and suppresses them when idle or showing diff stats", () => {
+    const desc = (icon: string, label: string) => ({ id: icon, icon, label, detail: label, color: "info" }) as never;
+    expect(rowStatusPill(desc("working", "Working"))).toEqual({ tone: "working", label: "Working", className: "tx-pill-working" });
+    expect(rowStatusPill(desc("approval", "Needs approval"))).toEqual({ tone: "waiting", label: "Approval", className: "tx-pill-waiting" });
+    expect(rowStatusPill(desc("attention", "Needs attention"))).toEqual({ tone: "waiting", label: "Waiting", className: "tx-pill-waiting" });
+    expect(rowStatusPill(desc("failing", "Checks failing"))).toEqual({ tone: "error", label: "Error", className: "tx-pill-error" });
+    expect(rowStatusPill(desc("attention", "Needs attention"), { hasDiffStats: true })).toBeNull();
+    expect(rowStatusPill(desc("approval", "Needs approval"), { hasDiffStats: true })).toBeNull();
+    expect(rowStatusPill(desc("failing", "Checks failing"), { hasDiffStats: true })).toBeNull();
+    expect(rowStatusPill(desc("none", "Idle"))).toBeNull();
+    expect(rowStatusPill(desc("uncommitted", "Uncommitted"))).toBeNull();
+    expect(rowStatusPill(desc("merged", "Merged"))).toBeNull();
+  });
+
+  it("renders a yielding status pill for working rows, suppresses the pill when diff stats are shown, and omits it for idle rows", async () => {
+    const now = new Date().toISOString();
+    const active = session("working-1", "/repos/web", now, {
+      cwd: "/repos/web/.worktrees/tokens",
+      branch: "feat/tokens",
+      title: "Ship tokens",
+      tabs: [{ id: "working-1-tab", title: "Ship tokens", harness: "claude", model: "", permissionMode: "auto", status: "in_progress", created: now, modified: now }],
+    });
+    const waitingWithDiff = session("waiting-diff", "/repos/web", now, {
+      cwd: "/repos/web/.worktrees/polish",
+      branch: "feat/polish",
+      title: "Polish calm workbench shell chrome",
+      tabs: [{ id: "waiting-diff-tab", title: "Polish calm workbench shell chrome", harness: "claude", model: "", permissionMode: "auto", status: "waiting", created: now, modified: now }],
+    });
+    const waitingNoDiff = session("waiting-clean", "/repos/web", now, {
+      cwd: "/repos/web/.worktrees/canary",
+      branch: "feat/canary",
+      title: "Approve canary signing secret",
+      tabs: [{ id: "waiting-clean-tab", title: "Approve canary signing secret", harness: "claude", model: "", permissionMode: "auto", status: "waiting", created: now, modified: now }],
+    });
+    const idle = session("idle-1", "/repos/web", now, {
+      cwd: "/repos/web/.worktrees/quiet",
+      branch: "feat/quiet",
+      title: "Quiet chat",
+      tabs: [{ id: "idle-1-tab", title: "Quiet chat", harness: "claude", model: "", permissionMode: "auto", status: "idle", created: now, modified: now }],
+    });
+    const prevInvoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "list_workspaces") {
+        return [
+          { path: "/repos/web", name: "web", branch: "main", head: "abc", isMain: true, managed: false, uncommitted: 0, additions: 0, deletions: 0, unpushed: 0, ahead: 0, behind: 0 },
+          { path: "/repos/web/.worktrees/polish", name: "polish", branch: "feat/polish", head: "def", isMain: false, managed: true, uncommitted: 2, additions: 142, deletions: 38, unpushed: 0, ahead: 0, behind: 0 },
+          { path: "/repos/web/.worktrees/canary", name: "canary", branch: "feat/canary", head: "ghi", isMain: false, managed: true, uncommitted: 0, additions: 0, deletions: 0, unpushed: 0, ahead: 0, behind: 0 },
+        ];
+      }
+      return prevInvoke(command, args);
+    });
+    await boot([active, waitingWithDiff, waitingNoDiff, idle]);
+    mount();
+
+    const list = screen.getByTestId("conversation-list");
+    const workingRow = list.querySelector('[data-row-sessions="working-1"]') as HTMLElement;
+    const waitingDiffRow = list.querySelector('[data-row-sessions="waiting-diff"]') as HTMLElement;
+    const waitingCleanRow = list.querySelector('[data-row-sessions="waiting-clean"]') as HTMLElement;
+    const idleRow = list.querySelector('[data-row-sessions="idle-1"]') as HTMLElement;
+    expect(workingRow).toBeTruthy();
+    expect(waitingDiffRow).toBeTruthy();
+    expect(waitingCleanRow).toBeTruthy();
+    expect(idleRow).toBeTruthy();
+
+    const pill = within(workingRow).getByTestId("row-status-pill");
+    expect(pill.textContent).toBe("Working");
+    expect(pill.getAttribute("data-status-tone")).toBe("working");
+    expect(pill.getAttribute("aria-hidden")).toBe("true");
+    expect(pill.className).toContain("tx-status-pill");
+    expect(pill.className).toContain("tx-pill-working");
+    expect(pill.className).toContain("group-hover/row:hidden");
+    expect(within(workingRow).getByRole("button", { name: "feat/tokens, Ship tokens" })).toBeTruthy();
+
+    // Waiting row WITH git diff stats suppresses the redundant text pill so the title keeps horizontal room,
+    // while keeping its colored status mark and +142 -38 diff counters.
+    await waitFor(() => expect(within(waitingDiffRow).queryByTestId("row-status-pill")).toBeNull());
+    expect(waitingDiffRow.querySelector('[data-session-status]')?.getAttribute("data-status-label")).toBe("Needs you");
+    expect(within(waitingDiffRow).getByText("+142")).toBeTruthy();
+    expect(within(waitingDiffRow).getByRole("button", { name: "feat/polish, Polish calm workbench shell chrome" })).toBeTruthy();
+
+    // Waiting row WITHOUT diff stats keeps its crisp Waiting pill.
+    const cleanPill = within(waitingCleanRow).getByTestId("row-status-pill");
+    expect(cleanPill.textContent).toBe("Waiting");
+    expect(cleanPill.getAttribute("data-status-tone")).toBe("waiting");
+    expect(cleanPill.className).toContain("tx-pill-waiting");
+
+    expect(within(idleRow).queryByTestId("row-status-pill")).toBeNull();
+    expect(within(idleRow).getByRole("button", { name: "feat/quiet, Quiet chat" })).toBeTruthy();
   });
 });
