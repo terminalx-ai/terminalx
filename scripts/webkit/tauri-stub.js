@@ -50,6 +50,7 @@ window.__PW_FIXTURE__ = window.__PW_FIXTURE__ || { cloud: true, localProjects: 3
     // Layout fixtures have no app update. The generic plugin handle below is
     // truthy and would otherwise become a bogus Update after the startup check.
     "plugin:updater|check": null,
+    "plugin:app|version": "0.2.47",
     list_projects: { projects, lastSelected: projects[0]?.path ?? null },
     list_sessions: [],
     list_harnesses: [{ id: "claude", name: "Claude", available: true }],

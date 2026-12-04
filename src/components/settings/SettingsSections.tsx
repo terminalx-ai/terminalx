@@ -609,7 +609,9 @@ export function AboutTab({ row }: { row?: string | null }) {
   const [version, setVersion] = useState("");
   const [showDiagnostics, setShowDiagnostics] = useState(() => row === "about.diagnostics");
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion("dev"));
+    getVersion()
+      .then((value) => setVersion(typeof value === "string" ? value : value != null ? String(value) : "dev"))
+      .catch(() => setVersion("dev"));
   }, []);
   useEffect(() => {
     if (row === "about.diagnostics") setShowDiagnostics(true);

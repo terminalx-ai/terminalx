@@ -1090,6 +1090,9 @@ impl SignOut for Cli {
 /// account directory's own item: never the person's `Claude Code-credentials`.
 #[cfg(target_os = "macos")]
 fn forget_claude_item(service: &str) -> Result<()> {
+    if crate::keychain::is_ephemeral_dev_store() {
+        return Ok(());
+    }
     let suffix = service.strip_prefix("Claude Code-credentials-").unwrap_or("");
     ensure!(suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()), "not an account's Keychain item");
     let account = std::env::var("USER").context("no user name")?;

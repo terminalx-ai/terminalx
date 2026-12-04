@@ -16,6 +16,29 @@
 
 use anyhow::Result;
 
+/// Debug-only escape hatch for isolated `pnpm tauri:dev` runs: when set to `1`
+/// in a debug build, macOS Keychain calls use a process-local in-memory store
+/// instead of the user's Login Keychain (and skip `/usr/bin/security` reads),
+/// avoiding repeated macOS password prompts on unsigned dev rebuilds and
+/// keeping dev runs isolated from `/Applications/TerminalX.app`.
+/// Release builds (`!cfg!(debug_assertions)`) always ignore this variable.
+pub const DEV_MEMORY_KEYCHAIN_ENV: &str = "TERMINALX_DEV_MEMORY_KEYCHAIN";
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn is_ephemeral_dev_store() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        ephemeral_dev_store_enabled(
+            cfg!(debug_assertions),
+            std::env::var(DEV_MEMORY_KEYCHAIN_ENV).ok().as_deref(),
+        )
+    })
+}
+
+fn ephemeral_dev_store_enabled(debug_build: bool, value: Option<&str>) -> bool {
+    debug_build && value == Some("1")
+}
+
 /// A secret store addressed like the Keychain's generic passwords. The account
 /// session goes through this so tests can stand in a slow or blocked store.
 pub(crate) trait SecretStore: Send + Sync {
@@ -45,12 +68,18 @@ impl SecretStore for Keychain {
 
 #[cfg(all(target_os = "macos", not(test)))]
 mod imp {
-    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::collections::HashMap;
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
     use anyhow::Result;
     use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
 
     const NOT_FOUND: i32 = -25_300; // errSecItemNotFound
+
+    fn ephemeral_store() -> &'static Mutex<HashMap<(String, String), Vec<u8>>> {
+        static STORE: OnceLock<Mutex<HashMap<(String, String), Vec<u8>>>> = OnceLock::new();
+        STORE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
 
     /// Held for the length of one Security.framework call, and never while
     /// taking another lock.
@@ -60,6 +89,10 @@ mod imp {
     }
 
     pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>> {
+        if super::is_ephemeral_dev_store() {
+            let store = ephemeral_store().lock().unwrap_or_else(PoisonError::into_inner);
+            return Ok(store.get(&(service.to_string(), account.to_string())).cloned());
+        }
         let _gate = gate();
         match get_generic_password(service, account) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -69,11 +102,21 @@ mod imp {
     }
 
     pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<()> {
+        if super::is_ephemeral_dev_store() {
+            let mut store = ephemeral_store().lock().unwrap_or_else(PoisonError::into_inner);
+            store.insert((service.to_string(), account.to_string()), secret.to_vec());
+            return Ok(());
+        }
         let _gate = gate();
         Ok(set_generic_password(service, account, secret)?)
     }
 
     pub fn delete(service: &str, account: &str) -> Result<()> {
+        if super::is_ephemeral_dev_store() {
+            let mut store = ephemeral_store().lock().unwrap_or_else(PoisonError::into_inner);
+            store.remove(&(service.to_string(), account.to_string()));
+            return Ok(());
+        }
         let _gate = gate();
         match delete_generic_password(service, account) {
             Ok(()) => Ok(()),
@@ -568,5 +611,14 @@ mod tests {
         let configure = &pairing[pairing.find("pub fn configure(").unwrap()..pairing.find("pub fn attach_sessions").unwrap()];
         assert!(!configure.contains("delete_device_token"), "configure runs on the main thread");
         assert!(configure.contains("spawn_blocking(move || manager.forget_device_tokens"));
+    }
+
+    #[test]
+    fn ephemeral_dev_keychain_only_activates_in_debug_builds_with_exact_opt_in() {
+        assert!(super::ephemeral_dev_store_enabled(true, Some("1")));
+        assert!(!super::ephemeral_dev_store_enabled(true, None));
+        assert!(!super::ephemeral_dev_store_enabled(true, Some("0")));
+        assert!(!super::ephemeral_dev_store_enabled(true, Some("true")));
+        assert!(!super::ephemeral_dev_store_enabled(false, Some("1")));
     }
 }

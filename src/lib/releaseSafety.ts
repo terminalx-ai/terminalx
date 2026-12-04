@@ -297,7 +297,7 @@ export function sha256Bytes(data: Uint8Array): Uint8Array {
 const UTF8 = new TextEncoder();
 
 export function normalizeVersion(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = (typeof raw === "string" ? raw : raw == null ? "" : String(raw)).trim();
   return trimmed.startsWith("v") ? trimmed.slice(1) : trimmed;
 }
 
@@ -306,8 +306,9 @@ export function normalizeVersion(raw: string): string {
  * to Rust `release_hardening::canary_bucket(install_id, version)`.
  */
 export function computeCanaryBucket(installId: string, version: string): number {
+  const cleanInstallId = (typeof installId === "string" ? installId : installId == null ? "" : String(installId)).trim();
   const payload = UTF8.encode(
-    `terminalx-canary-v1\0${installId.trim()}\0${normalizeVersion(version)}`,
+    `terminalx-canary-v1\0${cleanInstallId}\0${normalizeVersion(version)}`,
   );
   const digest = sha256Bytes(payload);
   const sample = new DataView(digest.buffer).getUint32(0, false);
