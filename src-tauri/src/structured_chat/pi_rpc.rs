@@ -18,21 +18,18 @@ use serde_json::{json, Value};
 
 use crate::structured_chat::acp::apply_ollama_env;
 use crate::structured_chat::provider::{
-    apply_custom_route_env, looks_like_auth_error, DiscoveredModel, ProviderCapabilities,
-    ProviderKind, StdioChild, StructuredEvent, StructuredProvider, StructuredSessionConfig,
-    StructuredTurnStatus, StructuredUsage, ToolCallStatus,
+    apply_custom_route_env, apply_login_path, looks_like_auth_error, resolve_command_binary,
+    DiscoveredModel, ProviderCapabilities, ProviderKind, StdioChild, StructuredEvent,
+    StructuredProvider, StructuredSessionConfig, StructuredTurnStatus, StructuredUsage,
+    ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::RuntimeRequestResolution;
 
 /// Build the `pi --mode rpc` command with model, thinking, Ollama, and
 /// OpenRouter / custom route environment variables.
 pub fn build_pi_command(config: &StructuredSessionConfig) -> Command {
-    let binary = config
-        .binary
-        .clone()
-        .or_else(|| crate::binpath::resolve("pi"))
-        .unwrap_or_else(|| PathBuf::from("pi"));
-    let mut cmd = Command::new(binary);
+    let binary = resolve_command_binary(config.binary.as_ref(), "pi");
+    let mut cmd = Command::new(&binary);
     cmd.current_dir(&config.cwd);
     for arg in &config.extra_args {
         cmd.arg(arg);
@@ -48,6 +45,7 @@ pub fn build_pi_command(config: &StructuredSessionConfig) -> Command {
     for (k, v) in &config.env {
         cmd.env(k, v);
     }
+    apply_login_path(&mut cmd, &binary, &config.env);
     if let Some(key) = config.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
         cmd.env("OPENROUTER_API_KEY", key.trim());
     }

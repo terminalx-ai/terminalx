@@ -20,9 +20,10 @@ use std::sync::{
 use serde_json::{json, Value};
 
 use crate::structured_chat::provider::{
-    apply_custom_route_env, looks_like_auth_error, snapshot_remainder, ProviderCapabilities,
-    ProviderKind, StdioChild, StructuredEvent, StructuredProvider, StructuredSessionConfig,
-    StructuredTurnStatus, StructuredUsage, ToolCallStatus,
+    apply_custom_route_env, apply_login_path, looks_like_auth_error, resolve_command_binary,
+    snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild, StructuredEvent,
+    StructuredProvider, StructuredSessionConfig, StructuredTurnStatus, StructuredUsage,
+    ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::{
     ResponseCapability, RuntimeQuestionItem, RuntimeQuestionOption, RuntimeRequest,
@@ -35,11 +36,8 @@ pub const CLAUDE_AUTH_RETRY_BREAKER_THRESHOLD: u32 = 3;
 /// Build the non-interactive `claude` command line for structured `stream-json`
 /// stdio operation.
 pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
-    let binary = config
-        .binary
-        .clone()
-        .unwrap_or_else(|| config.provider.default_binary().into());
-    let mut cmd = Command::new(binary);
+    let binary = resolve_command_binary(config.binary.as_ref(), config.provider.default_binary());
+    let mut cmd = Command::new(&binary);
     cmd.current_dir(&config.cwd);
 
     for arg in &config.extra_args {
@@ -87,6 +85,7 @@ pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
     for (k, v) in &config.env {
         cmd.env(k, v);
     }
+    apply_login_path(&mut cmd, &binary, &config.env);
     if let Some(route) = &config.custom_route {
         apply_custom_route_env(&mut cmd, &ProviderKind::Claude, route);
     }

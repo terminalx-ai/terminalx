@@ -9,12 +9,13 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -264,6 +265,56 @@ pub enum SubagentState {
     Completed,
     Failed,
     Stopped,
+}
+
+/// Resolve an agent CLI binary for structured stdio execution.
+///
+/// Honors an explicit absolute/path override, otherwise resolves via
+/// [`crate::binpath::resolve`] (which checks Settings -> Agents -> Executable,
+/// common install directories, and the user's login shell) before falling back
+/// to the bare binary name.
+pub fn resolve_command_binary(override_binary: Option<&PathBuf>, default_binary: &str) -> PathBuf {
+    if let Some(path) = override_binary {
+        if path.is_absolute() || path.components().count() > 1 {
+            return path.clone();
+        }
+        let name = path.to_string_lossy();
+        return crate::binpath::resolve(&name).unwrap_or_else(|| path.clone());
+    }
+    crate::binpath::resolve(default_binary).unwrap_or_else(|| PathBuf::from(default_binary))
+}
+
+/// Apply the user's login-shell `PATH` to a structured stdio command so GUI
+/// launches (macOS `.app` inheriting launchd's `/usr/bin:/bin:...`) can execute
+/// scripts with `#!/usr/bin/env node` (e.g. Codex, Pi, Gemini CLI) and sibling
+/// tools like `git` and `gh`.
+///
+/// If `resolved_binary` lives in a directory (e.g. `~/.nvm/versions/node/.../bin`),
+/// that directory is prepended to `PATH` so `#!/usr/bin/env node` resolves the
+/// matching runtime installed alongside the CLI.
+pub fn apply_login_path(
+    cmd: &mut Command,
+    resolved_binary: &Path,
+    explicit_env: &BTreeMap<String, String>,
+) {
+    let base_path = explicit_env
+        .get("PATH")
+        .cloned()
+        .unwrap_or_else(crate::binpath::login_path);
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&base_path)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    if let Some(parent) = resolved_binary.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if dirs.first().map(|d| d.as_path()) != Some(parent) {
+            dirs.retain(|d| d.as_path() != parent);
+            dirs.insert(0, parent.to_path_buf());
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(&dirs) {
+        cmd.env("PATH", joined);
+    } else if !base_path.is_empty() {
+        cmd.env("PATH", base_path);
+    }
 }
 
 /// Apply a [`CustomRouteConfig`] (OpenRouter / LiteLLM / custom gateway) onto a
@@ -806,7 +857,8 @@ impl StdioChild {
             }
         }
 
-        let mut child = spawn_command_resilient(command)?;
+        let mut child = spawn_command_resilient(command)
+            .with_context(|| format!("spawn {}", command.get_program().to_string_lossy()))?;
         let pid = child.id();
         let mut raw_stdin = child
             .stdin
@@ -957,5 +1009,67 @@ impl StdioChild {
                     let _ = guard.wait();
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod path_resolution_tests {
+    use super::*;
+    use crate::structured_chat::{
+        acp::build_acp_command, claude_stdio::build_claude_command,
+        codex_pool::build_codex_app_server_command, pi_rpc::build_pi_command,
+    };
+
+    fn command_path_env(cmd: &Command) -> String {
+        cmd.get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("PATH"))
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn structured_commands_prepend_binary_dir_and_login_path() {
+        let nvm_bin = PathBuf::from("/Users/dev/.nvm/versions/node/v24.20.0/bin");
+        let make_cfg = |provider: ProviderKind, bin_name: &str| StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider,
+            cwd: PathBuf::from("/tmp"),
+            binary: Some(nvm_bin.join(bin_name)),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        };
+
+        for (label, cmd) in [
+            ("codex", build_codex_app_server_command(&make_cfg(ProviderKind::Codex, "codex"))),
+            ("claude", build_claude_command(&make_cfg(ProviderKind::Claude, "claude"))),
+            ("pi", build_pi_command(&make_cfg(ProviderKind::Pi, "pi"))),
+            ("acp", build_acp_command(&make_cfg(ProviderKind::Antigravity, "agy"))),
+        ] {
+            let path_val = command_path_env(&cmd);
+            let entries: Vec<PathBuf> = std::env::split_paths(&path_val).collect();
+            assert_eq!(
+                entries.first().map(PathBuf::as_path),
+                Some(nvm_bin.as_path()),
+                "{label} command must prepend resolved binary parent dir to PATH (got {path_val:?})"
+            );
+            assert!(
+                entries.len() > 1,
+                "{label} command must retain login PATH entries alongside binary parent dir"
+            );
+        }
     }
 }
