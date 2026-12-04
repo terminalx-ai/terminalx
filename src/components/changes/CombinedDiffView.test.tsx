@@ -193,4 +193,42 @@ describe("CombinedDiffView", () => {
     });
     expect(source.fileContentsAt).toHaveBeenCalledWith("src/live.ts", "base-sha", "head-sha");
   });
+
+  it("supports collapse-all/expand-all and filtering by unreviewed or stale files", () => {
+    const reviewedStore = createReviewedFilesStore("ws-filter");
+    const commentStore = createInlineDiffCommentStore();
+
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-filter"
+        files={sampleFiles}
+        reviewedStore={reviewedStore}
+        commentStore={commentStore}
+      />,
+    );
+
+    // Collapse all then expand all
+    const toggleAll = screen.getByTestId("combined-toggle-all");
+    expect(toggleAll.textContent).toContain("Collapse all");
+    fireEvent.click(toggleAll);
+    expect(screen.queryByTestId("unified-diff-src/alpha.ts")).toBeNull();
+    expect(screen.queryByTestId("unified-diff-src/beta.ts")).toBeNull();
+    expect(toggleAll.textContent).toContain("Expand all");
+
+    fireEvent.click(toggleAll);
+    expect(screen.getByTestId("unified-diff-src/alpha.ts")).toBeTruthy();
+
+    // Mark alpha reviewed, then filter to unreviewed -> only beta remains.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mark src/alpha.ts as reviewed" }));
+    fireEvent.click(screen.getByTestId("reviewed-filter-unreviewed"));
+    expect(screen.queryByTestId("combined-file-src/alpha.ts")).toBeNull();
+    expect(screen.getByTestId("combined-file-src/beta.ts")).toBeTruthy();
+
+    // Mark beta reviewed too -> shows calm empty filter state with Show all files button.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mark src/beta.ts as reviewed" }));
+    expect(screen.getByTestId("combined-filter-empty")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show all files" }));
+    expect(screen.getByTestId("combined-file-src/alpha.ts")).toBeTruthy();
+    expect(screen.getByTestId("combined-file-src/beta.ts")).toBeTruthy();
+  });
 });

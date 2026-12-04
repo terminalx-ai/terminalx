@@ -149,8 +149,11 @@ describe("RunView Phase 3 tabs (Swarm Board & Task DAG)", () => {
     noteRun(waiting);
     render(<RunView session={session} onShowChat={vi.fn()} />);
 
-    // Defaults to Run tab
+    // Defaults to Run tab with live count/gate badges across segmented tabs
     expect(screen.getByTestId("run-view-tab-run").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("run-view-tab-run-badge").textContent).toContain("0/2");
+    expect(screen.getByTestId("run-view-tab-swarm-badge").textContent).toContain("3");
+    expect(screen.getByTestId("run-view-tab-dag-badge").textContent).toContain("1 gate");
     expect(screen.getByTestId("run-state").textContent).toBeTruthy();
 
     // Switch to Swarm Board -> renders bridged SwarmBoardView with workers from pieces
@@ -212,6 +215,7 @@ describe("RunView Phase 3 tabs (Swarm Board & Task DAG)", () => {
     await waitFor(() =>
       expect(screen.getByTestId("run-view-tab-swarm").getAttribute("aria-selected")).toBe("true"),
     );
+    expect(screen.getByTestId("run-view-tab-swarm-badge").textContent).toContain("Live");
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("swarm_get_snapshot", { swarmId: "swarm-live-42" }),
     );

@@ -1,15 +1,17 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
   type RefObject,
 } from "react";
-import { Crosshair, Pencil, Send, Trash2, X } from "@/icons";
+import { Check, Copy, Crosshair, Layers, Pencil, Send, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import {
   createVisualAnnotation,
   extractFiberSourceFromElement,
@@ -93,6 +95,13 @@ function defaultInspectElementAt(
   return extractFiberSourceFromElement(candidate, fiberOptions);
 }
 
+function formatDimensions(rect: ElementAnnotationTarget["rect"]): string | null {
+  const w = Math.round(rect.width);
+  const h = Math.round(rect.height);
+  if (w <= 0 && h <= 0) return null;
+  return `${w}×${h}`;
+}
+
 /**
  * React-Fiber visual element annotator overlay (PRO-615).
  *
@@ -114,17 +123,21 @@ export function VisualAnnotatorOverlay({
   compact = false,
   className,
 }: VisualAnnotatorOverlayProps) {
+  const reducedMotion = useReducedMotion();
   const [internalAnnotations, setInternalAnnotations] = useState<VisualElementAnnotation[]>([]);
   const annotations = controlledAnnotations ?? internalAnnotations;
 
   const [hoveredTarget, setHoveredTarget] = useState<ElementAnnotationTarget | null>(null);
+  const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
   const [draft, setDraft] = useState<PendingDraft | null>(null);
   const [emitting, setEmitting] = useState(false);
+  const [copiedHeading, setCopiedHeading] = useState(false);
 
   const overlayRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const hoverReqIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
 
   const updateAnnotations = useCallback(
     (next: VisualElementAnnotation[]) => {
@@ -139,9 +152,16 @@ export function VisualAnnotatorOverlay({
   useEffect(() => {
     if (!active) {
       setHoveredTarget(null);
+      setFocusedAnnotationId(null);
       setDraft(null);
     }
   }, [active]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (draft) {
@@ -149,21 +169,40 @@ export function VisualAnnotatorOverlay({
     }
   }, [draft?.editingId, draft?.target.selector]);
 
+  const handleEmit = useCallback(async () => {
+    if (annotations.length === 0 || emitting) return;
+    const block = formatElementAnnotationForPrompt(annotations, { pageUrl });
+    if (!block) return;
+    setEmitting(true);
+    try {
+      await onEmitToPrompt(block, annotations);
+    } finally {
+      setEmitting(false);
+    }
+  }, [annotations, emitting, onEmitToPrompt, pageUrl]);
+
   useEffect(() => {
     if (!active) return;
     const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (draft) {
-        setDraft(null);
-      } else {
-        onClose?.();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (draft) {
+          setDraft(null);
+        } else {
+          onClose?.();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !draft && annotations.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleEmit();
       }
     };
     window.addEventListener("keydown", onWindowKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onWindowKeyDown, { capture: true });
-  }, [active, draft, onClose]);
+  }, [active, annotations.length, draft, handleEmit, onClose]);
 
   const inspectAt = useCallback(
     async (clientX: number, clientY: number): Promise<ElementAnnotationTarget | null> => {
@@ -219,6 +258,7 @@ export function VisualAnnotatorOverlay({
     void inspectAt(clientX, clientY).then((target) => {
       if (!target) return;
       setHoveredTarget(target);
+      setFocusedAnnotationId(null);
       setDraft({ editingId: null, target, note: "" });
     });
   };
@@ -234,7 +274,7 @@ export function VisualAnnotatorOverlay({
   };
 
   const handleNoteKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && (!e.shiftKey || e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       e.stopPropagation();
       saveDraft();
@@ -245,23 +285,34 @@ export function VisualAnnotatorOverlay({
     }
   };
 
-  const handleEmit = async () => {
-    if (annotations.length === 0 || emitting) return;
-    const block = formatElementAnnotationForPrompt(annotations, { pageUrl });
-    if (!block) return;
-    setEmitting(true);
+  const copyHeading = async (text: string) => {
     try {
-      await onEmitToPrompt(block, annotations);
-    } finally {
-      setEmitting(false);
+      await navigator.clipboard?.writeText(text);
+      setCopiedHeading(true);
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedHeading(false), 1400);
+    } catch {
+      // Clipboard unavailable in restricted context
     }
   };
 
+  const focusedAnnotation = useMemo(
+    () => (focusedAnnotationId ? annotations.find((a) => a.id === focusedAnnotationId) ?? null : null),
+    [annotations, focusedAnnotationId],
+  );
+
   if (!active) return null;
 
-  const activeHighlight = draft?.target ?? hoveredTarget;
+  const activeHighlight = draft?.target ?? focusedAnnotation?.target ?? hoveredTarget;
   const highlightBox = activeHighlight ? toStageRelativeRect(activeHighlight.rect) : null;
   const activeHeading = activeHighlight ? formatTargetHeading(activeHighlight) : null;
+  const activeDimensions = activeHighlight ? formatDimensions(activeHighlight.rect) : null;
+  const placeTagBelow = highlightBox ? highlightBox.y < 28 : false;
+
+  const draftIndex = draft?.editingId
+    ? annotations.find((a) => a.id === draft.editingId)?.index ?? annotations.length
+    : annotations.length + 1;
+
   const emitLabel =
     annotations.length === 1
       ? "Insert 1 annotation into prompt"
@@ -274,42 +325,59 @@ export function VisualAnnotatorOverlay({
       aria-label="Visual element annotator"
       data-testid="visual-annotator-overlay"
       className={cn(
-        "absolute inset-0 z-30 flex flex-col bg-background/10",
+        "absolute inset-0 z-30 flex flex-col bg-background/15",
         className,
       )}
     >
       {/* Toolbar */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-raised/95 px-2.5 py-1.5 backdrop-blur-xs">
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
-          <Crosshair aria-hidden className="size-3.5 text-accent" />
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline bg-raised/95 px-2.5 backdrop-blur-sm">
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
+          <span className="flex size-5 items-center justify-center rounded-md bg-accent/15 text-accent">
+            <Crosshair aria-hidden className="size-3.5" />
+          </span>
           <span>Inspect &amp; Annotate</span>
         </span>
+        <span aria-hidden className="h-3.5 w-px shrink-0 bg-hairline-strong" />
         {activeHeading ? (
-          <span
-            data-testid="visual-annotator-hovered-badge"
-            className="max-w-72 truncate rounded bg-veil px-1.5 py-0.5 font-mono text-2xs text-foreground"
-            title={activeHeading}
-          >
-            {activeHeading}
-          </span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              data-testid="visual-annotator-hovered-badge"
+              className="max-w-72 truncate rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs font-medium text-foreground"
+              title={activeHeading}
+            >
+              {activeHeading}
+            </span>
+            {activeDimensions && (
+              <span className="hidden shrink-0 rounded bg-veil px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground md:inline">
+                {activeDimensions}
+              </span>
+            )}
+          </div>
         ) : (
-          <span className="text-2xs text-muted-foreground">
+          <span className="min-w-0 truncate text-2xs text-muted-foreground">
             Hover and click any element to inspect its React component &amp; source line
           </span>
         )}
-        <span className="ml-auto hidden text-2xs text-faint sm:inline">Esc to exit</span>
-        {onClose && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Close visual annotator"
-            data-testid="visual-annotator-close"
-            onClick={onClose}
-          >
-            <X />
-          </Button>
-        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span className="hidden items-center gap-1 text-2xs text-faint sm:inline-flex">
+            <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-3xs text-muted-foreground">
+              Esc
+            </kbd>
+            <span>{draft ? "cancel" : "exit"}</span>
+          </span>
+          {onClose && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Close visual annotator"
+              data-testid="visual-annotator-close"
+              onClick={onClose}
+            >
+              <X />
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Main layout: transparent inspection stage + annotation list sidebar */}
@@ -323,7 +391,7 @@ export function VisualAnnotatorOverlay({
           onClick={handleStageClick}
           className="relative min-h-0 flex-1 cursor-crosshair overflow-hidden"
         >
-          {/* Highlight box for hovered or selected element */}
+          {/* Highlight box for hovered, focused, or selected element */}
           {highlightBox && activeHighlight && (
             <div
               data-testid="visual-annotator-highlight"
@@ -333,25 +401,70 @@ export function VisualAnnotatorOverlay({
                 width: `${Math.max(4, highlightBox.width)}px`,
                 height: `${Math.max(4, highlightBox.height)}px`,
               }}
-              className="pointer-events-none absolute rounded-xs border-2 border-accent bg-accent/10 transition-[left,top,width,height] duration-75"
+              className={cn(
+                "pointer-events-none absolute rounded-xs border-2 border-accent bg-accent/10 ring-1 ring-background/80 shadow-surface",
+                !reducedMotion && "transition-[left,top,width,height] duration-75",
+              )}
             >
-              <div className="absolute -top-6 left-0 max-w-80 truncate rounded bg-accent px-1.5 py-0.5 font-mono text-2xs font-medium text-accent-foreground shadow-sm">
-                {activeHeading}
+              <div
+                data-testid="visual-annotator-floating-tag"
+                className={cn(
+                  "absolute left-0 flex max-w-80 items-center gap-1.5 rounded-md bg-accent px-1.5 py-0.5 font-mono text-2xs font-medium text-accent-foreground shadow-card ring-1 ring-background/70",
+                  placeTagBelow ? "top-full mt-1" : "-top-6",
+                )}
+              >
+                <span className="truncate">{activeHeading}</span>
+                {activeDimensions && (
+                  <span className="shrink-0 opacity-80 tabular-nums text-3xs">
+                    {activeDimensions}
+                  </span>
+                )}
               </div>
             </div>
           )}
 
-          {/* Numbered pins for saved annotations */}
+          {/* Subtle outline for saved annotations not currently hovered */}
           {annotations.map((ann) => {
+            const isHighlighted =
+              draft?.editingId === ann.id || focusedAnnotationId === ann.id;
             const box = toStageRelativeRect(ann.target.rect);
             return (
-              <div
-                key={ann.id}
-                data-testid={`visual-annotator-pin-${ann.index}`}
-                style={{ left: `${box.x}px`, top: `${box.y}px` }}
-                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex size-5 items-center justify-center rounded-full bg-primary text-2xs font-semibold text-primary-foreground shadow-sm ring-2 ring-background"
-              >
-                {ann.index}
+              <div key={ann.id}>
+                {!isHighlighted && (
+                  <div
+                    aria-hidden
+                    style={{
+                      left: `${box.x}px`,
+                      top: `${box.y}px`,
+                      width: `${Math.max(4, box.width)}px`,
+                      height: `${Math.max(4, box.height)}px`,
+                    }}
+                    className="pointer-events-none absolute rounded-xs border border-dashed border-primary/55 bg-primary/5"
+                  />
+                )}
+                <button
+                  type="button"
+                  data-testid={`visual-annotator-pin-${ann.index}`}
+                  aria-label={`Inspect annotation ${ann.index}: ${formatTargetHeading(ann.target)}`}
+                  style={{ left: `${box.x}px`, top: `${box.y}px` }}
+                  onMouseEnter={() => setFocusedAnnotationId(ann.id)}
+                  onMouseLeave={() =>
+                    setFocusedAnnotationId((cur) => (cur === ann.id ? null : cur))
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDraft({ editingId: ann.id, target: ann.target, note: ann.note });
+                  }}
+                  className={cn(
+                    "absolute -translate-x-1/2 -translate-y-1/2 flex size-5 items-center justify-center rounded-full font-mono text-2xs font-semibold tabular-nums shadow-card ring-2 ring-background outline-none focus-visible:ring-accent",
+                    !reducedMotion && "transition-transform duration-100 hover:scale-110",
+                    isHighlighted
+                      ? "z-10 scale-110 bg-accent text-accent-foreground"
+                      : "bg-primary text-primary-foreground",
+                  )}
+                >
+                  {ann.index}
+                </button>
               </div>
             );
           })}
@@ -361,33 +474,62 @@ export function VisualAnnotatorOverlay({
             <div
               data-testid="visual-annotator-editor"
               onClick={(e) => e.stopPropagation()}
-              className="absolute bottom-3 left-3 right-3 z-10 mx-auto max-w-md rounded-lg border border-border bg-raised p-3 shadow-lg"
+              className="absolute bottom-3 left-3 right-3 z-20 mx-auto max-w-md rounded-xl border border-hairline-strong bg-popover/95 p-3 shadow-card backdrop-blur-sm"
             >
-              <div className="mb-1.5 flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div
-                    data-testid="visual-annotator-editor-heading"
-                    className="truncate font-mono text-xs font-medium text-foreground"
-                  >
-                    {formatTargetHeading(draft.target)}
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
-                    {draft.target.selector}
-                    {draft.target.ariaRole ? ` · ${draft.target.ariaRole}` : ""}
-                    {draft.target.ariaName ? ` "${draft.target.ariaName}"` : ""}
-                  </div>
-                  {draft.target.ownerStack.length > 1 && (
-                    <div
-                      data-testid="visual-annotator-owner-stack"
-                      className="mt-0.5 truncate text-2xs text-faint"
-                    >
-                      {draft.target.ownerStack
-                        .slice()
-                        .reverse()
-                        .map((f) => f.name)
-                        .join(" > ")}
+              <div className="mb-2 flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-start gap-2">
+                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent font-mono text-2xs font-semibold tabular-nums text-accent-foreground">
+                    {draftIndex}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1">
+                      <div
+                        data-testid="visual-annotator-editor-heading"
+                        className="truncate font-mono text-xs font-medium text-foreground"
+                        title={formatTargetHeading(draft.target)}
+                      >
+                        {formatTargetHeading(draft.target)}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Copy component location"
+                        onClick={() => void copyHeading(formatTargetHeading(draft.target))}
+                        className="shrink-0 rounded p-0.5 text-faint transition-colors hover:bg-veil-raised hover:text-foreground"
+                      >
+                        {copiedHeading ? (
+                          <Check className="size-3 text-success" />
+                        ) : (
+                          <Copy className="size-3" />
+                        )}
+                      </button>
                     </div>
-                  )}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-2xs text-muted-foreground">
+                      <span className="max-w-full truncate rounded bg-well px-1 py-0.5 text-3xs">
+                        {draft.target.selector}
+                      </span>
+                      {draft.target.ariaRole && (
+                        <span className="truncate text-3xs text-faint">
+                          {draft.target.ariaRole}
+                          {draft.target.ariaName ? ` "${draft.target.ariaName}"` : ""}
+                        </span>
+                      )}
+                    </div>
+                    {draft.target.ownerStack.length > 1 && (
+                      <div className="mt-1 flex items-center gap-1 text-2xs text-faint">
+                        <Layers aria-hidden className="size-3 shrink-0" />
+                        <span
+                          data-testid="visual-annotator-owner-stack"
+                          className="truncate font-mono text-3xs"
+                        >
+                          {draft.target.ownerStack
+                            .slice()
+                            .reverse()
+                            .map((f) => f.name)
+                            .join(" > ")}
+                        </span>
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <Button
                   type="button"
@@ -403,115 +545,164 @@ export function VisualAnnotatorOverlay({
               <textarea
                 ref={noteInputRef}
                 data-testid="visual-annotator-note-input"
+                aria-label="Annotation note"
                 rows={2}
                 value={draft.note}
                 onChange={(e) => setDraft((cur) => (cur ? { ...cur, note: e.target.value } : null))}
                 onKeyDown={handleNoteKeyDown}
                 placeholder="Describe the change you want on this component…"
-                className="w-full resize-none rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
+                className="w-full resize-none rounded-lg border border-hairline-strong bg-composer px-2.5 py-2 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
               />
-              <div className="mt-2 flex items-center justify-end gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setDraft(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  variant="default"
-                  size="xs"
-                  data-testid="visual-annotator-save"
-                  disabled={!draft.note.trim()}
-                  onClick={saveDraft}
-                >
-                  {draft.editingId ? "Update note" : "Add annotation"}
-                </Button>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="hidden text-3xs text-faint sm:inline">
+                  Enter to save · Shift+Enter for newline
+                </span>
+                <div className="ml-auto flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setDraft(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="xs"
+                    data-testid="visual-annotator-save"
+                    disabled={!draft.note.trim()}
+                    onClick={saveDraft}
+                  >
+                    {draft.editingId ? "Update note" : "Add annotation"}
+                  </Button>
+                </div>
               </div>
             </div>
           )}
         </div>
 
-        {/* Annotations list & emit footer */}
+        {/* Annotations list & prompt injection footer */}
         <aside
+          aria-label="Visual annotations"
           className={cn(
-            "flex shrink-0 flex-col border-hairline bg-raised/95 backdrop-blur-xs",
-            compact ? "max-h-56 border-t" : "w-72 border-l",
+            "flex shrink-0 flex-col border-hairline bg-raised/95 backdrop-blur-sm",
+            compact ? "max-h-56 border-t" : "w-76 border-l",
           )}
         >
-          <div className="flex items-center justify-between border-b border-hairline px-3 py-2">
-            <span className="text-xs font-medium text-foreground">
-              Annotations ({annotations.length})
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-hairline px-3">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <span>Annotations</span>
+              <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+                {annotations.length}
+              </span>
             </span>
             {annotations.length > 0 && (
               <button
                 type="button"
                 data-testid="visual-annotator-clear-all"
-                onClick={() => updateAnnotations([])}
-                className="text-2xs text-muted-foreground hover:text-foreground"
+                onClick={() => {
+                  updateAnnotations([]);
+                  setFocusedAnnotationId(null);
+                  setDraft(null);
+                }}
+                className="text-2xs text-muted-foreground transition-colors hover:text-destructive"
               >
                 Clear all
               </button>
             )}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="min-h-0 flex-1 overflow-y-auto p-2 scrollbar-thin">
             {annotations.length === 0 ? (
-              <p className="px-1 py-4 text-center text-2xs text-muted-foreground">
-                Click an element in the preview to pin a React source annotation.
-              </p>
+              <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-hairline px-3 py-5 text-center">
+                <Crosshair aria-hidden className="size-4 text-faint" />
+                <p className="text-2xs leading-relaxed text-muted-foreground">
+                  Click an element in the preview to pin a React source annotation.
+                </p>
+              </div>
             ) : (
               <ul className="space-y-1.5">
-                {annotations.map((ann) => (
-                  <li
-                    key={ann.id}
-                    data-testid={`visual-annotator-item-${ann.index}`}
-                    className="rounded-md border border-hairline bg-background p-2 text-xs"
-                  >
-                    <div className="flex items-start gap-1.5">
-                      <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-2xs font-semibold text-primary-foreground">
-                        {ann.index}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-2xs font-medium text-foreground">
-                          {formatTargetHeading(ann.target)}
+                {annotations.map((ann) => {
+                  const isFocused =
+                    focusedAnnotationId === ann.id || draft?.editingId === ann.id;
+                  return (
+                    <li
+                      key={ann.id}
+                      data-testid={`visual-annotator-item-${ann.index}`}
+                      onMouseEnter={() => setFocusedAnnotationId(ann.id)}
+                      onMouseLeave={() =>
+                        setFocusedAnnotationId((cur) => (cur === ann.id ? null : cur))
+                      }
+                      className={cn(
+                        "group rounded-lg border p-2 text-xs transition-colors",
+                        isFocused
+                          ? "border-accent/60 bg-selected"
+                          : "border-hairline bg-card hover:border-hairline-strong",
+                      )}
+                    >
+                      <div className="flex items-start gap-2">
+                        <span
+                          className={cn(
+                            "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full font-mono text-3xs font-semibold tabular-nums",
+                            isFocused
+                              ? "bg-accent text-accent-foreground"
+                              : "bg-primary text-primary-foreground",
+                          )}
+                        >
+                          {ann.index}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate font-mono text-2xs font-medium text-foreground"
+                            title={formatTargetHeading(ann.target)}
+                          >
+                            {formatTargetHeading(ann.target)}
+                          </div>
+                          <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                            {ann.note}
+                          </p>
                         </div>
-                        <p className="mt-1 whitespace-pre-wrap text-xs text-muted-foreground">
-                          {ann.note}
-                        </p>
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={`Edit annotation ${ann.index}`}
+                            onClick={() =>
+                              setDraft({ editingId: ann.id, target: ann.target, note: ann.note })
+                            }
+                          >
+                            <Pencil />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={`Delete annotation ${ann.index}`}
+                            onClick={() => {
+                              updateAnnotations(removeVisualAnnotation(annotations, ann.id));
+                              if (draft?.editingId === ann.id) setDraft(null);
+                              if (focusedAnnotationId === ann.id) setFocusedAnnotationId(null);
+                            }}
+                          >
+                            <Trash2 />
+                          </Button>
+                        </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={`Edit annotation ${ann.index}`}
-                          onClick={() =>
-                            setDraft({ editingId: ann.id, target: ann.target, note: ann.note })
-                          }
-                        >
-                          <Pencil />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={`Delete annotation ${ann.index}`}
-                          onClick={() => updateAnnotations(removeVisualAnnotation(annotations, ann.id))}
-                        >
-                          <Trash2 />
-                        </Button>
-                      </div>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
 
-          <div className="border-t border-hairline p-2">
+          <div className="shrink-0 space-y-1.5 border-t border-hairline bg-background/60 p-2">
+            {pageUrl && (
+              <div className="truncate font-mono text-3xs text-faint" title={pageUrl}>
+                Target: {pageUrl}
+              </div>
+            )}
             <Button
               type="button"
               variant="default"

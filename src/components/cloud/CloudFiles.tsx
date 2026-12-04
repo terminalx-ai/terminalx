@@ -9,6 +9,7 @@ import { openFile, useEditors } from "@/lib/editors";
 import type { TextHit, TextSearch } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { cloudFileSource, fileErrorText, registerFileSource, StaleRequestError, type FileSource } from "@/lib/workspaceFiles";
+import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { useMachinePlace } from "./workspacePlace";
 
 /** The display root of a cloud workspace's files; never a path on this computer. */
@@ -27,12 +28,15 @@ export function CloudFilesView({
   workspaceKey,
   name,
   client,
+  unifiedClient = null,
   state,
   active,
 }: {
   workspaceKey: string;
   name: string;
   client: WorkspaceRpcClient;
+  /** Unified `WorkspaceRpcClient` bridged via `createCloudViewBridge` (PRO-614). */
+  unifiedClient?: UnifiedWorkspaceRpcClient | null;
   state: WorkspaceConnectionState;
   active: boolean;
 }) {
@@ -56,16 +60,16 @@ export function CloudFilesView({
   const open = editors.editors.some((entry) => entry.sessionId === workspaceKey);
 
   return (
-    <div className="flex min-h-0 flex-1" data-testid="cloud-files">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-hairline">
-        <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1" role="tablist" aria-label="Files panel">
+    <div className="flex min-h-0 flex-1" data-testid="cloud-files" data-unified-bridge={unifiedClient ? "active" : undefined}>
+      <aside className="flex w-64 shrink-0 flex-col border-r border-hairline bg-raised/35">
+        <div className="flex shrink-0 items-center gap-1 border-b border-hairline bg-raised/60 px-2 py-1" role="tablist" aria-label="Files panel">
           <Button size="xs" role="tab" aria-selected={panel === "files"} variant={panel === "files" ? "secondary" : "ghost"} onClick={() => setPanel("files")}>
             <FileText className="size-3.5" /> Files
           </Button>
           <Button size="xs" role="tab" aria-selected={panel === "search"} variant={panel === "search" ? "secondary" : "ghost"} onClick={() => setPanel("search")}>
             <Search className="size-3.5" /> Search
           </Button>
-          {readOnly && connected && <span className="ml-auto text-2xs text-faint">read-only</span>}
+          {readOnly && connected && <span className="ml-auto rounded-full border border-hairline bg-well px-1.5 py-0.5 text-3xs text-muted-foreground">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
           <FileTreeView sessionId={workspaceKey} root={root} rootName={name} active={active && panel === "files"} source={source} />
@@ -141,7 +145,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
       <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1">
         <input
           aria-label={machine ? `Search ${machine.name}` : "Search the workspace"}
-          className="min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-2 py-1 text-xs"
+          className="min-w-0 flex-1 rounded-md border border-hairline bg-well px-2 py-1 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/20"
           placeholder="Search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}

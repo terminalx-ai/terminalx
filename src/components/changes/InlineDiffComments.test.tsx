@@ -125,4 +125,31 @@ describe("InlineDiffComments UI components", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     expect(onCopyPrompt).toHaveBeenCalledWith(prompt);
   });
+
+  it("shows multi-file count and supports Clear discard action in PendingReviewCommentsBar", () => {
+    const onClearAll = vi.fn();
+    const comments: InlineDiffComment[] = [
+      sampleComment,
+      {
+        ...sampleComment,
+        id: "c2",
+        filePath: "src/db.ts",
+        startLine: 4,
+        endLine: 4,
+        body: "Use parameterized query.",
+      },
+    ];
+
+    render(
+      <PendingReviewCommentsBar
+        comments={comments}
+        onSendToChat={() => {}}
+        onClearAll={onClearAll}
+      />,
+    );
+
+    expect(screen.getByText("across 2 files")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(onClearAll).toHaveBeenCalledTimes(1);
+  });
 });

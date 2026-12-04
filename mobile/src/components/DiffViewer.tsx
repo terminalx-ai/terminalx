@@ -21,6 +21,8 @@ import type { RemoteChangedFile, RemoteGit } from "@terminalx/portable/workspace
 import { useTheme } from "../ui/theme";
 import {
   CodeView,
+  DARK_SYNTAX,
+  LIGHT_SYNTAX,
   MONO_FONT,
   detectLanguageFromPath,
   tokenizeCodeLine,
@@ -751,8 +753,12 @@ export function DiffViewer({
           </Text>
           {resolvedDiff ? (
             <View style={styles.stats}>
-              <Text style={[styles.statAdd, { color: tones.add.fg }]}>+{resolvedDiff.additions}</Text>
-              <Text style={[styles.statDel, { color: tones.del.fg }]}>-{resolvedDiff.deletions}</Text>
+              <Text style={[styles.statAdd, { color: tones.add.fg, backgroundColor: tones.add.row }]}>
+                +{resolvedDiff.additions}
+              </Text>
+              <Text style={[styles.statDel, { color: tones.del.fg, backgroundColor: tones.del.row }]}>
+                -{resolvedDiff.deletions}
+              </Text>
             </View>
           ) : null}
         </View>
@@ -822,6 +828,7 @@ export function DiffViewer({
         <SplitDiffSurface
           pairs={splitPairs}
           tones={tones}
+          isLight={isLight}
           language={language}
           onExpandGap={onExpandGap}
         />
@@ -890,15 +897,18 @@ function FileTreeBranch({
 function SplitDiffSurface({
   pairs,
   tones,
+  isLight,
   language,
   onExpandGap,
 }: {
   pairs: SplitDiffPair[];
   tones: DiffTones;
+  isLight: boolean;
   language: string | null;
   onExpandGap: (gapId: string) => void;
 }) {
   const { palette } = useTheme();
+  const syntaxColors = isLight ? LIGHT_SYNTAX : DARK_SYNTAX;
   return (
     <ScrollView accessibilityLabel="Split diff" style={styles.splitScroll}>
       <ScrollView horizontal>
@@ -927,22 +937,76 @@ function SplitDiffSurface({
             }
             const leftTone = pair.left?.kind === "del" ? tones.del : null;
             const rightTone = pair.right?.kind === "add" ? tones.add : null;
+            const leftEmpty = pair.left === null;
+            const rightEmpty = pair.right === null;
             return (
               <View key={pair.id} style={styles.splitRow}>
-                <View style={[styles.splitPane, { borderColor: palette.border }, leftTone ? { backgroundColor: leftTone.row } : undefined]}>
-                  <Text style={[styles.splitNum, { color: leftTone ? leftTone.fg : palette.muted }]}>
-                    {pair.left?.oldNumber ?? ""}
-                  </Text>
-                  <Text numberOfLines={1} style={[styles.splitCode, { color: palette.ink }]}>
-                    {pair.left ? tokenizeCodeLine(pair.left.text, language).map((t) => t.text).join("") : " "}
+                <View
+                  style={[
+                    styles.splitPane,
+                    { borderColor: palette.border },
+                    leftTone ? { backgroundColor: leftTone.row } : leftEmpty ? { backgroundColor: palette.raised } : undefined,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.splitGutter,
+                      { borderRightColor: palette.border },
+                      leftTone ? { backgroundColor: leftTone.gutter } : undefined,
+                    ]}
+                  >
+                    <Text style={[styles.splitNum, { color: leftTone ? leftTone.fg : palette.muted }]}>
+                      {pair.left?.oldNumber ?? ""}
+                    </Text>
+                    <Text style={[styles.splitSign, { color: leftTone ? leftTone.fg : palette.muted }]}>
+                      {pair.left?.kind === "del" ? "−" : " "}
+                    </Text>
+                  </View>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.splitCode, pair.left?.kind === "context" ? styles.splitDim : undefined]}
+                  >
+                    {pair.left
+                      ? tokenizeCodeLine(pair.left.text, language).map((token, idx) => (
+                          <Text key={idx} style={{ color: syntaxColors[token.kind] }}>
+                            {token.text}
+                          </Text>
+                        ))
+                      : " "}
                   </Text>
                 </View>
-                <View style={[styles.splitPane, { borderColor: palette.border }, rightTone ? { backgroundColor: rightTone.row } : undefined]}>
-                  <Text style={[styles.splitNum, { color: rightTone ? rightTone.fg : palette.muted }]}>
-                    {pair.right?.newNumber ?? ""}
-                  </Text>
-                  <Text numberOfLines={1} style={[styles.splitCode, { color: palette.ink }]}>
-                    {pair.right ? tokenizeCodeLine(pair.right.text, language).map((t) => t.text).join("") : " "}
+                <View
+                  style={[
+                    styles.splitPane,
+                    { borderColor: palette.border },
+                    rightTone ? { backgroundColor: rightTone.row } : rightEmpty ? { backgroundColor: palette.raised } : undefined,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.splitGutter,
+                      { borderRightColor: palette.border },
+                      rightTone ? { backgroundColor: rightTone.gutter } : undefined,
+                    ]}
+                  >
+                    <Text style={[styles.splitNum, { color: rightTone ? rightTone.fg : palette.muted }]}>
+                      {pair.right?.newNumber ?? ""}
+                    </Text>
+                    <Text style={[styles.splitSign, { color: rightTone ? rightTone.fg : palette.muted }]}>
+                      {pair.right?.kind === "add" ? "+" : " "}
+                    </Text>
+                  </View>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.splitCode, pair.right?.kind === "context" ? styles.splitDim : undefined]}
+                  >
+                    {pair.right
+                      ? tokenizeCodeLine(pair.right.text, language).map((token, idx) => (
+                          <Text key={idx} style={{ color: syntaxColors[token.kind] }}>
+                            {token.text}
+                          </Text>
+                        ))
+                      : " "}
                   </Text>
                 </View>
               </View>
@@ -967,9 +1031,27 @@ const styles = StyleSheet.create({
   },
   headerMeta: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 },
   pathTitle: { fontSize: 13, fontWeight: "600", flexShrink: 1, fontFamily: MONO_FONT },
-  stats: { flexDirection: "row", gap: 6 },
-  statAdd: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
-  statDel: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
+  stats: { flexDirection: "row", gap: 4 },
+  statAdd: {
+    fontSize: 11,
+    fontWeight: "600",
+    fontFamily: MONO_FONT,
+    fontVariant: ["tabular-nums"],
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 5,
+    overflow: "hidden",
+  },
+  statDel: {
+    fontSize: 11,
+    fontWeight: "600",
+    fontFamily: MONO_FONT,
+    fontVariant: ["tabular-nums"],
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 5,
+    overflow: "hidden",
+  },
   controls: { flexDirection: "row", gap: 6 },
   pill: {
     paddingHorizontal: 10,
@@ -983,32 +1065,54 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 6,
+    paddingVertical: 7,
     paddingRight: 12,
     gap: 8,
   },
   treeDir: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
   treeFile: { fontSize: 12, flex: 1, fontFamily: MONO_FONT },
-  treeCounts: { fontSize: 11, fontFamily: MONO_FONT },
-  stateBox: { padding: 20, alignItems: "center" },
+  treeCounts: { fontSize: 11, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  stateBox: { padding: 24, alignItems: "center" },
   stateText: { fontSize: 14 },
   splitScroll: { flex: 1 },
-  splitRow: { flexDirection: "row", minHeight: 20 },
+  splitRow: { flexDirection: "row", minHeight: 21 },
   splitPane: {
-    width: 280,
+    width: 296,
     flexDirection: "row",
     alignItems: "center",
     borderRightWidth: StyleSheet.hairlineWidth,
-    paddingRight: 8,
+    paddingRight: 10,
   },
-  splitNum: { width: 38, textAlign: "right", paddingRight: 6, fontSize: 11, fontFamily: MONO_FONT },
-  splitCode: { flex: 1, fontSize: 12, fontFamily: MONO_FONT, lineHeight: 20 },
+  splitGutter: {
+    flexDirection: "row",
+    alignSelf: "stretch",
+    alignItems: "center",
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  splitNum: {
+    width: 36,
+    textAlign: "right",
+    paddingRight: 5,
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+    fontVariant: ["tabular-nums"],
+    opacity: 0.85,
+  },
+  splitSign: {
+    width: 16,
+    textAlign: "center",
+    fontSize: 11,
+    fontWeight: "600",
+    fontFamily: MONO_FONT,
+  },
+  splitCode: { flex: 1, paddingLeft: 8, fontSize: 12, fontFamily: MONO_FONT, lineHeight: 21 },
+  splitDim: { opacity: 0.72 },
   splitHunk: {
     paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingVertical: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  splitHunkText: { fontSize: 11, fontFamily: MONO_FONT },
+  splitHunkText: { fontSize: 11, fontFamily: MONO_FONT, letterSpacing: 0.15 },
   splitExpandText: { fontSize: 11, fontWeight: "600", fontFamily: MONO_FONT },
 });

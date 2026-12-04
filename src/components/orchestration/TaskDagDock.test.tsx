@@ -184,4 +184,54 @@ describe("TaskDagDock (PRO-616)", () => {
     const alert = screen.getByTestId("dag-validation-alert");
     expect(alert.textContent).toContain("Dependency cycle detected");
   });
+
+  it("toggles critical-path focus highlight without hiding dependency tiers", () => {
+    const dagWithSideBranch: TaskDag = {
+      ...makeDag(),
+      nodes: [
+        ...makeDag().nodes,
+        {
+          id: "docs-side",
+          title: "Update Docs",
+          kind: "task",
+          status: "done",
+          dependsOn: [],
+          machineTarget: { kind: "local", hostId: "local" },
+          estimatedDurationMs: 5_000,
+        },
+      ],
+    };
+
+    render(<TaskDagDock dag={dagWithSideBranch} />);
+
+    const toggle = screen.getByTestId("dag-critical-path-toggle");
+    const sideNode = screen.getByTestId("dag-node-docs-side");
+    const deployNode = screen.getByTestId("dag-node-deploy");
+
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(sideNode.getAttribute("data-critical-path")).toBe("false");
+    expect(deployNode.getAttribute("data-critical-path")).toBe("true");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(sideNode.className).toContain("opacity-45");
+    expect(deployNode.className).not.toContain("opacity-45");
+  });
+
+  it("renders a muted pending shield icon for a non-actionable decision gate waiting on upstream work", () => {
+    const waitingDag: TaskDag = {
+      ...makeDag(),
+      nodes: makeDag().nodes.map((node) =>
+        node.id === "build" ? { ...node, status: "running" } : node,
+      ),
+    };
+
+    render(<TaskDagDock dag={waitingDag} />);
+
+    const gateIcon = screen.getByTestId("dag-gate-icon-gate-prod");
+    expect(gateIcon.getAttribute("data-gate-icon")).toBe("pending");
+    expect(gateIcon.getAttribute("class")).toContain("text-muted-foreground");
+    expect(gateIcon.getAttribute("class")).not.toContain("text-destructive");
+    expect(screen.queryByTestId("dag-gate-approve-gate-prod")).toBeNull();
+  });
 });

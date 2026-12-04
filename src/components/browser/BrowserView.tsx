@@ -11,6 +11,7 @@ import { injectVisualAnnotationIntoComposer, isArtifactPreviewUrl } from "@/lib/
 import type { ElementAnnotationTarget } from "@/lib/reactFiberAnnotator";
 import { VisualAnnotatorOverlay, type VisualAnnotatorOverlayProps } from "@/components/preview/VisualAnnotatorOverlay";
 import { BrowserAnnotationOverlay } from "./BrowserAnnotationOverlay";
+import { ArtifactPreviewSurface } from "@/components/preview/ArtifactPreviewSurface";
 
 const modifiersFrom = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => ({ altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey });
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -477,12 +478,11 @@ export function BrowserView({
         data-testid="browser-surface"
       >
         {isArtifact ? (
-          <iframe
-            src={effectiveUrl}
+          <ArtifactPreviewSurface
+            url={effectiveUrl}
             title={page.title || effectiveUrl}
-            sandbox="allow-scripts"
-            data-testid="artifact-preview-frame"
-            className="h-full w-full border-0 bg-background"
+            compact={compact}
+            className="h-full w-full rounded-none border-0 shadow-none"
           />
         ) : (
           <PrivacyImage

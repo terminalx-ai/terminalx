@@ -20,10 +20,26 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
-import { Columns2, FileDiff, Maximize2, MessageSquare, Minimize2, Plus, Rows2, SquareTerminal, X } from "@/icons";
+import {
+  ArrowLeftRight,
+  Columns2,
+  FileDiff,
+  Globe,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  Network,
+  Plus,
+  Rows2,
+  SquareTerminal,
+  X,
+} from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
 import { openTerminal, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
+import { openBrowserPage, pagesFor, useBrowser } from "@/lib/browser";
+import { useActiveSwarmId } from "@/lib/swarmCommand";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import type { SessionEntry } from "@/types/session";
 import type { CloudSessionModel } from "@/lib/cloudSession";
@@ -31,7 +47,15 @@ import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { SplitPaneTree, type SplitPaneRenderContext } from "@/components/layout/SplitPaneTree";
-import type { PaneKind, PaneLeafNode, SplitDirection } from "@/lib/paneTree";
+import {
+  countPaneLeaves,
+  focusPane as focusTreePane,
+  getPaneLeaves,
+  swapPanes,
+  type PaneKind,
+  type PaneLeafNode,
+  type SplitDirection,
+} from "@/lib/paneTree";
 import {
   createSplitPaneLeaf,
   defaultPaneTitle,
@@ -48,22 +72,59 @@ import { WorkspaceTabStrip, stripTabId } from "./WorkspaceTabStrip";
 const BrowserView = lazy(() => import("@/components/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
 const ReviewTab = lazy(() => import("@/components/editor/EditorSplit").then((m) => ({ default: m.ReviewTab })));
 const ChangesPanel = lazy(() => import("@/components/changes/ChangesPanel").then((m) => ({ default: m.ChangesPanel })));
+const LiveSwarmBoard = lazy(() =>
+  import("@/components/orchestration/LiveSwarmBoard").then((m) => ({ default: m.LiveSwarmBoard })),
+);
 
-const SPLIT_PANE_KINDS: readonly { kind: PaneKind; label: string }[] = [
-  { kind: "terminal", label: "Terminal" },
-  { kind: "diff", label: "Diff" },
-  { kind: "chat", label: "Chat" },
+type SplitPanePresetId = "terminal" | "diff" | "preview" | "swarm" | "chat";
+
+interface SplitPanePreset {
+  readonly id: SplitPanePresetId;
+  readonly kind: PaneKind;
+  readonly label: string;
+  readonly title?: string;
+  readonly payload?: Record<string, unknown>;
+}
+
+const SPLIT_PANE_PRESETS: readonly SplitPanePreset[] = [
+  { id: "terminal", kind: "terminal", label: "Terminal" },
+  { id: "diff", kind: "diff", label: "Diff" },
+  { id: "preview", kind: "preview", label: "Preview", title: "Preview" },
+  { id: "swarm", kind: "preview", label: "Swarm", title: "Swarm", payload: { surface: "swarm" } },
+  { id: "chat", kind: "chat", label: "Chat" },
 ];
 
-function PaneKindIcon({ kind, className = "size-3 shrink-0" }: { kind: PaneKind; className?: string }) {
+function isSwarmLeaf(leaf: Pick<PaneLeafNode, "kind" | "payload">): boolean {
+  return leaf.kind === "preview" && leaf.payload?.surface === "swarm";
+}
+
+function PaneKindIcon({
+  kind,
+  swarm = false,
+  className = "size-3.5 shrink-0",
+}: {
+  kind: PaneKind;
+  swarm?: boolean;
+  className?: string;
+}) {
+  if (swarm) return <Network className={className} aria-hidden />;
   if (kind === "terminal") return <SquareTerminal className={className} aria-hidden />;
   if (kind === "diff") return <FileDiff className={className} aria-hidden />;
+  if (kind === "preview" || kind === "browser") return <Globe className={className} aria-hidden />;
   return <MessageSquare className={className} aria-hidden />;
+}
+
+function createPresetLeaf(preset: SplitPanePreset): PaneLeafNode {
+  return createSplitPaneLeaf(preset.kind, {
+    title: preset.title,
+    payload: preset.payload ? { ...preset.payload } : undefined,
+  });
 }
 
 /**
  * Dropdown trigger to enter or extend multi-pane `SplitPaneTree` layout mode
- * (PRO-613), allowing horizontal/vertical splits with Terminal, Diff, or Chat panes.
+ * (PRO-613), allowing horizontal/vertical splits across Chat, Terminal, Diff,
+ * Preview, and Swarm panes.
  */
 export function SplitPaneMenuButton({
   workspace,
@@ -79,15 +140,29 @@ export function SplitPaneMenuButton({
   className?: string;
 }) {
   const splitTree = useWorkspaceSplitTree(workspace);
+  const leafCount = splitTree ? countPaneLeaves(splitTree.root) : 0;
 
-  const triggerSplit = (direction: SplitDirection, newKind: PaneKind) => {
+  const triggerSplit = (direction: SplitDirection, preset: SplitPanePreset) => {
     openWorkspaceSplitPane(workspace, {
       initialKind,
       initialTitle,
       initialPayload,
       direction,
-      newKind,
+      newKind: preset.kind,
+      newTitle: preset.title,
+      newPayload: preset.payload ? { ...preset.payload } : undefined,
     });
+  };
+
+  const triggerSwapFocused = () => {
+    if (!splitTree) return;
+    const leaves = getPaneLeaves(splitTree.root);
+    if (leaves.length < 2) return;
+    const index = leaves.findIndex((leaf) => leaf.id === splitTree.focusedPaneId);
+    const current = index >= 0 ? leaves[index] : leaves[0];
+    const nextLeaf = leaves[((index >= 0 ? index : 0) + 1) % leaves.length];
+    if (!current || !nextLeaf || current.id === nextLeaf.id) return;
+    setWorkspaceSplitTree(workspace, swapPanes(splitTree, current.id, nextLeaf.id));
   };
 
   return (
@@ -97,44 +172,70 @@ export function SplitPaneMenuButton({
           type="button"
           data-testid="split-pane-trigger"
           aria-label="Split pane"
-          title="Split pane"
+          title={splitTree ? `Split pane (${leafCount} panes)` : "Split pane"}
           aria-pressed={splitTree !== null}
           className={cn(
-            "flex h-7 items-center justify-center rounded-md px-1.5 text-xs text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+            "relative flex h-7 items-center justify-center rounded-md px-1.5 text-xs text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
             splitTree !== null && "bg-veil-strong text-foreground",
             className,
           )}
         >
           <Columns2 className="size-3.5" aria-hidden />
+          {splitTree !== null && (
+            <span
+              aria-hidden
+              className="absolute right-1 top-1 size-1.5 rounded-full bg-accent"
+            />
+          )}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-48">
+      <DropdownMenuContent align="end" className="min-w-52">
+        {splitTree !== null && (
+          <>
+            <DropdownMenuLabel className="flex items-center justify-between gap-2">
+              <span>Workbench split</span>
+              <span className="rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+                {leafCount} {leafCount === 1 ? "pane" : "panes"}
+              </span>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
-        {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+        {SPLIT_PANE_PRESETS.map((preset) => (
           <DropdownMenuItem
-            key={`h-${kind}`}
-            data-testid={`split-horizontal-${kind}`}
-            onSelect={() => triggerSplit("horizontal", kind)}
+            key={`h-${preset.id}`}
+            data-testid={`split-horizontal-${preset.id}`}
+            onSelect={() => triggerSplit("horizontal", preset)}
           >
-            <Columns2 />
-            Split right · {label}
+            <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
+            <span className="flex-1">Split right · {preset.label}</span>
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Split vertically</DropdownMenuLabel>
-        {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+        {SPLIT_PANE_PRESETS.map((preset) => (
           <DropdownMenuItem
-            key={`v-${kind}`}
-            data-testid={`split-vertical-${kind}`}
-            onSelect={() => triggerSplit("vertical", kind)}
+            key={`v-${preset.id}`}
+            data-testid={`split-vertical-${preset.id}`}
+            onSelect={() => triggerSplit("vertical", preset)}
           >
-            <Rows2 />
-            Split down · {label}
+            <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
+            <span className="flex-1">Split down · {preset.label}</span>
           </DropdownMenuItem>
         ))}
         {splitTree !== null && (
           <>
             <DropdownMenuSeparator />
+            {leafCount > 1 && (
+              <DropdownMenuItem
+                data-testid="split-swap-focused"
+                onSelect={triggerSwapFocused}
+              >
+                <ArrowLeftRight />
+                Swap focused pane
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               data-testid="split-exit-layout"
               onSelect={() => setWorkspaceSplitTree(workspace, null)}
@@ -209,10 +310,15 @@ function SplitTerminalPaneBody({
   return (
     <div
       data-testid={`split-terminal-empty-${leaf.id}`}
-      className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground"
+      className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-xs text-muted-foreground"
     >
-      <SquareTerminal className="size-5 text-faint" aria-hidden />
-      <span>No shell terminal attached to this pane yet.</span>
+      <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-faint shadow-surface">
+        <SquareTerminal className="size-4" aria-hidden />
+      </span>
+      <div className="space-y-0.5">
+        <p className="font-medium text-foreground">No shell terminal attached</p>
+        <p className="text-2xs text-muted-foreground">Start a shell in this workspace to run commands side by side.</p>
+      </div>
       {!remote && (
         <Button
           size="xs"
@@ -236,6 +342,94 @@ function SplitTerminalPaneBody({
           {opening ? "Opening terminal…" : "Open shell terminal"}
         </Button>
       )}
+    </div>
+  );
+}
+
+function SplitPreviewPaneBody({
+  workspace,
+  leaf,
+  session,
+  remote,
+}: {
+  workspace: string;
+  leaf: PaneLeafNode;
+  session: SessionEntry;
+  remote?: RemotePaneParts;
+}) {
+  const [opening, setOpening] = useState(false);
+  const browser = useBrowser();
+  const workspacePages = remote ? [] : pagesFor(browser.pages, session.cwd);
+  const boundPageId = typeof leaf.payload?.pageId === "string" ? leaf.payload.pageId : null;
+  const page =
+    (boundPageId ? workspacePages.find((candidate) => candidate.id === boundPageId) : undefined) ??
+    workspacePages[0] ??
+    null;
+
+  if (page) {
+    return (
+      <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading preview…</div>}>
+        <BrowserView session={session} page={page} active compact />
+      </Suspense>
+    );
+  }
+
+  return (
+    <div
+      data-testid={`split-preview-empty-${leaf.id}`}
+      className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-xs text-muted-foreground"
+    >
+      <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-faint shadow-surface">
+        <Globe className="size-4" aria-hidden />
+      </span>
+      <div className="space-y-0.5">
+        <p className="font-medium text-foreground">No live preview open</p>
+        <p className="text-2xs text-muted-foreground">
+          {remote
+            ? "Open a forwarded port from the side panel to preview this cloud workspace."
+            : "Launch an embedded preview pane to inspect UI changes alongside your chat."}
+        </p>
+      </div>
+      {!remote && (
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={opening}
+          data-testid={`split-open-preview-${leaf.id}`}
+          onClick={() => {
+            setOpening(true);
+            void openBrowserPage(session.cwd)
+              .then((pageId) => {
+                updateWorkspaceSplitLeaf(workspace, leaf.id, {
+                  title: "Preview",
+                  payload: { pageId },
+                });
+              })
+              .catch(() => {})
+              .finally(() => setOpening(false));
+          }}
+        >
+          <Plus className="size-3" aria-hidden />
+          {opening ? "Opening preview…" : "Open preview"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function SplitSwarmPaneBody({ leaf }: { leaf: PaneLeafNode }) {
+  const activeSwarmId = useActiveSwarmId();
+  const boundSwarmId = typeof leaf.payload?.swarmId === "string" ? leaf.payload.swarmId : null;
+  const effectiveSwarmId = boundSwarmId ?? activeSwarmId;
+
+  return (
+    <div
+      data-testid={`split-swarm-pane-${leaf.id}`}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-chat p-2.5"
+    >
+      <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading swarm board…</div>}>
+        <LiveSwarmBoard swarmId={effectiveSwarmId} className="min-h-0 flex-1" />
+      </Suspense>
     </div>
   );
 }
@@ -324,6 +518,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   const starts = sizes.map((_, at) => sizes.slice(0, at).reduce((sum, size) => sum + size, 0));
   const canOpenPane = panes.length < MAX_PANES && keys.length > 1;
   const views = useTabViews();
+  const reducedMotion = useReducedMotion();
   const splitTree = useWorkspaceSplitTree(row.workspace);
   const latest = useRef({ row, keys, selectedKey });
   latest.current = { row, keys, selectedKey };
@@ -344,10 +539,29 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   };
   // The next pane in turn, from the last back to the first.
   useShortcut("session.focusOtherPane", () => {
+    if (splitTree !== null) {
+      const leaves = getPaneLeaves(splitTree.root);
+      if (leaves.length < 2) return;
+      const index = leaves.findIndex((leaf) => leaf.id === splitTree.focusedPaneId);
+      const nextLeaf = leaves[((index >= 0 ? index : 0) + 1) % leaves.length];
+      if (nextLeaf) setWorkspaceSplitTree(row.workspace, focusTreePane(splitTree, nextLeaf.id));
+      return;
+    }
     if (!split) return;
     focusPane(panes[(panes.indexOf(focused) + 1) % panes.length].id);
   });
   useShortcut("session.moveTabToOtherPane", () => {
+    if (splitTree !== null) {
+      const leaves = getPaneLeaves(splitTree.root);
+      if (leaves.length < 2) return;
+      const index = leaves.findIndex((leaf) => leaf.id === splitTree.focusedPaneId);
+      const current = index >= 0 ? leaves[index] : leaves[0];
+      const nextLeaf = leaves[((index >= 0 ? index : 0) + 1) % leaves.length];
+      if (current && nextLeaf && current.id !== nextLeaf.id) {
+        setWorkspaceSplitTree(row.workspace, swapPanes(splitTree, current.id, nextLeaf.id));
+      }
+      return;
+    }
     const tab = row.tabs.find((tab) => tab.key === selectedKey);
     const to = tab && nextPane(row, tab);
     if (tab && to) moveTabToPane(row, tab, to, selected);
@@ -397,28 +611,67 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
 
   if (splitTree !== null) {
     const renderSplitLeaf = (leaf: PaneLeafNode, ctx: SplitPaneRenderContext) => {
-      const nextQuickKind: PaneKind = leaf.kind === "chat" ? "terminal" : leaf.kind === "terminal" ? "diff" : "terminal";
+      const swarmLeaf = isSwarmLeaf(leaf);
+      const nextQuickKind: PaneKind =
+        leaf.kind === "chat" ? "terminal" : leaf.kind === "terminal" ? "diff" : "terminal";
       const leafTabId = typeof leaf.payload?.tabId === "string" ? leaf.payload.tabId : null;
       const leafAgentPeer = leafTabId
         ? row.tabs.find((tab) => tab.kind === "agent" && tab.id === leafTabId)
         : activeAgentPeer;
       const leafTab = leafAgentPeer?.kind === "agent" ? leafAgentPeer.tab : activeAgentTab;
       const leafOwner = leafAgentPeer ? (row.sessions.find((owner) => owner.id === leafAgentPeer.sessionId) ?? session) : activeAgentOwner;
+      const paneLabel = leaf.title ?? (swarmLeaf ? "Swarm" : defaultPaneTitle(leaf.kind));
 
       return (
-        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <div className="group/pane flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <div
             data-testid={`split-pane-header-${leaf.id}`}
+            onDoubleClick={(e) => {
+              if (!ctx.canClose) return;
+              if ((e.target as Element).closest("button")) return;
+              ctx.onToggleZoom();
+            }}
             className={cn(
-              "flex h-7 shrink-0 items-center gap-1 border-b border-hairline px-2 text-xs",
-              ctx.isFocused ? "bg-veil-raised text-foreground" : "bg-well/50 text-muted-foreground",
+              "flex h-8 shrink-0 select-none items-center gap-1.5 border-b border-hairline px-2.5 text-xs",
+              !reducedMotion && "transition-colors duration-150",
+              ctx.isFocused
+                ? "bg-raised/85 text-foreground"
+                : "bg-well/45 text-muted-foreground hover:bg-well/70 hover:text-foreground",
             )}
           >
-            <PaneKindIcon kind={leaf.kind} className="size-3 shrink-0" />
-            <span className="min-w-0 flex-1 truncate font-medium">
-              {leaf.title ?? defaultPaneTitle(leaf.kind)}
+            {ctx.totalLeaves > 1 && (
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  !reducedMotion && "transition-colors duration-150",
+                  ctx.isFocused ? "bg-accent" : "bg-hairline-strong",
+                )}
+              />
+            )}
+            <PaneKindIcon
+              kind={leaf.kind}
+              swarm={swarmLeaf}
+              className={cn(
+                "size-3.5 shrink-0",
+                ctx.isFocused ? "text-foreground" : "text-faint",
+              )}
+            />
+            <span className="min-w-0 flex-1 truncate font-medium tracking-tight">
+              {paneLabel}
             </span>
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div
+              data-testid={`split-pane-actions-${leaf.id}`}
+              className={cn(
+                "flex shrink-0 items-center gap-0.5",
+                !reducedMotion && "transition-opacity duration-150",
+                ctx.isZoomed || !ctx.canClose
+                  ? "opacity-100"
+                  : ctx.isFocused
+                    ? "opacity-65 group-hover/pane:opacity-100 group-focus-within/pane:opacity-100"
+                    : "opacity-0 group-hover/pane:opacity-100 group-focus-within/pane:opacity-100",
+              )}
+            >
               <button
                 type="button"
                 data-testid={`split-pane-h-${leaf.id}`}
@@ -428,9 +681,9 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   e.stopPropagation();
                   ctx.onSplit("horizontal", createSplitPaneLeaf(nextQuickKind));
                 }}
-                className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+                className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               >
-                <Columns2 className="size-3" aria-hidden />
+                <Columns2 className="size-3.5" aria-hidden />
               </button>
               <button
                 type="button"
@@ -441,9 +694,9 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   e.stopPropagation();
                   ctx.onSplit("vertical", createSplitPaneLeaf(nextQuickKind));
                 }}
-                className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+                className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               >
-                <Rows2 className="size-3" aria-hidden />
+                <Rows2 className="size-3.5" aria-hidden />
               </button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -453,35 +706,50 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     aria-label="Add split pane"
                     title="Add pane…"
                     onClick={(e) => e.stopPropagation()}
-                    className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+                    className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
-                    <Plus className="size-3" aria-hidden />
+                    <Plus className="size-3.5" aria-hidden />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuContent align="end" className="min-w-48">
                   <DropdownMenuLabel>Split right</DropdownMenuLabel>
-                  {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+                  {SPLIT_PANE_PRESETS.map((preset) => (
                     <DropdownMenuItem
-                      key={`leaf-h-${kind}`}
-                      onSelect={() => ctx.onSplit("horizontal", createSplitPaneLeaf(kind))}
+                      key={`leaf-h-${preset.id}`}
+                      onSelect={() => ctx.onSplit("horizontal", createPresetLeaf(preset))}
                     >
-                      <Columns2 />
-                      {label}
+                      <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
+                      {preset.label}
                     </DropdownMenuItem>
                   ))}
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel>Split down</DropdownMenuLabel>
-                  {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+                  {SPLIT_PANE_PRESETS.map((preset) => (
                     <DropdownMenuItem
-                      key={`leaf-v-${kind}`}
-                      onSelect={() => ctx.onSplit("vertical", createSplitPaneLeaf(kind))}
+                      key={`leaf-v-${preset.id}`}
+                      onSelect={() => ctx.onSplit("vertical", createPresetLeaf(preset))}
                     >
-                      <Rows2 />
-                      {label}
+                      <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
+                      {preset.label}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+              {ctx.canSwap && !ctx.isZoomed && (
+                <button
+                  type="button"
+                  data-testid={`split-pane-swap-${leaf.id}`}
+                  aria-label="Swap pane"
+                  title="Swap with next pane"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    ctx.onSwapNext();
+                  }}
+                  className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  <ArrowLeftRight className="size-3.5" aria-hidden />
+                </button>
+              )}
               {ctx.canClose && (
                 <button
                   type="button"
@@ -494,11 +762,11 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     ctx.onToggleZoom();
                   }}
                   className={cn(
-                    "grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground",
-                    ctx.isZoomed && "bg-veil-strong text-foreground",
+                    "grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+                    ctx.isZoomed && "bg-accent/15 text-accent hover:bg-accent/25 hover:text-accent",
                   )}
                 >
-                  {ctx.isZoomed ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
+                  {ctx.isZoomed ? <Minimize2 className="size-3.5" aria-hidden /> : <Maximize2 className="size-3.5" aria-hidden />}
                 </button>
               )}
               {ctx.canClose ? (
@@ -511,9 +779,9 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     ctx.onClose();
                   }}
-                  className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+                  className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
-                  <X className="size-3" aria-hidden />
+                  <X className="size-3.5" aria-hidden />
                 </button>
               ) : (
                 <button
@@ -525,7 +793,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     setWorkspaceSplitTree(row.workspace, null);
                   }}
-                  className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-veil-strong hover:text-foreground"
+                  className="rounded-md border border-hairline bg-card px-2 py-0.5 text-2xs font-medium text-muted-foreground shadow-surface transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Exit split
                 </button>
@@ -542,6 +810,15 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 session={session}
                 row={row}
                 focused={ctx.isFocused}
+                remote={remote}
+              />
+            ) : swarmLeaf ? (
+              <SplitSwarmPaneBody leaf={leaf} />
+            ) : leaf.kind === "preview" || leaf.kind === "browser" ? (
+              <SplitPreviewPaneBody
+                workspace={row.workspace}
+                leaf={leaf}
+                session={session}
                 remote={remote}
               />
             ) : leafTab ? (
@@ -621,8 +898,17 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
               const splitTrigger = index === 0 ? (
                 <SplitPaneMenuButton
                   workspace={row.workspace}
-                  initialKind={shown?.kind === "terminal" ? "terminal" : "chat"}
-                  initialPayload={shown?.kind === "terminal" ? { terminalId: shown.id } : shown?.kind === "agent" ? { tabId: shown.id } : undefined}
+                  initialKind={shown?.kind === "terminal" ? "terminal" : shown?.kind === "browser" ? "preview" : "chat"}
+                  initialTitle={shown?.kind === "agent" ? (shown.tab.title?.trim() || undefined) : shown?.kind === "browser" ? "Preview" : undefined}
+                  initialPayload={
+                    shown?.kind === "terminal"
+                      ? { terminalId: shown.id }
+                      : shown?.kind === "agent"
+                        ? { tabId: shown.id }
+                        : shown?.kind === "browser"
+                          ? { pageId: shown.id }
+                          : undefined
+                  }
                 />
               ) : null;
               if (!viewSwitch && !splitTrigger) return null;
@@ -638,19 +924,66 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
       {panes.slice(1).map((pane, at) => {
         // The divider between pane `at` and the one after it.
         const edge = starts[at + 1];
-        return <div key={`divider-${pane.id}`} role="separator" aria-label={panes.length === 2 ? "Resize tab panes" : `Resize tab panes ${at + 1} and ${at + 2}`} aria-orientation="vertical"
-          aria-valuemin={Math.round((starts[at] + minPaneSize(panes.length)) * 100)} aria-valuemax={Math.round((starts[at] + sizes[at] + sizes[at + 1] - minPaneSize(panes.length)) * 100)} aria-valuenow={Math.round(edge * 100)} tabIndex={0}
-          className="z-20 cursor-col-resize touch-none bg-hairline hover:bg-ring/40 focus-visible:bg-ring/40 outline-none" style={{ gridColumn: at * 2 + 2, gridRow: "1 / -1" }}
-          onPointerDown={(event) => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setResizing(sizes); }}
-          onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) setResizing(resized(at, pointerShare(event.clientX))); }}
-          onPointerUp={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; saveSizes(resized(at, pointerShare(event.clientX))); event.currentTarget.releasePointerCapture(event.pointerId); setResizing(null); }}
-          onPointerCancel={() => setResizing(null)} onLostPointerCapture={() => setResizing(null)}
-          onKeyDown={(event) => {
-            const pair = sizes[at] + sizes[at + 1];
-            const share = event.key === "ArrowLeft" ? edge - 0.05 : event.key === "ArrowRight" ? edge + 0.05 : event.key === "Home" ? 0 : event.key === "End" ? 1 : null;
-            if (share !== null) { event.preventDefault(); saveSizes(resized(at, share)); }
-            else if (event.key === "Enter") { event.preventDefault(); saveSizes(resized(at, starts[at] + pair / 2)); }
-          }} onDoubleClick={() => saveSizes(resized(at, starts[at] + (sizes[at] + sizes[at + 1]) / 2))} />;
+        const pair = sizes[at] + sizes[at + 1];
+        return (
+          <div
+            key={`divider-${pane.id}`}
+            role="separator"
+            aria-label={panes.length === 2 ? "Resize tab panes" : `Resize tab panes ${at + 1} and ${at + 2}`}
+            aria-orientation="vertical"
+            aria-valuemin={Math.round((starts[at] + minPaneSize(panes.length)) * 100)}
+            aria-valuemax={Math.round((starts[at] + pair - minPaneSize(panes.length)) * 100)}
+            aria-valuenow={Math.round(edge * 100)}
+            title="Drag to resize · Double-click to reset"
+            data-dragging={resizing !== null ? "true" : "false"}
+            tabIndex={0}
+            className="group/divider relative z-20 flex cursor-col-resize select-none touch-none items-center justify-center outline-none"
+            style={{ gridColumn: at * 2 + 2, gridRow: "1 / -1" }}
+            onPointerDown={(event) => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setResizing(sizes); }}
+            onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) setResizing(resized(at, pointerShare(event.clientX))); }}
+            onPointerUp={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; saveSizes(resized(at, pointerShare(event.clientX))); event.currentTarget.releasePointerCapture(event.pointerId); setResizing(null); }}
+            onPointerCancel={() => setResizing(null)}
+            onLostPointerCapture={() => setResizing(null)}
+            onKeyDown={(event) => {
+              const step = event.shiftKey ? 0.15 : 0.05;
+              const share =
+                event.key === "ArrowLeft"
+                  ? edge - step
+                  : event.key === "ArrowRight"
+                    ? edge + step
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? 1
+                        : event.key === "Enter" || event.key === "0"
+                          ? starts[at] + pair / 2
+                          : null;
+              if (share !== null) { event.preventDefault(); saveSizes(resized(at, share)); }
+            }}
+            onDoubleClick={() => saveSizes(resized(at, starts[at] + pair / 2))}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none h-full w-px bg-hairline",
+                !reducedMotion && "transition-[width,background-color] duration-150",
+                resizing !== null
+                  ? "w-[2px] bg-accent"
+                  : "group-hover/divider:w-[2px] group-hover/divider:bg-accent/80 group-focus-visible/divider:w-[2px] group-focus-visible/divider:bg-accent",
+              )}
+            />
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full border border-hairline-strong bg-popover opacity-0 shadow-surface",
+                !reducedMotion && "transition-opacity duration-150",
+                resizing !== null
+                  ? "border-accent bg-accent opacity-100"
+                  : "group-hover/divider:opacity-90 group-focus-visible/divider:border-accent group-focus-visible/divider:bg-accent group-focus-visible/divider:opacity-100",
+              )}
+            />
+          </div>
+        );
       })}
       {row.tabs.map((tab) => {
         const index = Math.max(0, panes.findIndex((pane) => pane.tabs.includes(tab.key)));
@@ -682,12 +1015,21 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
         </div>;
       })}
       {!selected && !split && <div className="flex min-h-0 flex-col" style={{ gridColumn: 1, gridRow: showStrip ? 2 : 1 }}>{remote ? remote.empty : <EmptySession session={session} />}</div>}
-      {dragTarget && <div data-testid="pane-drop-preview" className="pointer-events-none absolute inset-y-0 z-30 flex items-center justify-center border-2 border-ring bg-ring/10 text-sm font-medium"
-        style={(() => {
-          if (dragTarget === "new") return { right: 0, width: `${100 / (panes.length + 1)}%` };
-          const at = Math.max(0, panes.findIndex((pane) => pane.id === dragTarget));
-          return { left: `${starts[at] * 100}%`, width: `${sizes[at] * 100}%` };
-        })()}>{dragTarget === "new" ? "Split right" : "Move to pane"}</div>}
+      {dragTarget && (
+        <div
+          data-testid="pane-drop-preview"
+          className="pointer-events-none absolute inset-y-0 z-30 flex items-center justify-center border border-accent/60 bg-accent/10 backdrop-blur-[1px]"
+          style={(() => {
+            if (dragTarget === "new") return { right: 0, width: `${100 / (panes.length + 1)}%` };
+            const at = Math.max(0, panes.findIndex((pane) => pane.id === dragTarget));
+            return { left: `${starts[at] * 100}%`, width: `${sizes[at] * 100}%` };
+          })()}
+        >
+          <span className="rounded-lg border border-hairline bg-popover/95 px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-card">
+            {dragTarget === "new" ? "Split right" : "Move to pane"}
+          </span>
+        </div>
+      )}
     </div>
   );
 });

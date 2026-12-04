@@ -71,9 +71,9 @@ export interface CodeViewProps {
 
 export const MONO_FONT = Platform?.select?.({ ios: "Menlo", android: "monospace", default: "monospace" }) ?? "monospace";
 
-const ROW_HEIGHT = 20;
-const HUNK_HEIGHT = 28;
-const NUMBER_WIDTH = 40;
+const ROW_HEIGHT = 21;
+const HUNK_HEIGHT = 30;
+const NUMBER_WIDTH = 38;
 const SIGN_WIDTH = 18;
 
 const GITHUB_LIGHT_SWAP: Record<string, string> = {
@@ -90,7 +90,7 @@ const GITHUB_LIGHT_SWAP: Record<string, string> = {
   "#d1d5da": "#586069",
 };
 
-const DARK_SYNTAX: Record<SyntaxTokenKind, string> = {
+export const DARK_SYNTAX: Record<SyntaxTokenKind, string> = {
   plain: "#e6edf3",
   keyword: "#ff7b72",
   string: "#a5d6ff",
@@ -100,7 +100,7 @@ const DARK_SYNTAX: Record<SyntaxTokenKind, string> = {
   operator: "#ffa657",
 };
 
-const LIGHT_SYNTAX: Record<SyntaxTokenKind, string> = {
+export const LIGHT_SYNTAX: Record<SyntaxTokenKind, string> = {
   plain: "#24292f",
   keyword: "#cf222e",
   string: "#0a3069",
@@ -460,13 +460,20 @@ const CodeLineRow = memo(function CodeLineRow({
   const tone = row.tone;
   return (
     <View style={[wrap ? styles.wrappedRow : styles.row, tone ? { backgroundColor: tone.row } : undefined]}>
-      <View style={[styles.gutter, tone ? { backgroundColor: tone.gutter } : undefined]}>
+      <View
+        style={[
+          styles.gutter,
+          wrap ? styles.wrappedGutter : undefined,
+          { borderRightColor: borderColor },
+          tone ? { backgroundColor: tone.gutter } : undefined,
+        ]}
+      >
         {dualGutter ? (
           <>
             <Text style={[styles.lineNumber, { color: tone ? tone.fg : mutedColor }]}>
               {row.oldNumber ?? ""}
             </Text>
-            <Text style={[styles.lineNumber, { color: tone ? tone.fg : mutedColor }]}>
+            <Text style={[styles.lineNumber, styles.dualSecondNumber, { color: tone ? tone.fg : mutedColor }]}>
               {row.newNumber ?? ""}
             </Text>
           </>
@@ -531,7 +538,15 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   row: { flexDirection: "row", height: ROW_HEIGHT, alignItems: "center" },
   wrappedRow: { flexDirection: "row", minHeight: ROW_HEIGHT, alignItems: "flex-start" },
-  gutter: { flexDirection: "row", alignSelf: "stretch", alignItems: "center" },
+  gutter: {
+    flexDirection: "row",
+    alignSelf: "stretch",
+    alignItems: "center",
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  wrappedGutter: {
+    alignItems: "flex-start",
+  },
   lineNumber: {
     width: NUMBER_WIDTH,
     paddingRight: 6,
@@ -539,16 +554,22 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: 11,
     lineHeight: ROW_HEIGHT,
+    fontVariant: ["tabular-nums"],
+    opacity: 0.85,
+  },
+  dualSecondNumber: {
+    paddingRight: 4,
   },
   sign: {
     width: SIGN_WIDTH,
     textAlign: "center",
     fontFamily: MONO_FONT,
     fontSize: 12,
+    fontWeight: "600",
     lineHeight: ROW_HEIGHT,
   },
   codeText: {
-    paddingLeft: 6,
+    paddingLeft: 10,
     paddingRight: 16,
     fontFamily: MONO_FONT,
     fontSize: 12,
@@ -566,6 +587,7 @@ const styles = StyleSheet.create({
   hunkText: {
     fontFamily: MONO_FONT,
     fontSize: 11,
+    letterSpacing: 0.15,
   },
   expandText: {
     fontFamily: MONO_FONT,

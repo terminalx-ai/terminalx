@@ -9,7 +9,7 @@ import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
-import { ArrowDown, ArrowLeft, CircleDot, GitCommitHorizontal, Layers, Loader2, MessageSquare } from "@/icons";
+import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, Loader2, MessageSquare } from "@/icons";
 import type { AgentEvent } from "@/types/events";
 import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
 import { CombinedDiffView } from "./CombinedDiffView";
@@ -402,7 +402,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-2">
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-background px-3 py-1.5">
         <ScopePicker source={source} choice={choice} onChoose={choose} checkpoints={checkpoints} showTurn={showTurn} live={live} open={scopeOpen} onOpenChange={setScopeOpen}
           currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
         {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
@@ -412,20 +412,43 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             aria-label="Diff view mode"
             value={diffViewMode}
             onChange={setDiffViewMode}
-            className="ml-auto h-6"
+            className="ml-auto h-6 border border-hairline text-2xs"
             options={[
-              { value: "single", label: "Single", title: "Single-file diff view" },
-              { value: "combined", label: "Combined", title: "Combined multi-file diff view" },
+              {
+                value: "single",
+                "aria-label": "Single",
+                title: "Single-file diff view",
+                label: (
+                  <span className="inline-flex items-center gap-1">
+                    <DiffSingle aria-hidden className="size-3" />
+                    Single
+                  </span>
+                ),
+              },
+              {
+                value: "combined",
+                "aria-label": "Combined",
+                title: "Combined multi-file diff view",
+                label: (
+                  <span className="inline-flex items-center gap-1">
+                    <DiffMultiple aria-hidden className="size-3" />
+                    Combined
+                  </span>
+                ),
+              },
             ]}
           />
         )}
         {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
       </div>
       {behindTotal > 0 && source.canWrite && (
-        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 border-b border-hairline bg-well px-3 py-1.5 text-xs">
-          <ArrowDown aria-hidden className="size-3.5 shrink-0 text-accent" />
+        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 border-b border-hairline bg-card/70 px-3 py-1.5 text-xs">
+          <span className="grid size-5 shrink-0 place-items-center rounded-md bg-accent/12 text-accent">
+            <ArrowDown aria-hidden className="size-3" />
+          </span>
           <span className="min-w-0 flex-1 truncate text-foreground">
-            Pull latest from <span className="font-mono">{pullTargetLabel}</span> ({behindTotal} {behindTotal === 1 ? "commit" : "commits"})
+            Pull latest from <span className="font-mono font-medium">{pullTargetLabel}</span>{" "}
+            <span className="text-muted-foreground tabular-nums">({behindTotal} {behindTotal === 1 ? "commit" : "commits"})</span>
           </span>
           <Button size="xs" variant="secondary" disabled={pulling} onClick={() => void handlePullLatest()}>
             {pulling && <Loader2 className="size-3 animate-spin" />}
@@ -434,8 +457,9 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         </div>
       )}
       {pullNotice && (
-        <div role="status" className="shrink-0 border-b border-hairline bg-well px-3 py-1 text-xs text-muted-foreground">
-          {pullNotice}
+        <div role="status" className="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-well px-3 py-1 text-2xs text-muted-foreground">
+          <CheckCircle2 aria-hidden className="size-3 shrink-0 text-add" />
+          <span className="min-w-0 truncate">{pullNotice}</span>
         </div>
       )}
       {choice.scope === "all" && branchError && targetOpen && <p className="px-3 pt-1 text-xs text-muted-foreground">Branch suggestions unavailable: {branchError}</p>}
@@ -475,9 +499,11 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
 /** The PR's GitHub review threads at a glance (PRO-234, design 05.13): "PR #14 review threads 0 open · 1 resolved". */
 function ReviewThreadsFooter({ view }: { view: ThreadView }) {
   const counts = threadCounts(view.snapshot?.threads ?? []);
-  return <div data-testid="changes-review-threads" className="flex min-w-0 shrink-0 items-center gap-2 border-t border-hairline px-3 py-1.5 text-2xs">
-    <span className="min-w-0 truncate text-muted-foreground">PR #{view.pr.number} review threads</span>
-    <span className="ml-auto shrink-0 tabular-nums text-faint">{counts.open} open · {counts.resolved} resolved</span>
+  return <div data-testid="changes-review-threads" className="flex min-w-0 shrink-0 items-center gap-2 border-t border-hairline bg-card/70 px-3 py-1.5 text-2xs">
+    <span className="min-w-0 truncate font-medium text-muted-foreground">PR #{view.pr.number} review threads</span>
+    <span className={cn("ml-auto shrink-0 rounded px-1.5 py-0.5 tabular-nums", counts.open > 0 ? "bg-info/12 text-info" : "bg-well text-faint")}>
+      {counts.open} open · {counts.resolved} resolved
+    </span>
   </div>;
 }
 

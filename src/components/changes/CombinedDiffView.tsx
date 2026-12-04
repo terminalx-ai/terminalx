@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Columns2, Layers, Rows2 } from "@/icons";
+import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, Layers, MessageSquare, Rows2, X } from "@/icons";
+import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
+import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import {
@@ -21,6 +23,8 @@ import {
   type ReviewedFilesStore,
 } from "@/lib/diffReview";
 import type { GitSource } from "@/lib/gitSource";
+import { dirName, fileName } from "@/lib/paths";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import type { ChangedFile } from "@/types/session";
 import {
   InlineCommentComposer,
@@ -29,7 +33,7 @@ import {
   PendingReviewCommentsBar,
   useLineRangeSelection,
 } from "./InlineDiffComments";
-import { FileReviewedToggle, ReviewedFilesBar } from "./ReviewedFilesBar";
+import { FileReviewedToggle, ReviewedFilesBar, type ReviewedFilesFilter } from "./ReviewedFilesBar";
 import { DiffStats, TOO_LARGE } from "./FileDiff";
 import { STATUS_LETTER } from "./FileList";
 
@@ -57,6 +61,13 @@ export interface CombinedDiffViewProps {
   commentStore?: InlineDiffCommentStore;
   className?: string;
 }
+
+const STATUS_BADGE_TONE: Record<ChangedFile["status"], string> = {
+  added: "border-add/30 bg-add/12 text-add",
+  modified: "border-warning/30 bg-warning/12 text-warning",
+  deleted: "border-destructive/30 bg-destructive/12 text-destructive",
+  renamed: "border-info/30 bg-info/12 text-info",
+};
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -103,13 +114,14 @@ export function CombinedDiffView({
   commentStore: externalCommentStore,
   className,
 }: CombinedDiffViewProps) {
-  const localCommentStoreRef = useRef<InlineDiffCommentStore | null>(null);
-  if (!externalCommentStore && !localCommentStoreRef.current) {
-    localCommentStoreRef.current = createInlineDiffCommentStore();
-  }
-  const activeCommentStore = externalCommentStore ?? localCommentStoreRef.current!;
+  const [localCommentStore] = useState<InlineDiffCommentStore>(() =>
+    createInlineDiffCommentStore(),
+  );
+  const activeCommentStore = externalCommentStore ?? localCommentStore;
+  const reducedMotion = useReducedMotion();
 
   const [mode, setMode] = useState<CombinedDiffLayoutMode>(initialMode);
+  const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [loadedMap, setLoadedMap] = useState<
     Record<string, { before: string; after: string; isTooLarge?: boolean; error?: string }>
   >({});
@@ -188,30 +200,57 @@ export function CombinedDiffView({
   const commentApi = useInlineDiffComments(activeCommentStore);
   const rangeSelection = useLineRangeSelection();
 
-  // Keep activeIndex in bounds when file list shrinks.
+  const effectiveFilter: ReviewedFilesFilter =
+    reviewedFilter === "stale" && reviewed.progress.staleCount === 0
+      ? "all"
+      : reviewedFilter;
+
+  const visibleFiles = useMemo(() => {
+    if (effectiveFilter === "all") return model.files;
+    return model.files.filter((file) => {
+      const status = reviewed.getStatus(file.path, file.contentHash);
+      return effectiveFilter === "stale" ? status.stale : !status.reviewed;
+    });
+  }, [model.files, effectiveFilter, reviewed]);
+
+  const allCollapsed =
+    visibleFiles.length > 0 && visibleFiles.every((file) => Boolean(collapsed[file.path]));
+
+  const handleToggleAllCollapse = () => {
+    const nextValue = !allCollapsed;
+    setCollapsed((prev) => {
+      const next = { ...prev };
+      for (const file of visibleFiles) {
+        next[file.path] = nextValue;
+      }
+      return next;
+    });
+  };
+
+  // Keep activeIndex in bounds when visible file list shrinks.
   useEffect(() => {
-    if (model.files.length === 0) {
+    if (visibleFiles.length === 0) {
       setActiveIndex(0);
-    } else if (activeIndex >= model.files.length) {
-      setActiveIndex(model.files.length - 1);
+    } else if (activeIndex >= visibleFiles.length) {
+      setActiveIndex(visibleFiles.length - 1);
     }
-  }, [model.files.length, activeIndex]);
+  }, [visibleFiles.length, activeIndex]);
 
   const jumpToFile = useCallback(
     (nextIdx: number) => {
-      if (model.files.length === 0) return;
-      const clamped = Math.max(0, Math.min(model.files.length - 1, nextIdx));
+      if (visibleFiles.length === 0) return;
+      const clamped = Math.max(0, Math.min(visibleFiles.length - 1, nextIdx));
       setActiveIndex(clamped);
-      const target = model.files[clamped];
+      const target = visibleFiles[clamped];
       if (!target) return;
       const el = sectionRefs.current.get(target.anchorId);
       el?.scrollIntoView?.({ block: "nearest" });
     },
-    [model.files],
+    [visibleFiles],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented || isEditableTarget(e.target) || model.files.length === 0) return;
+    if (e.defaultPrevented || isEditableTarget(e.target) || visibleFiles.length === 0) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "j") {
       e.preventDefault();
@@ -263,24 +302,43 @@ export function CombinedDiffView({
       tabIndex={-1}
       onKeyDown={handleKeyDown}
       data-testid="combined-diff-view"
-      className={cn("flex h-full min-h-0 flex-col outline-none", className)}
+      className={cn("flex h-full min-h-0 flex-col bg-background outline-none", className)}
     >
       {/* Top toolbar */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-background px-3 py-1.5 text-xs">
         <span className="font-medium text-foreground tabular-nums">
           {model.totalFiles} {model.totalFiles === 1 ? "file" : "files"}
         </span>
-        <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} />
-        <span className="hidden text-2xs text-faint sm:inline">
-          Press <kbd className="rounded border border-hairline px-1 font-mono">j</kbd>/
-          <kbd className="rounded border border-hairline px-1 font-mono">k</kbd> to navigate files
+        <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} pill />
+        <span className="hidden items-center gap-1 text-2xs text-faint sm:inline-flex">
+          Press{" "}
+          <kbd className="rounded border border-hairline-strong bg-well px-1 py-0.5 font-mono text-3xs text-muted-foreground shadow-surface">
+            j
+          </kbd>
+          /
+          <kbd className="rounded border border-hairline-strong bg-well px-1 py-0.5 font-mono text-3xs text-muted-foreground shadow-surface">
+            k
+          </kbd>{" "}
+          to navigate files
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {visibleFiles.length > 1 && (
+            <Button
+              size="xs"
+              variant="ghost"
+              data-testid="combined-toggle-all"
+              title={allCollapsed ? "Expand all files" : "Collapse all files"}
+              onClick={handleToggleAllCollapse}
+            >
+              {allCollapsed ? <ChevronsUpDown aria-hidden /> : <ChevronsDownUp aria-hidden />}
+              {allCollapsed ? "Expand all" : "Collapse all"}
+            </Button>
+          )}
           <Segmented<CombinedDiffLayoutMode>
             aria-label="Combined diff layout"
             value={mode}
             onChange={setMode}
-            className="h-6"
+            className="h-6 border border-hairline text-2xs"
             options={[
               {
                 value: "unified",
@@ -314,57 +372,86 @@ export function CombinedDiffView({
         progress={reviewed.progress}
         onMarkAll={reviewed.markAll}
         onResetAll={reviewed.clear}
+        filter={effectiveFilter}
+        onFilterChange={setReviewedFilter}
       />
 
       {sendNotice && (
         <div
           role="status"
-          className="shrink-0 border-b border-hairline bg-well px-3 py-1 text-2xs text-muted-foreground"
+          className="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-add/8 px-3 py-1.5 text-2xs text-foreground"
         >
-          {sendNotice}
+          <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-add" />
+          <span className="min-w-0 flex-1 truncate">{sendNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setSendNotice(null)}
+            className="grid size-4 shrink-0 place-items-center rounded text-faint hover:bg-veil-raised hover:text-foreground"
+          >
+            <X aria-hidden className="size-3" />
+          </button>
         </div>
       )}
 
       {/* Multi-file diff stream */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 scrollbar-thin">
-        {model.files.map((file, fileIdx) => {
-          const isActive = fileIdx === activeIndex;
-          const isCollapsed = Boolean(collapsed[file.path]);
-          const fileStatus = reviewed.getStatus(file.path, file.contentHash);
-          const fileComments = commentApi.getCommentsForFile(file.path);
-          const loadError = loadedMap[file.path]?.error;
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-well/25 p-3 scrollbar-thin">
+        {visibleFiles.length === 0 ? (
+          <div
+            data-testid="combined-filter-empty"
+            className="flex flex-col items-center justify-center gap-2 rounded-lg border border-hairline bg-card px-4 py-8 text-center text-xs text-muted-foreground"
+          >
+            <CheckCircle2 aria-hidden className="size-4 text-add" />
+            <span>
+              {effectiveFilter === "stale"
+                ? "No files have changed since your last review."
+                : "All files in this scope are marked reviewed."}
+            </span>
+            <Button size="xs" variant="outline" onClick={() => setReviewedFilter("all")}>
+              Show all files
+            </Button>
+          </div>
+        ) : (
+          visibleFiles.map((file, fileIdx) => {
+            const isActive = fileIdx === activeIndex;
+            const isCollapsed = Boolean(collapsed[file.path]);
+            const fileStatus = reviewed.getStatus(file.path, file.contentHash);
+            const fileComments = commentApi.getCommentsForFile(file.path);
+            const loadError = loadedMap[file.path]?.error;
 
-          return (
-            <CombinedFileSection
-              key={file.anchorId}
-              file={file}
-              active={isActive}
-              collapsed={isCollapsed}
-              mode={mode}
-              reviewedStatus={fileStatus}
-              fileComments={fileComments}
-              loadError={loadError}
-              selection={rangeSelection}
-              onFocusFile={() => setActiveIndex(fileIdx)}
-              onToggleCollapse={() =>
-                setCollapsed((prev) => ({ ...prev, [file.path]: !prev[file.path] }))
-              }
-              onToggleReviewed={() => reviewed.toggleReviewed(file.path, file.contentHash)}
-              onAddComment={(input) => {
-                commentApi.addComment(input);
-                rangeSelection.clearSelection();
-                setSendNotice(null);
-              }}
-              onUpdateComment={commentApi.updateComment}
-              onDeleteComment={commentApi.deleteComment}
-              onToggleResolveComment={commentApi.toggleResolve}
-              registerRef={(el) => {
-                if (el) sectionRefs.current.set(file.anchorId, el);
-                else sectionRefs.current.delete(file.anchorId);
-              }}
-            />
-          );
-        })}
+            return (
+              <CombinedFileSection
+                key={file.anchorId}
+                file={file}
+                active={isActive}
+                collapsed={isCollapsed}
+                mode={mode}
+                reducedMotion={reducedMotion}
+                reviewedStatus={fileStatus}
+                fileComments={fileComments}
+                loadError={loadError}
+                selection={rangeSelection}
+                onFocusFile={() => setActiveIndex(fileIdx)}
+                onToggleCollapse={() =>
+                  setCollapsed((prev) => ({ ...prev, [file.path]: !prev[file.path] }))
+                }
+                onToggleReviewed={() => reviewed.toggleReviewed(file.path, file.contentHash)}
+                onAddComment={(input) => {
+                  commentApi.addComment(input);
+                  rangeSelection.clearSelection();
+                  setSendNotice(null);
+                }}
+                onUpdateComment={commentApi.updateComment}
+                onDeleteComment={commentApi.deleteComment}
+                onToggleResolveComment={commentApi.toggleResolve}
+                registerRef={(el) => {
+                  if (el) sectionRefs.current.set(file.anchorId, el);
+                  else sectionRefs.current.delete(file.anchorId);
+                }}
+              />
+            );
+          })
+        )}
       </div>
 
       {/* Pending review comments bar */}
@@ -384,6 +471,7 @@ interface CombinedFileSectionProps {
   active: boolean;
   collapsed: boolean;
   mode: CombinedDiffLayoutMode;
+  reducedMotion: boolean;
   reviewedStatus: ReturnType<ReturnType<typeof useReviewedFiles>["getStatus"]>;
   fileComments: readonly InlineDiffComment[];
   loadError?: string;
@@ -410,6 +498,7 @@ function CombinedFileSection({
   active,
   collapsed,
   mode,
+  reducedMotion,
   reviewedStatus,
   fileComments,
   loadError,
@@ -424,6 +513,9 @@ function CombinedFileSection({
   registerRef,
 }: CombinedFileSectionProps) {
   const statusMeta = STATUS_LETTER[file.status];
+  const parentDir = dirName(file.path);
+  const baseName = fileName(file.path);
+  const isRenamed = Boolean(file.oldPath && file.oldPath !== file.path);
   const activeSelection =
     selection.selection && selection.selection.filePath === file.path
       ? selection.selection
@@ -476,15 +568,27 @@ function CombinedFileSection({
       id={file.anchorId}
       data-testid={`combined-file-${file.path}`}
       data-active={active ? "true" : "false"}
+      data-reviewed={reviewedStatus.reviewed ? "true" : "false"}
       aria-label={`Diff for ${file.path}`}
       onClick={onFocusFile}
       className={cn(
-        "overflow-hidden rounded-lg border bg-background transition-colors",
-        active ? "border-accent/60 ring-1 ring-accent/25" : "border-hairline",
+        // Use overflow-clip rather than overflow-hidden so sticky file headers remain pinned while scrolling.
+        "overflow-clip rounded-lg border bg-background",
+        !reducedMotion && "transition-[border-color,box-shadow] duration-150",
+        active
+          ? "border-accent/55 shadow-card ring-1 ring-accent/20"
+          : reviewedStatus.reviewed
+            ? "border-hairline bg-card/60"
+            : "border-hairline shadow-surface",
       )}
     >
-      {/* File header */}
-      <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-hairline bg-well px-2.5 py-1.5 text-xs">
+      {/* Sticky file header */}
+      <header
+        className={cn(
+          "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card/95 px-2.5 py-2 text-xs backdrop-blur-xs",
+          collapsed ? "rounded-lg" : "rounded-t-lg border-b border-hairline",
+        )}
+      >
         <button
           type="button"
           aria-label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
@@ -493,35 +597,63 @@ function CombinedFileSection({
             e.stopPropagation();
             onToggleCollapse();
           }}
-          className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+          className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {collapsed ? (
-            <ChevronRight aria-hidden className="size-3.5" />
-          ) : (
-            <ChevronDown aria-hidden className="size-3.5" />
-          )}
+          <ChevronDown
+            aria-hidden
+            className={cn(
+              "size-3.5",
+              !reducedMotion && "transition-transform duration-150",
+              collapsed && "-rotate-90",
+            )}
+          />
         </button>
 
         <span
-          className={cn("w-3 shrink-0 font-mono text-2xs font-semibold", statusMeta.tone)}
+          className={cn(
+            "grid size-4 shrink-0 place-items-center rounded border font-mono text-3xs font-semibold",
+            STATUS_BADGE_TONE[file.status],
+          )}
           title={statusMeta.word}
         >
           {statusMeta.letter}
         </span>
 
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={file.path}>
-          {file.oldPath && file.oldPath !== file.path
-            ? `${file.oldPath} → ${file.path}`
-            : file.path}
+        <FileTypeIcon name={baseName} isDir={false} size={13} />
+
+        <span
+          className="min-w-0 flex-1 truncate font-mono text-xs"
+          title={file.path}
+        >
+          {isRenamed ? (
+            <span className="text-foreground">
+              {file.oldPath} → {file.path}
+            </span>
+          ) : (
+            <>
+              {parentDir && (
+                <span className="text-muted-foreground">{parentDir}/</span>
+              )}
+              <span
+                className={cn(
+                  "font-medium text-foreground",
+                  file.status === "deleted" && "text-muted-foreground line-through",
+                )}
+              >
+                {baseName}
+              </span>
+            </>
+          )}
         </span>
 
         {fileComments.length > 0 && (
-          <span className="shrink-0 rounded bg-info/15 px-1.5 py-0.5 text-2xs font-medium text-info tabular-nums">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 text-2xs font-medium text-info tabular-nums">
+            <MessageSquare aria-hidden className="size-2.5 shrink-0" />
             {fileComments.length} {fileComments.length === 1 ? "comment" : "comments"}
           </span>
         )}
 
-        <DiffStats additions={file.additions} deletions={file.deletions} />
+        <DiffStats additions={file.additions} deletions={file.deletions} pill />
 
         <div onClick={(e) => e.stopPropagation()}>
           <FileReviewedToggle
@@ -534,7 +666,7 @@ function CombinedFileSection({
 
       {/* File body */}
       {!collapsed && (
-        <div className="overflow-x-auto font-mono text-xs">
+        <div className="overflow-x-auto font-mono text-xs scrollbar-thin">
           {loadError ? (
             <p role="alert" className="p-3 font-sans text-xs text-destructive">
               {loadError}
@@ -553,9 +685,14 @@ function CombinedFileSection({
             </p>
           ) : mode === "unified" ? (
             <div data-testid={`unified-diff-${file.path}`}>
-              {file.hunks.map((hunk) => (
+              {file.hunks.map((hunk, hunkIdx) => (
                 <div key={hunk.id}>
-                  <div className="border-y border-hairline bg-well/70 px-3 py-1 text-2xs text-muted-foreground">
+                  <div
+                    className={cn(
+                      "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
+                      hunkIdx > 0 && "border-t",
+                    )}
+                  >
                     {hunk.header}
                   </div>
                   {hunk.lines.map((line, lineIdx) => {
@@ -576,13 +713,17 @@ function CombinedFileSection({
                           data-diff-line-type={line.type}
                           data-selected={isSelected ? "true" : undefined}
                           className={cn(
-                            "group/line flex items-stretch leading-5",
-                            line.type === "add" && "bg-add/10",
-                            line.type === "delete" && "bg-destructive/10",
-                            isSelected && "bg-accent/15",
+                            "group/line flex items-stretch border-l-2 leading-5",
+                            isSelected
+                              ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
+                              : line.type === "add"
+                                ? "border-l-add/50 bg-add/10 hover:bg-add/15"
+                                : line.type === "delete"
+                                  ? "border-l-destructive/50 bg-destructive/10 hover:bg-destructive/15"
+                                  : "border-l-transparent hover:bg-veil/60",
                           )}
                         >
-                          <div className="flex w-6 shrink-0 items-center justify-center select-none">
+                          <div className="flex w-6 shrink-0 items-center justify-center bg-well/35 select-none">
                             {targetLineNum !== null && (
                               <LineRangeGutterButton
                                 filePath={file.path}
@@ -596,10 +737,10 @@ function CombinedFileSection({
                               />
                             )}
                           </div>
-                          <span className="w-10 shrink-0 select-none px-1.5 text-right text-2xs text-faint tabular-nums">
+                          <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
                             {line.oldLineNumber ?? ""}
                           </span>
-                          <span className="w-10 shrink-0 select-none border-r border-hairline px-1.5 text-right text-2xs text-faint tabular-nums">
+                          <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
                             {line.newLineNumber ?? ""}
                           </span>
                           <span
@@ -634,11 +775,16 @@ function CombinedFileSection({
             </div>
           ) : (
             <div data-testid={`split-diff-${file.path}`}>
-              {file.hunks.map((hunk) => {
+              {file.hunks.map((hunk, hunkIdx) => {
                 const splitRows = buildSplitRows(hunk);
                 return (
                   <div key={hunk.id}>
-                    <div className="border-y border-hairline bg-well/70 px-3 py-1 text-2xs text-muted-foreground">
+                    <div
+                      className={cn(
+                        "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
+                        hunkIdx > 0 && "border-t",
+                      )}
+                    >
                       {hunk.header}
                     </div>
                     {splitRows.map((row, rowIdx) => {
@@ -665,13 +811,17 @@ function CombinedFileSection({
                               data-split-side="old"
                               data-selected={oldSelected ? "true" : undefined}
                               className={cn(
-                                "group/line flex min-w-0 items-stretch",
-                                row.old.type === "delete" && "bg-destructive/10",
-                                row.old.type === "empty" && "bg-well/40",
-                                oldSelected && "bg-accent/15",
+                                "group/line flex min-w-0 items-stretch border-l-2",
+                                oldSelected
+                                  ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
+                                  : row.old.type === "delete"
+                                    ? "border-l-destructive/50 bg-destructive/10 hover:bg-destructive/15"
+                                    : row.old.type === "empty"
+                                      ? "border-l-transparent bg-well/40"
+                                      : "border-l-transparent hover:bg-veil/60",
                               )}
                             >
-                              <div className="flex w-5 shrink-0 items-center justify-center select-none">
+                              <div className="flex w-5 shrink-0 items-center justify-center bg-well/35 select-none">
                                 {row.old.lineNumber !== null && (
                                   <LineRangeGutterButton
                                     filePath={file.path}
@@ -685,7 +835,7 @@ function CombinedFileSection({
                                   />
                                 )}
                               </div>
-                              <span className="w-9 shrink-0 select-none border-r border-hairline px-1 text-right text-2xs text-faint tabular-nums">
+                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-2xs text-faint tabular-nums">
                                 {row.old.lineNumber ?? ""}
                               </span>
                               <span className="min-w-0 flex-1 whitespace-pre px-1.5 text-foreground">
@@ -698,13 +848,17 @@ function CombinedFileSection({
                               data-split-side="new"
                               data-selected={newSelected ? "true" : undefined}
                               className={cn(
-                                "group/line flex min-w-0 items-stretch",
-                                row.new.type === "add" && "bg-add/10",
-                                row.new.type === "empty" && "bg-well/40",
-                                newSelected && "bg-accent/15",
+                                "group/line flex min-w-0 items-stretch border-l-2",
+                                newSelected
+                                  ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
+                                  : row.new.type === "add"
+                                    ? "border-l-add/50 bg-add/10 hover:bg-add/15"
+                                    : row.new.type === "empty"
+                                      ? "border-l-transparent bg-well/40"
+                                      : "border-l-transparent hover:bg-veil/60",
                               )}
                             >
-                              <div className="flex w-5 shrink-0 items-center justify-center select-none">
+                              <div className="flex w-5 shrink-0 items-center justify-center bg-well/35 select-none">
                                 {row.new.lineNumber !== null && (
                                   <LineRangeGutterButton
                                     filePath={file.path}
@@ -718,7 +872,7 @@ function CombinedFileSection({
                                   />
                                 )}
                               </div>
-                              <span className="w-9 shrink-0 select-none border-r border-hairline px-1 text-right text-2xs text-faint tabular-nums">
+                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-2xs text-faint tabular-nums">
                                 {row.new.lineNumber ?? ""}
                               </span>
                               <span className="min-w-0 flex-1 whitespace-pre px-1.5 text-foreground">

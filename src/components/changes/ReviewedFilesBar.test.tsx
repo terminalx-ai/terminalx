@@ -89,4 +89,25 @@ describe("ReviewedFilesBar & FileReviewedToggle", () => {
       true,
     );
   });
+
+  it("renders interactive All / Unreviewed / Stale filter controls when onFilterChange is provided", () => {
+    const onFilterChange = vi.fn();
+    render(
+      <ReviewedFilesBar
+        progress={{ reviewedCount: 1, staleCount: 1, totalCount: 3, percent: 33 }}
+        filter="all"
+        onFilterChange={onFilterChange}
+      />,
+    );
+
+    expect(screen.getByTestId("reviewed-filter-all").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("reviewed-filter-unreviewed").textContent).toContain("Unreviewed (2)");
+    expect(screen.getByTestId("reviewed-filter-stale").textContent).toContain("Stale (1)");
+
+    fireEvent.click(screen.getByTestId("reviewed-filter-unreviewed"));
+    expect(onFilterChange).toHaveBeenCalledWith("unreviewed");
+
+    fireEvent.click(screen.getByTestId("reviewed-filter-stale"));
+    expect(onFilterChange).toHaveBeenCalledWith("stale");
+  });
 });

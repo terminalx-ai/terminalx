@@ -70,11 +70,11 @@ export function ExecutionLocation({ provider, name }: { provider: string | null;
   useCloudProviderDescriptors();
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-full border border-hairline px-2 py-0.5 text-2xs text-muted-foreground"
+      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground"
       data-testid="cloud-execution-location"
       title={`Commands run in the cloud workspace ${name} (${providerName(provider)}), not on this computer.`}
     >
-      <Cloud className="size-3" /> Cloud · {providerName(provider)}
+      <Cloud className="size-3 text-faint" /> Cloud · {providerName(provider)}
     </span>
   );
 }
@@ -298,7 +298,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-unified-rpc-target={unified.targetKey}>
       {(cloudTarget || collab.available) && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1" data-testid="cloud-collab-bar">
+        <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-raised/50 px-3 py-1" data-testid="cloud-collab-bar">
           <ParticipantsBar collabKey={key} you={shared} tabLabel={tabLabel} />
           {cloudTarget && (
             <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setSharing(true)}>
@@ -308,7 +308,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         </div>
       )}
       {sharing && cloudTarget && <CloudShareDialog orgId={cloudTarget.organizationId} workspaceId={cloudTarget.workspaceId} name={opened.name} onClose={() => setSharing(false)} />}
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline px-3 py-1" role="tablist">
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto scrollbar-none border-b border-hairline bg-raised/60 px-3 py-1" role="tablist">
         {terminals.map((terminal) => (
           <div key={terminal.id} className="flex items-center" data-testid="cloud-terminal-tab">
             <Button
@@ -380,6 +380,9 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
             </DropdownMenuContent>
           </DropdownMenu>
         )}
+        {(terminals.length > 0 || localTerminals.length > 0 || manage) && (
+          <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-hairline-strong" />
+        )}
         <Button
           size="sm"
           role="tab"
@@ -420,16 +423,16 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         )}
       </div>
       {!connected && (
-        <div className="px-4 py-1 text-xs text-muted-foreground" data-testid="workspace-connection-status">
+        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-xs text-muted-foreground" data-testid="workspace-connection-status">
           {opened.machine ? opened.machine.status : describe(state)}
         </div>
       )}
       {preparingLocal && (
-        <div className="px-4 py-1 text-xs text-muted-foreground" role="status" data-testid="local-terminal-preparing">
+        <div className="border-b border-hairline bg-well/70 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="local-terminal-preparing">
           Preparing to sync files…
         </div>
       )}
-      {error && <p className="px-4 py-1 text-xs text-destructive">Terminal: {error}</p>}
+      {error && <p className="border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Terminal: {error}</p>}
       {/* Terminal views stay mounted across reconnects and view switches:
           they live on the runtime, and their streams resume from the last byte. */}
       <div className={view.kind === "terminal" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
@@ -483,18 +486,18 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       {/* Mounted once first shown, then kept: open files and unsaved text stay. */}
       {filesShown && (
         <div className={view.kind === "files" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          <CloudFilesView workspaceKey={key} name={opened.name} client={client} state={state} active={view.kind === "files"} />
+          <CloudFilesView workspaceKey={key} name={opened.name} client={client} unifiedClient={unified.client} state={state} active={view.kind === "files"} />
         </div>
       )}
       {gitShown && (
         <div className={view.kind === "git" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          <CloudGitView workspaceKey={key} client={client} state={state} active={view.kind === "git"} />
+          <CloudGitView workspaceKey={key} client={client} unifiedClient={unified.client} state={state} active={view.kind === "git"} />
         </div>
       )}
       {/* Only while shown: it reads the workspace's ports on a timer. */}
       {view.kind === "ports" && portsOffered && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <CloudPortsView workspaceKey={key} cloudTarget={cloudTarget} client={client} state={state} connectionId={connection.connectionId?.() ?? null} mayOpen={mayControl} active />
+          <CloudPortsView workspaceKey={key} cloudTarget={cloudTarget} client={client} unifiedClient={unified.client} state={state} connectionId={connection.connectionId?.() ?? null} mayOpen={mayControl} active />
         </div>
       )}
     </div>

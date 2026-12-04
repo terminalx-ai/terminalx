@@ -9,12 +9,13 @@ import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import { SwarmBoardView, type SwarmMessageDraft } from "@/components/orchestration/SwarmBoardView";
 import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
 import {
-  Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock, CornerUpLeft, FileJson, FileText, FolderOpen, Gauge, GitMerge, GitPullRequestClosed, Info, Layers, LoaderCircle, MessageSquare, Network, Pause, Pencil, Play, RotateCw, ScanSearch,
+  Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock, CornerUpLeft, FileJson, FileText, FolderOpen, Gauge, GitBranch, GitMerge, GitPullRequestClosed, Info, Layers, LoaderCircle, MessageSquare, Network, Pause, Pencil, Play, RotateCw, ScanSearch,
   Send, Settings, ShieldAlert, ShieldOff, SkipForward, Sparkles, Square, SquareArrowOutUpRight, Terminal, Trash2, TriangleAlert, Users, X,
 } from "@/icons";
 import { agent as agentApi, errorMessage, fs, orchestration } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import { EFFORT_LABEL, effortChoices, modeLabel, modelForTab, modelLabel, modelOptionText, PERMISSION_MODES, useModels } from "@/lib/models";
 import {
   PLAN_APPROVAL_GATE_ID,
@@ -76,10 +77,10 @@ function useWideBeside(view: HTMLElement | null, column: HTMLElement | null | un
 
 export type RunViewMode = "run" | "swarm" | "dag";
 
-const RUN_VIEW_MODES: readonly { id: RunViewMode; label: string }[] = [
-  { id: "run", label: "Run" },
-  { id: "swarm", label: "Swarm Board" },
-  { id: "dag", label: "Task DAG" },
+const RUN_VIEW_MODES: readonly { id: RunViewMode; label: string; icon: typeof Network }[] = [
+  { id: "run", label: "Run", icon: Network },
+  { id: "swarm", label: "Swarm Board", icon: MessageSquare },
+  { id: "dag", label: "Task DAG", icon: GitBranch },
 ];
 
 /** A session's Run view: the run it leads, or how to start one. `pieceColumn` is the window's right column, beside the
@@ -97,6 +98,7 @@ export function RunView({
   swarmId?: string | null;
   initialMode?: RunViewMode;
 }) {
+  const reduced = useReducedMotion();
   const run = useRun(session.id);
   const activeSwarmId = useActiveSwarmId();
   const effectiveSwarmId = swarmId ?? activeSwarmId;
@@ -116,35 +118,115 @@ export function RunView({
   }, []);
 
   if (run === undefined) return <div role="status" aria-label="Reading the run" className="flex min-h-0 flex-1" data-testid="run-view" />;
+
+  const doneCount = run ? run.pieces.filter((p) => p.state === "done" || p.state === "skipped").length : 0;
+  const pendingGateCount = run
+    ? (run.state === "awaitingApproval" ? 1 : 0) + run.pieces.filter((p) => p.state === "blocked").length
+    : 0;
+  const runStatusDotClass = !run
+    ? null
+    : run.state === "running" || run.state === "verifying" || run.state === "merging"
+      ? cn("bg-accent", !reduced && "animate-pulse-soft")
+      : run.state === "awaitingApproval" || run.state === "needsYou"
+        ? cn("bg-warning", !reduced && "animate-pulse-soft")
+        : run.state === "done"
+          ? "bg-add"
+          : run.state === "failed"
+            ? "bg-destructive"
+            : "bg-faint";
+
   return (
     <div ref={setView} className="@container/run flex min-h-0 flex-1 flex-col bg-chat" data-testid="run-view" data-run-state={run?.state ?? "none"}>
-      <div
-        role="tablist"
-        aria-label="Orchestration view"
-        data-testid="run-view-tabs"
-        className="flex shrink-0 items-center gap-1 border-b border-hairline px-6 py-1.5"
-      >
-        {RUN_VIEW_MODES.map((tab) => {
-          const selected = mode === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              data-testid={`run-view-tab-${tab.id}`}
-              onClick={() => setMode(tab.id)}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                selected
-                  ? "bg-veil-raised text-foreground"
-                  : "text-muted-foreground hover:bg-veil hover:text-foreground",
-              )}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-raised/60 px-6 py-2">
+        <div
+          role="tablist"
+          aria-label="Orchestration view"
+          data-testid="run-view-tabs"
+          className="inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-well p-0.5"
+        >
+          {RUN_VIEW_MODES.map((tab) => {
+            const selected = mode === tab.id;
+            const TabIcon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-testid={`run-view-tab-${tab.id}`}
+                onClick={() => setMode(tab.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  selected
+                    ? "bg-card text-foreground shadow-surface"
+                    : "text-muted-foreground hover:bg-veil-raised/60 hover:text-foreground",
+                )}
+              >
+                <TabIcon aria-hidden className={cn("size-3.5 shrink-0", selected ? "text-accent" : "text-muted-foreground")} />
+                <span>{tab.label}</span>
+                {tab.id === "run" && run && (
+                  <span
+                    data-testid="run-view-tab-run-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
+                  >
+                    {runStatusDotClass && <span aria-hidden className={cn("size-1.5 rounded-full", runStatusDotClass)} />}
+                    {doneCount}/{run.pieces.length}
+                  </span>
+                )}
+                {tab.id === "swarm" && (effectiveSwarmId ? (
+                  <span
+                    data-testid="run-view-tab-swarm-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-add/35 bg-add/10 px-1.5 py-0.5 text-2xs font-medium text-add"
+                  >
+                    <span aria-hidden className={cn("size-1.5 rounded-full bg-add", !reduced && "animate-pulse-soft")} />
+                    Live
+                  </span>
+                ) : run ? (
+                  <span
+                    data-testid="run-view-tab-swarm-badge"
+                    className="rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
+                  >
+                    {run.pieces.length + 1}
+                  </span>
+                ) : null)}
+                {tab.id === "dag" && run && (
+                  pendingGateCount > 0 ? (
+                    <span
+                      data-testid="run-view-tab-dag-badge"
+                      className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-warning"
+                    >
+                      <span aria-hidden className={cn("size-1.5 rounded-full bg-warning", !reduced && "animate-pulse-soft")} />
+                      {pendingGateCount} {pendingGateCount === 1 ? "gate" : "gates"}
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="run-view-tab-dag-badge"
+                      className="rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
+                    >
+                      {run.pieces.length}
+                    </span>
+                  )
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {(run || effectiveSwarmId) && (
+          <div className="hidden items-center gap-2 text-2xs text-muted-foreground @[640px]/run:flex">
+            {effectiveSwarmId ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-add/30 bg-add/10 px-2 py-0.5 font-medium text-add">
+                <span aria-hidden className={cn("size-1.5 rounded-full bg-add", !reduced && "animate-pulse-soft")} />
+                Live swarm connected
+              </span>
+            ) : run ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-card px-2 py-0.5 text-muted-foreground">
+                {runStatusDotClass && <span aria-hidden className={cn("size-1.5 rounded-full", runStatusDotClass)} />}
+                <span>{RUN_STATE_LABEL[run.state]}</span>
+              </span>
+            ) : null}
+          </div>
+        )}
       </div>
       {mode === "run" && (
         run ? <RunBoard key={run.id} run={run} lead={session} onShowChat={onShowChat} column={wide ? pieceColumn ?? null : null} /> : <NoRun session={session} onShowChat={onShowChat} />
@@ -246,9 +328,19 @@ function RunTaskDagPanel({ run }: { run: Run | null }) {
     return (
       <div
         data-testid="run-dag-empty"
-        className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground"
+        className="flex min-h-0 flex-1 items-center justify-center p-6"
       >
-        Plan or start an orchestration run to inspect its Task DAG and decision gates.
+        <div className="flex max-w-sm flex-col items-center gap-2.5 rounded-xl border border-dashed border-hairline bg-card/60 p-8 text-center">
+          <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-muted-foreground shadow-surface">
+            <GitBranch aria-hidden className="size-4" />
+          </span>
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">No task DAG yet</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Plan or start an orchestration run to inspect its Task DAG and decision gates.
+            </p>
+          </div>
+        </div>
       </div>
     );
   }

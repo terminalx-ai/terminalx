@@ -109,4 +109,35 @@ describe("ImageRegionAnnotator", () => {
 
     expect(screen.queryByTestId("region-pin-1")).toBeNull();
   });
+
+  it("shows live drag coordinates, selected region popover preview, and clears all annotations", () => {
+    render(
+      <ImageRegionAnnotator
+        src="data:image/png;base64,iVBORw0KGgo="
+        imageId="modal.png"
+        naturalWidth={800}
+        naturalHeight={400}
+      />,
+    );
+    const overlay = screen.getByTestId("image-region-overlay");
+    mockOverlayBounds(overlay);
+
+    // During drag, live coordinate readout appears.
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 40, clientY: 20 });
+    fireEvent.mouseMove(overlay, { clientX: 160, clientY: 100 });
+    expect(screen.getByTestId("region-draft-rect")).toBeTruthy();
+    expect(screen.getByTestId("region-draft-coords")).toBeTruthy();
+    fireEvent.mouseUp(overlay, { clientX: 160, clientY: 100 });
+
+    // Adding a label/note surfaces the compact floating preview popover for the selected pin.
+    fireEvent.change(screen.getByRole("textbox", { name: "Label for region #1" }), {
+      target: { value: "CTA Button" },
+    });
+    expect(screen.getByTestId("region-popover-1").textContent).toContain("CTA Button");
+
+    // Clear removes all regions.
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByTestId("region-pin-1")).toBeNull();
+    expect(screen.queryByTestId("image-region-list")).toBeNull();
+  });
 });

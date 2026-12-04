@@ -3,6 +3,7 @@
  * `SwarmBoardView` (PRO-616 / PRO-624).
  */
 
+import { CircleAlert, LoaderCircle, MessageSquare, RotateCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import {
   SwarmBoardView,
@@ -11,6 +12,7 @@ import {
   type SwarmMessageDraft,
 } from "@/components/orchestration/SwarmBoardView";
 import { cn } from "@/lib/cn";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { useLiveSwarmBoard } from "@/lib/swarmClient";
 
@@ -29,8 +31,10 @@ export function LiveSwarmBoard({
   onSelectWorker,
   className,
 }: LiveSwarmBoardProps) {
+  const reduced = useReducedMotion();
   const {
     state,
+    snapshot,
     overview,
     hostStats,
     loading,
@@ -48,12 +52,25 @@ export function LiveSwarmBoard({
       <div
         data-testid="live-swarm-empty"
         className={cn(
-          "flex h-full items-center justify-center rounded-xl border border-dashed border-hairline p-6 text-xs text-muted-foreground",
+          "flex h-full items-center justify-center rounded-xl border border-dashed border-hairline bg-card/60 p-8 text-center",
           className,
         )}
       >
-        Start a swarm with <code className="mx-1 font-mono text-foreground">/swarm &lt;goal&gt;</code>{" "}
-        to open the live board.
+        <div className="flex max-w-sm flex-col items-center gap-2.5">
+          <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-muted-foreground shadow-surface">
+            <MessageSquare aria-hidden className="size-4" />
+          </span>
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">No live swarm running</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Start a swarm with{" "}
+              <code className="mx-0.5 rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                /swarm &lt;goal&gt;
+              </code>{" "}
+              to open the live board.
+            </p>
+          </div>
+        </div>
       </div>
     );
   }
@@ -63,11 +80,18 @@ export function LiveSwarmBoard({
       <div
         data-testid="live-swarm-loading"
         className={cn(
-          "flex h-full items-center justify-center rounded-xl border border-hairline bg-background p-6 text-xs text-muted-foreground",
+          "flex h-full items-center justify-center rounded-xl border border-hairline bg-card p-8 text-xs text-muted-foreground shadow-card",
           className,
         )}
       >
-        Connecting to live swarm board…
+        <div className="flex items-center gap-2.5 rounded-lg border border-hairline bg-well/60 px-3.5 py-2">
+          <span
+            aria-hidden
+            className={cn("size-2 rounded-full bg-accent", !reduced && "animate-pulse-soft")}
+          />
+          <LoaderCircle aria-hidden className={cn("size-3.5 text-accent", !reduced && "animate-spin")} />
+          <span>Connecting to live swarm board…</span>
+        </div>
       </div>
     );
   }
@@ -77,12 +101,19 @@ export function LiveSwarmBoard({
       <div
         data-testid="live-swarm-error"
         className={cn(
-          "flex h-full flex-col items-center justify-center gap-2 rounded-xl border border-destructive/30 bg-destructive/5 p-6 text-center text-xs text-destructive",
+          "flex h-full flex-col items-center justify-center gap-3 rounded-xl border border-destructive/30 bg-card p-8 text-center shadow-card",
           className,
         )}
       >
-        <p>{error}</p>
+        <span className="flex size-9 items-center justify-center rounded-lg border border-destructive/30 bg-destructive/10 text-destructive">
+          <CircleAlert aria-hidden className="size-4" />
+        </span>
+        <div className="max-w-sm space-y-1">
+          <p className="text-xs font-semibold text-foreground">Unable to connect to swarm board</p>
+          <p className="text-xs text-destructive">{error}</p>
+        </div>
         <Button size="xs" variant="outline" onClick={() => void refresh()}>
+          <RotateCw aria-hidden />
           Retry
         </Button>
       </div>
@@ -117,6 +148,8 @@ export function LiveSwarmBoard({
       hostStats={hostStats}
       initialTab={initialTab}
       currentHandle={currentHandle}
+      tasks={snapshot?.tasks}
+      isLive
       onSendMessage={handleSendMessage}
       onMarkRead={markRead}
       onSelectWorker={onSelectWorker}

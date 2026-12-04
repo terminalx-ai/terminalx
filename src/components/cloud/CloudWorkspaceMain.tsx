@@ -35,6 +35,8 @@ import { computerColorCss, computerNameOf } from "@/lib/computerIdentity";
 import { managesOrganization } from "@/lib/multiOrg";
 import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 import { WindowControls } from "@/components/layout/WindowControls";
+import { cn } from "@/lib/cn";
+import { useReducedMotion } from "@/lib/reducedMotion";
 
 const UNRESPONSIVE_DELAY_MS = 15_000;
 const NOT_CONNECTED: WorkspaceConnectionState = { state: "idle" };
@@ -61,6 +63,7 @@ function inspectable(item: CloudWorkspaceListItem): boolean {
  * and stays stopped until Resume is pressed.
  */
 export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar }: { workspaceKey: string; sidebarOpen: boolean; onToggleSidebar: () => void }) {
+  const reducedMotion = useReducedMotion();
   const catalog = useCloudCatalog();
   const sections = useOrganizationVisibility();
   const parsed = parseCloudWorkspaceKey(workspaceKey);
@@ -234,7 +237,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip" data-testid="cloud-workspace-main">
       <header
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline px-2"
+        className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline bg-background/95 px-2"
         style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
       >
         {!sidebarOpen && (
@@ -288,13 +291,13 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       {item && diagnosticsOffered && (activeHealthAction === "diagnostics" || activeHealthAction === "start-diagnostics") &&
         <CloudDiagnosticsDialog request={{ orgId: item.workspace.orgId, workspaceId: item.workspace.id }} onClose={() => setHealthAction(null)} />}
       {stopped && !startResuming && (
-        <div className="shrink-0 border-b border-hairline bg-well px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
+        <div className="shrink-0 border-b border-hairline bg-well/80 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
           Stopped. Saved agent conversations are shown; nothing runs until you resume it.
           {saved && <span data-testid="cloud-last-saved"> {saved}</span>}
         </div>
       )}
       {member && item && parsed && <CloudResourceNotice workspaceKey={cloudWorkspaceKey(parsed.orgId, parsed.workspaceId)} manage={state.state === "connected" && state.authority === "manage"} />}
-      {error && <p role="alert" className="shrink-0 px-4 py-1 text-xs text-destructive">Could not open this workspace. {error} <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></p>}
+      {error && <p role="alert" className="shrink-0 border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Could not open this workspace. {error} <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></p>}
       {!member ? (
         <Centered>
           <span className="flex flex-col items-center gap-2">
@@ -310,7 +313,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         <Centered>This cloud workspace was deleted, or you no longer have access to it.</Centered>
       ) : !item ? (
         <Centered>
-          <Loader2 className="mr-2 size-4 animate-spin" /> Loading the workspace…
+          <Loader2 className={cn("mr-2 size-4", !reducedMotion && "animate-spin")} /> Loading the workspace…
         </Centered>
       ) : deleting ? (
         <div className="p-4">
@@ -331,7 +334,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       ) : (
         !error && !startFailure && !startResuming && (
           <Centered>
-            <Loader2 className="mr-2 size-4 animate-spin" /> Checking the workspace…
+            <Loader2 className={cn("mr-2 size-4", !reducedMotion && "animate-spin")} /> Checking the workspace…
           </Centered>
         )
       )}

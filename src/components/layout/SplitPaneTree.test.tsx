@@ -179,4 +179,104 @@ describe("SplitPaneTree", () => {
     expect(screen.getByText("pane-diff-1")).toBeTruthy();
     expect(screen.getAllByRole("separator")).toHaveLength(2);
   });
+
+  it("resets split ratio to 50/50 on divider double-click and shows live ratio pill while dragging", () => {
+    function Harness() {
+      const [state, setState] = useState<PaneTreeState>(() =>
+        splitPane(
+          createPaneTree(createPaneLeaf("chat-1", "chat", { title: "Chat" })),
+          "chat-1",
+          "horizontal",
+          createPaneLeaf("term-1", "terminal", { title: "Terminal" }),
+          { splitId: "split-root", ratio: 0.7 },
+        ),
+      );
+      return (
+        <SplitPaneTree
+          state={state}
+          onChange={(next) => {
+            if (next) setState(next);
+          }}
+          renderPane={(leaf) => <div>{leaf.id}</div>}
+        />
+      );
+    }
+
+    const { container } = render(<Harness />);
+    const splitEl = container.querySelector("[data-split-id='split-root']") as HTMLDivElement;
+    vi.spyOn(splitEl, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 600,
+      width: 1000,
+      height: 600,
+      toJSON: () => ({}),
+    });
+
+    const handle = screen.getByRole("separator", { name: "Resize horizontal split" });
+    expect(handle.getAttribute("aria-valuenow")).toBe("70");
+
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 600, clientY: 100 });
+    expect(screen.getByTestId("split-ratio-pill-split-root").textContent).toBe("60% / 40%");
+
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 600, clientY: 100 });
+    expect(screen.queryByTestId("split-ratio-pill-split-root")).toBeNull();
+
+    fireEvent.doubleClick(handle);
+    expect(handle.getAttribute("aria-valuenow")).toBe("50");
+  });
+
+  it("supports pane swapping, zoomed-pane restore banner, and focus transition rim flash", () => {
+    function Harness() {
+      const [state, setState] = useState<PaneTreeState>(() => buildThreePaneState());
+      return (
+        <SplitPaneTree
+          state={state}
+          onChange={(next) => {
+            if (next) setState(next);
+          }}
+          renderPane={(leaf, ctx) => (
+            <div>
+              <span>{`body-${leaf.id}`}</span>
+              <button type="button" onClick={ctx.onSwapNext}>
+                {`swap-${leaf.id}`}
+              </button>
+              <button type="button" onClick={ctx.onToggleZoom}>
+                {`zoom-${leaf.id}`}
+              </button>
+            </div>
+          )}
+        />
+      );
+    }
+
+    const { container } = render(<Harness />);
+    const paneOrder = () =>
+      [...container.querySelectorAll("[data-pane-id]")].map((el) => el.getAttribute("data-pane-id"));
+
+    expect(paneOrder()).toEqual(["chat-1", "term-1", "diff-1"]);
+
+    // Focus transition onto chat-1 triggers the calm rim flash overlay.
+    const chatPane = container.querySelector("[data-pane-id='chat-1']")!;
+    fireEvent.mouseDown(chatPane);
+    expect(chatPane.getAttribute("data-pane-focused")).toBe("true");
+    expect(chatPane.querySelector("[data-pane-focus-flash='true']")).toBeTruthy();
+
+    // Swap chat-1 with next leaf (term-1).
+    fireEvent.click(screen.getByRole("button", { name: "swap-chat-1" }));
+    expect(paneOrder()).toEqual(["term-1", "chat-1", "diff-1"]);
+
+    // Zoom chat-1 -> zoomed banner reports 2 hidden panes and restores full layout on click.
+    fireEvent.click(screen.getByRole("button", { name: "zoom-chat-1" }));
+    const banner = screen.getByTestId("split-pane-zoom-banner");
+    expect(banner.textContent).toContain("Chat");
+    expect(banner.textContent).toContain("2 panes hidden");
+
+    fireEvent.click(screen.getByTestId("split-pane-zoom-restore"));
+    expect(screen.queryByTestId("split-pane-zoom-banner")).toBeNull();
+    expect(paneOrder()).toEqual(["term-1", "chat-1", "diff-1"]);
+  });
 });

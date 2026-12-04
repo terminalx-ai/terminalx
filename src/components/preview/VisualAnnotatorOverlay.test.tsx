@@ -20,6 +20,14 @@ const SAMPLE_TARGET: ElementAnnotationTarget = {
   rect: { x: 100, y: 80, width: 140, height: 36 },
 };
 
+const TOP_EDGE_TARGET: ElementAnnotationTarget = {
+  ...SAMPLE_TARGET,
+  componentName: "TopNavBar",
+  source: { fileName: "src/components/TopNavBar.tsx", lineNumber: 12, columnNumber: 2 },
+  selector: "header.top-nav",
+  rect: { x: 0, y: 4, width: 420, height: 40 },
+};
+
 describe("VisualAnnotatorOverlay (PRO-615)", () => {
   it("highlights hovered React components, saves notes, and emits exact ComponentName (file:line) blocks to prompt", async () => {
     const inspectPoint = vi.fn(async () => SAMPLE_TARGET);
@@ -100,5 +108,45 @@ describe("VisualAnnotatorOverlay (PRO-615)", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("flips floating component tag below top-edge targets and opens editor when clicking a saved pin", async () => {
+    const onEmitToPrompt = vi.fn();
+    render(
+      <VisualAnnotatorOverlay
+        active
+        inspectPoint={() => TOP_EDGE_TARGET}
+        onEmitToPrompt={onEmitToPrompt}
+      />,
+    );
+
+    const stage = screen.getByTestId("visual-annotator-stage");
+    fireEvent.mouseMove(stage, { clientX: 20, clientY: 12 });
+    const tag = await screen.findByTestId("visual-annotator-floating-tag");
+    expect(tag.className).toContain("top-full");
+
+    // Save annotation via Enter key
+    fireEvent.click(stage, { clientX: 20, clientY: 12 });
+    const input = await screen.findByTestId("visual-annotator-note-input");
+    fireEvent.change(input, { target: { value: "Tighten navbar height" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByTestId("visual-annotator-editor")).toBeNull();
+
+    // Clicking the numbered pin re-opens the editor for that annotation
+    const pin = screen.getByTestId("visual-annotator-pin-1");
+    fireEvent.click(pin);
+    const editInput = (await screen.findByTestId(
+      "visual-annotator-note-input",
+    )) as HTMLTextAreaElement;
+    expect(editInput.value).toBe("Tighten navbar height");
+    fireEvent.change(editInput, { target: { value: "Tighten navbar height to 40px" } });
+    fireEvent.keyDown(editInput, { key: "Enter" });
+    expect(screen.getByTestId("visual-annotator-item-1").textContent).toContain(
+      "Tighten navbar height to 40px",
+    );
+
+    // Cmd/Ctrl+Enter emits saved annotations when no draft is open
+    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(onEmitToPrompt).toHaveBeenCalledTimes(1));
   });
 });

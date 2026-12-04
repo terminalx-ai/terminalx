@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { cloudGitSource, desktopGitIdentity } from "@/lib/gitSource";
 import { repositoryLabel } from "@/lib/cloudLifecycle";
+import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { useMachinePlace } from "./workspacePlace";
 
 type Panel = "repo" | "pr";
@@ -32,11 +33,14 @@ type Panel = "repo" | "pr";
 export function CloudGitView({
   workspaceKey,
   client,
+  unifiedClient = null,
   state,
   active,
 }: {
   workspaceKey: string;
   client: WorkspaceRpcClient;
+  /** Unified `WorkspaceRpcClient` bridged via `createCloudViewBridge` (PRO-614). */
+  unifiedClient?: UnifiedWorkspaceRpcClient | null;
   state: WorkspaceConnectionState;
   active: boolean;
 }) {
@@ -100,16 +104,16 @@ export function CloudGitView({
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
   return (
-    <div className="flex min-h-0 flex-1" data-testid="cloud-git">
+    <div className="flex min-h-0 flex-1" data-testid="cloud-git" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-raised/60 px-3 py-1.5">
           <GitBranch className="size-3.5 text-muted-foreground" />
           {repositories && repositories.length > 1 ? (
             <select
               aria-label="Repository"
               value={selected ?? ""}
               onChange={(event) => setSelected(event.target.value || null)}
-              className="h-7 rounded-md border border-hairline bg-transparent px-1 font-mono text-xs outline-none focus:border-ring"
+              className="h-7 rounded-md border border-hairline bg-well px-2 font-mono text-xs outline-none focus:border-ring focus:ring-2 focus:ring-ring/20"
             >
               <option value="">Choose a repository…</option>
               {repositories.map((repo) => (
@@ -160,7 +164,7 @@ export function CloudGitView({
           </div>
         )}
       </div>
-      <aside className="w-64 shrink-0 overflow-y-auto border-l border-hairline scrollbar-thin">
+      <aside className="w-64 shrink-0 overflow-y-auto border-l border-hairline bg-raised/35 scrollbar-thin">
         <UnpublishedWork client={client} active={active && connected} generation={generation} tick={tick} />
       </aside>
     </div>
@@ -281,7 +285,7 @@ export function UnpublishedWork({ client, active, generation, tick }: { client: 
       {generation && facts === null && <p className="text-muted-foreground">{machine ? `The TerminalX on ${machine.name} does not report unpublished work.` : "This workspace's runtime does not report unpublished work."}</p>}
       {facts && atRisk.length === 0 && facts.repositories.length > 0 && <p className="text-muted-foreground">Everything is committed and pushed.</p>}
       {atRisk.map((repo) => (
-        <div key={repo.path} className="rounded-md bg-warning/10 px-2 py-1.5" data-testid="cloud-unpublished-repo">
+        <div key={repo.path} className="rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2" data-testid="cloud-unpublished-repo">
           <div className="font-mono">
             {repositoryLabel(repo)}
             {repo.branch ? ` · ${repo.branch}` : ""}
