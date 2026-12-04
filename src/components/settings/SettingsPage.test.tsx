@@ -223,8 +223,7 @@ describe("Settings search", () => {
     fireEvent.change(search(), { target: { value: "worktreeinclude" } });
     fireEvent.click(screen.getByRole("row", { name: /Files to copy/ }));
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Projects");
-    const navigation = screen.getByRole("navigation", { name: "Settings sections" });
-    expect(within(navigation).getByRole("group", { name: "Projects" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Projects" })).toBeTruthy();
     expect(screen.getByText("Choose a project to view its settings.")).toBeTruthy();
   });
 
@@ -467,9 +466,10 @@ describe("the section Settings opens on", () => {
     expect(screen.getAllByRole("button").filter((button) => button.getAttribute("aria-current") === "page")).toHaveLength(1);
   });
 
-  it("is the section asked for, with that one selected", () => {
+  it("is the section asked for, with its owning primary tab selected", () => {
     render(<SettingsPage initialTab="agents" onBack={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Agents" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Models" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("tab", { name: "Agents" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBeNull();
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Agents");
   });
@@ -534,15 +534,49 @@ describe("Usage auto-refresh interval", () => {
   });
 });
 
-describe("grouped settings navigation and row links (PRO-123)", () => {
-  it("shows all four navigation groups and keeps their section destinations", () => {
-    render(<SettingsPage onBack={vi.fn()} />);
+describe("9-tab centered Onyx Settings modal and row links", () => {
+  it("renders a centered 24px-radius modal with all 9 primary tabs and closes on backdrop click", () => {
+    const onBack = vi.fn();
+    render(<SettingsPage onBack={onBack} />);
+    const modal = screen.getByTestId("settings-modal");
+    expect(modal.className).toContain("rounded-[24px]");
+    expect(modal.className).toContain("max-w-[960px]");
+
     const nav = within(screen.getByRole("navigation", { name: "Settings sections" }));
-    for (const group of ["Personal", "Agents & environment", "Projects & organizations", "More"]) expect(nav.getByRole("group", { name: group })).toBeTruthy();
-    expect(within(nav.getByRole("group", { name: "Personal" })).getByRole("button", { name: "Appearance" })).toBeTruthy();
-    // PRO-464: Projects and Organizations are one closed row each under one heading.
-    const both = within(nav.getByRole("group", { name: "Projects & organizations" }));
-    for (const name of [/^Projects/, /^Organizations/]) expect(both.getByRole("button", { name }).getAttribute("aria-expanded")).toBe("false");
+    const labels = nav.getAllByRole("button").map((button) => button.textContent);
+    expect(labels).toEqual([
+      "General",
+      "Application",
+      "Appearance",
+      "Shortcuts",
+      "Models",
+      "Browser",
+      "Project",
+      "Conversations",
+      "Account",
+    ]);
+
+    // Switching to Browser and Conversations renders their dedicated calm settings panes.
+    fireEvent.click(nav.getByRole("button", { name: "Browser" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Browser" })).toBeTruthy();
+    expect(screen.getByTestId("browser-settings-tab")).toBeTruthy();
+
+    fireEvent.click(nav.getByRole("button", { name: "Conversations" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Conversations" })).toBeTruthy();
+    expect(screen.getByTestId("conversations-settings-tab")).toBeTruthy();
+
+    // Clicking the outer dimmed scrim closes the modal.
+    fireEvent.click(screen.getByRole("main", { name: "Settings" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Experimental (including Bots) and Advanced accessible under General", () => {
+    render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Experimental" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Experimental" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Bots" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Advanced" })).toBeTruthy();
   });
 
   it("opens and focuses a row, keeps manual navigation, and handles a repeated request", () => {
@@ -641,14 +675,13 @@ describe("light/dark shortcut hints", () => {
 
 // PRO-463, design 09.44: Stats & usage is a page of Settings, in Personal after Machines.
 describe("Settings · Stats & usage", () => {
-  it("is listed after Machines, draws its title and Refresh at the top, and is wider than the other pages", async () => {
+  it("lives under Models, draws its title and Refresh at the top, and is wider than the other pages", async () => {
     const state = { scope: "test", generation: 1, snapshot: null, refreshing: false, error: null };
     vi.spyOn(api, "statsUsageSnapshot").mockResolvedValue(state as never);
     vi.spyOn(api, "statsUsageRefresh").mockResolvedValue(state as never);
     render(<TooltipProvider><SettingsPage initialTab="stats" onBack={vi.fn()} /></TooltipProvider>);
-    const menu = screen.getByRole("group", { name: "Personal" });
-    const items = within(menu).getAllByRole("button").map((button) => button.textContent);
-    expect(items.indexOf("Stats & usage")).toBe(items.indexOf("Machines") + 1);
+    expect(screen.getByRole("button", { name: "Models" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("tab", { name: "Stats & usage" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { level: 2, name: "Stats & usage" })).toBeTruthy();
     expect(screen.getByText(SETTINGS_SECTIONS.stats.subtitle)).toBeTruthy();
     const refresh = await screen.findByRole("button", { name: "Refresh local analytics" });

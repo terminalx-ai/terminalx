@@ -123,16 +123,16 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
       ? cloneElement(control, { "aria-labelledby": labelId })
       : control;
     return <div {...anchor} className="group/setting min-w-0 outline-none">
-      <div className={cn(SETTING_ROW_CLASS, disabled && "opacity-60")}>
+      <div className={cn(SETTING_ROW_CLASS, "gap-2 py-4", disabled && "opacity-60")}>
         <div className={cn("flex gap-4", stacked ? "flex-col" : "items-center justify-between")}>
           <div className="min-w-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-foreground">
               <span id={labelId} className="min-w-0">{label}</span>
               {accessory}
               {titleAccessory}
               {!definition.hideRowMenu && <SettingRowActions id={definition.id as SettingId} title={definition.title} label={label} userKeys={keys.length ? keys : undefined} />}
             </div>
-            {description && <div className="text-xs leading-relaxed text-muted-foreground">{description}</div>}
+            {description && <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</div>}
           </div>
           <div className={cn(stacked ? "" : "shrink-0")}>{labelledControl}</div>
         </div>
