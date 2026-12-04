@@ -19,6 +19,7 @@ it.each(["TerminalX", "TerminalX Dev", "TerminalX Legacy"])("uses the build name
   mocks.name = name;
   render(<EmptyView branded guidance="Welcome" />);
   expect(await screen.findByRole("heading", { level: 1, name })).toBeTruthy();
+  expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
 });
 
 it("opens the existing project and new-session flows in keyboard order", async () => {

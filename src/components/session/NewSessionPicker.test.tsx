@@ -17,6 +17,8 @@ function PickerHarness({ cwd, harness = "claude" }: { cwd: string | null; harnes
   return (
     <div data-composer-box>
       {picker.menu}
+      <button type="button" onClick={picker.startSlash}>Slash</button>
+      <button type="button" onClick={picker.startMention}>Mention</button>
       <textarea
         ref={ref}
         aria-label="Prompt"
@@ -99,5 +101,21 @@ describe("useNewSessionPicker (PRO-208)", () => {
     await waitFor(() => {
       expect(invoke.mock.calls.filter(([c, a]) => c === "search_files" && (a as { cwd?: string })?.cwd === "/repo-beta")).toHaveLength(1);
     });
+  });
+
+  it("opens slash commands at index 0 via startSlash on empty and non-empty drafts", async () => {
+    render(<PickerHarness cwd="/repo-alpha" />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    fireEvent.click(screen.getByRole("button", { name: "Slash" }));
+    expect(box.value).toBe("/");
+    expect(await screen.findByRole("option", { name: /\/review/ })).toBeTruthy();
+
+    fireEvent.change(box, { target: { value: "fix tests", selectionStart: 9 } });
+    fireEvent.click(screen.getByRole("button", { name: "Slash" }));
+    expect(box.value).toBe("/fix tests");
+    expect(await screen.findByRole("option", { name: /\/review/ })).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(box.value).toBe("/review fix tests"));
   });
 });

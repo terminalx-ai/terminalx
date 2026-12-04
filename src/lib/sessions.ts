@@ -492,7 +492,7 @@ export function openCloudWorkspace(key: string) {
   set({ selectedCloudWorkspace: key, selectedSessionId: null, view: "welcome", newSessionPreset: null, selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
 }
 
-/** Open the new-session form for a cloud project, as the project row's `+` does. */
+/** Open the full-screen new-session composer for a cloud project, as the project row's `+` does. */
 export function startCloudSessionIn(projectKey: string) {
   // Every way into the cloud new-session form passes here. A member (or an
   // account whose role is not known yet) only focuses the project: the form
@@ -502,7 +502,7 @@ export function startCloudSessionIn(projectKey: string) {
     return;
   }
   set({
-    newSessionReturn: returnHere(),
+    newSessionReturn: null,
     selectedCloudProject: projectKey,
     selectedSessionId: null,
     view: "new",
@@ -514,13 +514,13 @@ export function startCloudSessionIn(projectKey: string) {
 }
 
 /**
- * Run the new-session form on a paired machine (PRO-348), from its "Where it
- * runs" menu, an issue or a handoff: the same form, with the project, branch
- * and agents of that machine. `projectId` null lets the form choose.
+ * Run the full-screen new-session composer on a paired machine (PRO-348), from
+ * its "Where it runs" menu, an issue or a handoff: the same form, with the
+ * project, branch and agents of that machine. `projectId` null lets the form choose.
  */
 export function startMachineSessionIn(machineId: string, projectId: string | null) {
   set({
-    newSessionReturn: returnHere(),
+    newSessionReturn: null,
     selectedSessionId: null,
     view: "new",
     machineSessionPreset: { machineId, projectId },
@@ -538,9 +538,9 @@ export function selectProjectInSidebar(path: string | null) {
   focusProject(path, { navigationVersion: state.navigationVersion + 1, ...(!state.selectedSessionId && state.view === "new" ? { newSessionPreset: null } : {}) });
 }
 
-/** Open the new-session form for a project, optionally inside one of its workspaces. */
+/** Open the full-screen new-session view for a project, optionally inside one of its workspaces. */
 export function startSessionIn(projectPath: string, cwd: string | null, fromBranch?: string) {
-  focusProject(projectPath, { newSessionReturn: returnHere(), selectedSessionId: null, view: "new", newSessionSectionId: null, newSessionPreset: { projectPath, cwd, ...(fromBranch ? { fromBranch } : {}) }, lastProject: projectPath, navigationVersion: state.navigationVersion + 1, selectedAutomationId: null });
+  focusProject(projectPath, { newSessionReturn: null, selectedSessionId: null, view: "new", newSessionSectionId: null, newSessionPreset: { projectPath, cwd, ...(fromBranch ? { fromBranch } : {}) }, lastProject: projectPath, navigationVersion: state.navigationVersion + 1, selectedAutomationId: null });
 }
 
 /** New session in a project, opened on Start from a branch, issue or PR (the project menu's ⇧⌘N item). */
@@ -599,11 +599,16 @@ function returnHere(): State["newSessionReturn"] {
   return state.loaded ? { sessionId: state.selectedSessionId, view: state.view } : null;
 }
 
-/** "New session" (⌘N, the + buttons): the form, as a dialog over what is shown now. */
-export function openNewSession(startFrom = false) {
-  const back = returnHere();
+/** "New session" (⌘N, the + buttons): navigate directly to the full-screen new-session view by default. */
+export function openNewSession(startFrom = false, options?: { modal?: boolean }) {
+  const back = options?.modal ? returnHere() : null;
   selectSession(null);
   set({ newSessionReturn: back, startFromRequest: startFrom ? state.startFromRequest + 1 : 0 });
+}
+
+/** Opt-in overlay dialog entry point kept intact for secondary callers that request modal mode explicitly. */
+export function openNewSessionDialog(startFrom = false) {
+  openNewSession(startFrom, { modal: true });
 }
 
 /** Close the new-session dialog: back to the session or view it was opened over. */
@@ -728,15 +733,13 @@ export async function startChat(place?: { projectPath: string; cwd?: string; fro
     startSessionIn(project.path, place.cwd ?? null, place.fromBranch);
     return;
   }
-  const back = returnHere();
   selectSession(null);
-  set({ newSessionReturn: back, newSessionChat: true });
+  set({ newSessionReturn: null, newSessionChat: true });
 }
 
 export function startSessionInSection(sectionId: string) {
-  const back = returnHere();
   selectSession(null);
-  set({ newSessionReturn: back, newSessionChat: true, newSessionSectionId: sectionId });
+  set({ newSessionReturn: null, newSessionChat: true, newSessionSectionId: sectionId });
 }
 
 export async function removeProject(path: string) {

@@ -1132,3 +1132,32 @@ describe("repository default base branch (PRO-181)", () => {
     })));
   });
 });
+
+describe("full-screen Home / New Session layout", () => {
+  it("renders the subtle top radial glow, calm heading, 20px composer card, and inline +, /, @ triggers", async () => {
+    const { container } = render(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+
+    expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "What should we work on?" })).toBeTruthy();
+    const card = container.querySelector("[data-composer-box]");
+    expect(card?.className).toContain("rounded-[20px]");
+
+    expect(screen.getByTestId("project-chip")).toBeTruthy();
+    expect(screen.getByTestId("agent-menu")).toBeTruthy();
+    expect(screen.getByTestId("new-session-add-context")).toBeTruthy();
+    expect(screen.getByTestId("new-session-slash-trigger")).toBeTruthy();
+    expect(screen.getByTestId("new-session-mention-trigger")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("new-session-slash-trigger"));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/");
+
+    fireEvent.click(screen.getByTestId("new-session-mention-trigger"));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/ @");
+  });
+
+  it("omits the full-screen radial glow and heading when rendered inside the opt-in modal dialog", () => {
+    render(<NewSessionView modal onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+    expect(screen.queryByTestId("home-radial-glow")).toBeNull();
+    expect(screen.queryByTestId("new-session-heading")).toBeNull();
+  });
+});

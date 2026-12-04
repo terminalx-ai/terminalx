@@ -23,11 +23,11 @@ export function WelcomeScreen() {
   return (
     <EmptyView branded guidance={store.sessions.length ? "Select a session from the sidebar to begin." : "Add a project to begin."}>
       <div className="mx-auto mt-8 flex max-w-sm flex-col justify-center gap-3 @sm:flex-row">
-        <Button variant="secondary" disabled={busy} onClick={() => void addProject()}><FolderOpen aria-hidden /> Add Project</Button>
-        <Button variant="accent" onClick={() => openNewSession()}><Plus aria-hidden /> New session</Button>
+        <Button variant="secondary" className="rounded-full px-4" disabled={busy} onClick={() => void addProject()}><FolderOpen aria-hidden /> Add Project</Button>
+        <Button variant="accent" className="rounded-full px-4" onClick={() => openNewSession()}><Plus aria-hidden /> New session</Button>
       </div>
       {error && <p role="alert" className="mt-3 text-center text-sm text-destructive">{error}</p>}
-      <dl aria-label="Keyboard shortcuts" className="mx-auto mt-8 grid max-w-sm grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 text-xs text-muted-foreground">
+      <dl aria-label="Keyboard shortcuts" className="mx-auto mt-8 grid max-w-sm grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 rounded-[20px] border border-hairline-strong bg-card/80 px-5 py-4 text-xs text-muted-foreground">
         {SHORTCUTS.filter((id) => keymap[id].length).map((id) => (
           <ShortcutRow key={id} id={id} bindings={keymap[id]} />
         ))}

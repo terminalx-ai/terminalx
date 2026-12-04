@@ -4,7 +4,7 @@ import { getName } from "@tauri-apps/api/app";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { BYPASS_MODE, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, pickerMode } from "@terminalx/portable/agentSettings";
 import appMark from "../../../src-tauri/icons/128x128.png";
-import { ArrowUpRight, BookOpen, Check, ChevronsUpDown, Folder, FolderGit2, FolderOpen, Keyboard, Loader2, MousePointerClick, Zap, type LucideIcon } from "@/icons";
+import { ArrowUpRight, BookOpen, Check, ChevronsUpDown, Folder, FolderGit2, FolderOpen, Keyboard, Loader2, MousePointerClick, Plus, Zap, type LucideIcon } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AgentSetupCard, ReadyBadge } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
@@ -23,11 +23,15 @@ import { START_ACTIONS, attachProject, openRecentProject, projectStart, projectS
 import { repoFile } from "@/lib/repo";
 import { homeShort, useHome } from "@/lib/homePath";
 import { ago } from "@/lib/time";
-import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
+import { openNewSession, refreshHarnesses, useSessionStore } from "@/lib/sessions";
 import type { HarnessInfo } from "@/types/session";
 
 const ICONS: Record<StartAction["id"], LucideIcon> = { local: FolderOpen, github: FolderGit2, quick: Zap };
 const MOVES: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+/** Subtle top-center radial backdrop glow shared by the full-screen Home and New Session views. */
+const HOME_GLOW_STYLE = {
+  background: "var(--home-glow, radial-gradient(62% 48% at 50% 0%, color-mix(in oklab, var(--accent) 11%, transparent) 0%, transparent 100%))",
+} as const;
 /** Step 2 while an agent is still being set up: the two ways to a project that exists already, as buttons. */
 const BRIEF_ACTIONS: { id: StartAction["id"]; label: string }[] = [
   { id: "local", label: "Open folder" },
@@ -129,18 +133,29 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
   const identity = account.ready && account.status.state === "signed-in" ? account.status.identity : null;
 
   return (
-    <div ref={root} data-testid="start-screen" data-stage={stage} className="relative flex h-full min-h-0 flex-col">
-      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-10 text-xs leading-5">
-        <div className="mx-auto w-full max-w-[620px]">
-          <header className="flex items-center gap-3">
-            <PrivacyImage src={appMark} alt="" className="size-10 shrink-0 rounded-lg" />
-            <div className="min-w-0">
-              <h1 className="text-xl font-semibold leading-7">Welcome to {name}</h1>
-              <p className="text-muted-foreground">Run coding agents side by side, each in its own worktree.</p>
+    <div ref={root} data-testid="start-screen" data-stage={stage} className="relative flex h-full min-h-0 flex-col overflow-hidden">
+      <div
+        aria-hidden
+        data-testid="home-radial-glow"
+        className="pointer-events-none absolute inset-x-0 top-0 h-80"
+        style={HOME_GLOW_STYLE}
+      />
+      <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 pb-10 pt-12 text-xs leading-5">
+        <div className="mx-auto w-full max-w-[740px]">
+          <header className="flex flex-wrap items-center gap-3.5">
+            <PrivacyImage src={appMark} alt="" className="size-11 shrink-0 rounded-2xl" />
+            <div className="min-w-0 flex-1">
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Welcome to {name}</h1>
+              <p className="mt-0.5 text-sm text-muted-foreground">Run coding agents side by side, each in its own worktree.</p>
             </div>
+            {stage === "project" && store.projects.length > 0 && (
+              <Button variant="accent" className="rounded-full px-4 text-xs" onClick={() => openNewSession()}>
+                <Plus aria-hidden /> New session
+              </Button>
+            )}
           </header>
 
-          <div className="mt-8 grid gap-2.5">
+          <div className="mt-8 grid gap-3">
             {stage === "agent" ? (
               <div data-testid="start-no-agent">
                 <Step number={1} active title="Set up an agent" description="TerminalX runs the agent's own command-line tool. Pick one; we install it and open its sign-in." />
@@ -173,7 +188,7 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
                     {BRIEF_ACTIONS.map(({ id, label }) => {
                       const action = START_ACTIONS.find((candidate) => candidate.id === id)!;
                       return (
-                        <Button key={id} variant="outline" data-start-card={id} disabled={busy !== null} className="text-xs font-normal text-muted-foreground" onClick={() => void run(action)}>
+                        <Button key={id} variant="outline" data-start-card={id} disabled={busy !== null} className="rounded-full text-xs font-normal text-muted-foreground" onClick={() => void run(action)}>
                           {busy === id && <Loader2 aria-hidden className="animate-spin" />}
                           {label}
                         </Button>
@@ -197,11 +212,11 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
                         aria-describedby={`start-card-hint-${action.id}`}
                         disabled={busy !== null}
                         onClick={() => void run(action)}
-                        className="flex min-h-[104px] flex-col gap-4 rounded-xl border border-border bg-raised p-3.5 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
+                        className="flex min-h-[112px] flex-col gap-4 rounded-2xl border border-hairline-strong bg-raised p-4 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
                       >
                         {busy === action.id ? <Loader2 aria-hidden className="size-[19px] animate-spin text-muted-foreground" /> : <Icon aria-hidden className="size-[19px] text-muted-foreground" />}
                         <span className="min-w-0">
-                          <span id={`start-card-label-${action.id}`} className="block font-medium">
+                          <span id={`start-card-label-${action.id}`} className="block text-sm font-medium text-foreground">
                             {action.label}
                           </span>
                           <span id={`start-card-hint-${action.id}`} className="mt-0.5 block text-xs leading-4 text-muted-foreground">
@@ -294,10 +309,10 @@ function RecentProjects({ busy, onError }: { busy: boolean; onError: (message: s
                 onClick={() => void open(project.path)}
                 aria-label={`Open ${project.name}`}
                 title={project.path}
-                className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
+                className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
               >
                 {opening === project.path ? <Loader2 aria-hidden className="size-[14px] shrink-0 animate-spin text-muted-foreground" /> : <Folder aria-hidden className="size-[14px] shrink-0 text-muted-foreground" />}
-                <span className="shrink-0 font-medium">{project.name}</span>
+                <span className="shrink-0 text-sm font-medium text-foreground">{project.name}</span>
                 <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{homeShort(project.path, home)}</span>
                 {openedAt > 0 && <span className="shrink-0 text-faint" data-recent-opened="">{ago(openedAt)}</span>}
               </button>
@@ -356,10 +371,10 @@ function FoundProjects({ busy, onError }: { busy: boolean; onError: (message: st
               onClick={() => void open(project.path)}
               aria-label={`Add ${project.name}`}
               title={project.path}
-              className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
+              className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
             >
               {opening === project.path ? <Loader2 aria-hidden className="size-[14px] shrink-0 animate-spin text-muted-foreground" /> : <FolderGit2 aria-hidden className="size-[14px] shrink-0 text-muted-foreground" />}
-              <span className="shrink-0 font-medium">{project.name}</span>
+              <span className="shrink-0 text-sm font-medium text-foreground">{project.name}</span>
               <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">{homeShort(project.path, home)}</span>
               <span className="shrink-0 text-faint">{project.agents.map((agent) => FOUND_AGENTS[agent] ?? agent).join(", ")}</span>
             </button>
@@ -390,7 +405,7 @@ function Step({ number, title, description, aside, children, active = false, don
 }) {
   const id = useId();
   return (
-    <section aria-labelledby={id} data-step={number} className={cn("flex items-start gap-3 rounded-lg border bg-card p-4", emphasized ? "border-accent/40" : "border-border")}>
+    <section aria-labelledby={id} data-step={number} className={cn("flex items-start gap-3.5 rounded-[20px] border bg-card p-5 shadow-surface", emphasized ? "border-accent/40" : "border-hairline-strong")}>
       <span
         aria-hidden
         className={cn(
@@ -403,7 +418,7 @@ function Step({ number, title, description, aside, children, active = false, don
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-start gap-x-3 gap-y-2.5">
           <div className="min-w-0 flex-1 basis-56">
-            <h2 id={id} className="font-medium">{title}</h2>
+            <h2 id={id} className="text-sm font-medium text-foreground">{title}</h2>
             {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
           </div>
           {aside}
@@ -518,7 +533,7 @@ function PermissionStep({ saved, savedAgent, harnesses }: { saved: string; saved
               aria-busy={asking || undefined}
               disabled={asking}
               data-testid="start-permissions"
-              className="flex h-8 min-w-[150px] items-center justify-between gap-3 rounded-md border border-border bg-card px-2.5 text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
+              className="flex h-8 min-w-[150px] items-center justify-between gap-3 rounded-full border border-border bg-card px-3 text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
             >
               <span className="truncate">{mode.label}</span>
               <ChevronsUpDown aria-hidden className="size-3 shrink-0 text-faint" />
