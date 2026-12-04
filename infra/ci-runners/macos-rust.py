@@ -282,7 +282,7 @@ def apple_only_modules(root):
             continue
         if "macos" in PurePosixPath(filename).name:
             found.add(filename)
-        lines = (root / filename).read_text(errors="replace").split("\n")
+        lines = (root / filename).read_text(encoding="utf-8", errors="replace").split("\n")
         for index, line in enumerate(lines):
             text = line.strip()
             if not APPLE_CFG.search(text.encode()) or "not(" in text:
@@ -345,7 +345,7 @@ def rust_reads(root):
         if not (filename.startswith("src-tauri/") and filename.endswith(".rs")):
             continue
         crate = "src-tauri/serve" if filename.startswith("src-tauri/serve/") else "src-tauri"
-        for literal in re.findall(r'"/?((?:\.\./)+[^"\s]*)"', (Path(root) / filename).read_text(errors="replace")):
+        for literal in re.findall(r'"/?((?:\.\./)+[^"\s]*)"', (Path(root) / filename).read_text(encoding="utf-8", errors="replace")):
             for base in (str(PurePosixPath(filename).parent), crate):
                 path = normal(f"{base}/{literal}")
                 if path and path in known and not path.startswith("src-tauri"):
@@ -364,7 +364,7 @@ def frontend_reads(root):
     for filename in files:
         if not FRONTEND_TEST.search(filename) or filename.startswith("mobile/"):
             continue
-        for literal in re.findall(r"""["'`](?:\.\./)*([\w.-]+/[\w./-]+)""", (Path(root) / filename).read_text(errors="replace")):
+        for literal in re.findall(r"""["'`](?:\.\./)*([\w.-]+/[\w./-]+)""", (Path(root) / filename).read_text(encoding="utf-8", errors="replace")):
             path = normal(literal)
             if path and path.split("/")[0] in top and path in known:
                 found.setdefault(path, filename)
@@ -387,7 +387,7 @@ def leaving_imports(root, inside, own):
         if not filename.startswith(inside) or not filename.endswith(SOURCE):
             continue
         folder = str(PurePosixPath(filename).parent)
-        for literal in IMPORT.findall((Path(root) / filename).read_text(errors="replace")):
+        for literal in IMPORT.findall((Path(root) / filename).read_text(encoding="utf-8", errors="replace")):
             path = normal(f"{folder}/{literal.split('?')[0]}")
             if not path or path.startswith(own):
                 continue
@@ -405,7 +405,7 @@ def apple_path_dependencies(root):
         file = Path(root) / manifest
         if not file.exists():
             continue
-        for target, tables in tomllib.loads(file.read_text()).get("target", {}).items():
+        for target, tables in tomllib.loads(file.read_text(encoding="utf-8")).get("target", {}).items():
             if not APPLE_CFG.search(target.encode()):
                 continue
             for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
@@ -420,7 +420,7 @@ def macos_job_scripts(root):
     workflow = Path(root) / ".github/workflows/ci.yml"
     if not workflow.exists():
         return []
-    text = workflow.read_text()
+    text = workflow.read_text(encoding="utf-8")
     start = text.index("\n  macos-native:")
     job = re.split(r"\n  [\w-]+:\n", text[start + 1:], maxsplit=1)[0]
     files, _ = tracked(root)
@@ -430,7 +430,7 @@ def macos_job_scripts(root):
         script = pending.pop()
         if not script.endswith(".py"):
             continue
-        for module in re.findall(r"^\s*(?:from|import)\s+([\w.]+)", (Path(root) / script).read_text(errors="replace"), re.M):
+        for module in re.findall(r"^\s*(?:from|import)\s+([\w.]+)", (Path(root) / script).read_text(encoding="utf-8", errors="replace"), re.M):
             beside = f"{PurePosixPath(script).parent}/{module.split('.')[0]}.py"
             if beside in files and beside not in found:
                 found.add(beside)
@@ -462,7 +462,7 @@ def gaps(root):
 
 def read_tree(root, path):
     file = Path(root) / path
-    return file.read_text(errors="replace") if file.exists() else None
+    return file.read_text(encoding="utf-8", errors="replace") if file.exists() else None
 
 
 def main():
@@ -495,7 +495,7 @@ def main():
         if len(paths) > 20:
             print(f"  … and {len(paths) - 20} more")
     if output := os.environ.get("GITHUB_OUTPUT"):
-        with open(output, "a") as stream:
+        with open(output, "a", encoding="utf-8") as stream:
             for name, paths in found.items():
                 stream.write(f"{name}={'true' if paths else 'false'}\n")
 

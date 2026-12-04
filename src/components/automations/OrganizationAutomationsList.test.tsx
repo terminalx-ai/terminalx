@@ -70,7 +70,7 @@ describe("Organization automations list", () => {
     await screen.findByText("Sam");
     expect(cloudAutomations).toHaveBeenCalledWith(null, "org-a");
     expect(screen.getByRole("columnheader", { name: "Trigger" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("radio", { name: "This Mac" }));
+    fireEvent.click(screen.getByRole("radio", { name: "This computer" }));
     expect(screen.queryByText("Cloud check")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Local check" }));
     expect(props.onSelectLocal).toHaveBeenCalledWith("local-1");

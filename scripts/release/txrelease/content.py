@@ -180,25 +180,26 @@ class Inspector:
     files: int = 0
     bytes: int = 0
 
-    def inspect(self, where: str, data: bytes, *, extra: dict[str, bytes] | None = None, open_containers: bool = True) -> None:
+    def inspect(self, where: str, data: bytes, *, extra: dict[str, tuple[bytes, ...]] | None = None, open_containers: bool = True) -> None:
         """Search ``data`` and, unless told not to, everything inside it."""
         self.files += 1
         budget = [MAX_EXPANDED]
         self._inspect(where, data, extra or {}, 0, budget, open_containers)
 
-    def _search(self, where: str, data: bytes, extra: dict[str, bytes]) -> None:
+    def _search(self, where: str, data: bytes, extra: dict[str, tuple[bytes, ...]]) -> None:
         self.bytes += len(data)
         for what, value in self.needles.items():
             if value in data:
                 self.hits.append(Hit(where, what))
-        for what, value in extra.items():
-            if value in data:
-                self.hits.append(Hit(where, what, value, always=False))
+        for what, values in extra.items():
+            for value in values:
+                if value in data:
+                    self.hits.append(Hit(where, what, value, always=False))
         for what, pattern in self.patterns.items():
             for match in set(m.group(0) for m in re.finditer(pattern, data)):
                 self.hits.append(Hit(where, what, match, always=False))
 
-    def _inspect(self, where: str, data: bytes, extra: dict[str, bytes], depth: int, budget: list[int], open_containers: bool) -> None:
+    def _inspect(self, where: str, data: bytes, extra: dict[str, tuple[bytes, ...]], depth: int, budget: list[int], open_containers: bool) -> None:
         self._search(where, data, extra)
         if not open_containers:
             return

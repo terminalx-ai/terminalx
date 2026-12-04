@@ -3817,6 +3817,13 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "vm.status",
 ];
 
+/// Whether `command` is one of the verified read-only commands: for a tool
+/// that forwards one to prove it reads only.
+#[cfg(test)]
+pub(crate) fn is_read_only_command(command: &str) -> bool {
+    READ_ONLY_COMMANDS.contains(&command)
+}
+
 /// Bot self-service commands scoped to the calling bot itself.
 const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
     "bots.memory.list",

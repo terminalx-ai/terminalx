@@ -356,11 +356,10 @@ fn ask_program_with_timeout(program: PathBuf, place: Where<'_>, method: &str, pa
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn reuses_warm_app_server_across_requests_for_same_home() {
         use std::os::unix::fs::PermissionsExt;

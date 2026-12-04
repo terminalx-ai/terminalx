@@ -1,8 +1,8 @@
 import { EditorView } from "@codemirror/view";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { EditorState, type Extension } from "@codemirror/state";
-import { extOf } from "@/lib/paths";
+import { extOf, fileName } from "@/lib/paths";
 
 /** The diff's collapsed runs say what they hide in the app's words. */
 export const diffPhrases: Extension = EditorState.phrases.of({ "$ unchanged lines": "$ unmodified lines" });
@@ -70,12 +70,30 @@ export const raccoonHighlight = syntaxHighlighting(
   ]),
 );
 
-type LangKey = "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "json" | "md" | "css" | "html";
+type LangKey =
+  | "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "json" | "md" | "css" | "html"
+  | "go" | "java" | "cpp" | "yaml" | "toml" | "sh" | "sql" | "rb" | "php" | "swift" | "kt";
 
 const loadedLanguages = new Map<LangKey, Extension>();
 const pendingLanguages = new Map<LangKey, Promise<Extension>>();
 
+/** Files whose name, not their extension, says the language. Keys are lowercase. */
+const LANG_BY_NAME: Readonly<Record<string, LangKey>> = {
+  ".bashrc": "sh",
+  ".bash_profile": "sh",
+  ".bash_aliases": "sh",
+  ".profile": "sh",
+  ".zshrc": "sh",
+  ".zprofile": "sh",
+  ".zshenv": "sh",
+  gemfile: "rb",
+  rakefile: "rb",
+  "cargo.lock": "toml",
+};
+
 function langKeyFor(path: string): LangKey | null {
+  const byName = LANG_BY_NAME[fileName(path).toLowerCase()];
+  if (byName) return byName;
   switch (extOf(path)) {
     case "ts":
       return "ts";
@@ -103,6 +121,41 @@ function langKeyFor(path: string): LangKey | null {
     case "svg":
     case "xml":
       return "html";
+    case "go":
+      return "go";
+    case "java":
+      return "java";
+    case "c":
+    case "h":
+    case "cc":
+    case "cpp":
+    case "cxx":
+    case "hh":
+    case "hpp":
+    case "hxx":
+      return "cpp";
+    case "yml":
+    case "yaml":
+      return "yaml";
+    case "toml":
+      return "toml";
+    case "sh":
+    case "bash":
+    case "zsh":
+      return "sh";
+    case "sql":
+      return "sql";
+    case "rb":
+    case "rake":
+    case "gemspec":
+      return "rb";
+    case "php":
+      return "php";
+    case "swift":
+      return "swift";
+    case "kt":
+    case "kts":
+      return "kt";
     default:
       return null;
   }
@@ -130,6 +183,30 @@ async function importLanguage(key: LangKey): Promise<Extension> {
       return (await import("@codemirror/lang-css")).css();
     case "html":
       return (await import("@codemirror/lang-html")).html();
+    case "go":
+      return (await import("@codemirror/lang-go")).go();
+    case "java":
+      return (await import("@codemirror/lang-java")).java();
+    // One grammar reads both C and C++.
+    case "cpp":
+      return (await import("@codemirror/lang-cpp")).cpp();
+    case "yaml":
+      return (await import("@codemirror/lang-yaml")).yaml();
+    case "sql":
+      return (await import("@codemirror/lang-sql")).sql();
+    case "php":
+      return (await import("@codemirror/lang-php")).php();
+    // No official package for these: CodeMirror 5's modes, one file each.
+    case "toml":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/toml")).toml);
+    case "sh":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/shell")).shell);
+    case "rb":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/ruby")).ruby);
+    case "swift":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/swift")).swift);
+    case "kt":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/clike")).kotlin);
   }
 }
 

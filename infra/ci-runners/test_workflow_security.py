@@ -4,6 +4,7 @@ This checks the checked-in workflows, not fork-controlled copies of them. Access
 to registered runners still needs the external boundary in CI-RUNNERS.md.
 """
 from copy import deepcopy
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -122,7 +123,7 @@ SERVE_DEDUP_BINARIES = (
 
 def without_harness():
     """The serve test binaries built with `harness = false`."""
-    return sorted(test["name"] for test in tomllib.loads(SERVE_CARGO.read_text()).get("test", []) if test.get("harness") is False)
+    return sorted(test["name"] for test in tomllib.loads(SERVE_CARGO.read_text(encoding="utf-8")).get("test", []) if test.get("harness") is False)
 
 
 def cargo_cache_key(name, scope, lock=LOCK):
@@ -130,13 +131,27 @@ def cargo_cache_key(name, scope, lock=LOCK):
 
 
 def load(path):
-    return yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+@cache
+def bash():
+    """The bash a workflow's `run` script gets. On Windows a bare `bash` resolves to System32's WSL
+    launcher before PATH is searched, so Git for Windows' own is used; its bin/bash.exe puts
+    Git's POSIX tools on PATH."""
+    if os.name != "nt":
+        return "bash"
+    found = subprocess.run(["git", "--exec-path"], capture_output=True, encoding="utf-8")
+    for folder in Path(found.stdout.strip()).parents if found.returncode == 0 else ():
+        if (folder / "bin/bash.exe").is_file() and (folder / "usr/bin").is_dir():
+            return str(folder / "bin/bash.exe")
+    raise unittest.SkipTest("workflow scripts need a POSIX bash; on Windows that is Git for Windows' bash, which was not found")
 
 
 def gate_passes(workflow, needs, gate="check"):
     """Run the aggregate's own script against these job results."""
     script = workflow["jobs"][gate]["steps"][0]["run"]
-    done = subprocess.run(["bash", "-c", script], env={**os.environ, "RESULTS": json.dumps(needs)}, capture_output=True)
+    done = subprocess.run([bash(), "-c", script], env={**os.environ, "RESULTS": json.dumps(needs)}, capture_output=True)
     return done.returncode == 0
 
 
@@ -157,14 +172,14 @@ def runs(job):
 def webkit_gate_passes(workflow, needs):
     """Run webkit-layout's own verdict against these job results."""
     script = workflow["jobs"]["webkit-layout"]["steps"][0]["run"]
-    done = subprocess.run(["bash", "-c", script], env={**os.environ, "RESULTS": json.dumps(needs)}, capture_output=True)
+    done = subprocess.run([bash(), "-c", script], env={**os.environ, "RESULTS": json.dumps(needs)}, capture_output=True)
     return done.returncode == 0
 
 
 def run_all_lists(arguments, platform):
     preload = f"data:text/javascript,Object.defineProperty(process,'platform',{{value:{json.dumps(platform)}}})"
     environment = {key: value for key, value in os.environ.items() if key != "WEBKIT_MAC_ONLY_TOO"}
-    done = subprocess.run(["node", "--import", preload, str(RUN_ALL), *arguments, "--list"], cwd=ROOT, env=environment, capture_output=True, text=True)
+    done = subprocess.run(["node", "--import", preload, str(RUN_ALL), *arguments, "--list"], cwd=ROOT, env=environment, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, f"run-all.mjs {' '.join(arguments)} --list: {done.stderr}"
     return done.stdout.split()
 
@@ -382,7 +397,7 @@ def validate(workflow):
     assert len(built) == 1 and extras["steps"][built[0]].get("id") == "build" and extras["steps"][built[0]].get("if") == "matrix.part == 'binaries'" and extras["steps"][built[0]].get("working-directory") == "src-tauri", "binaries builds once through cargo-build-once.sh"
     assert built[0] < extras["steps"].index(others), "binaries builds before it runs the tests"
     assert not any("--no-run" in s.get("run", "") for s in extras["steps"]), "binaries builds its tests through cargo-build-once.sh alone"
-    validate_build_once(BUILD_ONCE.read_text())
+    validate_build_once(BUILD_ONCE.read_text(encoding="utf-8"))
     assert os.access(BUILD_ONCE, os.X_OK), "cargo-build-once.sh is run by its path"
     assert any(s.get("run") == "cargo test --locked --no-default-features --features local-ui --lib control::issue_tests" and s.get("if") == "matrix.part == 'local-ui'" for s in extras["steps"]), "the local owner path without desktop features runs in its own parallel part"
     vitest = jobs["vitest"]
@@ -741,8 +756,8 @@ class WorkflowSecurity(unittest.TestCase):
         self.rejects(built_after_the_tests)
 
     def test_build_once_script_holds_its_commands(self):
-        validate_build_once(BUILD_ONCE.read_text())
-        text = BUILD_ONCE.read_text()
+        validate_build_once(BUILD_ONCE.read_text(encoding="utf-8"))
+        text = BUILD_ONCE.read_text(encoding="utf-8")
         for old, new in [
             ('find "$out_dir" -type f -exec touch -t 200001010000 {} +\n', ""),
             (" and all(.fresh)", ""),
@@ -888,7 +903,7 @@ class WorkflowSecurity(unittest.TestCase):
     def test_the_trial_workflow_is_gone(self):
         self.assertFalse((ROOT / ".github/workflows/webkit-linux.yml").exists())
         others = [path for path in (ROOT / ".github/workflows").glob("*.yml") if path != WORKFLOW]
-        self.assertFalse([path.name for path in others if "run-all.mjs" in path.read_text() or "test:webkit-layout" in path.read_text()], "the WebKit checks run in ci.yml alone")
+        self.assertFalse([path.name for path in others if "run-all.mjs" in path.read_text(encoding="utf-8") or "test:webkit-layout" in path.read_text(encoding="utf-8")], "the WebKit checks run in ci.yml alone")
 
     def test_aggregate_accepts_a_skip_only_on_the_selectors_word(self):
         w = self.workflow
@@ -962,7 +977,7 @@ class WorkflowSecurity(unittest.TestCase):
 
 class NextestProfile(unittest.TestCase):
     def setUp(self):
-        self.config = tomllib.loads(NEXTEST.read_text())
+        self.config = tomllib.loads(NEXTEST.read_text(encoding="utf-8"))
 
     def test_ci_profile_retries_reports_and_leaves_nothing_out(self):
         validate_nextest(self.config)
@@ -974,7 +989,7 @@ class NextestProfile(unittest.TestCase):
             validate_nextest(changed)
 
     def test_every_retried_test_names_its_ticket(self):
-        text = NEXTEST.read_text()
+        text = NEXTEST.read_text(encoding="utf-8")
         blocks = re.findall(r"^(.*)\n\[\[profile\.ci\.overrides\]\]$", text, re.M)
         self.assertEqual(len(blocks), len(self.config["profile"]["ci"].get("overrides", [])))
         for above in blocks:

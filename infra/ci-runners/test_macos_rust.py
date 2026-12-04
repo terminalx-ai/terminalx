@@ -47,11 +47,11 @@ class Fixture(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD").strip()
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], text=True)
+        return subprocess.check_output(["git", *args], encoding="utf-8")
 
     def write(self, path, text):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(text)
+        Path(path).write_text(text, encoding="utf-8")
 
     def commit(self):
         self.git("add", ".")
@@ -230,10 +230,10 @@ class WhatAChangeNeeds(Fixture):
 
     def run_main(self, *args):
         output = Path(self.temp.name) / "github-output"
-        output.write_text("")
+        output.write_text("", encoding="utf-8")
         script = Path(__file__).with_name("macos-rust.py")
         printed = subprocess.check_output(["python3", str(script), *args], env={**os.environ, "GITHUB_OUTPUT": str(output)}, text=True)
-        return printed, dict(line.split("=") for line in output.read_text().split())
+        return printed, dict(line.split("=") for line in output.read_text(encoding="utf-8").split())
 
     def test_a_pull_request_gets_every_answer(self):
         self.write("mobile/app/index.tsx", "changed\n")
@@ -261,16 +261,16 @@ class RulesAgainstThisTree(unittest.TestCase):
                 self.assertEqual(missing, [])
 
     def test_every_listed_apple_only_module_exists(self):
-        files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "src-tauri"], text=True).split("\n")
+        files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "src-tauri"], encoding="utf-8").split("\n")
         for module in selector.APPLE_ONLY:
             with self.subTest(module=module):
                 self.assertTrue(any(f == module or f.startswith(module) for f in files), "no such module: remove it from APPLE_ONLY")
 
     def test_every_mac_only_check_and_what_it_renders_is_in_this_tree(self):
-        names = selector.mac_only_checks((ROOT / selector.RUN_ALL).read_text())
+        names = selector.mac_only_checks((ROOT / selector.RUN_ALL).read_text(encoding="utf-8"))
         self.assertIsNotNone(names, "run-all.mjs's macOnly could not be read")
         self.assertEqual(sorted(selector.MAC_WEBKIT_RENDERS), sorted(names), "MAC_WEBKIT_RENDERS names the checks in macOnly, no more")
-        files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files"], text=True).split("\n")
+        files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files"], encoding="utf-8").split("\n")
         for path in [*selector.MAC_WEBKIT_SHELL, *(p for paths in selector.MAC_WEBKIT_RENDERS.values() for p in paths)]:
             with self.subTest(path=path):
                 self.assertTrue(any(f == path or f.startswith(path) for f in files), "no such path: a rule that matches nothing selects nothing")
@@ -281,7 +281,7 @@ class RulesAgainstThisTree(unittest.TestCase):
         self.assertIn("scripts/webkit/harness.mjs", rules)
 
     def test_every_macos_filter_names_a_module(self):
-        files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "src-tauri/src"], text=True).split("\n")
+        files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "src-tauri/src"], encoding="utf-8").split("\n")
         for name in selector.MACOS_FILTERS:
             with self.subTest(filter=name):
                 self.assertTrue(any(f.startswith(selector.filter_path(name)) for f in files), "a filter that matches no module runs no test")

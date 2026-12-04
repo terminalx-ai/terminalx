@@ -5,7 +5,7 @@ import { CredentialRefusedError, RelayOuterError } from "./relay-client";
 
 // `reachable` connect at once, `refused` are turned away with a relay close
 // code, `opening` open their socket and then wait in the handshake.
-const mocks = vi.hoisted(() => ({ clients: [] as any[], reachable: new Set<string>(), refused: new Map<string, number | Error>(), opening: new Set<string>(), endpoints: [] as string[], writes: vi.fn(), hang: false, requests: [] as { method: string; params?: unknown }[], describe: "refuse" as "refuse" | "fail" }));
+const mocks = vi.hoisted(() => ({ clients: [] as any[], reachable: new Set<string>(), refused: new Map<string, number | Error>(), opening: new Set<string>(), endpoints: [] as string[], relay: null as StoredHost["relay"] | null, writes: vi.fn(), hang: false, requests: [] as { method: string; params?: unknown }[], describe: "refuse" as "refuse" | "fail" }));
 vi.mock("../store/hosts", () => ({ updateStoredHost: mocks.writes, writeHostCredential: vi.fn() }));
 vi.mock("./e2ee-keypair", () => ({ loadOrCreateE2EESecretKey: async () => new Uint8Array(32) }));
 vi.mock("./credential-rotation", () => ({ rotateCredentialIfNeeded: async (args: unknown) => args }));
@@ -42,7 +42,7 @@ vi.mock("./relay-client", async (importOriginal) => {
       mocks.requests.push({ method, params });
       // An older Mac refuses device.describe; a slow one may not answer at all.
       if (method === "device.describe") return mocks.describe === "fail" ? Promise.reject(new Error("RPC timed out: device.describe")) : Promise.resolve({ ok: false, refusal: { code: "forbidden", message: "not available" } });
-      return mocks.hang ? Promise.reject(new Error("Request timed out")) : Promise.resolve({ ok: true, value: { v: 1, relay: null, directEndpoints: mocks.endpoints } }); }
+      return mocks.hang ? Promise.reject(new Error("Request timed out")) : Promise.resolve({ ok: true, value: { v: 1, relay: mocks.relay, directEndpoints: mocks.endpoints } }); }
   } };
 });
 import { DIRECT_GRACE_MS, FLAP_DELAYS_MS, FLAP_WINDOW_MS, HostConnection, RESUME_QUIET_MS, RESUME_REQUEST_WAIT_MS, scopedConnectionSnapshot, type ConnectionLogEntry } from "./connection";
@@ -56,7 +56,7 @@ let connection: HostConnection;
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 beforeEach(() => {
-  vi.useFakeTimers(); mocks.clients = []; mocks.reachable.clear(); mocks.refused.clear(); mocks.opening.clear(); mocks.endpoints = [vpn, lan, bonjour]; mocks.hang = false; mocks.requests = []; mocks.describe = "refuse"; mocks.writes.mockReset().mockResolvedValue(undefined); connection = new HostConnection();
+  vi.useFakeTimers(); mocks.clients = []; mocks.reachable.clear(); mocks.refused.clear(); mocks.opening.clear(); mocks.endpoints = [vpn, lan, bonjour]; mocks.relay = null; mocks.hang = false; mocks.requests = []; mocks.describe = "refuse"; mocks.writes.mockReset().mockResolvedValue(undefined); connection = new HostConnection();
 });
 afterEach(() => { connection.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -761,5 +761,37 @@ describe("a refused credential", () => {
     const fresh = pairingInstance(owned.id);
     refuse(new CredentialRefusedError()); await flush();
     expect(isCurrentPairingInstance({ hostId: owned.id, instance: fresh })).toBe(true);
+  });
+
+  it("abandons LAN and Bonjour paths immediately on cellular after Relay fails while keeping Tailscale grace", async () => {
+    mocks.refused.set("relay:current", 4404);
+    mocks.refused.set("relay:grace", 4404);
+    connection.networkChanged({ key: "cellular:", online: true, label: "cellular" });
+    connection.start(owned, relayCredential); await flush();
+    // Without advancing timers at all, LAN and Bonjour have already failed on cellular.
+    const earlyFailures = logs.filter((entry) => entry.message === "Direct path failed").map((entry) => entry.detail);
+    expect(earlyFailures).toContain(`${lan}: unreachable on cellular after Relay failed`);
+    expect(earlyFailures).toContain(`${bonjour}: unreachable on cellular after Relay failed`);
+    // Tailscale still gets DIRECT_GRACE_MS on cellular.
+    expect(earlyFailures.some((detail) => detail?.startsWith(vpn))).toBe(false);
+    await vi.advanceTimersByTimeAsync(DIRECT_GRACE_MS); await flush();
+    expect(logs.some((entry) => entry.message === "Direct path failed" && entry.detail === `${vpn}: no answer 3 s after Relay failed`)).toBe(true);
+  });
+
+  it("persists updated relay metadata from pairing.getEndpoints alongside directEndpoints", async () => {
+    mocks.reachable.add(lan);
+    mocks.relay = {
+      v: 1,
+      directorUrl: "https://relay.example",
+      cellUrl: "https://cell-2.relay.example",
+      assignmentEpoch: 165,
+      relayHostId: owned.relay!.relayHostId,
+      e2eeFraming: 2,
+    };
+    connection.start(owned, relayCredential); await flush();
+    expect(mocks.writes).toHaveBeenLastCalledWith(expect.objectContaining({
+      directEndpoints: mocks.endpoints,
+      relay: mocks.relay,
+    }));
   });
 });

@@ -89,11 +89,24 @@ export function startFailure(cause: unknown): StartFailure {
   return { code: "failed", message: typeof cause === "string" ? cause : cause instanceof Error ? cause.message : String(cause) };
 }
 
+/**
+ * A repository Claude Code or Codex has worked in that is not a project yet
+ * (`found_projects.rs`): read from the folders the agents record in their own
+ * config files, never from a conversation.
+ */
+export interface FoundProject {
+  path: string;
+  name: string;
+  /** Which agents record it: `claude`, `codex`. */
+  agents: string[];
+}
+
 export const projectStart = {
   githubRepositories: () => invoke<GithubRepositories>("github_repositories"),
   clone: (id: string, source: string, parent: string) => invoke<CloneOutcome>("project_clone", { id, source, parent }),
   cancelClone: (id: string) => invoke<void>("project_clone_cancel", { id }),
   defaults: (parent: string | null) => invoke<StartDefaults>("project_start_defaults", { parent }),
+  found: async () => invoke<FoundProject[]>("projects_found"),
   create: (parent: string, name: string, template: string) => invoke<string>("project_create", { parent, name, template }),
   templates: () => invoke<ProjectTemplate[]>("project_templates"),
   addTemplate: (path: string) => invoke<ProjectTemplate>("project_template_add", { path }),

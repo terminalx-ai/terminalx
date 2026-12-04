@@ -76,7 +76,7 @@ describe("CloudSyncConflictView (PRO-143)", () => {
     render(<CloudSyncConflictView orgId="org-1" workspaceId="ws-1" conflicts={conflicts} onClose={onClose} />);
 
     expect(screen.getByText("2 files changed in both places")).toBeTruthy();
-    expect(screen.getByText("Sync to this Mac paused for these files · everything else is in sync")).toBeTruthy();
+    expect(screen.getByText("Sync to this computer paused for these files · everything else is in sync")).toBeTruthy();
 
     // First file diff loads and shows cloud vs local lines.
     await waitFor(() => {

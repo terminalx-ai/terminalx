@@ -2,19 +2,27 @@ import fs from "node:fs";
 import path from "node:path";
 import { withAndroidManifest, withDangerousMod, withInfoPlist } from "expo/config-plugins";
 
+/** TerminalX's own servers, with their subdomains: never reached without TLS. */
+export const CLEARTEXT_DENIED_DOMAINS = ["terminalx.ai"];
+
 /**
- * Android network security configuration (S-46):
- * Disables global cleartext traffic (`cleartextTrafficPermitted="false"`) and permits
- * cleartext only for local loopback and `.local` mDNS LAN endpoints.
+ * Android network security configuration (S-46).
+ *
+ * A computer paired on the local network is reached at `ws://<its address>:<port>`, and outside macOS
+ * that address is an IP, never a `.local` name. Android's configuration names domains only and cannot
+ * hold an address range, so a rule that refuses cleartext by default leaves a phone no way to reach
+ * such a computer. Cleartext is therefore permitted in general and refused for TerminalX's own
+ * servers. Which hosts a `ws:` link may name is decided before the socket opens, by
+ * `DirectEndpointUrlSchema` in `src/pairing/contracts.ts`: `localhost` and loopback, the private IPv4
+ * ranges, link-local, the shared range a VPN such as Tailscale uses (100.64.0.0/10), IPv6 unique-local
+ * and `.local` names, and nothing else. What travels over it is sealed end to end to the key pinned at
+ * pairing.
  */
 export const LAN_NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-  <base-config cleartextTrafficPermitted="false" />
-  <domain-config cleartextTrafficPermitted="true">
-    <domain includeSubdomains="false">localhost</domain>
-    <domain includeSubdomains="false">127.0.0.1</domain>
-    <domain includeSubdomains="false">10.0.2.2</domain>
-    <domain includeSubdomains="true">local</domain>
+  <base-config cleartextTrafficPermitted="true" />
+  <domain-config cleartextTrafficPermitted="false">
+${CLEARTEXT_DENIED_DOMAINS.map((domain) => `    <domain includeSubdomains="true">${domain}</domain>`).join("\n")}
   </domain-config>
 </network-security-config>
 `;
@@ -37,14 +45,15 @@ export function stripDevUrlSchemes(infoPlist) {
 }
 
 /**
- * Applies Android LAN-only `network_security_config.xml` (S-46) and strips dev URL
+ * Applies Android's `network_security_config.xml` (S-46) and strips dev URL
  * schemes from production iOS `Info.plist` builds (S-57).
  */
 export function withSecurityHardening(config, { isDevelopment = false } = {}) {
   let next = withAndroidManifest(config, (mod) => {
     const application = mod.modResults.manifest.application?.[0];
     if (application?.$) {
-      application.$["android:usesCleartextTraffic"] = "false";
+      // Says what the configuration's base rule says; Android reads the configuration, not this.
+      application.$["android:usesCleartextTraffic"] = "true";
       application.$["android:networkSecurityConfig"] = "@xml/network_security_config";
     }
     return mod;

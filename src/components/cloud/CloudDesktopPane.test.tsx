@@ -58,6 +58,47 @@ it("uses the runtime's typed image-unavailable result", () => {
   expect(screen.queryByTestId("fixture-vnc")).toBeNull();
 });
 
+it("says the desktop is being set up while the workspace installs it, and retries until it opens", () => {
+  vi.useFakeTimers();
+  try {
+    render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    act(() => fixture.fail?.({ code: "cloud_desktop_setting_up" }));
+    expect(screen.getByRole("status").textContent).toBe("Setting up the cloud desktop…");
+    expect(screen.getByText(/installing Chrome and the desktop/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(screen.queryByTestId("fixture-vnc")).toBeNull();
+    // Still installing at the next try: it says so again and keeps trying.
+    act(() => { vi.advanceTimersByTime(10_000); });
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    act(() => fixture.fail?.({ code: "cloud_desktop_setting_up" }));
+    expect(screen.getByRole("status").textContent).toBe("Setting up the cloud desktop…");
+    act(() => { vi.advanceTimersByTime(10_000); });
+    // Installed: the desktop opens.
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("2");
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops retrying the set-up when the workspace stops", () => {
+  vi.useFakeTimers();
+  try {
+    const { rerender } = render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    act(() => fixture.fail?.({ code: "cloud_desktop_setting_up" }));
+    rerender(<CloudDesktopPane client={client} asleep control onReconnect={vi.fn()} />);
+    act(() => { vi.advanceTimersByTime(30_000); });
+    expect(screen.getByRole("status").textContent).toBe("Workspace stopped");
+    expect(screen.queryByTestId("fixture-vnc")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("explains a Chrome startup failure and offers to reconnect", () => {
   render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "Connected" }));

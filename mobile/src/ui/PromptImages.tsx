@@ -16,7 +16,9 @@ const hold = (key: string, pending: Promise<Loaded>) => {
   loaded.set(key, pending);
   while (loaded.size > HELD) loaded.delete(loaded.keys().next().value!);
 };
-const direct = (url: string) => /^(data:|https?:)/.test(url);
+// Drawn as it is: an image that comes as data, or over TLS. Any other address, a plain `http:` one
+// included, is the computer's to hand over, so the phone never fetches an image in the clear.
+const direct = (url: string) => /^(data:|https:)/.test(url);
 
 /** The images sent with a message, as thumbnails in its bubble; one opens to fill the screen. */
 export function PromptImages({ images }: { images: { url: string; name?: string }[] }) {

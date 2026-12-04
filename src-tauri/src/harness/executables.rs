@@ -66,7 +66,8 @@ fn expand(raw: &str) -> Result<PathBuf, String> {
         None => PathBuf::from(raw),
     };
     if !path.is_absolute() {
-        return Err(format!("{raw} is not a full path. Choose the program with Browse…, or type a path that starts with / or ~/."));
+        let full = if cfg!(windows) { "a full path with its drive letter, or one that starts with ~/" } else { "a path that starts with / or ~/" };
+        return Err(format!("{raw} is not a full path. Choose the program with Browse…, or type {full}."));
     }
     Ok(path)
 }

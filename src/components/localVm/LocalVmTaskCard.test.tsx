@@ -210,7 +210,7 @@ describe("durable local VM task actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import patch…" }));
     expect(calls("task.applyPatch")).toHaveLength(0);
     const dialog = screen.getByRole("dialog");
-    expect((within(dialog).getByLabelText("Destination project directory on this Mac") as HTMLInputElement).value).toBe("/project/worktree");
+    expect((within(dialog).getByLabelText("Destination project directory on this computer") as HTMLInputElement).value).toBe("/project/worktree");
     fireEvent.click(within(dialog).getByRole("button", { name: "Check conflicts and import" }));
     await screen.findByText("Conflicts found; patch was not applied.");
     expect(screen.getByText("src/a.ts")).toBeTruthy();
@@ -241,7 +241,7 @@ describe("durable local VM task actions", () => {
     render(<LocalVmTaskCard task={record} destinationRoot="/project/worktree" readOnly={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Import patch…" }));
     const dialog = screen.getByRole("dialog");
-    const input = within(dialog).getByLabelText("Destination project directory on this Mac") as HTMLInputElement;
+    const input = within(dialog).getByLabelText("Destination project directory on this computer") as HTMLInputElement;
     // Relative path triggers validation error inside the open dialog.
     fireEvent.change(input, { target: { value: "relative/path" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Check conflicts and import" }));

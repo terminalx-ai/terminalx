@@ -10,6 +10,7 @@ import { LocalVmProvisionRecovery } from "./LocalVmProvisionRecovery";
 import { LocalVmOnboarding } from "./LocalVmOnboarding";
 import { LocalVmSetup } from "./LocalVmSetup";
 
+import { computerWord, thisComputer } from "@/lib/platform";
 export function EnvironmentsTab() {
   const { state, error, refreshing } = useLocalVmState();
   const [doctor, setDoctor] = useState<LocalVmJson | undefined>();
@@ -113,7 +114,7 @@ function EnvironmentCard({ environment, tasks, setupEnabled }: { environment: Lo
         {progress && !["ready", "completed", "adopted", "failed", "canceled", "deleted", "stopped"].includes(progress.status) ? <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void run("Canceling provisioning", () => localVmRequest("environment.cancelProvision", { environmentId: environment.id }))}>Cancel provisioning</Button> : null}
       </div>
       <p className="text-muted-foreground">The desktop viewer is interactive and independent of task lifetime. Take over from the task card before changing apps; closing the viewer leaves tasks running.</p>
-      <label className="flex items-start justify-between gap-4 leading-relaxed"><span><span className="block">Keep this Mac awake while a local VM task is working</span><span className="text-muted-foreground">Scoped to this VM’s active work. The display can sleep and lock. Actual host sleep, lid closure, power off or reboot can interrupt local execution.</span></span><Switch aria-label={`Keep Mac awake for ${environment.name}`} checked={environment.keepAwake} disabled={!!busy} onCheckedChange={(enabled) => void run("Updating awake policy", () => localVmRequest("environment.awake", { environmentId: environment.id, enabled }))} /></label>
+      <label className="flex items-start justify-between gap-4 leading-relaxed"><span><span className="block">Keep {thisComputer} awake while a local VM task is working</span><span className="text-muted-foreground">Scoped to this VM’s active work. The display can sleep and lock. Actual host sleep, lid closure, power off or reboot can interrupt local execution.</span></span><Switch aria-label={`Keep ${computerWord} awake for ${environment.name}`} checked={environment.keepAwake} disabled={!!busy} onCheckedChange={(enabled) => void run("Updating awake policy", () => localVmRequest("environment.awake", { environmentId: environment.id, enabled }))} /></label>
       </> : null}
       {busy ? <p role="status">{busy}…</p> : null}
       {error ? <p role="alert" className="text-destructive">{error}</p> : null}

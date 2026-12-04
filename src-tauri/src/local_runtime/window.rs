@@ -323,7 +323,7 @@ impl Registry {
     pub(crate) fn refresh_account(&self) -> anyhow::Result<()> {
         self.dispatch("account.refresh", json!({}))
             .map(|_| ())
-            .map_err(|_| anyhow::anyhow!("The window could not refresh the account session."))
+            .map_err(|error| anyhow::anyhow!("The window could not refresh the account session: {}", error.message))
     }
 
     pub(crate) fn call(&self, command: &str, params: Value) -> Result<Value, ControlError> {

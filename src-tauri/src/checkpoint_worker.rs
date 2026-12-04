@@ -69,8 +69,7 @@ impl CheckpointWorker {
                                 Ok(None) => {}
                                 Err(error) => {
                                     log::warn!(
-                                        "async turn checkpoint {}/{} seq {}: {error:#}",
-                                        job.session_id,
+                                        "async turn checkpoint tab {} seq {}: {error:#}",
                                         job.tab_id,
                                         job.seq
                                     );

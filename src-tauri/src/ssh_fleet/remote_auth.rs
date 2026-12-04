@@ -17,8 +17,8 @@
 //!    AES-256-GCM` with anti-rollback epoch and AAD binding, and generates a
 //!    `0700`/`0600` `/dev/shm` tmpfs installation script.
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng as AeadOsRng, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use hkdf::Hkdf;
@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 use url::Url;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -390,6 +391,14 @@ fn grant_aad(grant_id: &str, provider: RemoteAuthProvider, epoch: u64, expires_a
     format!("v1:{grant_id}:{}:{epoch}:{expires_at_ms}", provider.as_str()).into_bytes()
 }
 
+fn derive_grant_cipher(grant_id: &str, shared_secret: &[u8]) -> Result<Aes256Gcm, String> {
+    let hk = Hkdf::<Sha256>::new(Some(grant_id.as_bytes()), shared_secret);
+    let mut key = Zeroizing::new(Key::<Aes256Gcm>::default());
+    hk.expand(GRANT_HKDF_INFO, key.as_mut_slice())
+        .map_err(|_| "HKDF expansion failed".to_string())?;
+    Ok(Aes256Gcm::new(&key))
+}
+
 /// Seal a short-lived [`EphemeralTokenGrant`] to the remote VM's tmpfs X25519 public key.
 pub fn seal_tmpfs_grant(
     grant: &EphemeralTokenGrant,
@@ -408,21 +417,14 @@ pub fn seal_tmpfs_grant(
     let recipient_public = PublicKey::from(*recipient_public_key);
     let shared = sender_secret.diffie_hellman(&recipient_public);
 
-    let hk = Hkdf::<Sha256>::new(Some(grant.grant_id.as_bytes()), shared.as_bytes());
-    let mut key_bytes = [0u8; 32];
-    hk.expand(GRANT_HKDF_INFO, &mut key_bytes)
-        .map_err(|_| "HKDF expansion failed".to_string())?;
-
-    let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-
-    let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|_| "Invalid AES key".to_string())?;
+    let cipher = derive_grant_cipher(&grant.grant_id, shared.as_bytes())?;
+    let nonce = Aes256Gcm::generate_nonce(&mut AeadOsRng);
     let plaintext = serde_json::to_vec(grant).map_err(|e| e.to_string())?;
     let aad = grant_aad(&grant.grant_id, grant.provider, grant.epoch, grant.expires_at_ms);
 
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &nonce,
             Payload {
                 msg: &plaintext,
                 aad: &aad,
@@ -437,7 +439,7 @@ pub fn seal_tmpfs_grant(
         epoch: grant.epoch,
         expires_at_ms: grant.expires_at_ms,
         sender_public_key_b64: BASE64.encode(sender_public.as_bytes()),
-        nonce_b64: BASE64.encode(nonce_bytes),
+        nonce_b64: BASE64.encode(nonce.as_slice()),
         ciphertext_b64: BASE64.encode(ciphertext),
     })
 }
@@ -480,12 +482,7 @@ pub fn open_tmpfs_grant(
         .map_err(|e| format!("Invalid ciphertext base64: {e}"))?;
 
     let shared = recipient_secret.diffie_hellman(&PublicKey::from(sender_pub_arr));
-    let hk = Hkdf::<Sha256>::new(Some(sealed.grant_id.as_bytes()), shared.as_bytes());
-    let mut key_bytes = [0u8; 32];
-    hk.expand(GRANT_HKDF_INFO, &mut key_bytes)
-        .map_err(|_| "HKDF expansion failed".to_string())?;
-
-    let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|_| "Invalid AES key".to_string())?;
+    let cipher = derive_grant_cipher(&sealed.grant_id, shared.as_bytes())?;
     let aad = grant_aad(
         &sealed.grant_id,
         sealed.provider,

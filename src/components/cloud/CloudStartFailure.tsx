@@ -15,6 +15,7 @@ import { getSessionStore, startCloudSessionIn, startSessionIn, useSessionStore }
 import { cloudProjectKey } from "@/types/target";
 import { normalizeRepositoryIdentity } from "@terminalx/portable/repositoryIdentity";
 
+import { thisComputer } from "@/lib/platform";
 type Failure = NonNullable<ReturnType<typeof resolveCloudStartFailure>>;
 
 export function CloudStartFailure({ item, failure, resuming, canInspect, onInspect, onDiagnostics }: {
@@ -130,7 +131,7 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
             <p className="text-muted-foreground">{attention.recovery.instructions}</p>
           )}
           {failure.retryResume && <p className="text-muted-foreground">Retrying resumes this workspace. Check the session before sending your first message again.</p>}
-          {localPath && workspace.launch?.hasPrompt !== false && <p className="text-muted-foreground">To continue on this Mac, enter your message in the new session.</p>}
+          {localPath && workspace.launch?.hasPrompt !== false && <p className="text-muted-foreground">To continue on {thisComputer}, enter your message in the new session.</p>}
           {(retryError || repeated) && <p role="alert" className="text-destructive">Couldn't retry the workspace. {retryError ?? failure.message}</p>}
         </div>
       </div>
@@ -139,7 +140,7 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
         {onDiagnostics && admin && <Button size="xs" variant="outline" onClick={() => {
           if (current() && managesOrganization(getAccount().status, workspace.orgId) === true) onDiagnostics();
         }}>View diagnostics</Button>}
-        {localPath && <Button size="xs" variant="outline" onClick={() => void openLocal()}>Run on this Mac instead</Button>}
+        {localPath && <Button size="xs" variant="outline" onClick={() => void openLocal()}>Run on {thisComputer} instead</Button>}
         {admin && (failure.githubAccess || signIn || provider) && <Button size="xs" variant="outline" onClick={() => {
           if (!current() || managesOrganization(getAccount().status, workspace.orgId) !== true) return;
           if (signIn) openAgentLogins(workspace.orgId);

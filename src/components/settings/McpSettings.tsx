@@ -11,6 +11,7 @@ import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matc
 import { RegisteredSetting } from "./settingsRegistry";
 import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
+import { thisComputer } from "@/lib/platform";
 /** Faint uppercase column labels, as in Settings › Environment. */
 const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
 const ICONS: Record<string, LucideIcon> = { Activity, BookOpen, Bug, ChartLine, CircleDot, CreditCard, Database, DatabaseZap, Drama, Flame, Github, Hash, NotebookText, PenTool, Triangle };
@@ -124,7 +125,7 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
   return <>
     <div className="flex flex-wrap items-center gap-2">
       <SearchField value={query} onChange={setQuery} placeholder="Search installed servers" />
-      <Button size="sm" variant="outline" disabled={busy} onClick={onImport}><Download aria-hidden />Import from this Mac</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={onImport}><Download aria-hidden />Import from {thisComputer}</Button>
       <Button size="sm" disabled={busy} onClick={() => onAdd()}><Plus aria-hidden />Add MCP server</Button>
     </div>
     <div className="@container overflow-x-auto rounded-lg border border-hairline">
@@ -188,7 +189,7 @@ function statusContent({ row, status, onCheck, onSignIn, onAddShared }: StatusPr
   if (row.offer === "new") return <span className="flex items-center gap-2 text-muted-foreground">{dot("bg-faint")}Not added{action("Add", onAddShared)}</span>;
   if (row.offer === "changed") return <span className="flex items-center gap-2 text-muted-foreground" title="Its organization changed its URL. Your token or sign-in for the old one was removed.">{dot("bg-warning")}URL changed{action("Add again", onAddShared)}</span>;
   if (row.off) return <span className="flex items-center gap-2 text-muted-foreground">{dot("bg-faint")}Off</span>;
-  if (row.clash) return <span className="flex min-w-0 items-center gap-2 whitespace-normal leading-tight text-muted-foreground" title="Claude Code or Codex already has a server of this name that you added yourself. Yours is kept; rename this one to use both.">{dot("bg-warning")}<span>Name already used on this Mac</span></span>;
+  if (row.clash) return <span className="flex min-w-0 items-center gap-2 whitespace-normal leading-tight text-muted-foreground" title="Claude Code or Codex already has a server of this name that you added yourself. Yours is kept; rename this one to use both.">{dot("bg-warning")}<span>Name already used on {thisComputer}</span></span>;
   if (!status && !isUrlTarget(row.target)) return <span className="flex items-center gap-2 text-muted-foreground">{dot("bg-faint")}Not checked{action("Check", onCheck)}</span>;
   if (!status || status === "checking") return <span className="flex items-center gap-2 text-muted-foreground">{dot("bg-faint")}Checking…</span>;
   switch (status.state) {
@@ -265,7 +266,7 @@ function Recommended({ servers, busy, onAdd, onImported }: { servers: McpServerR
   const [query, setQuery] = useState("");
   const [scan, setScan] = useState<McpImportScan | null>(null);
   const [importing, setImporting] = useState(false);
-  const look = useCallback(() => { mcp.importScan().then(setScan, (e) => showError("Couldn't read this Mac's agent settings", e)); }, []);
+  const look = useCallback(() => { mcp.importScan().then(setScan, (e) => showError(`Couldn't read ${thisComputer}'s agent settings`, e)); }, []);
   useEffect(look, [look]);
   const shown = RECOMMENDED.filter((server) => matchesServer({ name: `${server.title} ${server.description}`, target: server.target }, query));
   const sources = scan ? ([["claudeCode", "Claude Code", scan.claudeCode], ["codex", "Codex", scan.codex]] as const) : [];
@@ -283,7 +284,7 @@ function Recommended({ servers, busy, onAdd, onImported }: { servers: McpServerR
       <span className="grid size-8 shrink-0 place-items-center rounded-md bg-veil-strong"><SearchX aria-hidden className="size-4 text-muted-foreground" /></span>
       <div className="min-w-0 flex-1">
         <p className="text-xs font-medium">No MCP servers found in {allFiles.filter((f) => !f.path.endsWith("settings.json")).map((f) => f.path).join(" or ")}</p>
-        <p className="mt-1 text-xs text-muted-foreground">Claude Code and Codex on this Mac don’t use any MCP servers yet, so there is nothing to bring over. Add one below, or by URL or command.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Claude Code and Codex on {thisComputer} don’t use any MCP servers yet, so there is nothing to bring over. Add one below, or by URL or command.</p>
         <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {allFiles.map((file) => <li key={file.path} className="flex items-center gap-1.5"><Check aria-hidden className="size-3" /><span className="font-mono">{file.path}</span> · no servers</li>)}
         </ul>

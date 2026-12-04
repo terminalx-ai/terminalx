@@ -37,3 +37,11 @@ export function useKeyboardShown(): boolean {
 export function keyboardAvoidingBehavior(_os: string = Platform.OS): "padding" {
   return "padding";
 }
+
+/**
+ * How a scrolling list lets go of the keyboard: on iOS it follows the finger down; Android has no such
+ * mode (`interactive` does nothing there), so a drag dismisses it.
+ */
+export function keyboardDismissMode(os: string = Platform.OS): "interactive" | "on-drag" {
+  return os === "ios" ? "interactive" : "on-drag";
+}

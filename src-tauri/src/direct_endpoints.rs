@@ -90,6 +90,12 @@ fn endpoints(port: u16, path: &str) -> Vec<String> {
 }
 
 fn direct_ipv4_endpoints(mut addresses: Vec<(u8, std::net::Ipv4Addr)>, port: u16, path: &str) -> Vec<String> {
+    // Exclude local VM/container bridge interfaces (rank >= 3) whenever a
+    // real LAN or Tailscale interface is available, so phones do not waste
+    // sockets and retry grace windows dialing unreachable host-only bridges.
+    if addresses.iter().any(|(rank, _)| *rank < 3) {
+        addresses.retain(|(rank, _)| *rank < 3);
+    }
     addresses.sort_unstable();
     let mut seen = std::collections::HashSet::new();
     addresses.retain(|entry| seen.insert(entry.1));
@@ -189,5 +195,22 @@ mod tests {
         assert_eq!(interface_rank("en0", "192.168.1.2".parse().unwrap()), 1);
         assert_eq!(interface_rank("vmnet8", "172.16.1.2".parse().unwrap()), 3);
         assert!(is_proxy_fake_ipv4("198.18.2.3".parse().unwrap()));
+    }
+
+    #[test]
+    fn virtual_bridge_interfaces_are_excluded_when_real_lan_exists_and_kept_as_fallback() {
+        let lan = "192.168.1.60".parse().unwrap();
+        let bridge1 = "192.168.64.1".parse().unwrap();
+        let bridge2 = "192.168.165.0".parse().unwrap();
+        assert_eq!(
+            direct_ipv4_endpoints(vec![(1, lan), (3, bridge1), (3, bridge2)], DIRECT_PORT, ""),
+            vec!["ws://192.168.1.60:6768"],
+            "host-only VM bridges are omitted when a real LAN interface exists"
+        );
+        assert_eq!(
+            direct_ipv4_endpoints(vec![(3, bridge1)], DIRECT_PORT, ""),
+            vec!["ws://192.168.64.1:6768"],
+            "kept only as fallback when no higher-ranked interface exists"
+        );
     }
 }

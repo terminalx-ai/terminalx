@@ -94,8 +94,8 @@ describe("the local mirror dialog", () => {
     cleanup();
 
     show({ phase: "synced", mode: "two-way", revision });
-    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync to this Mac · In sync");
-    expect(screen.getByTestId("cloud-mirror-synced-note").textContent).toContain("File changes synced to this Mac");
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync to this computer · In sync");
+    expect(screen.getByTestId("cloud-mirror-synced-note").textContent).toContain("File changes synced to this computer");
     expect(screen.queryByTestId("cloud-mirror-view-only")).toBeNull();
     const shown = screen.getByTestId("cloud-mirror-revision").textContent ?? "";
     expect(shown).toContain("12 files");
@@ -109,7 +109,7 @@ describe("the local mirror dialog", () => {
     cleanup();
 
     show({ phase: "synced", mode: "one-way", revision });
-    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("File changes synced to this Mac");
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("File changes synced to this computer");
     expect(screen.getByTestId("cloud-mirror-view-only").textContent).toBe("One-way (view only)");
     cleanup();
 
@@ -209,8 +209,8 @@ describe("the mirror chip in the session header", () => {
     mocks.state = { ...base, phase: "synced", mode: "two-way", revision };
     render(<CloudMirrorChip orgId="org-1" workspaceId="ws-1" onOpen={() => {}} />);
     const chip = screen.getByTestId("cloud-mirror-chip");
-    expect(chip.textContent).toBe("Sync to this Mac · In sync");
-    expect(chip.getAttribute("title")).toContain("File changes synced to this Mac");
+    expect(chip.textContent).toBe("Sync to this computer · In sync");
+    expect(chip.getAttribute("title")).toContain("File changes synced to this computer");
     expect(chip.getAttribute("title")).toContain("not a backup");
     cleanup();
 
@@ -242,7 +242,7 @@ describe("the mirror chip in the session header", () => {
         { path: "b.ts", kind: "deleted-in-cloud-edited-here", baseEtag: "e0", localEtag: "e3", cloudEtag: null, cloudVersion: null, detectedAtMs: 2 },
       ],
     });
-    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync to this Mac paused for these files · everything else is in sync");
+    expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Sync to this computer paused for these files · everything else is in sync");
     expect(screen.getByTestId("cloud-mirror-conflicts-banner").textContent).toContain("2 files changed in both places");
     expect(screen.getByRole("button", { name: "Resolve conflicts" })).toBeTruthy();
   });

@@ -120,11 +120,11 @@ describe("organization switching from the palette", () => {
     fireEvent.click(await screen.findByRole("option", { name: /Switch to Acme/ }));
     expect(getSessionStore().selectedSessionId).toBe("cloud:b:workspace:session");
     expect(listedIds()).toEqual(["a"]);
-    fireEvent.click(await screen.findByRole("option", { name: /Only this Mac/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Only this computer/ }));
     expect(getPrefs().selectedOrganization).toBe(ONLY_THIS_MAC);
     expect(getSessionStore().selectedSessionId).toBe("cloud:b:workspace:session");
     expect(listedIds()).toEqual([]);
-    expect(screen.getByRole("status").textContent).toContain("No sessions on this Mac match");
+    expect(screen.getByRole("status").textContent).toContain("No sessions on this computer match");
     expect(mocks.invoke.mock.calls.flat().join(" ")).not.toMatch(/cloud_workspace_resume|stop_tab|cloud_remote_attach|organization_select/);
   });
 
@@ -147,7 +147,7 @@ describe("organization switching from the palette", () => {
     mount();
     expect(screen.queryByRole("tab", { name: "Organizations" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Organizations" })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Only this Mac/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Only this computer/ })).toBeNull();
     expect(mocks.roster).not.toHaveBeenCalled();
   });
 });

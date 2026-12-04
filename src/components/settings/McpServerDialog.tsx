@@ -8,6 +8,7 @@ import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { AUTH_LABELS, isUrlTarget, mcp, nameError, parseHeaders, type McpAgents, type McpAuth, type McpListing, type McpServerInput, type McpServerRow, type RecommendedServer } from "@/lib/mcpServers";
 
+import { thisComputer } from "@/lib/platform";
 export type McpDialogRequest = { kind: "add"; recommended?: RecommendedServer } | { kind: "edit"; row: McpServerRow };
 
 const field = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40 disabled:opacity-60";
@@ -88,7 +89,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
           <div>
             <DialogTitle className="text-sm font-semibold">{row ? (fixed ? row.name : "Edit MCP server") : "Add MCP server"}</DialogTitle>
             <DialogDescription className="mt-1 text-xs text-muted-foreground">
-              {fixed ? `Shared by ${orgName(shared)}. Your ${kind === "headers" ? "header values stay" : "token stays"} on this Mac.` : "Remote servers by URL, or a local command such as npx or uvx."}
+              {fixed ? `Shared by ${orgName(shared)}. Your ${kind === "headers" ? "header values stay" : "token stays"} on ${thisComputer}.` : "Remote servers by URL, or a local command such as npx or uvx."}
             </DialogDescription>
           </div>
           <Field label="Name"><input aria-label="Name" className={field} value={name} disabled={fixed} autoFocus={!row} spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => setName(e.target.value)} /></Field>

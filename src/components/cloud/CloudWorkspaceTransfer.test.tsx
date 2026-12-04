@@ -77,8 +77,8 @@ function model(client: ReturnType<typeof runtime>, workspaceId = "workspace", ch
 
 it("shows the approved steps, a whole-history bundle without a remote, and the cloud choice", async () => {
   render(<CloudWorkspaceTransfer cloud={model(runtime())} accountRevision="r" sessionId="session" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
-  expect(await screen.findByText("Move widgets-desktop to this Mac")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
+  expect(await screen.findByText("Move widgets-desktop to this computer")).toBeTruthy();
   expect(screen.getByText("Push org events · Hetzner")).toBeTruthy();
   expect(await screen.findByText("Bring topic")).toBeTruthy();
   expect(screen.getByText("2 commits · without a remote it moves as a Git bundle")).toBeTruthy();
@@ -98,11 +98,11 @@ it("keeps the cloud copy running and restores the finished move after a remount"
   mocks.invoke.mockImplementation(() => new Promise((resolve) => { complete = resolve; }));
   const view = () => <CloudWorkspaceTransfer cloud={model(client)} accountRevision="r" sessionId="session-keep" tabId="tab" />;
   const first = render(view());
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   expect(await screen.findByText("1 commit after its remote base, as a Git bundle")).toBeTruthy();
   expect(screen.getByText("Uncommitted files: 3 (they stay in the cloud)")).toBeTruthy();
   fireEvent.click(screen.getByRole("radio", { name: /Keep it running/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
   expect(mocks.invoke.mock.calls[0][1].input.projectPath).toBe("/Users/someone/code/widgets");
   first.unmount();
@@ -118,11 +118,11 @@ it("archives the cloud copy after a successful move when that was chosen", async
   mocks.invoke.mockResolvedValue({ id: "local", cwd: "/Users/someone/code/widgets/.raccoon/worktrees/topic" });
   mocks.archive.mockResolvedValue({ workspace: { id: "workspace", orgId: "org" }, operation: { id: "op", workspaceId: "workspace", action: "archive", state: "succeeded" } });
   render(<CloudWorkspaceTransfer cloud={model(runtime(), "workspace")} accountRevision="r" sessionId="session-archive" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Bring topic");
   fireEvent.click(screen.getByRole("radio", { name: /Archive widgets-desktop/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
-  expect(await screen.findByText("Moved to this Mac. widgets-desktop is archived.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
+  expect(await screen.findByText("Moved to this computer. widgets-desktop is archived.")).toBeTruthy();
   expect(mocks.archive).toHaveBeenCalledOnce();
 });
 
@@ -131,28 +131,28 @@ it("asks before archiving when uncommitted files, other tabs or notes stay behin
   mocks.archive.mockResolvedValue({ workspace: { id: "workspace", orgId: "org" }, operation: { id: "op", workspaceId: "workspace", action: "archive", state: "succeeded" } });
   const client = runtime({ preview: { branch: "topic", commits: 1, hasRemoteBase: false, uncommittedFiles: 3, messages: 4, harness: "claude", otherTabs: 1, notes: true } });
   render(<CloudWorkspaceTransfer cloud={model(client)} accountRevision="r" sessionId="session-confirm" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Bring topic");
   fireEvent.click(screen.getByRole("radio", { name: /Archive widgets-desktop/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
     "The move does not carry 3 uncommitted files, 1 other agent tab, the notes on this session. Archiving widgets-desktop deletes them after 30 days.");
   expect(mocks.invoke).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   expect(screen.queryByRole("alert")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
   fireEvent.click(await screen.findByRole("button", { name: "Archive and move" }));
-  expect(await screen.findByText("Moved to this Mac. widgets-desktop is archived.")).toBeTruthy();
+  expect(await screen.findByText("Moved to this computer. widgets-desktop is archived.")).toBeTruthy();
   expect(mocks.archive).toHaveBeenCalledOnce();
 });
 
 it("asks before archiving when the runtime cannot preview the move", async () => {
   const client = runtime({ preview: new Error("method_not_found") });
   render(<CloudWorkspaceTransfer cloud={model(client)} accountRevision="r" sessionId="session-blind" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Uncommitted files stay in the cloud");
   fireEvent.click(screen.getByRole("radio", { name: /Archive widgets-desktop/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
   expect((await screen.findByRole("alert")).textContent).toMatch(/^This runtime cannot say what the move leaves behind/);
   expect(mocks.invoke).not.toHaveBeenCalled();
 });
@@ -161,7 +161,7 @@ it("offers only keeping it running to someone who cannot archive", async () => {
   mocks.role = "driver";
   mocks.sharedWith = 0;
   render(<CloudWorkspaceTransfer cloud={model(runtime())} accountRevision="r" sessionId="session-driver" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Bring topic");
   expect(screen.queryByRole("radio", { name: /Archive/ })).toBeNull();
   expect((screen.getByRole("radio", { name: /Keep it running/ }) as HTMLInputElement).checked).toBe(true);
@@ -172,10 +172,10 @@ it("still moves against a runtime without the preview", async () => {
   const client = runtime({ preview: new Error("method_not_found") });
   mocks.role = "driver";
   render(<CloudWorkspaceTransfer cloud={model(client)} accountRevision="r" sessionId="session-old" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   expect(await screen.findByText("Uncommitted files stay in the cloud")).toBeTruthy();
   expect(screen.getByText("Bring the branch")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
 });
 
@@ -186,9 +186,9 @@ it.each([
 ])("shows the typed %s state without archiving", async (code, message, expected) => {
   mocks.invoke.mockRejectedValueOnce({ code, message });
   render(<CloudWorkspaceTransfer cloud={model(runtime(), code)} accountRevision="r" sessionId="session" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Bring topic");
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
   expect(await screen.findByText(expected)).toBeTruthy();
   expect(mocks.archive).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "Open local session" })).toBeNull();
@@ -197,7 +197,7 @@ it.each([
 it("offers the editors over SSH only when workspace SSH is ready and the person may set it up", async () => {
   mocks.openEditor.mockRejectedValueOnce(new Error("Workspace SSH is unavailable"));
   const view = render(<CloudWorkspaceTransfer cloud={model(runtime())} accountRevision="r" sessionId="session-editors" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Bring topic");
   expect(screen.queryByRole("button", { name: /^VS Code/ })).toBeNull();
   mocks.ssh = true;
@@ -225,10 +225,10 @@ it("puts the archive confirmation above the editors", async () => {
   mocks.ssh = true;
   const client = runtime({ preview: { branch: "topic", commits: 1, hasRemoteBase: false, uncommittedFiles: 2, messages: 4, harness: "claude" } });
   render(<CloudWorkspaceTransfer cloud={model(client)} accountRevision="r" sessionId="session-confirm-order" tabId="tab" />);
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Bring topic");
   fireEvent.click(screen.getByRole("radio", { name: /Archive widgets-desktop/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Move to this Mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
   const alert = await screen.findByRole("alert");
   const editors = screen.getByText("Or keep it in the cloud and open it in an editor");
   expect(alert.compareDocumentPosition(editors) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -16,6 +16,7 @@ import { consoleUrl } from "@/lib/consoleUrl";
 import { errorCode } from "@/lib/cloudTerminals";
 import { showError } from "@/lib/errorToasts";
 
+import { ThisComputer } from "@/lib/platform";
 type Scope = "all" | "local" | "cloud";
 
 interface LocalRow {
@@ -147,7 +148,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
   const displayCloud = scope !== "local";
   const loading = (displayLocal && localLoading) || (displayCloud && cloudAllowed && !loaded && !failed);
   const rows = [
-    ...(displayLocal ? locals.map((row) => ({ ...row, key: `local:${row.id}`, by: "—", source: "This Mac", run: undefined, latestRun: undefined, edit: undefined, duplicate: undefined, link: undefined, open: () => onSelectLocal(row.id) })) : []),
+    ...(displayLocal ? locals.map((row) => ({ ...row, key: `local:${row.id}`, by: "—", source: ThisComputer, run: undefined, latestRun: undefined, edit: undefined, duplicate: undefined, link: undefined, open: () => onSelectLocal(row.id) })) : []),
     ...(displayCloud ? cloud.map((row) => ({
       key: `cloud:${row.id}`,
       name: row.name,
@@ -173,7 +174,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 scrollbar-thin">
       <Segmented<Scope> aria-label="Automation scope" value={scope} onChange={setScope} options={[
         { value: "all", label: "All" },
-        { value: "local", label: "This Mac" },
+        { value: "local", label: ThisComputer },
         { value: "cloud", label: "Cloud" },
       ]} />
       {draft && <OrganizationAutomationEditor orgId={organizationId} draft={draft} onClose={() => setDraft(null)} onSaved={saveDraft} />}

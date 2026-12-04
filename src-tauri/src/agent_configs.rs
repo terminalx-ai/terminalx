@@ -40,8 +40,8 @@ use sha2::{Digest, Sha256};
 
 const TEXT_LIMIT: u64 = 4 * 1024 * 1024;
 const COMMAND_LIMIT: u64 = 256 * 1024;
-const SKILL_FILE_LIMIT: usize = 2048;
-const SKILL_BYTES_LIMIT: u64 = 32 * 1024 * 1024;
+pub(crate) const SKILL_FILE_LIMIT: usize = 2048;
+pub(crate) const SKILL_BYTES_LIMIT: u64 = 32 * 1024 * 1024;
 /// Frontmatter keys both agents read in a command file.
 const SHARED_FRONTMATTER: &[&str] = &["description", "argument-hint"];
 
@@ -218,7 +218,7 @@ impl Homes {
         }
     }
 
-    fn skills_dir(&self, side: Direction) -> PathBuf {
+    pub(crate) fn skills_dir(&self, side: Direction) -> PathBuf {
         match side {
             Direction::ToClaude => self.claude_dir.join("skills"),
             Direction::ToCodex => self.codex_dir.join("skills"),
@@ -1608,6 +1608,93 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ skill install
+
+/// Where a skill installed as `name` lands for one agent, for the install preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillPlace {
+    /// The folder, `~`-relative.
+    pub path: String,
+    /// A file or folder of that name is there already.
+    pub exists: bool,
+    /// Where the one there is copied first; none when nothing is there.
+    pub backup: Option<String>,
+}
+
+/// Where `name` goes in `side`'s skills folder, whether something is there
+/// already, and where that would be backed up before it is replaced.
+pub(crate) fn skill_place(homes: &Homes, side: Direction, name: &str) -> SkillPlace {
+    let target = homes.skills_dir(side).join(name);
+    let exists = fs::symlink_metadata(&target).is_ok();
+    let write = Write::Skill { source: PathBuf::new(), target: target.clone(), files: Vec::new(), exists };
+    SkillPlace { path: format!("{}/", homes.pretty(&target)), exists, backup: skill_backup(homes, &write, &today()).map(|b| homes.pretty(&b)) }
+}
+
+/// Put the skill folder `source` into `side`'s skills folder as `name`, for
+/// an install from outside both homes (`skill_install`). A folder already
+/// there is copied aside under `$TERMINALX_HOME/backups/skills` first, as a
+/// copy between the agents does, then replaced whole: the installed skill is
+/// exactly `source`, with no file of the one before left mixed in. A copy
+/// that stops part way is taken out again and the folder before is put back.
+pub(crate) fn install_skill(homes: &Homes, source: &Path, name: &str, side: Direction) -> Result<Written> {
+    if !file_name_ok(name) {
+        bail!("Nothing was written: `{name}` is not a skill folder name");
+    }
+    let files = skill_files(source).map_err(|e| anyhow!("Nothing was written: the skill can't be copied: {e}"))?;
+    let target = homes.skills_dir(side).join(name);
+    let shown = homes.pretty(&target);
+    let found = fs::symlink_metadata(&target).ok();
+    if found.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+        bail!("Nothing was written: {shown} links to {}; change that folder instead", link_shown(homes, &target));
+    }
+    let exists = found.is_some();
+    if exists && !target.is_dir() {
+        bail!("Nothing was written: {shown} is a file, not a skill folder");
+    }
+    let date = today();
+    let backup = skill_backup(homes, &Write::Skill { source: source.to_path_buf(), target: target.clone(), files: Vec::new(), exists }, &date);
+    let aside = match &backup {
+        Some(backup) => {
+            make_backup(&target, backup).map_err(|e| anyhow!("Nothing was written: back up {shown}: {e:#}"))?;
+            // Moved out of the way whole, so a stop part way can put it back as it was.
+            let aside = numbered(target.with_file_name(format!(".{name}.replaced-{date}")));
+            fs::rename(&target, &aside).map_err(|e| anyhow!("Nothing was written: {shown} could not be moved aside ({e}). A backup was made at {} first.", homes.pretty(backup)))?;
+            Some(aside)
+        }
+        None => None,
+    };
+    let backup_note = backup.as_ref().map(|b| format!(" A backup was made at {} first.", homes.pretty(b))).unwrap_or_default();
+    let write = Write::Skill { source: source.to_path_buf(), target: target.clone(), files, exists: false };
+    match apply_one(homes, &write, &date) {
+        Ok(_) => {
+            if let Some(aside) = &aside {
+                if let Err(e) = fs::remove_dir_all(aside) {
+                    bail!("Installed {shown}, but the skill it replaced, moved aside to {}, could not be removed ({e}).{backup_note}", homes.pretty(aside));
+                }
+            }
+            Ok(Written { path: shown, backup: backup.map(|b| homes.pretty(&b)) })
+        }
+        Err(stopped) => {
+            let Stopped { error, .. } = *stopped;
+            // Everything at the target now is this copy's: the folder before was moved aside, or there was none.
+            let cleared = match fs::symlink_metadata(&target) {
+                Ok(_) => fs::remove_dir_all(&target),
+                Err(_) => Ok(()),
+            };
+            match (aside, cleared) {
+                (Some(aside), Ok(())) => match fs::rename(&aside, &target) {
+                    Ok(()) => bail!("Nothing was installed: {error:#}. {shown} is as it was.{backup_note}"),
+                    Err(e) => bail!("Nothing was installed: {error:#}. The skill there before is at {} and could not be put back ({e}).{backup_note}", homes.pretty(&aside)),
+                },
+                (Some(aside), Err(e)) => bail!("Nothing was installed: {error:#}. The part copied into {shown} could not be removed ({e}); the skill there before is at {}.{backup_note}", homes.pretty(&aside)),
+                (None, Ok(())) => bail!("Nothing was installed: {error:#}"),
+                (None, Err(e)) => bail!("Nothing was installed: {error:#}. The part copied into {shown} could not be removed ({e})."),
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ managed servers (PRO-239)

@@ -1,6 +1,6 @@
 # TerminalX mobile
 
-The phone companion, for iPhone and Android, is an Expo development build. It connects to one paired Mac at a time and keeps sessions on that Mac as the source of truth.
+The phone companion, for iPhone and Android, is an Expo development build. It connects to one paired computer at a time and keeps sessions on that computer as the source of truth.
 
 ## Development
 
@@ -19,10 +19,11 @@ pnpm --dir mobile android
 
 This generates `mobile/android/` from `app.json` (Expo prebuild; the folder is never committed), builds the development app and runs it on the connected phone or emulator. Start the code server with `pnpm --dir mobile start` if it is not already running.
 
-- A phone over Wi-Fi: turn on Developer options and Wireless debugging, then run `adb pair <ip>:<pairing port> <code>` and `adb connect <ip>:<port>` with the values the phone shows. Pair TerminalX itself with "Only this network" in the desktop's Pair a phone dialog.
+- A phone over Wi-Fi: turn on Developer options and Wireless debugging, then run `adb pair <ip>:<pairing port> <code>` and `adb connect <ip>:<port>` with the values the phone shows. Pair TerminalX itself with "Only this network" in the desktop's Pair a phone dialog. The phone then reaches the computer at its address on that network, over a plain socket whose contents are encrypted end to end; `plugins/security-hardening.js` says why Android is allowed to open it.
 - Building on Windows: install CMake 3.31 or newer from the Android SDK manager (`sdkmanager "cmake;3.31.6"`) and set `cmake.dir` to it in `mobile/android/local.properties`. The SDK's CMake 3.22 loops on react-native-worklets ("build.ninja still dirty after 100 tries") when pnpm links the packages. If `ANDROID_SDK_HOME` and `ANDROID_USER_HOME` are both set, unset `ANDROID_SDK_HOME`: the Android Gradle plugin refuses two locations for its preferences.
 - `-PreactNativeArchitectures=arm64-v8a` builds for a current phone only, which is much quicker.
-- Not on Android yet: pasting an image into the composer, which uses an iOS-only native module.
+- Pasting an image: the keyboard cannot paste one into the composer on Android (that uses an iOS-only native module), so the + button offers Paste Image, which attaches the image on the clipboard.
+- A release build, the version bump, and what a Play Store upload still needs: [the phone app on Android](../docs/RELEASING.md#the-phone-app-on-android).
 
 To build for your own iPhone with a free personal Apple team, which cannot sign push notifications or the shared bundle id, give the build a bundle id of your own:
 

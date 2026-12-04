@@ -319,7 +319,7 @@ pub(crate) fn sign_in(http: &dyn Http, resource: &str, own_client: Option<&str>,
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _one = ONE_AT_A_TIME.try_lock().map_err(|_| anyhow::anyhow!("Another MCP sign-in is open in the browser. Finish or close it first."))?;
     let endpoints = discover(http, resource)?;
-    let listener = TcpListener::bind(("127.0.0.1", PORT)).with_context(|| format!("Port {PORT} on this Mac is in use, so the browser cannot come back. Try again shortly."))?;
+    let listener = TcpListener::bind(("127.0.0.1", PORT)).with_context(|| crate::platform_profile::localize(&format!("Port {PORT} on this Mac is in use, so the browser cannot come back. Try again shortly.")))?;
     let client_id = match own_client {
         Some(id) => id.to_string(),
         None => register(http, endpoints.registration.as_deref().context("The server does not let TerminalX register. Add your own client under Advanced client identity.")?)?,

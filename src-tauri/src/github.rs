@@ -638,7 +638,7 @@ pub fn pr_state(cwd: &Path, number: u64, url: Option<&str>) -> Result<String> {
     value["state"].as_str().map(str::to_string).context("GitHub gave no state for the pull request")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn merge_associated_pr(cwd: &Path, number: u64, method: &str, url: Option<&str>) -> Result<()> {
     merge_associated_pr_at(cwd, number, method, url, None)
 }

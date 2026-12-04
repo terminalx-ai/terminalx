@@ -111,7 +111,7 @@ function SessionsScreen() {
       <View style={[styles.topBar, large && styles.topBarWrap]} onLayout={({ nativeEvent }) => setTopBarBottom(nativeEvent.layout.y + nativeEvent.layout.height)}>
         {/* The Mac's name with a chevron, and beneath it the connection in the words every screen uses (#983).
             A tap opens "Switch machine"; a long press, like "…", opens its actions (PRO-465, 22.08). */}
-        <Pressable accessibilityRole="button" accessibilityLabel={`Switch machine, ${hostName}`} accessibilityHint="Lists your paired machines" accessibilityValue={{ text: connectionWords(state) ?? undefined }} accessibilityActions={[{ name: "options", label: "Machine options" }]} onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === "options") menu.open(host); }} onPress={() => setSwitching(true)} onLongPress={() => menu.open(host)} style={styles.hostName}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Switch machine, ${hostName}`} accessibilityHint="Lists your paired machines" accessibilityValue={{ text: connectionWords(state, words) ?? undefined }} accessibilityActions={[{ name: "options", label: "Machine options" }]} onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === "options") menu.open(host); }} onPress={() => setSwitching(true)} onLongPress={() => menu.open(host)} style={styles.hostName}>
           <MachineGlyph icon={current?.icon ?? "laptop"} color={palette.ink} size={21} />
           <View style={styles.hostTitles}>
             <View style={styles.nameLine}>

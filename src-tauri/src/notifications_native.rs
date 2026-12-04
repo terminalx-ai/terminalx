@@ -114,15 +114,18 @@ impl TargetOs {
 const IDENTIFIER_PREFIX: &str = "terminalx:v1:";
 const IDENTIFIER_NO_TARGET: &str = "none";
 
-/// Encodes an optional focus target and unique nonce into a `UNNotificationRequest`
-/// identifier. Each notification carries a fresh nonce so consecutive alerts for
+/// Encodes an optional focus target and unique timestamp into a `UNNotificationRequest`
+/// identifier. Each notification carries a fresh timestamp so consecutive alerts for
 /// the same session are not silently collapsed while the app is frontmost.
-pub fn encode_request_identifier(target: Option<&NotificationFocusTarget>, nonce: u128) -> String {
+pub fn encode_request_identifier(
+    target: Option<&NotificationFocusTarget>,
+    timestamp_nanos: u128,
+) -> String {
     let encoded = target
         .and_then(|value| serde_json::to_vec(value).ok())
         .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
         .unwrap_or_else(|| IDENTIFIER_NO_TARGET.to_string());
-    format!("{IDENTIFIER_PREFIX}{encoded}/{nonce}")
+    format!("{IDENTIFIER_PREFIX}{encoded}/{timestamp_nanos}")
 }
 
 /// Decodes a `NotificationFocusTarget` from an encoded request identifier.
@@ -147,7 +150,7 @@ pub fn identifier_matches_session(identifier: &str, session_id: &str) -> bool {
 }
 
 #[allow(dead_code)]
-fn current_nonce() -> u128 {
+fn current_timestamp_nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -419,7 +422,7 @@ mod macos {
     use tauri::AppHandle;
 
     use super::{
-        current_nonce, decode_request_identifier, encode_request_identifier,
+        current_timestamp_nanos, decode_request_identifier, encode_request_identifier,
         identifier_matches_session, NativeNotificationRequest, NotificationPermissionStatus,
     };
 
@@ -516,7 +519,7 @@ mod macos {
         if !request.silent {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
-        let id = encode_request_identifier(request.target.as_ref(), current_nonce());
+        let id = encode_request_identifier(request.target.as_ref(), current_timestamp_nanos());
         let identifier = NSString::from_str(&id);
         let un_request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &identifier,
