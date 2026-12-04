@@ -10,6 +10,7 @@ import { useDisclosure, useSearchRevealed, useSearchSection } from "./disclosure
 import { editLineCounts } from "@/lib/turnChanges";
 import { ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
 import { extractCodexPlan, extractPlanText, ReadOnlyPlanCard } from "./PlanCard";
+import { extractSecretRequestFromToolCall, SecretRequestCard } from "@/components/session/SecretRequestCard";
 import { resolveToolRenderer, ToolErrorBoundary, type ToolCardProps } from "./tools/registry";
 import { McpServerBadge, parseMcpToolName } from "./mcp/mcpIcons";
 
@@ -46,7 +47,7 @@ export const STEP_TARGET = "min-w-0 truncate font-mono text-xs text-muted-foregr
 const STEP_FACT = "shrink-0 text-xs text-faint";
 /** A row's open/closed mark: right after what the row says, never pinned to the column's far edge. */
 function RowChevron({ open }: { open: boolean }) {
-  return <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />;
+  return <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />;
 }
 
 /**
@@ -194,6 +195,14 @@ export function ToolCallRow({
 }: ToolCardProps) {
   const comment = reviewComment(call);
   if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
+  const secretCall = extractSecretRequestFromToolCall(call);
+  if (secretCall) {
+    return (
+      <div className="my-2">
+        <SecretRequestCard request={secretCall.data} state={secretCall.state} />
+      </div>
+    );
+  }
   if (call.name === "update_plan" && extractCodexPlan(call.input)) {
     return <ReadOnlyPlanCard input={call.input} label="Plan" linkContext={linkContext} />;
   }
@@ -264,8 +273,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm",
-          expandable && "cursor-pointer hover:bg-veil-raised",
+          "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          expandable && "cursor-pointer hover:bg-surface-hover",
         )}
         data-testid="tool-row"
       >
@@ -308,7 +317,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
         {expandable && <RowChevron open={open} />}
       </div>
       {open && hasBody && (
-        <div className="mb-1 ml-6 mr-1">
+        <div className="mb-1.5 ml-6 mr-1">
           {call.edits?.length ? (
             <div className="space-y-2">
               {call.edits.map((e, i) =>
@@ -321,7 +330,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
             </div>
           ) : null}
           {shell && (
-            <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text">
+            <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text">
               <span className="text-faint">$ </span>
               <span {...commandSection} data-chat-search-tool><LinkedText text={command} context={linkContext} /></span>
               {call.result?.text ? <><br /><span {...outputSection} data-chat-search-tool><LinkedText text={call.result.text} context={linkContext} /></span></> : null}
@@ -330,10 +339,10 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
           {rawInputJson && (
             <div className="mt-1 space-y-1">
               <div className="flex items-center gap-2 text-2xs text-faint">
-                <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono uppercase">raw call</span>
+                <span className="rounded-control bg-veil-raised px-1.5 py-0.5 font-mono uppercase">raw call</span>
                 <span>This tool has no card yet, so its input and output are shown as sent.</span>
               </div>
-              <pre className="max-h-48 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+              <pre className="max-h-48 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
                 {rawInputJson}
               </pre>
             </div>
@@ -342,8 +351,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
           {!shell && call.result?.text && (!call.edits?.length || failed) && (
             <pre
               className={cn(
-                "mt-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
-                failed && "text-destructive",
+                "mt-1 max-h-72 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                failed && "border-pill-error-border text-destructive",
               )}
             >
               <span {...outputSection} data-chat-search-tool><LinkedText text={searching ? call.result.text : call.result.text.slice(0, 20000)} context={linkContext} /></span>
@@ -391,7 +400,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
     <div>
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm hover:bg-veil-raised"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         {!done ? (
@@ -412,7 +421,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
         <RowChevron open={open} />
       </div>
       {open && (
-        <div className="ml-3 border-l border-hairline pl-1">
+        <div className="ml-3 border-l border-border-subtle pl-2">
           {calls.map((c) => (
             <ToolCallRow key={c.callId} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />
           ))}

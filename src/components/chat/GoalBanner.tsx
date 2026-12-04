@@ -46,14 +46,14 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
 
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-6 pt-3 pb-1">
-      <section aria-label="Codex goal" className="flex items-center gap-3 rounded-lg border border-info/30 bg-info/5 px-3.5 py-2.5">
+      <section aria-label="Codex goal" className="flex items-center gap-3 rounded-panel border border-pill-working-border bg-pill-working-bg/50 px-4 py-3">
         <Target aria-hidden className="size-[15px] shrink-0 text-info" />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2 text-xs">
             <span className="shrink-0 text-2xs font-semibold uppercase tracking-[.08em] text-info">
               Goal · <span className={state.tone}>{state.label}</span>
             </span>
-            <span className="min-w-0 truncate" title={goal.objective} data-testid="goal-objective">{goal.objective}</span>
+            <span className="min-w-0 truncate text-foreground" title={goal.objective} data-testid="goal-objective">{goal.objective}</span>
           </div>
           <div className="mt-1.5 flex items-center gap-2">
             {metered && (

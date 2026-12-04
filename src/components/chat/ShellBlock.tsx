@@ -33,13 +33,13 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
   const folded = stdout.folded || stderr.folded;
   const failed = item.exitCode !== undefined && item.exitCode !== 0;
   return (
-    <div className="group/shell relative my-2 rounded-md bg-well font-mono text-xs leading-relaxed" data-testid="shell-block">
+    <div className="group/shell relative my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-well font-mono text-xs leading-relaxed" data-testid="shell-block">
       <button
         type="button"
         aria-label={copied ? "Copied" : "Copy command and output"}
         title={copied ? "Copied" : "Copy command and output"}
         onClick={() => void copyText(shellCopyText(item)).then(() => setCopied(true))}
-        className="absolute top-1 right-1 flex size-6 items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:bg-veil-raised hover:text-foreground focus-visible:opacity-100 focus-visible:outline group-hover/shell:opacity-100"
+        className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-control text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 focus-visible:outline group-hover/shell:opacity-100"
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </button>
@@ -64,7 +64,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="w-full border-t border-hairline px-2.5 py-1 text-left font-sans text-xs text-muted-foreground hover:text-foreground focus-visible:outline"
+          className="w-full border-t border-border-subtle px-3 py-1.5 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline"
         >
           {open ? "Show less" : "Show more"}
         </button>

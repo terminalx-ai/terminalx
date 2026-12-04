@@ -55,10 +55,10 @@ export function WebSearchCard({ call, defaultOpen, linkContext }: ToolCardProps)
   const hasBody = !!call.result?.text?.trim() || hits.length > 0;
 
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-hairline bg-card/60" data-testid="web-search-card">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="web-search-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs", hasBody && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
         <button
           type="button"
@@ -125,10 +125,10 @@ export function WebFetchCard({ call, defaultOpen, linkContext }: ToolCardProps) 
   const hasBody = !!call.result?.text?.trim() || !!prompt;
 
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-hairline bg-card/60" data-testid="web-fetch-card">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="web-fetch-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs", hasBody && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
         <button
           type="button"

@@ -88,10 +88,10 @@ export function GrepCard({ call, cwd, defaultOpen, linkContext }: ToolCardProps)
   const hasBody = !!call.result?.text?.trim();
 
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-hairline bg-card/60" data-testid="grep-card">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="grep-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs", hasBody && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
         {!done ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
@@ -161,7 +161,7 @@ export function ImageReadCard({ call, cwd }: ToolCardProps) {
   const displayPath = path ? shortPath(path, cwd) : "";
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-xl border border-hairline bg-card" data-testid="image-read-card">
+    <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-read-card">
       <div className="flex items-center gap-2 px-3 py-2 text-xs">
         {!done ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
@@ -206,7 +206,7 @@ export function ImageGenCard({ call }: ToolCardProps) {
   const images = call.result?.images ?? [];
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-xl border border-hairline bg-card" data-testid="image-gen-card">
+    <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-gen-card">
       <div className="flex items-center gap-2 px-3 py-2 text-xs">
         {!done ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />

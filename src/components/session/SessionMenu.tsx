@@ -93,12 +93,12 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <WithTooltip label="Session actions">
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-xs" aria-label="Session actions" className="ml-0.5 shrink-0 text-faint hover:text-foreground" data-testid="session-menu-trigger">
+            <Button variant="ghost" size="icon-xs" aria-label="Session actions" className="ml-0.5 shrink-0 text-faint transition-colors hover:bg-surface-hover hover:text-foreground" data-testid="session-menu-trigger">
               <Ellipsis />
             </Button>
           </DropdownMenuTrigger>
         </WithTooltip>
-        <DropdownMenuContent align="start" className="min-w-[16rem] max-w-[22rem]" data-testid="session-menu">
+        <DropdownMenuContent align="start" className="min-w-[16rem] max-w-[22rem] shadow-elevated" data-testid="session-menu">
           {!cloud && !quick && (
             <>
               <DropdownMenuItem data-row="target" onSelect={() => showPanelTab("changes")} title="Changes compares against this branch. Choose another in the Changes panel.">

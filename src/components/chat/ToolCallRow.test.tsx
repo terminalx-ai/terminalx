@@ -116,3 +116,29 @@ it("leaves an edit's diff unnumbered when its result quotes no snippet, rather t
   fireEvent.click(screen.getByRole("button", { name: /^Expand Edited/ }));
   expect([...screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")].map((row) => row.textContent)).toEqual(["−a", "+b"]);
 });
+
+it("renders 1Password secret_request tool calls with SecretRequestCard and never exposes raw secret values", () => {
+  const leaked = "sk_live_NEVER_SHOW_IN_TOOL_ROW_774411";
+  const call: ToolCall = {
+    callId: "sec-1",
+    name: "secret_request",
+    toolType: "other",
+    seq: 4,
+    input: {
+      opUri: "op://Engineering/Stripe/api_key",
+      envVar: "STRIPE_API_KEY",
+      command: "pnpm deploy:staging",
+      reason: "Authenticate staging release",
+      secret: leaked,
+      value: leaked,
+    },
+    result: { text: `raw output ${leaked}`, isError: false },
+  };
+  const { container } = render(<ToolCallRow call={call} />);
+  expect(screen.getByTestId("secret-request-card")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("Approved — injected directly into child process");
+  expect(container.textContent).toContain("op://Engineering/Stripe/api_key");
+  expect(container.textContent).toContain("STRIPE_API_KEY");
+  expect(container.textContent).not.toContain(leaked);
+  expect(container.innerHTML).not.toContain(leaked);
+});

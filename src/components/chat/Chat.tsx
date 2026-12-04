@@ -118,6 +118,7 @@ export const Chat = memo(function Chat({
   footer,
   onSendQueuedNow,
   sending = null,
+  onCancelSending,
   pending,
   firstMessage,
   onSendAgain,
@@ -171,6 +172,8 @@ export const Chat = memo(function Chat({
   /** A message sent from the composer that the runtime has not recorded yet: drawn last, as sending (#727). */
   /** `files`: the names of the files attached to it (PRO-290), drawn as chips that do not open yet. */
   sending?: { text: string; images: { url: string; name?: string }[]; files?: { name: string }[]; pressedAt: number } | null;
+  /** Cancel an in-flight sending message before the runtime accepts it and restore its draft. */
+  onCancelSending?: () => void;
   /**
    * Messages on their way to a cloud tab's agent (#1291): drawn last, as the
    * Queued cards a local session draws, until the conversation has them.
@@ -528,7 +531,7 @@ export const Chat = memo(function Chat({
       {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} data-chat-scroller className="min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]">
-        <div ref={content} className="mx-auto w-full max-w-3xl px-6 pb-4 pt-5">
+        <div ref={content} className="mx-auto w-full max-w-3xl px-6 pb-5 pt-6">
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>
@@ -586,19 +589,21 @@ export const Chat = memo(function Chat({
           })}
           <div data-spacer aria-hidden style={{ height: turnTops[turns.length] - turnTops[end] }} />
           {firstMessage}
-          {sending && <SendingMessage message={sending} cwd={cwd} />}
+          {sending && <SendingMessage message={sending} cwd={cwd} onCancel={onCancelSending} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-shimmer">{COMPACTING_LINE}</div>
+            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-working text-xs">
+              <span className="text-shimmer">{COMPACTING_LINE}</span>
+            </div>
           )}
           {transcript.retry && progressing && (
-            <div className="mb-3 -mx-1.5 px-1.5 text-xs text-warning">
+            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-waiting text-xs">
               Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
               {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
             </div>
           )}
           {transcript.pendingAsks.map((ask) => (
-            <div key={ask.requestId} className="mb-3">
+            <div key={ask.requestId} className="mb-3.5">
               {ask.kind === "permission" && ask.toolName === "ExitPlanMode" ? (
                 <PlanCard
                   ask={ask}
@@ -617,6 +622,7 @@ export const Chat = memo(function Chat({
                   ask={ask}
                   busy={answering}
                   blockedReason={answerBlockedReason}
+                  meta={askMeta}
                   onAnswer={(o) => onAnswerPermission(ask.requestId, o)}
                 />
               ) : ask.kind === "permission" ? (
@@ -656,8 +662,8 @@ export const Chat = memo(function Chat({
           <Button
             size="sm"
             variant="secondary"
-            // Solid, on the chat's own colour: it floats over the transcript, and text must not show through it.
-            className="pointer-events-auto gap-1 rounded-full bg-chat text-muted-foreground shadow-surface hairline hover:bg-chat hover:text-foreground"
+            // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it.
+            className="pointer-events-auto gap-1.5 rounded-full border border-border-control bg-popover px-3 text-muted-foreground shadow-elevated transition-colors hover:bg-surface-hover hover:text-foreground"
             tabIndex={atBottom ? -1 : undefined}
             onClick={() => {
               follow(true);

@@ -17,7 +17,7 @@ vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
 const { copyText } = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 
-import { TurnBlock, hasMarkdownTable, splitMarkdownTables } from "./TurnBlock";
+import { QueuedCard, SendingMessage, TurnBlock, hasMarkdownTable, splitMarkdownTables } from "./TurnBlock";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Turn } from "@/lib/transcript";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -598,5 +598,28 @@ describe("a pasted Markdown table in a message", () => {
       { table: true, text: "| A | B |\n|---|---|\n| 1 | 2 |" },
       { table: false, text: "Thanks" },
     ]);
+  });
+});
+
+describe("message lifecycle states", () => {
+  it("renders SendingMessage with calm pulsing status indicator and optional Cancel action", () => {
+    const onCancel = vi.fn();
+    render(<SendingMessage message={{ text: "Give me a summary", images: [] }} onCancel={onCancel} />);
+    const root = screen.getByTestId("sending-message");
+    expect(root.textContent).toContain("Give me a summary");
+    expect(screen.getByRole("status").textContent).toContain("Sending…");
+    const cancelBtn = screen.getByTestId("sending-cancel");
+    fireEvent.click(cancelBtn);
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it("renders QueuedCard with both Send now and Cancel controls", () => {
+    const onSendNow = vi.fn();
+    const onCancel = vi.fn();
+    render(<QueuedCard label="Queued" text="Follow-up prompt" onSendNow={onSendNow} onCancel={onCancel} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+    expect(onSendNow).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("queued-cancel"));
+    expect(onCancel).toHaveBeenCalledOnce();
   });
 });

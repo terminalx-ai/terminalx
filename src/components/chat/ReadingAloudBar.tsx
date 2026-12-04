@@ -40,7 +40,7 @@ export function ReadingAloudBar({ sessionId, tabId }: { sessionId: string; tabId
       <div
         role="status"
         data-testid="reading-aloud-bar"
-        className="flex items-center gap-2 rounded-lg border border-hairline bg-card/95 px-3 py-1.5 text-xs text-foreground shadow-surface"
+        className="flex items-center gap-2 rounded-panel border border-border-control bg-popover/95 px-3.5 py-2 text-xs text-foreground shadow-elevated"
       >
         {state.status === "loading" ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />

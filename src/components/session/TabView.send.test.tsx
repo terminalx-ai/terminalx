@@ -145,6 +145,80 @@ describe("sending a message (#727)", () => {
     expect(screen.getAllByText("The connection was lost. The process outcome is unknown.").length).toBeGreaterThan(0);
   });
 
+  it("lets the reader cancel an in-flight Sending message, restores the draft, and unblocks subsequent sends", async () => {
+    runtime(true);
+    render(<Tab />);
+    fireEvent.change(field(), { target: { value: "give me summary" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(sendingText()).toContain("give me summary");
+    expect(field().value).toBe("");
+
+    fireEvent.click(screen.getByTestId("sending-cancel"));
+    expect(sendingText()).toBeNull();
+    expect(field().value).toBe("give me summary");
+
+    // Subsequent send succeeds cleanly without being locked out.
+    fireEvent.change(field(), { target: { value: "give me full summary" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(sendingText()).toContain("give me full summary");
+    await act(async () => reply!.resolve());
+    await waitFor(() => expect(sendingText()).toBeNull());
+  });
+
+  it("routes TurnTrackPill Queue and Interrupt cleanly through change_held_queue during an active turn without sticking on Sending", async () => {
+    session.tabs[0].status = "in_progress";
+    upsertSession(session);
+    const items: HeldQueue["items"] = [];
+    runtime(false);
+    const normal = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "change_held_queue") return normal(command, args);
+      const change = args!.change as HeldQueueChange;
+      if (change.type === "enqueue") {
+        items.push({ id: `q-${items.length + 1}`, text: change.text, images: [] });
+      }
+      return {
+        queued: true,
+        events: [{
+          id: `hq-${++nextSeq}`,
+          seq: nextSeq,
+          sessionId: session.id,
+          tabId: session.tabs[0].id,
+          harness: "claude",
+          ts: "",
+          payload: { type: "held_queue", queue: { items: structuredClone(items), paused: false, sending: null, next: null, error: null } },
+        }],
+      };
+    });
+
+    render(<Tab />);
+    fireEvent.click(screen.getByTestId("turn-track-queue"));
+    fireEvent.change(field(), { target: { value: "First queued follow-up" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("change_held_queue", expect.objectContaining({
+      change: { type: "enqueue", text: "First queued follow-up", images: [], sendNow: false },
+    })));
+    await waitFor(() => expect(sendingText()).toBeNull());
+
+    // Immediately enqueue a second follow-up without lockout.
+    fireEvent.change(field(), { target: { value: "Second queued follow-up" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("change_held_queue", expect.objectContaining({
+      change: { type: "enqueue", text: "Second queued follow-up", images: [], sendNow: false },
+    })));
+    const tray = await screen.findByRole("region", { name: "Held follow-ups" });
+    expect(tray.textContent).toContain("First queued follow-up");
+    expect(tray.textContent).toContain("Second queued follow-up");
+
+    // Switching to Interrupt dispatches sendNow: true.
+    fireEvent.click(screen.getByTestId("turn-track-interrupt"));
+    fireEvent.change(field(), { target: { value: "Urgent stop and fix" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("change_held_queue", expect.objectContaining({
+      change: { type: "enqueue", text: "Urgent stop and fix", images: [], sendNow: true },
+    })));
+  });
+
   // The report's tab held about 490 events; this one holds several thousand.
   // Windows counts a thread's CPU time in steps of about 15 ms, longer than the
   // reference work these two tests measure a send against.

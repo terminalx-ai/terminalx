@@ -89,13 +89,13 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       role={isError ? "alert" : "status"}
       data-testid="inline-signin-action"
       aria-label={`Signing in to ${agentName}`}
-      className="mt-2 rounded-lg border border-hairline/70 bg-background/70 px-3 py-2.5 text-xs"
+      className="mt-2.5 rounded-control border border-border-subtle bg-popover/95 px-3.5 py-3 text-xs shadow-card"
     >
       <div className="flex items-start gap-2">
         {isWorking && <Loader2 aria-hidden className="mt-0.5 size-3.5 shrink-0 animate-spin text-muted-foreground" />}
-        {phase === "signed_in" && <CheckCircle2 aria-hidden className="mt-0.5 size-3.5 shrink-0 text-status-success" />}
+        {phase === "signed_in" && <CheckCircle2 aria-hidden className="mt-0.5 size-3.5 shrink-0 text-success" />}
         {isError && <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />}
-        <p className="min-w-0 flex-1 leading-relaxed" data-testid="inline-signin-status">
+        <p className="min-w-0 flex-1 leading-relaxed text-foreground" data-testid="inline-signin-status">
           {phase === "starting"
             ? `Starting ${agentName} sign-in… After sign-in is verified, the interrupted turn will retry once.`
             : phase === "waiting"
@@ -109,11 +109,11 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       </div>
 
       {phase === "waiting" && started?.flow === "deviceCode" && started.userCode && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <code
             aria-label="Sign-in code"
             data-testid="inline-signin-code"
-            className="select-all rounded border border-hairline bg-muted/60 px-2.5 py-1 font-mono text-sm font-medium tracking-[0.2em]"
+            className="select-all rounded-control border border-border-control bg-well px-3 py-1 font-mono text-sm font-medium tracking-[0.2em] text-foreground"
           >
             {started.userCode}
           </code>
@@ -125,8 +125,8 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       )}
 
       {phase === "waiting" && started?.verificationUrl && (
-        <div className="mt-2 flex flex-col gap-1.5">
-          <div className="flex items-center gap-1.5 rounded border border-hairline/70 bg-muted/40 px-2 py-1">
+        <div className="mt-2.5 flex flex-col gap-2">
+          <div className="flex items-center gap-1.5 rounded-control border border-border-subtle bg-well/70 px-2.5 py-1.5">
             <span
               data-testid="inline-signin-url"
               className="min-w-0 flex-1 select-all truncate font-mono text-2xs text-muted-foreground"
