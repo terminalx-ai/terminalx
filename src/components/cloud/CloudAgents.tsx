@@ -33,6 +33,7 @@ import {
 } from "@/lib/cloudAgents";
 import { TERMINAL_OUTBOX_STATES, type CloudAgentScope, type OutboxEntry } from "@/lib/cloudAgentApi";
 import { cn } from "@/lib/cn";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import { secretStoreShort } from "@/lib/platform";
 import { effectiveYou, notShared, sharingKnown, useCollab } from "@/lib/cloudCollab";
 import { useMachinePlace } from "./workspacePlace";
@@ -138,6 +139,7 @@ export function CloudAgentSessions({
   /** Open a session (and, when known, one of its tabs) in the shared session view. */
   onOpenSession: (sessionId: string, tabId: string | null) => void;
 }) {
+  const reducedMotion = useReducedMotion();
   const snapshot = useCloudAgents(scope);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,11 +209,16 @@ export function CloudAgentSessions({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents">
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1">
-        <span className="text-xs text-muted-foreground">
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents" data-unified-bridge={_unifiedClient ? "active" : undefined}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-raised/60 px-3 py-1.5">
+        <span className="text-xs font-medium text-muted-foreground">
           {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this workspace"}
         </span>
+        {rows.length > 0 && (
+          <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+            {rows.length}
+          </span>
+        )}
         {manage && (
           <Button
             size="sm"
@@ -251,25 +258,25 @@ export function CloudAgentSessions({
           }}
         />
       )}
-      {error && <p role="alert" className="px-4 py-1 text-xs text-red-500">Agent: {error}</p>}
-      {tabsError && <p role="alert" className="px-4 py-1 text-xs text-red-500">Couldn’t read this workspace’s agent tabs. {tabsError} <Button size="xs" variant="outline" onClick={() => { setTabsError(null); setTabsAttempt((n) => n + 1); }}>Retry</Button></p>}
+      {error && <p role="alert" className="border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Agent: {error}</p>}
+      {tabsError && <p role="alert" className="border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Couldn’t read this workspace’s agent tabs. {tabsError} <Button size="xs" variant="outline" onClick={() => { setTabsError(null); setTabsAttempt((n) => n + 1); }}>Retry</Button></p>}
       {rows.length ? (
-        <ul className="flex min-h-0 flex-1 flex-col overflow-y-auto py-1" aria-label="Agent sessions">
+        <ul className="flex min-h-0 flex-1 flex-col divide-y divide-hairline overflow-y-auto scrollbar-thin" aria-label="Agent sessions">
           {rows.map((row) => (
             <li key={row.sessionId}>
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-veil-raised focus-visible:bg-veil-raised focus-visible:outline-none"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-veil-raised focus-visible:bg-veil-raised focus-visible:outline-none"
                 onClick={() => onOpenSession(row.sessionId, row.lead.tabId)}
                 data-testid="cloud-agent-session"
                 data-session={row.sessionId}
                 title="Open in the session view"
               >
                 <Bot className="size-3.5 shrink-0 text-faint" />
-                <span className="min-w-0 flex-1 truncate">{row.title}</span>
-                {row.tabs.length > 1 && <span className="shrink-0 text-xs text-faint">{row.tabs.length} tabs</span>}
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">{row.title}</span>
+                {row.tabs.length > 1 && <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-2xs text-faint">{row.tabs.length} tabs</span>}
                 <span className={cn("shrink-0 text-xs", row.lead.info.signIn || row.lead.info.status === "waiting" ? "text-warning" : "text-muted-foreground")}>{turnLabel(row.lead)}</span>
-                {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <Loader2 className="size-3 shrink-0 animate-spin" aria-label="working" />}
+                {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <Loader2 className={cn("size-3 shrink-0 text-accent", !reducedMotion && "animate-spin")} aria-label="working" />}
                 {row.unread && <span className="size-1.5 shrink-0 rounded-full bg-accent" data-testid="cloud-agent-unread" aria-label="unread" />}
                 <ChevronRight className="size-3.5 shrink-0 text-faint" />
               </button>
@@ -277,19 +284,19 @@ export function CloudAgentSessions({
           ))}
         </ul>
       ) : replicaSessions && replicaSessions.length > 0 ? (
-        <ul className="divide-y divide-hairline overflow-y-auto" data-testid="cloud-agent-replica-list">
+        <ul className="divide-y divide-hairline overflow-y-auto scrollbar-thin" data-testid="cloud-agent-replica-list">
           {replicaSessions.map((session) => (
             <li key={session.id}>
               <button
                 type="button"
                 data-testid="cloud-agent-replica-session"
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-veil/60"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-veil-raised focus-visible:bg-veil-raised focus-visible:outline-none"
                 onClick={() => onOpenSession(session.id, null)}
               >
-                <Bot className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <Bot className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-medium text-foreground">{session.title}</span>
                 {replicaStale && (
-                  <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
+                  <span className="shrink-0 rounded-full border border-hairline bg-well px-1.5 py-0.5 text-2xs text-muted-foreground">
                     Cached
                   </span>
                 )}
@@ -299,9 +306,9 @@ export function CloudAgentSessions({
           ))}
         </ul>
       ) : (
-        <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+        <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
           {!snapshot.loaded ? (
-            <Loader2 className="size-4 animate-spin" />
+            <Loader2 className={cn("size-4", !reducedMotion && "animate-spin")} />
           ) : manage ? (
             machine ? `No agent sessions on ${machine.name} yet. Start one with + Agent.` : "No agent sessions in this workspace yet. Start one with + Agent."
           ) : connected ? (
@@ -410,7 +417,7 @@ export function SignInNotice({ info, organizationId }: { info: Pick<AgentTabInfo
   // A login the provider refused is signed in again where its organization's logins are, at that agent's sign-in (#667).
   const again = signInAgain(info, mayManage);
   return (
-    <p className="border-b border-hairline px-4 py-1.5 text-xs text-amber-600 dark:text-amber-400" role="status" data-testid="cloud-agent-sign-in">
+    <p className="border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-xs text-warning" role="status" data-testid="cloud-agent-sign-in">
       {message}{" "}
       {again ? (
         <Button type="button" size="xs" className="ml-1 align-baseline" data-testid="cloud-agent-sign-in-again" onClick={() => openAgentLogins(organizationId, again)}>
@@ -476,7 +483,7 @@ function NewAgentForm({
   const signInReason = machine ? machineAgentSignInReason(runtime?.agents, harness?.id, machine.name) : null;
   return (
     <form
-      className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline px-3 py-2 text-xs"
+      className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-well/60 px-3 py-2 text-xs"
       data-testid="cloud-agent-new"
       data-project={chosen?.projectId}
       onSubmit={(event) => {

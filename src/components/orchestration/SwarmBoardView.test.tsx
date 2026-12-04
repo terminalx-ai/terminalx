@@ -187,4 +187,70 @@ describe("SwarmBoardView (PRO-616)", () => {
     fireEvent.click(mentionBtn);
     expect(screen.getByTestId("active-mention-filter").textContent).toContain("@p3-rpc");
   });
+
+  it("supports clickable @mention filter chips with All reset, working pulse indicator, and Enter submit", () => {
+    const onSendMessage = vi.fn();
+    const stateWithWorkspace: SwarmBoardState = {
+      ...mockBoardState,
+      workers: mockBoardState.workers.map((w) =>
+        w.name === "p3-orchestration"
+          ? ({ ...w, workspaceMode: "share" } as typeof w)
+          : w,
+      ),
+    };
+
+    render(
+      <SwarmBoardView
+        state={stateWithWorkspace}
+        tasks={[
+          { id: "tk-1", title: "Wire tiers", status: "done", dependsOn: [], threadId: "t-dag" },
+          { id: "tk-2", title: "Polish badges", status: "inProgress", dependsOn: ["tk-1"], threadId: "t-dag" },
+        ]}
+        onSendMessage={onSendMessage}
+      />,
+    );
+
+    // Working badge carries subtle animate-pulse-soft indicator & workspace metadata renders
+    expect(
+      screen.getByTestId("swarm-worker-pulse-p3-orchestration").className,
+    ).toContain("animate-pulse-soft");
+    expect(screen.getByTestId("swarm-worker-workspace-p3-orchestration").textContent).toContain(
+      "worktree",
+    );
+    expect(screen.getByTestId("swarm-thread-tasks-t-dag").textContent).toContain("1/2 tasks");
+
+    // Distinct target mention badge rendered on message #3
+    expect(screen.getByTestId("swarm-message-targets-3").textContent).toContain("@p3-rpc");
+
+    // Click @mention filter chip -> active state & filtered feed
+    const allChip = screen.getByTestId("swarm-mention-filter-reset");
+    const rpcChip = screen.getByTestId("swarm-mention-filter-p3-rpc");
+    expect(allChip.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(rpcChip);
+    expect(rpcChip.getAttribute("aria-pressed")).toBe("true");
+    expect(allChip.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("swarm-message-2")).toBeNull();
+    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
+
+    // Clicking "All" resets mention filter
+    fireEvent.click(allChip);
+    expect(allChip.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
+
+    // Composer Enter submits and Escape cancels reply banner
+    fireEvent.click(screen.getByTestId("swarm-reply-btn-2"));
+    expect(screen.getByTestId("swarm-replying-banner")).toBeTruthy();
+    const input = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("swarm-replying-banner")).toBeNull();
+
+    fireEvent.change(input, { target: { value: "@p3-orchestration Ready for check" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "@p3-orchestration Ready for check",
+        mentions: ["p3-orchestration"],
+      }),
+    );
+  });
 });

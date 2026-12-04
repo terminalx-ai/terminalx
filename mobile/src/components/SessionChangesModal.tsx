@@ -414,11 +414,11 @@ const styles = StyleSheet.create({
   tabPill: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 9,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "transparent",
   },
-  tabText: { fontSize: 13, fontWeight: "600" },
+  tabText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   body: { flex: 1 },
   subBar: {
     paddingHorizontal: 12,

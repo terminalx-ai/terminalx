@@ -156,3 +156,22 @@ it("offers one stage action for each Git hunk in the diff header", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Stage hunk 2" }));
   expect(onHunk).toHaveBeenCalledWith(1);
 });
+
+it("toggles ImageRegionAnnotator overlay on image diffs and forwards send-to-chat", async () => {
+  vi.mocked(source.mediaContentAt!).mockResolvedValue({ data: btoa("img-bytes"), mime: "image/png" });
+  const onSendImageAnnotationsToChat = vi.fn();
+  render(<FileDiff {...props} path="preview.png" onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} />);
+  await screen.findByRole("region", { name: "After" });
+
+  const toggle = screen.getByTestId("file-diff-annotate-toggle");
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(toggle);
+
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByTestId("file-diff-image-annotator")).toBeTruthy();
+  expect(screen.getByTestId("image-region-annotator")).toBeTruthy();
+
+  fireEvent.click(toggle);
+  expect(screen.queryByTestId("file-diff-image-annotator")).toBeNull();
+  expect(screen.getByRole("region", { name: "After" })).toBeTruthy();
+});

@@ -31,6 +31,7 @@ import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/l
 import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
 import { LazyTabBody, SplitPaneMenuButton, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
+import { useWorkspaceSplitTree } from "@/lib/workspaceSplitTree";
 import { EmptySession } from "./EmptySession";
 import { TabAccountLabel, TabActions } from "./TabStrip";
 import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
@@ -788,6 +789,7 @@ export const SessionView = memo(function SessionView({
   // A local session's tabs are in panes, and a cloud workspace session's (#1325).
   const tabsInPanes = filesInPanes || remotePanes;
   const paneLayout = useWorkspacePaneLayout(session, selected, !!stripRow, remoteTabRow);
+  const activeSplitTree = useWorkspaceSplitTree(paneLayout.row.workspace);
   const switchInPaneStrip = tabsInPanes && paneLayout.showStrip;
   // The header's own switch, where no pane strip ends with one: the location chip gives way to it in a narrow header, and only to it.
   const switchInHeader = !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation) && !(machine && !compact) && !switchInPaneStrip;
@@ -1135,11 +1137,27 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
-            {tabsInPanes && !start && !compact && !paneLayout.showStrip && (
+            {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
               <SplitPaneMenuButton
                 workspace={paneLayout.row.workspace}
-                initialKind={selected?.kind === "terminal" ? "terminal" : "chat"}
-                initialPayload={selected?.kind === "terminal" ? { terminalId: selected.id } : selected?.kind === "agent" ? { tabId: selected.id } : undefined}
+                initialKind={selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat"}
+                initialTitle={
+                  selected?.kind === "agent"
+                    ? (activeTab?.title?.trim() || undefined)
+                    : selected?.kind === "browser"
+                      ? "Preview"
+                      : undefined
+                }
+                initialPayload={
+                  selected?.kind === "terminal"
+                    ? { terminalId: selected.id }
+                    : selected?.kind === "agent"
+                      ? { tabId: selected.id }
+                      : selected?.kind === "browser"
+                        ? { pageId: selected.id }
+                        : undefined
+                }
+                className="w-10 @max-[360px]/session-header:w-8 [&>svg]:size-5"
               />
             )}
             {!compact && (

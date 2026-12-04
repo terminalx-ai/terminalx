@@ -120,30 +120,30 @@ function CodeFenceBlock({ language, text, palette }: { language?: string; text: 
   const badge = language?.split(/\s/)[0]?.trim() || "";
 
   return (
-    <View style={[styles.codeBlock, { backgroundColor: palette.raised, borderColor: palette.border }]}>
-      <View style={[styles.codeHeader, { borderColor: palette.border }]}>
-        <Text style={[styles.language, { color: palette.muted }]}>{badge || "code"}</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={copied ? "Copied code" : "Copy code"}
-          hitSlop={6}
-          onPress={onCopy}
-          style={styles.copyButton}
-        >
-          {copied ? (
-            <Check size={13} color={palette.success ?? palette.accent} />
-          ) : (
-            <Copy size={13} color={palette.muted} />
-          )}
-          <Text style={[styles.copyLabel, { color: copied ? (palette.success ?? palette.accent) : palette.muted }]}>
-            {copied ? "Copied" : "Copy"}
-          </Text>
-        </Pressable>
+      <View style={[styles.codeBlock, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <View style={[styles.codeHeader, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+          <Text style={[styles.language, { color: palette.muted }]}>{badge || "code"}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={copied ? "Copied code" : "Copy code"}
+            hitSlop={6}
+            onPress={onCopy}
+            style={({ pressed }) => [styles.copyButton, pressed && styles.copyButtonPressed]}
+          >
+            {copied ? (
+              <Check size={13} color={palette.success ?? palette.accent} />
+            ) : (
+              <Copy size={13} color={palette.muted} />
+            )}
+            <Text style={[styles.copyLabel, { color: copied ? (palette.success ?? palette.accent) : palette.muted }]}>
+              {copied ? "Copied" : "Copy"}
+            </Text>
+          </Pressable>
+        </View>
+        <ScrollView horizontal accessibilityLabel="Code block" contentContainerStyle={styles.codeContent}>
+          <LinkedText style={[styles.code, { color: palette.ink }]}>{text}</LinkedText>
+        </ScrollView>
       </View>
-      <ScrollView horizontal accessibilityLabel="Code block" contentContainerStyle={styles.codeContent}>
-        <LinkedText style={[styles.code, { color: palette.ink }]}>{text}</LinkedText>
-      </ScrollView>
-    </View>
   );
 }
 
@@ -151,8 +151,31 @@ function blocks(tokens: Token[] | undefined, palette: Palette): ReactNode[] {
   return (tokens ?? []).map((token, index) => {
     switch (token.type) {
       case "space": case "def": return null;
-      case "heading":
-        return <Text key={index} selectable accessibilityRole="header" style={[styles.body, styles.heading, { color: palette.ink, fontSize: token.depth === 1 ? 24 : token.depth === 2 ? 21 : 18 }]}>{inline(token.tokens, palette)}</Text>;
+      case "heading": {
+        const headingStyle =
+          token.depth === 1
+            ? styles.h1
+            : token.depth === 2
+              ? styles.h2
+              : token.depth === 3
+                ? styles.h3
+                : styles.h4;
+        return (
+          <Text
+            key={index}
+            selectable
+            accessibilityRole="header"
+            style={[
+              styles.body,
+              styles.heading,
+              headingStyle,
+              { color: token.depth >= 5 ? palette.muted : palette.ink },
+            ]}
+          >
+            {inline(token.tokens, palette)}
+          </Text>
+        );
+      }
       case "paragraph": case "text": {
         const output = handedOverFile(token.tokens);
         if (output) return <FileChip key={index} token={output} palette={palette} />;
@@ -173,7 +196,14 @@ function blocks(tokens: Token[] | undefined, palette: Palette): ReactNode[] {
             <View
               key={index}
               accessibilityLabel={`${callout.label} callout`}
-              style={[styles.callout, { borderColor: accent, backgroundColor: palette.raised }]}
+              style={[
+                styles.callout,
+                {
+                  borderColor: palette.border,
+                  borderLeftColor: accent,
+                  backgroundColor: palette.raised,
+                },
+              ]}
             >
               <Text style={[styles.calloutLabel, { color: accent }]}>{callout.label}</Text>
               {callout.tokens.length > 0 ? <View style={styles.blocks}>{blocks(callout.tokens, palette)}</View> : null}
@@ -239,13 +269,26 @@ function FileChip({ token, palette }: { token: CitationToken; palette: Palette }
 const styles = StyleSheet.create({
   blocks: { gap: 10, minWidth: 0 },
   body: { fontSize: 16, lineHeight: 24 },
-  heading: { fontWeight: "700", lineHeight: 29 },
+  heading: { fontWeight: "700", marginTop: 4 },
+  h1: { fontSize: 23, lineHeight: 30, letterSpacing: -0.35 },
+  h2: { fontSize: 19, lineHeight: 26, letterSpacing: -0.2 },
+  h3: { fontSize: 17, lineHeight: 24, letterSpacing: -0.1 },
+  h4: { fontSize: 15, lineHeight: 22 },
   strong: { fontWeight: "700" },
   emphasis: { fontStyle: "italic" },
   deleted: { textDecorationLine: "line-through" },
-  inlineCode: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13 },
+  inlineCode: {
+    fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
+    fontSize: 13,
+    borderRadius: 4,
+  },
   code: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13, lineHeight: 20 },
-  codeBlock: { borderRadius: 10, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  codeBlock: {
+    borderRadius: 11,
+    borderCurve: "continuous",
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
   codeHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -254,25 +297,35 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  codeContent: { padding: 12 },
-  language: { fontSize: 11, fontWeight: "600", textTransform: "lowercase" },
-  copyButton: { flexDirection: "row", alignItems: "center", gap: 5 },
+  codeContent: { paddingHorizontal: 12, paddingVertical: 11 },
+  language: { fontSize: 11, fontWeight: "600", textTransform: "lowercase", letterSpacing: 0.2 },
+  copyButton: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 4, paddingVertical: 1 },
+  copyButtonPressed: { opacity: 0.65 },
   copyLabel: { fontSize: 11, fontWeight: "600" },
   list: { gap: 6 },
   listItem: { flexDirection: "row", gap: 8 },
-  marker: { minWidth: 24, textAlign: "right" },
+  marker: { minWidth: 24, textAlign: "right", fontVariant: ["tabular-nums"] },
   listBody: { flex: 1 },
-  quote: { borderLeftWidth: 3, paddingLeft: 12 },
+  quote: { borderLeftWidth: 3, paddingLeft: 12, paddingVertical: 2 },
   callout: {
+    borderWidth: StyleSheet.hairlineWidth,
     borderLeftWidth: 3,
-    borderRadius: 8,
+    borderRadius: 10,
     borderCurve: "continuous",
     paddingHorizontal: 12,
     paddingVertical: 10,
     gap: 6,
   },
-  calloutLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
-  rule: { height: StyleSheet.hairlineWidth },
-  fileChip: { alignSelf: "flex-start", maxWidth: "100%", borderRadius: 8, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 6 },
+  calloutLabel: { fontSize: 11, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.5 },
+  rule: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
+  fileChip: {
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+    borderRadius: 8,
+    borderCurve: "continuous",
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
   fileChipLink: { textDecorationLine: "none" },
 });

@@ -137,4 +137,24 @@ describe("useCloudUnifiedWorkspace + ReplicaCache cloud bridge (PRO-614)", () =>
     fireEvent.click(row);
     expect(onOpenSession).toHaveBeenCalledWith("sess-cached-99", null);
   });
+
+  it("marks CloudAgentSessions with data-unified-bridge when unifiedClient is attached", () => {
+    const { connection } = makeFakeConnection("ws-bridge-attr");
+    const { result } = renderHook(() =>
+      useCloudUnifiedWorkspace(connection, { replicaCache: null }),
+    );
+
+    render(
+      <CloudAgentSessions
+        scope={{ organizationId: "org-1", workspaceId: "ws-bridge-attr" }}
+        client={connection.client}
+        unifiedClient={result.current.client}
+        state={{ state: "connecting", attempt: 0 }}
+        workspaceState="ready"
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("cloud-agents").getAttribute("data-unified-bridge")).toBe("active");
+  });
 });

@@ -43,9 +43,37 @@ vi.mock("./WorkspaceTabStrip", () => ({
   ),
 }));
 
+const shortcutHandlers = new Map<string, () => void>();
+
 vi.mock("@/lib/hotkeys", () => ({
-  useShortcut: vi.fn(),
+  useShortcut: vi.fn((action: string, handler: () => void) => {
+    shortcutHandlers.set(action, handler);
+  }),
   useShortcutKeys: () => [],
+}));
+
+vi.mock("@/lib/browser", () => ({
+  openBrowserPage: vi.fn(async () => "page-preview-1"),
+  pagesFor: (pages: { id: string; workspacePath?: string }[]) => pages,
+  useBrowser: () => ({ loaded: true, pages: [], screencast: {} }),
+}));
+
+vi.mock("@/lib/swarmCommand", () => ({
+  useActiveSwarmId: () => null,
+}));
+
+vi.mock("@/components/browser/BrowserView", () => ({
+  BrowserView: ({ page }: { page: { id: string } }) => (
+    <div data-testid={`mock-browser-view-${page.id}`}>Preview: {page.id}</div>
+  ),
+}));
+
+vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
+  LiveSwarmBoard: ({ swarmId }: { swarmId: string | null }) => (
+    <div data-testid="mock-live-swarm-board" data-swarm-id={swarmId ?? ""}>
+      Swarm: {swarmId ?? "none"}
+    </div>
+  ),
 }));
 
 vi.mock("@/lib/experimentalSettings", () => ({
@@ -69,6 +97,7 @@ vi.mock("@/lib/terminal", () => ({
 afterEach(() => {
   cleanup();
   resetWorkspaceSplitTreesForTest();
+  shortcutHandlers.clear();
 });
 
 function makeSessionAndLayout() {
@@ -211,5 +240,81 @@ describe("WorkspacePanes SplitPaneTree integration", () => {
     // 6. Exit split view -> cleanly returns to default WorkspacePanes layout.
     fireEvent.click(screen.getByTestId("split-pane-exit"));
     expect(screen.getByTestId("workspace-panes").getAttribute("data-split-mode")).toBeNull();
+  });
+
+  it("supports Preview and Swarm panes, pane swapping, header double-click zoom, and split shortcuts", async () => {
+    const { session, layout } = makeSessionAndLayout();
+
+    render(
+      <WorkspacePanes
+        session={session}
+        selected={{ kind: "agent", id: "tab-chat-1" }}
+        strip
+        layout={layout}
+        selectionRequested={false}
+        continuationOpen={false}
+      />,
+    );
+
+    // Open a Preview split beside Chat, then split a Swarm pane below Preview.
+    act(() => {
+      openWorkspaceSplitPane(layout.row.workspace, {
+        initialKind: "chat",
+        direction: "horizontal",
+        newKind: "preview",
+        newTitle: "Preview",
+      });
+    });
+
+    const previewPaneEl = document.querySelector('[data-pane-kind="preview"]')!;
+    const previewPaneId = previewPaneEl.getAttribute("data-pane-id")!;
+    expect(screen.getByTestId(`split-preview-empty-${previewPaneId}`)).toBeTruthy();
+
+    act(() => {
+      openWorkspaceSplitPane(layout.row.workspace, {
+        initialKind: "chat",
+        direction: "vertical",
+        newKind: "preview",
+        newTitle: "Swarm",
+        newPayload: { surface: "swarm", swarmId: "swarm-live-1" },
+      });
+    });
+
+    const swarmBoard = await screen.findByTestId("mock-live-swarm-board");
+    expect(swarmBoard.getAttribute("data-swarm-id")).toBe("swarm-live-1");
+
+    const orderBefore = [...document.querySelectorAll("[data-pane-id]")].map((el) =>
+      el.getAttribute("data-pane-id"),
+    );
+    expect(orderBefore).toHaveLength(3);
+
+    // Swap first pane with next pane via its calm header swap button.
+    fireEvent.click(screen.getByTestId(`split-pane-swap-${orderBefore[0]}`));
+    const orderAfterSwap = [...document.querySelectorAll("[data-pane-id]")].map((el) =>
+      el.getAttribute("data-pane-id"),
+    );
+    expect(orderAfterSwap[0]).toBe(orderBefore[1]);
+    expect(orderAfterSwap[1]).toBe(orderBefore[0]);
+
+    // Double-click pane header to zoom, then restore via the zoomed-pane banner button.
+    fireEvent.doubleClick(screen.getByTestId(`split-pane-header-${orderAfterSwap[0]}`));
+    expect(screen.getByTestId("split-pane-zoom-banner")).toBeTruthy();
+    expect(document.querySelectorAll("[data-pane-id]").length).toBe(1);
+
+    fireEvent.click(screen.getByTestId("split-pane-zoom-restore"));
+    expect(screen.queryByTestId("split-pane-zoom-banner")).toBeNull();
+    expect(document.querySelectorAll("[data-pane-id]").length).toBe(3);
+
+    // Keyboard shortcut `session.focusOtherPane` cycles focus across tree leaves.
+    const focusedBefore = document
+      .querySelector('[data-pane-focused="true"]')
+      ?.getAttribute("data-pane-id");
+    act(() => {
+      shortcutHandlers.get("session.focusOtherPane")?.();
+    });
+    const focusedAfter = document
+      .querySelector('[data-pane-focused="true"]')
+      ?.getAttribute("data-pane-id");
+    expect(focusedAfter).not.toBe(focusedBefore);
   });
 });

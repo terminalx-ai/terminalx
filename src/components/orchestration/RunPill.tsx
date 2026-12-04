@@ -35,8 +35,10 @@ export function RunPill({ run, onOpen }: { run: Run | null | undefined; onOpen: 
       role="button" tabIndex={0} data-testid="run-pill" data-pill={pill.kind} title={pill.why}
       onClick={onOpen} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } }}
       className={cn(
-        "mr-1.5 inline-flex h-7 shrink-0 cursor-default items-center gap-1.5 self-center rounded-md px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-        pill.kind === "running" || pill.kind === "waiting" ? "bg-veil-raised text-muted-foreground hover:text-foreground" : "bg-accent text-accent-foreground hover:bg-accent/90",
+        "mr-1.5 inline-flex h-7 shrink-0 cursor-default items-center gap-1.5 self-center rounded-md border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        pill.kind === "running" || pill.kind === "waiting"
+          ? "border-hairline bg-veil-raised text-muted-foreground hover:border-hairline-strong hover:text-foreground"
+          : "border-transparent bg-accent text-accent-foreground shadow-surface hover:bg-accent/90",
       )}
     >
       <Icon aria-hidden className={cn("size-3.5", pill.kind === "running" && !reduced && "animate-spin")} />

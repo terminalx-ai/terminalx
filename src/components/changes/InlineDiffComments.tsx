@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CheckCircle2, Copy, MessageSquarePlus, Pencil, RotateCcw, Send, Trash2, X } from "@/icons";
+import { Check, CheckCircle2, Copy, MessageSquare, MessageSquarePlus, Pencil, RotateCcw, Send, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import {
@@ -10,6 +10,7 @@ import {
   type InlineDiffComment,
   type InlineLineRange,
 } from "@/lib/diffReview";
+import { useReducedMotion } from "@/lib/reducedMotion";
 
 // ---------------------------------------------------------------------------
 // Interactive Line-Range Selection Hook
@@ -133,6 +134,8 @@ export function LineRangeGutterButton({
   onFinishRange,
   dragging = false,
 }: LineRangeGutterButtonProps) {
+  const reducedMotion = useReducedMotion();
+
   return (
     <button
       type="button"
@@ -155,9 +158,10 @@ export function LineRangeGutterButton({
         }
       }}
       className={cn(
-        "grid size-4 shrink-0 place-items-center rounded text-2xs transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+        "grid size-4 shrink-0 place-items-center rounded text-2xs outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+        !reducedMotion && "transition-[opacity,background-color,color,transform] duration-100",
         selected
-          ? "bg-accent text-accent-foreground opacity-100"
+          ? "bg-accent text-accent-foreground opacity-100 shadow-button"
           : "bg-accent/15 text-accent opacity-0 hover:bg-accent hover:text-accent-foreground group-hover/line:opacity-100",
       )}
     >
@@ -207,61 +211,81 @@ export function InlineCommentComposer({
     <div
       data-testid="inline-comment-composer"
       className={cn(
-        "mx-3 my-2 rounded-lg border border-accent/40 bg-background p-2.5 shadow-surface",
+        "mx-3 my-2.5 overflow-hidden rounded-lg border border-accent/45 bg-card font-sans shadow-card",
         className,
       )}
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
-        <span className="truncate font-mono">
-          {range.filePath}:<strong className="text-foreground">{formatLineRangeLabel(range)}</strong>
-        </span>
+      <div className="flex items-center justify-between gap-2 border-b border-hairline bg-well/70 px-3 py-1.5 text-2xs text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 rounded border border-accent/30 bg-accent/12 px-1.5 py-0.5 font-mono font-medium text-accent">
+            {formatLineRangeLabel(range)}
+          </span>
+          <span className="truncate font-mono text-muted-foreground" title={range.filePath}>
+            {range.filePath}
+          </span>
+          {range.side === "old" && (
+            <span className="shrink-0 rounded bg-destructive/12 px-1 py-0.5 font-mono text-3xs text-destructive">
+              before
+            </span>
+          )}
+        </div>
         <button
           type="button"
           aria-label="Cancel comment"
           onClick={onCancel}
-          className="rounded p-0.5 text-faint hover:bg-veil-raised hover:text-foreground"
+          className="grid size-5 shrink-0 place-items-center rounded text-faint transition-colors hover:bg-veil-raised hover:text-foreground"
         >
           <X aria-hidden className="size-3.5" />
         </button>
       </div>
 
-      {codeExcerpt && (
-        <pre className="mb-2 max-h-24 overflow-auto rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground">
-          {codeExcerpt}
-        </pre>
-      )}
+      <div className="p-2.5">
+        {codeExcerpt && (
+          <pre className="mb-2 max-h-24 overflow-auto rounded-md border border-hairline border-l-2 border-l-accent/60 bg-well/80 px-2.5 py-1.5 font-mono text-2xs text-muted-foreground scrollbar-thin">
+            {codeExcerpt}
+          </pre>
+        )}
 
-      <textarea
-        ref={textareaRef}
-        aria-label={`Review comment for ${range.filePath} ${formatLineRangeLabel(range)}`}
-        rows={3}
-        placeholder="Leave a review comment… (Cmd/Ctrl+Enter to save)"
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            onCancel();
-          } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            handleSubmit();
-          }
-        }}
-        className="w-full resize-y rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
-      />
+        <textarea
+          ref={textareaRef}
+          aria-label={`Review comment for ${range.filePath} ${formatLineRangeLabel(range)}`}
+          rows={3}
+          placeholder="Leave a review comment… (Cmd/Ctrl+Enter to save)"
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              onCancel();
+            } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              handleSubmit();
+            }
+          }}
+          className="w-full resize-y rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs leading-relaxed text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+        />
 
-      <div className="mt-2 flex items-center justify-end gap-1.5">
-        <Button size="xs" variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button
-          size="xs"
-          variant="accent"
-          disabled={!body.trim()}
-          onClick={handleSubmit}
-        >
-          {submitLabel}
-        </Button>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <span className="hidden text-2xs text-faint sm:inline">
+            <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-3xs">⌘/Ctrl+↵</kbd>{" "}
+            save ·{" "}
+            <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-3xs">Esc</kbd>{" "}
+            cancel
+          </span>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            <Button size="xs" variant="ghost" onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button
+              size="xs"
+              variant="accent"
+              disabled={!body.trim()}
+              onClick={handleSubmit}
+            >
+              {submitLabel}
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -314,30 +338,37 @@ export function InlineCommentThreadCard({
     <article
       data-testid={`inline-comment-card-${comment.id}`}
       className={cn(
-        "mx-3 my-1.5 rounded-lg border px-2.5 py-2 text-xs",
+        "group/comment mx-3 my-2 overflow-hidden rounded-lg border border-l-2 font-sans text-xs",
         comment.resolved
-          ? "border-hairline bg-well/60 opacity-75"
-          : "border-hairline-strong bg-background shadow-surface",
+          ? "border-hairline border-l-add/60 bg-well/55 opacity-80"
+          : comment.sentAt !== undefined
+            ? "border-hairline-strong border-l-info bg-card shadow-surface"
+            : "border-hairline-strong border-l-accent bg-card shadow-surface",
         className,
       )}
     >
-      <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-        <span className="rounded bg-well px-1.5 py-0.5 font-mono text-foreground">
+      <div className="flex items-center gap-1.5 border-b border-hairline/70 bg-well/45 px-2.5 py-1.5 text-2xs text-muted-foreground">
+        <span className="shrink-0 rounded border border-hairline bg-background px-1.5 py-0.5 font-mono font-medium text-foreground">
           {formatLineRangeLabel(comment)}
         </span>
-        <span className="truncate font-mono text-faint">{comment.filePath}</span>
-        {comment.resolved && (
-          <span className="inline-flex items-center gap-0.5 rounded bg-add/15 px-1.5 py-0.5 font-medium text-add">
+        <span className="truncate font-mono text-faint" title={comment.filePath}>
+          {comment.filePath}
+        </span>
+        {comment.resolved ? (
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-add/25 bg-add/12 px-1.5 py-0.5 font-medium text-add">
             <CheckCircle2 aria-hidden className="size-2.5" />
             Resolved
           </span>
-        )}
-        {comment.sentAt !== undefined && !comment.resolved && (
-          <span className="rounded bg-info/15 px-1.5 py-0.5 font-medium text-info">
+        ) : comment.sentAt !== undefined ? (
+          <span className="shrink-0 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 font-medium text-info">
             Sent to chat
           </span>
+        ) : (
+          <span className="shrink-0 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-medium text-accent">
+            Pending
+          </span>
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-focus-within/comment:opacity-100 group-hover/comment:opacity-100">
           <Button
             size="icon-xs"
             variant="ghost"
@@ -368,15 +399,17 @@ export function InlineCommentThreadCard({
         </div>
       </div>
 
-      {comment.codeExcerpt && (
-        <pre className="mt-1.5 max-h-20 overflow-auto rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground">
-          {comment.codeExcerpt}
-        </pre>
-      )}
+      <div className="px-2.5 py-2">
+        {comment.codeExcerpt && (
+          <pre className="mb-1.5 max-h-20 overflow-auto rounded-md border border-hairline bg-well/75 px-2 py-1 font-mono text-2xs text-muted-foreground scrollbar-thin">
+            {comment.codeExcerpt}
+          </pre>
+        )}
 
-      <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-foreground">
-        {comment.body}
-      </p>
+        <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+          {comment.body}
+        </p>
+      </div>
     </article>
   );
 }
@@ -427,26 +460,45 @@ export function PendingReviewCommentsBar({
     window.setTimeout(() => setCopied(false), 1500);
   };
 
+  const pendingFiles = new Set(pending.map((c) => c.filePath)).size;
+
   return (
     <div
       data-testid="pending-review-comments-bar"
       className={cn(
-        "flex flex-wrap items-center gap-2 border-t border-hairline bg-well px-3 py-2 text-xs",
+        "flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline-strong bg-card/95 px-3 py-2 text-xs shadow-card backdrop-blur-xs",
         className,
       )}
     >
-      <span className="font-medium text-foreground tabular-nums">
-        {pending.length} pending review {pending.length === 1 ? "comment" : "comments"}
-      </span>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 bg-accent/12 px-2 py-0.5 font-medium text-foreground tabular-nums">
+          <MessageSquare aria-hidden className="size-3 shrink-0 text-accent" />
+          <span>
+            {pending.length} pending review {pending.length === 1 ? "comment" : "comments"}
+          </span>
+        </span>
+        {pendingFiles > 1 && (
+          <span className="hidden text-2xs text-muted-foreground tabular-nums sm:inline">
+            across {pendingFiles} files
+          </span>
+        )}
+      </div>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {onClearAll && (
-          <Button size="xs" variant="ghost" onClick={onClearAll}>
+          <Button
+            size="xs"
+            variant="ghost"
+            title="Discard all pending review comments"
+            onClick={onClearAll}
+            className="text-muted-foreground hover:text-destructive"
+          >
+            <Trash2 aria-hidden />
             Clear
           </Button>
         )}
         {onCopyPrompt && (
           <Button size="xs" variant="outline" onClick={handleCopy}>
-            {copied ? <Check /> : <Copy />}
+            {copied ? <Check className="text-add" /> : <Copy />}
             {copied ? "Copied" : "Copy prompt"}
           </Button>
         )}

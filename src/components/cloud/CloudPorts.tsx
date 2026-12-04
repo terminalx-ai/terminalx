@@ -7,6 +7,8 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { api, type CloudPortForward, type CloudPortSettings, type CloudWorkspacePreviewLink } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { useReducedMotion } from "@/lib/reducedMotion";
+import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { openSettingRow } from "@/lib/settingsLinks";
 import {
   copyForwardUrl,
@@ -217,6 +219,8 @@ export interface PortsInputs {
   /** Cloud workspace identity for hosted preview links (PRO-135). */
   cloudTarget?: { workspaceId: string; organizationId?: string | null } | null;
   client: WorkspaceRpcClient | null;
+  /** Unified `WorkspaceRpcClient` bridged via `createCloudViewBridge` (PRO-614). */
+  unifiedClient?: UnifiedWorkspaceRpcClient | null;
   state: WorkspaceConnectionState;
   /** The native connection the forwards belong to. */
   connectionId: string | null;
@@ -659,10 +663,11 @@ export function PortRows({ model, rows, forwardingOff = false }: { model: PortsM
 
 /** While nothing is listed: looking, nothing listens, or the runtime cannot tell. */
 export function PortsEmpty({ model }: { model: PortsModel }) {
+  const reducedMotion = useReducedMotion();
   if (model.listening === null) {
     return (
       <p className="flex items-center gap-1.5 px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-looking">
-        <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />
+        <Loader2 className={cn("size-3 shrink-0", !reducedMotion && "animate-spin")} aria-hidden />
         Looking for ports that listen {model.where}…
       </p>
     );
@@ -760,11 +765,11 @@ export function StopOtherWorkspaceDialog({ model }: { model: PortsModel }) {
 }
 
 export function CloudPortsView(props: PortsInputs) {
-  const { workspaceKey, state, mayOpen } = props;
+  const { workspaceKey, state, mayOpen, unifiedClient = null } = props;
   const model = usePorts(props);
   const { machine } = model;
   const header = (
-    <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3.5 py-3 text-xs">
+    <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-raised/60 px-3.5 py-2.5 text-xs">
       <PlugZap className="size-[15px] shrink-0 text-add" aria-hidden />
       <span className="font-medium text-foreground">Ports and previews</span>
       {(model.usable || model.awayWithForwards) && (
@@ -778,7 +783,7 @@ export function CloudPortsView(props: PortsInputs) {
   const unavailable = <PortsUnavailable model={model} workspaceKey={workspaceKey} state={state} mayOpen={mayOpen} />;
   if (!model.usable && !model.awayWithForwards) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col text-xs" data-testid="cloud-ports-unavailable">
+      <div className="flex min-h-0 flex-1 flex-col text-xs" data-testid="cloud-ports-unavailable" data-unified-bridge={unifiedClient ? "active" : undefined}>
         {header}
         {unavailable}
       </div>
@@ -786,7 +791,7 @@ export function CloudPortsView(props: PortsInputs) {
   }
   const anyRows = model.forwarded.length + model.notForwarded.length > 0;
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto" data-testid="cloud-ports">
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto scrollbar-thin" data-testid="cloud-ports" data-unified-bridge={unifiedClient ? "active" : undefined}>
       {header}
       {!model.connected && unavailable}
       {model.previewCopiedToast && (
