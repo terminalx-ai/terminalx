@@ -96,12 +96,10 @@ describe("registry navigation", () => {
 
   it("opens a repository's cleanup controls, then saves its Scripts from the Scripts page", async () => {
     render(<SettingsPage onBack={vi.fn()} />);
-    // Projects is one row, closed when Settings opens (PRO-464).
-    expect(screen.queryByRole("group", { name: "Projects" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
     const group = within(screen.getByRole("group", { name: "Projects" }));
     fireEvent.click(group.getByRole("button", { name: "Two" }));
-    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
+    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
     expect(projectPages("Two").getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("heading", { name: "General" })).toBeTruthy();
@@ -109,7 +107,6 @@ describe("registry navigation", () => {
     expect(screen.getByRole("radiogroup", { name: "Delete merged workspaces of Two" })).toBeTruthy();
     expect(screen.queryByLabelText("Archive script")).toBeNull();
     fireEvent.click(projectPages("Two").getByRole("button", { name: "Scripts" }));
-    // A page chosen in the sidebar opens at its top, with no row marked as a search hit.
     expect(screen.getByRole("heading", { name: "Scripts", level: 2 })).toBeTruthy();
     expect(breadcrumb()).toBe("ProjectsTwoScripts");
     expect(document.querySelector("[data-setting-highlight]")).toBeNull();
@@ -120,10 +117,10 @@ describe("registry navigation", () => {
     expect(mocks.updateProject).toHaveBeenCalledWith("/repos/two", { scripts: { setup: "", archive: "docker compose down" } });
   });
 
-  it("opens Environment from its group, keeps repository overrides, and resolves its row link", async () => {
+  it("opens Environment under Models, keeps repository overrides, and resolves its row link", async () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
-    const group = within(screen.getByRole("group", { name: "Agents & environment" }));
-    fireEvent.click(group.getByRole("button", { name: "Environment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Models" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Environment" }));
     expect(screen.getByRole("heading", { name: "Environment" })).toBeTruthy();
     await waitFor(() => expect(mocks.environmentList).toHaveBeenLastCalledWith(null));
     fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "/repos/two" } });
@@ -137,18 +134,16 @@ describe("registry navigation", () => {
     expect(screen.getByRole("heading", { name: "Environment" })).toBeTruthy();
   });
 
-  it("opens each repository's cleanup controls from its one row", () => {
+  it("opens each repository's cleanup controls from the project switcher", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
     const group = within(screen.getByRole("group", { name: "Projects" }));
     expect(group.queryByRole("button", { name: "Archived" })).toBeNull();
     expect(group.getByRole("button", { name: "Notes" })).toBeTruthy();
-    // A row a repository, no expander holding a single item.
     expect(group.queryByRole("button", { name: "Workspace cleanup" })).toBeNull();
-    expect(group.getByRole("button", { name: "One" }).getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(group.getByRole("button", { name: "One" }));
-    expect(group.getByRole("button", { name: "One" }).getAttribute("aria-expanded")).toBe("true");
-    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("false");
+    expect(group.getByRole("button", { name: "One" }).getAttribute("aria-pressed")).toBe("true");
+    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("false");
     expect(breadcrumb()).toBe("ProjectsOneGeneral");
     expect(view.container.querySelector('[data-setting-id="repositories.mergedCleanup"]')?.getAttribute("data-setting-instance")).toBe("/repos/one");
     expect(screen.getByRole("radiogroup", { name: "Delete merged workspaces of One" })).toBeTruthy();
@@ -159,26 +154,20 @@ describe("registry navigation", () => {
     expect(screen.getByText("Choose a project to view its settings.")).toBeTruthy();
   });
 
-  it("opens Projects, and the project, when a project page is opened from outside the menu (PRO-464)", () => {
-    const toggle = () => screen.getByRole("button", { name: /^Projects/ });
+  it("opens Project and the named project when a project page is opened from outside", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
-    // One row with the number of projects, archived ones not counted.
-    expect(toggle().textContent).toContain("3");
-    expect(toggle().getAttribute("aria-expanded")).toBe("false");
     view.rerender(<SettingsPage initialTab="repositories.scripts" initialProjectPath="/repos/two" openRequest={1} onBack={vi.fn()} />);
-    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Project" }).getAttribute("aria-current")).toBe("page");
     const group = within(screen.getByRole("group", { name: "Projects" }));
-    expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["Project templates", "One", "Two", "General", "Scripts", "Actions", "Environment", "Git", "Settings files", "Notes"]);
+    expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
+    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
-    // Closed by hand, it stays closed while the person moves about Settings.
-    fireEvent.click(toggle());
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
-    expect(toggle().getAttribute("aria-expanded")).toBe("false");
-    // Search finds project rows while the group is closed, and its result opens the group.
+    expect(screen.getByRole("button", { name: "Appearance" }).getAttribute("aria-current")).toBe("page");
     fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "project templates" } });
     fireEvent.click(document.getElementById("settings-result-projects.templates")!);
-    expect(toggle().getAttribute("aria-expanded")).toBe("true");
-    expect(within(screen.getByRole("group", { name: "Projects" })).getByRole("button", { name: "Project templates" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Project" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("tab", { name: "Templates" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("updates an open registry page when the paired phone changes an experimental setting", async () => {
@@ -196,7 +185,7 @@ describe("registry navigation", () => {
 it("opens a repository row link on the named project and marks its row", () => {
   const view = render(<SettingsPage initialTab="repositories.mergedCleanup" initialProjectPath="/repos/two" onBack={vi.fn()} />);
   expect(breadcrumb()).toBe("ProjectsTwoGeneral");
-  expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
   expect(view.container.querySelector('[data-setting-id="repositories.mergedCleanup"]')?.getAttribute("data-setting-instance")).toBe("/repos/two");
 });
 
@@ -204,7 +193,7 @@ it("opens a repository row link on the named project and marks its row", () => {
 it("opens a repository row that names no repository on the first listed one, and marks the row", () => {
   const view = render(<SettingsPage initialTab="repositories.mergedCleanup" onBack={vi.fn()} />);
   expect(breadcrumb()).toBe("ProjectsOneGeneral");
-  expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByText("Choose a project to view its settings.")).toBeNull();
   expect(view.container.querySelector('[data-setting-id="repositories.mergedCleanup"]')?.getAttribute("data-setting-instance")).toBe("/repos/one");
 });
@@ -235,7 +224,7 @@ it("opens a Scripts row link on its repository's page and focuses its registered
   const row = view.container.querySelector('[data-setting-id="repositories.scripts"]');
   expect(row?.getAttribute("data-setting-instance")).toBe("/repos/two");
   expect(document.activeElement).toBe(row);
-  expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
   expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
 });
 
@@ -277,7 +266,7 @@ it("opens registered project paths and files on General, and isolates drafts acr
   await screen.findByText(".env.local");
   expect(view.container.querySelector('[data-setting-id="repositories.filesToCopy"]')?.getAttribute("data-setting-instance")).toBe("/repos/one");
   view.rerender(<SettingsPage initialTab="repositories.filesToCopy" initialProjectPath="/repos/two" onBack={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
   const row = view.container.querySelector('[data-setting-id="repositories.filesToCopy"]');
   expect(row?.getAttribute("data-setting-instance")).toBe("/repos/two");
   expect(document.activeElement).toBe(row);
@@ -313,7 +302,7 @@ describe("row search over repository rows (PRO-127)", () => {
     const result = screen.getByRole("row", { name: /Files to copy/ });
     expect(result.closest('[role="rowgroup"]')?.textContent).toContain("Projects");
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-pressed")).toBe("true");
     let row = view.container.querySelector<HTMLElement>('[data-setting-id="repositories.filesToCopy"]');
     expect(row?.getAttribute("data-setting-instance")).toBe("/repos/one");
     expect(document.activeElement).toBe(row);
@@ -322,7 +311,7 @@ describe("row search over repository rows (PRO-127)", () => {
     fireEvent.click(within(screen.getByRole("group", { name: "Projects" })).getByRole("button", { name: "Two" }));
     fireEvent.change(input, { target: { value: "worktreeinclude" } });
     fireEvent.click(screen.getByRole("row", { name: /Files to copy/ }));
-    expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     row = view.container.querySelector<HTMLElement>('[data-setting-id="repositories.filesToCopy"]');
     expect(row?.getAttribute("data-setting-instance")).toBe("/repos/two");
     expect(document.activeElement).toBe(row);

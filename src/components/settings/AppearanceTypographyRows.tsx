@@ -73,7 +73,7 @@ export function AppearanceTypographyRows() {
                 Reset
               </Button>
             )}
-            <span className="relative inline-flex h-7 w-24 items-center rounded-md bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40">
+            <span className="relative inline-flex h-8 w-24 items-center rounded-full bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40">
               <select
                 aria-label="App zoom"
                 value={String(zoomPercent)}
@@ -82,7 +82,7 @@ export function AppearanceTypographyRows() {
                   setAppZoom(zoomPercentToFactor(pct));
                   setPrefs({ appZoom: pct });
                 }}
-                className="h-full w-full cursor-default appearance-none bg-transparent pl-2.5 pr-7 text-xs tabular-nums text-foreground outline-none"
+                className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs tabular-nums text-foreground outline-none"
               >
                 {APP_ZOOM_PERCENT_OPTIONS.map((pct) => (
                   <option key={pct} value={String(pct)}>
@@ -90,7 +90,7 @@ export function AppearanceTypographyRows() {
                   </option>
                 ))}
               </select>
-              <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2 size-3 text-faint" />
+              <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
             </span>
           </div>
         }
@@ -102,12 +102,12 @@ export function AppearanceTypographyRows() {
         control={
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="relative inline-flex h-7 w-44 items-center rounded-md bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40">
+              <span className="relative inline-flex h-8 w-44 items-center rounded-full bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40">
                 <select
                   aria-label="Code font"
                   value={prefs.codeFont}
                   onChange={(event) => setPrefs({ codeFont: event.target.value as CodeFontPreset })}
-                  className="h-full w-full cursor-default appearance-none bg-transparent pl-2.5 pr-7 text-xs text-foreground outline-none"
+                  className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs text-foreground outline-none"
                 >
                   {CODE_FONT_OPTIONS.map((option) => (
                     <option key={option.id} value={option.id}>
@@ -115,7 +115,7 @@ export function AppearanceTypographyRows() {
                     </option>
                   ))}
                 </select>
-                <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2 size-3 text-faint" />
+                <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
               </span>
 
               {prefs.codeFont === "custom" && (

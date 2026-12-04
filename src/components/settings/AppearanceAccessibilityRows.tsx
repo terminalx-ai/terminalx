@@ -31,12 +31,12 @@ export function AppearanceAccessibilityRows() {
       <RegisteredSetting
         setting="appearance.colourVision"
         control={
-          <span className={cn("relative inline-flex h-7 w-[220px] items-center rounded-md bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40")}>
+          <span className={cn("relative inline-flex h-8 w-[220px] items-center rounded-full bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40")}>
             <select
               aria-label="Colour vision"
               value={colourVision}
               onChange={(event) => setColourVision(event.target.value as ColourVisionMode)}
-              className="h-full w-full cursor-default appearance-none bg-transparent pl-2.5 pr-7 text-xs text-foreground outline-none"
+              className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs text-foreground outline-none"
             >
               {COLOUR_VISION_MODES.map((option) => (
                 <option key={option.id} value={option.id}>
@@ -44,7 +44,7 @@ export function AppearanceAccessibilityRows() {
                 </option>
               ))}
             </select>
-            <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2 size-3 text-faint" />
+            <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
           </span>
         }
       />

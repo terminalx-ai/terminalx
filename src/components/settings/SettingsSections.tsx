@@ -344,9 +344,32 @@ export function AppearanceTab() {
           {toggleKeys && <span className="mt-0.5 block text-faint">{bindingText(toggleKeys)} switches light and dark</span>}
         </> : "This theme has no light palette, so the mode control is disabled."}
         disabled={!light}
-        control={<ModeSelect value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
+        stacked
+        control={<ModeCards value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
       />
       <AppearanceAccentRow />
+      <div className="flex flex-col gap-2 border-b border-hairline-strong py-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-foreground">Font scale</div>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              Adjusts the reading scale for conversations and the workbench composer.
+            </p>
+          </div>
+          <div className="shrink-0">
+            <Segmented
+              aria-label="Font scale"
+              value={prefs.fontScale}
+              onChange={(fontScale) => setPrefs({ fontScale })}
+              options={[
+                { value: "sm", label: "Small" },
+                { value: "md", label: "Default" },
+                { value: "lg", label: "Large" },
+              ]}
+            />
+          </div>
+        </div>
+      </div>
       <AppearanceAccessibilityRows />
       <AppearanceTypographyRows />
       <AppearanceCodeMarkdownRows />
@@ -357,24 +380,48 @@ export function AppearanceTab() {
   );
 }
 
-const MODES: { value: Mode; label: string; icon: typeof Moon }[] = [
-  { value: "system", label: "System", icon: Monitor },
-  { value: "light", label: "Light", icon: Sun },
-  { value: "dark", label: "Dark", icon: Moon },
+const MODES: { value: Mode; label: string; caption: string; icon: typeof Moon }[] = [
+  { value: "dark", label: "Dark", caption: "Onyx dark workbench", icon: Moon },
+  { value: "light", label: "Light", caption: "Crisp daylight surface", icon: Sun },
+  { value: "system", label: "System", caption: "Matches OS appearance", icon: Monitor },
 ];
 
-/** Appearance → Mode as a select, its icon before the name (design 09.08). */
-function ModeSelect({ value, disabled, onChange }: { value: Mode; disabled: boolean; onChange: (mode: Mode) => void }) {
-  const Icon = (MODES.find((m) => m.value === value) ?? MODES[0]).icon;
+/** Appearance → Mode as calm Onyx Dark / Light / System cards. */
+function ModeCards({ value, disabled, onChange }: { value: Mode; disabled: boolean; onChange: (mode: Mode) => void }) {
   return (
-    <span className={cn("relative inline-flex h-7 w-[120px] items-center rounded-control border border-border-control bg-surface-subtle text-xs transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-ring/40", disabled && "opacity-50")}>
-      <Icon aria-hidden className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
-      <select aria-label="Mode" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as Mode)}
-        className="h-full w-full cursor-default appearance-none bg-transparent pl-7 pr-7 text-xs text-foreground outline-none disabled:cursor-not-allowed">
-        {MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-      </select>
-      <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2 size-3 text-faint" />
-    </span>
+    <div role="radiogroup" aria-label="Mode" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+      {MODES.map((m) => {
+        const Icon = m.icon;
+        const selected = value === m.value;
+        return (
+          <button
+            key={m.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            disabled={disabled}
+            onClick={() => onChange(m.value)}
+            className={cn(
+              "flex items-center gap-3 rounded-2xl border px-3.5 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50",
+              selected
+                ? "border-ring bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--ring)]"
+                : "border-hairline bg-veil-card text-muted-foreground hover:border-hairline-strong hover:bg-veil-raised hover:text-foreground",
+            )}
+          >
+            <span className={cn(
+              "flex size-8 shrink-0 items-center justify-center rounded-full",
+              selected ? "bg-accent/15 text-accent" : "bg-veil-raised text-muted-foreground",
+            )}>
+              <Icon aria-hidden className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-foreground">{m.label}</span>
+              <span className="block truncate text-xs text-muted-foreground">{m.caption}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -505,10 +552,13 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
         </Button>
       </div></RegisteredSetting>
       <RegisteredSetting setting="agents.followUps" control={
-        <select aria-label="Follow-ups while the agent works" value={prefs.followUps} onChange={e => setPrefs({ followUps: e.target.value as "now" | "hold" })} className="h-7 rounded-control border border-border-control bg-surface-subtle px-2.5 text-xs text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40">
-          <option value="now">Send to the agent now</option>
-          <option value="hold">Hold until the turn ends</option>
-        </select>
+        <span className="relative inline-flex h-8 items-center rounded-full border border-border-control bg-surface-subtle text-xs transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-ring/40">
+          <select aria-label="Follow-ups while the agent works" value={prefs.followUps} onChange={e => setPrefs({ followUps: e.target.value as "now" | "hold" })} className="h-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs text-foreground outline-none">
+            <option value="now">Send to the agent now</option>
+            <option value="hold">Hold until the turn ends</option>
+          </select>
+          <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
+        </span>
       } />
       <AgentIdleSettings />
       <CommandApprovalSettings />

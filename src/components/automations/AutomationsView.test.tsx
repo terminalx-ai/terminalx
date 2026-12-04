@@ -257,20 +257,24 @@ describe("automation workspace navigation", () => {
     expect(openUrl).toHaveBeenCalledWith("https://example.test/issues/69");
   });
 
-  it("uses full-screen new and edit surfaces with predictable cancel navigation", async () => {
+  it("opens 24px-radius create and edit automation modals with predictable cancel navigation", async () => {
     render(<AutomationsView />);
 
     fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     expect(await screen.findByRole("heading", { name: "New automation" })).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const createDialog = screen.getByRole("dialog");
+    expect(createDialog.className).toContain("rounded-[24px]");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("button", { name: /Dependency audit/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(await screen.findByRole("heading", { name: "Edit automation" })).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const editDialog = screen.getByRole("dialog");
+    expect(editDialog.className).toContain("rounded-[24px]");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("table", { name: "Automation runs" })).toBeTruthy();
   });
 

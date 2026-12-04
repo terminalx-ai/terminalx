@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { thisComputer } from "@/lib/platform";
 import type { RepoSkill, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 
-const FIELD = "h-8 w-full rounded-md bg-well px-2 font-mono text-xs outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40";
+const FIELD = "h-9 w-full rounded-xl border border-hairline bg-well px-3 font-mono text-xs outline-none placeholder:text-faint transition-colors focus:border-ring/50 focus:ring-2 focus:ring-ring/20";
 
 const AGENT_LABEL: Record<SkillInstallAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
@@ -121,7 +121,12 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && phase.kind !== "installing") onClose(); }}>
-      <DialogContent width="max-w-[38rem]" data-testid="install-skill-dialog">
+      <DialogContent
+        width="max-w-[38rem]"
+        overlayClassName="bg-black/50 backdrop-blur-[2px]"
+        className="rounded-[24px] border-0 bg-popover p-6 shadow-[0_24px_80px_rgba(0,0,0,0.48),inset_0_0_0_0.5px_var(--border)]"
+        data-testid="install-skill-dialog"
+      >
         <DialogHeader>
           <DialogTitle>Install a skill from git</DialogTitle>
           <DialogDescription>
@@ -205,16 +210,16 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
 
         <DialogFooter>
           {phase.kind === "previewing" ? (
-            <Button variant="secondary" onClick={() => void Promise.resolve(skills.installCancel(phase.id)).catch(() => {})}>Cancel download</Button>
+            <Button variant="secondary" className="rounded-full" onClick={() => void Promise.resolve(skills.installCancel(phase.id)).catch(() => {})}>Cancel download</Button>
           ) : (
             <>
-              <Button variant="ghost" disabled={phase.kind === "installing"} onClick={onClose}>{installed ? "Done" : "Cancel"}</Button>
+              <Button variant="ghost" className="rounded-full" disabled={phase.kind === "installing"} onClick={onClose}>{installed ? "Done" : "Cancel"}</Button>
               {preview ? (
-                <Button variant="accent" disabled={!installable} onClick={() => void install()}>
+                <Button variant="accent" className="rounded-full px-4" disabled={!installable} onClick={() => void install()}>
                   {phase.kind === "installing" ? "Installing…" : "Install"}
                 </Button>
               ) : (
-                <Button variant="accent" disabled={!url.trim() || busy} onClick={() => void runPreview()}>Preview</Button>
+                <Button variant="accent" className="rounded-full px-4" disabled={!url.trim() || busy} onClick={() => void runPreview()}>Preview</Button>
               )}
             </>
           )}

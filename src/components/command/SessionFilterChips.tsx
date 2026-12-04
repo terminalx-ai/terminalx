@@ -73,7 +73,7 @@ export function SessionFilterChips({
                 onReturnFocus();
               }}
               className={cn(
-                "inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                 chip.kind === "saved" && "rounded-r-none border-r-0",
                 active
                   ? "border-border bg-selected text-foreground"
@@ -97,7 +97,7 @@ export function SessionFilterChips({
                   onReturnFocus();
                 }}
                 className={cn(
-                  "inline-flex h-6 items-center rounded-r-md border px-1 text-faint outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "inline-flex h-6 items-center rounded-r-full border px-1.5 text-faint outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
                   active
                     ? "border-border bg-selected"
                     : "border-hairline bg-transparent hover:bg-veil-raised",

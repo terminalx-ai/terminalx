@@ -190,30 +190,29 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     }
   };
 
-  if (editing !== undefined) {
-    return (
-      <AutomationEditor
-        open
-        automation={editing}
-        onOpenChange={(open) => {
-          if (!open) setEditing(undefined);
-        }}
-        onSaved={(automation) => {
-          setSelectedId(automation.id);
-          setEditing(undefined);
-        }}
-      />
-    );
-  }
+  const editorModal = editing !== undefined ? (
+    <AutomationEditor
+      open
+      automation={editing}
+      onOpenChange={(open) => {
+        if (!open) setEditing(undefined);
+      }}
+      onSaved={(automation) => {
+        setSelectedId(automation.id);
+        setEditing(undefined);
+      }}
+    />
+  ) : null;
 
   if (selected) {
     return (
       <div className="automation-workspace flex h-full min-h-0 min-w-0 flex-col">
-        <header className="shrink-0 border-b border-hairline px-4 py-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <header className="shrink-0 border-b border-hairline px-6 py-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <Button
               variant="ghost"
               size="sm"
+              className="rounded-full"
               aria-label="Back to automations"
               onClick={() => {
                 setSelectedId(null);
@@ -223,32 +222,32 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               <ArrowLeft /> Automations
             </Button>
             <div className="mx-1 h-5 w-px bg-hairline" />
-            <div className="flex min-w-48 flex-1 items-center gap-2">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-veil-raised">
+            <div className="flex min-w-48 flex-1 items-center gap-2.5">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-veil-raised">
                 {selected.issueTrigger || selected.eventTrigger ? <CircleDot className="size-4 text-muted-foreground" /> : <CalendarClock className="size-4 text-muted-foreground" />}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h1 className="truncate text-base font-semibold">{selected.name}</h1>
+                  <h1 className="truncate text-base font-semibold tracking-tight">{selected.name}</h1>
                   <Switch size="sm" checked={selected.enabled} onCheckedChange={(value) => void toggleEnabled(value)} aria-label={selected.enabled ? "Disable automation" : "Enable automation"} />
                 </div>
-                <div className="truncate text-2xs text-muted-foreground">
+                <div className="truncate text-xs text-muted-foreground">
                   {sessionStore.projects.find((project) => project.path === selected.projectPath)?.name ?? selected.projectPath}
                 </div>
               </div>
             </div>
-            <Button variant="ghost" size="sm" onClick={() => setEditing(selected)}><Pencil /> Edit</Button>
-            <WithTooltip label="Delete automation"><Button variant="ghost" size="icon-sm" aria-label="Delete automation" onClick={() => void remove()}><Trash2 /></Button></WithTooltip>
-            <Button variant="accent" size="sm" disabled={running} onClick={() => void runNow()}>{running ? <Loader2 className="animate-spin" /> : <Play />} Run now</Button>
+            <Button variant="ghost" size="sm" className="rounded-full" onClick={() => setEditing(selected)}><Pencil /> Edit</Button>
+            <WithTooltip label="Delete automation"><Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Delete automation" onClick={() => void remove()}><Trash2 /></Button></WithTooltip>
+            <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={running} onClick={() => void runNow()}>{running ? <Loader2 className="animate-spin" /> : <Play />} Run now</Button>
           </div>
 
-          {error && <div className="mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
-          <div className="mt-3 grid min-w-0 gap-3 automation-summary-grid">
-            <details open className="min-w-0 rounded-lg bg-well px-3 py-2">
-              <summary className="cursor-default text-2xs font-medium uppercase tracking-wide text-faint">Prompt</summary>
-              <p className="mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap pr-2 text-xs leading-relaxed text-foreground scrollbar-thin">{selected.prompt}</p>
+          {error && <div className="mt-3 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</div>}
+          <div className="mt-4 grid min-w-0 gap-3 automation-summary-grid">
+            <details open className="min-w-0 rounded-2xl border border-hairline bg-well px-4 py-3">
+              <summary className="cursor-default text-xs font-medium uppercase tracking-wide text-faint">Prompt</summary>
+              <p className="mt-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap pr-2 text-sm leading-relaxed text-foreground scrollbar-thin">{selected.prompt}</p>
             </details>
-            <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-hairline px-3 py-2 text-xs">
+            <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2.5 rounded-2xl border border-hairline bg-card/70 px-4 py-3 text-xs">
               <SummaryItem label="Agent" value={sessionStore.harnesses.find((harness) => harness.id === selected.harness)?.name ?? selected.harness} />
               <SummaryItem label="Workspace" value={selected.workspace === "newWorktree" ? "New worktree per run" : "Existing session"} />
               <div className="col-span-2 flex min-w-0 items-start gap-2 text-muted-foreground">
@@ -259,15 +258,15 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                       ? issueTriggerSentence(selected)
                       : `${describeSchedule(selected.schedule)}, next ${nextWallTime(selected.nextRunAt, selected.schedule.timezone)} (${relativeNext(selected.nextRunAt)})`}
                   </div>
-                  <div className="mt-0.5 truncate text-2xs text-faint">{selected.issueTrigger || selected.eventTrigger ? `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs per tick` : selected.schedule.timezone}</div>
+                  <div className="mt-0.5 truncate text-xs text-faint">{selected.issueTrigger || selected.eventTrigger ? `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs per tick` : selected.schedule.timezone}</div>
                   {(selected.issueTrigger || selected.eventTrigger) && automationStore.issueStates[selected.id]?.lastPollError && (
-                    <div className="mt-1 line-clamp-2 text-2xs text-destructive">{automationStore.issueStates[selected.id].lastPollError}</div>
+                    <div className="mt-1 line-clamp-2 text-xs text-destructive">{automationStore.issueStates[selected.id].lastPollError}</div>
                   )}
                   {(selected.issueTrigger || selected.eventTrigger) && automationStore.issueStates[selected.id]?.notice && (
-                    <div className="mt-1 line-clamp-2 text-2xs text-muted-foreground">{automationStore.issueStates[selected.id].notice}</div>
+                    <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">{automationStore.issueStates[selected.id].notice}</div>
                   )}
                   {!selected.issueTrigger && !selected.eventTrigger && selected.schedule.kind === "cron" && (
-                    <code className="mt-1 block truncate font-mono text-2xs text-faint">{selected.schedule.cron}</code>
+                    <code className="mt-1 block truncate font-mono text-xs text-faint">{selected.schedule.cron}</code>
                   )}
                 </div>
               </div>
@@ -275,34 +274,38 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           </div>
         </header>
 
-        <section className="flex min-h-0 flex-1 flex-col px-4 pb-4 pt-3">
-          <div className="mb-2 flex shrink-0 items-center justify-between">
+        <section className="flex min-h-0 flex-1 flex-col px-6 pb-5 pt-4">
+          <div className="mb-2.5 flex shrink-0 items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Run history</h2>
-            <span className="text-2xs tabular-nums text-faint">{runs.length} run{runs.length === 1 ? "" : "s"}</span>
+            <span className="text-xs tabular-nums text-faint">{runs.length} run{runs.length === 1 ? "" : "s"}</span>
           </div>
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-hairline scrollbar-thin">
+          <div className="min-h-0 flex-1 overflow-auto rounded-2xl border border-hairline bg-card/50 scrollbar-thin">
             <RunTable runs={runs} loading={!!automationStore.loadingRuns[selected.id]} expandedRun={expandedRun} onExpandedRunChange={setExpandedRun} />
           </div>
         </section>
+        {editorModal}
       </div>
     );
   }
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b border-hairline px-4 py-3">
-        <h1 className="text-lg font-semibold tracking-tight">Automations</h1>
-        <div className="ml-auto flex items-center gap-1">
+      <header className="flex shrink-0 items-center gap-3 border-b border-hairline px-6 py-4">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-lg font-semibold tracking-tight text-foreground">Automations</h1>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">Scheduled prompts and repository triggers running in isolated agent sessions.</p>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
           <WithTooltip label="Refresh">
-            <Button variant="ghost" size="icon-sm" aria-label="Refresh automations" onClick={() => void refresh()}>
+            <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh automations" onClick={() => void refresh()}>
               <RefreshCw className={cn(refreshing && "animate-spin")} />
             </Button>
           </WithTooltip>
-          <Button variant="accent" size="sm" onClick={() => setEditing(null)}><Plus /> New automation</Button>
+          <Button variant="accent" size="sm" className="rounded-full px-3.5" onClick={() => setEditing(null)}><Plus /> New automation</Button>
         </div>
       </header>
 
-      {error && <div className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+      {error && <div className="mx-6 mt-3 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</div>}
       {organizationId ? (
         <OrganizationAutomationsList
           organizationId={organizationId}
@@ -316,56 +319,58 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           localLoading={!automationStore.loaded}
           onSelectLocal={setSelectedId}
         />
-      ) : <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 scrollbar-thin">
-        {!automationStore.loaded ? (
-          <div className="flex items-center gap-2 px-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading automations…</div>
-        ) : automationStore.automations.length === 0 ? (
-          <div className="flex min-h-52 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-hairline px-4 text-center text-sm text-muted-foreground">
-            <CalendarClock className="size-7 text-faint" />
-            <span>Save a prompt to run on a schedule or whenever you need it.</span>
-            <Button variant="secondary" size="sm" onClick={() => setEditing(null)}><Plus /> Create your first automation</Button>
-          </div>
-        ) : groups.map((group) => (
-          <section key={group.path} className="mb-5">
-            <div className="flex items-center gap-1.5 px-2 py-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
-              <FolderGit2 className="size-3" /> {group.name}
-              <span className="font-normal normal-case tabular-nums">· {group.automations.length}</span>
+      ) : <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
+        <div className="mx-auto max-w-4xl">
+          {!automationStore.loaded ? (
+            <div className="flex items-center gap-2 px-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading automations…</div>
+          ) : automationStore.automations.length === 0 ? (
+            <div className="flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-hairline bg-veil-card/50 px-6 text-center text-sm text-muted-foreground">
+              <CalendarClock className="size-7 text-faint" />
+              <span>Save a prompt to run on a schedule or whenever you need it.</span>
+              <Button variant="secondary" size="sm" className="rounded-full px-4" onClick={() => setEditing(null)}><Plus /> Create your first automation</Button>
             </div>
-            <div className="overflow-hidden rounded-lg border border-hairline">
-              {group.automations.map((automation, index) => (
-                <button
-                  key={automation.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedId(automation.id);
-                    setExpandedRun(null);
-                  }}
-                  className={cn(
-                    "relative flex w-full min-w-0 items-center gap-3 px-3 py-3 text-left transition-colors hover:bg-selected/50",
-                    index > 0 && "border-t border-hairline",
-                    !automation.enabled && "opacity-60",
-                  )}
-                >
-                  <span aria-hidden className={cn("absolute bottom-3 left-0 top-3 w-0.5 rounded-full", statusColor(automation.lastOutcome))} />
-                  <AgentMark id={automation.harness} className="size-4 shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-xs font-medium text-foreground">{automation.name}</span>
-                      {!automation.enabled && <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">Paused</span>}
+          ) : groups.map((group) => (
+            <section key={group.path} className="mb-6">
+              <div className="mb-2 flex items-center gap-1.5 px-1 text-xs font-medium uppercase tracking-wide text-faint">
+                <FolderGit2 className="size-3.5" /> {group.name}
+                <span className="font-normal normal-case tabular-nums">· {group.automations.length}</span>
+              </div>
+              <div className="flex flex-col gap-2">
+                {group.automations.map((automation) => (
+                  <button
+                    key={automation.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(automation.id);
+                      setExpandedRun(null);
+                    }}
+                    className={cn(
+                      "relative flex w-full min-w-0 items-center gap-3.5 overflow-hidden rounded-2xl border border-hairline bg-card/70 px-4 py-3.5 text-left shadow-[inset_0_0_0_0.5px_var(--border)] transition-colors outline-none hover:bg-selected/50 focus-visible:ring-2 focus-visible:ring-ring/40",
+                      !automation.enabled && "opacity-60",
+                    )}
+                  >
+                    <span aria-hidden className={cn("absolute bottom-3.5 left-0 top-3.5 w-0.5 rounded-full", statusColor(automation.lastOutcome))} />
+                    <AgentMark id={automation.harness} className="size-4 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-foreground">{automation.name}</span>
+                        {!automation.enabled && <span className="rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint">Paused</span>}
+                      </div>
+                      <div className="mt-0.5 truncate text-xs text-muted-foreground">{issueTriggerSentence(automation) ?? describeSchedule(automation.schedule)}</div>
                     </div>
-                    <div className="mt-0.5 truncate text-2xs text-muted-foreground">{issueTriggerSentence(automation) ?? describeSchedule(automation.schedule)}</div>
-                  </div>
-                  <div className="hidden shrink-0 text-right text-2xs text-faint sm:block">
-                    <div>{automation.issueTrigger || automation.eventTrigger ? (automationStore.issueStates[automation.id]?.lastPolledAt ? `Checked ${relativeTime(automationStore.issueStates[automation.id].lastPolledAt!)}` : "Waiting for check") : `Next ${relativeNext(automation.nextRunAt)}`}</div>
-                    {automation.lastOutcome && <div>{STATUS_LABEL[automation.lastOutcome]}</div>}
-                  </div>
-                  <ChevronRight className="size-4 shrink-0 text-faint" />
-                </button>
-              ))}
-            </div>
-          </section>
-        ))}
+                    <div className="hidden shrink-0 text-right text-xs text-faint sm:block">
+                      <div>{automation.issueTrigger || automation.eventTrigger ? (automationStore.issueStates[automation.id]?.lastPolledAt ? `Checked ${relativeTime(automationStore.issueStates[automation.id].lastPolledAt!)}` : "Waiting for check") : `Next ${relativeNext(automation.nextRunAt)}`}</div>
+                      {automation.lastOutcome && <div className="text-2xs">{STATUS_LABEL[automation.lastOutcome]}</div>}
+                    </div>
+                    <ChevronRight className="size-4 shrink-0 text-faint" />
+                  </button>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
       </div>}
+      {editorModal}
     </div>
   );
 }

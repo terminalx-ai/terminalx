@@ -275,4 +275,12 @@ describe("settings in the command palette", () => {
     expect(screen.getByLabelText("Command palette search").getAttribute("placeholder")).not.toBe("Search settings…");
     expect(screen.getByRole("tab", { name: "All" }).getAttribute("aria-selected")).toBe("true");
   });
+
+  it("renders a 16px glass-card overlay with persistent thin scrollbar", async () => {
+    palette();
+    const dialog = await screen.findByTestId("command-palette-dialog");
+    expect(dialog.className).toContain("rounded-[16px]");
+    expect(dialog.className).toContain("backdrop-blur-xl");
+    expect(screen.getByRole("listbox", { name: "Results" }).className).toContain("scrollbar-thin");
+  });
 });

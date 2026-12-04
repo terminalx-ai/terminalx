@@ -16,3 +16,21 @@ it("offers a refresh in the empty reader using the existing discovery flow", asy
   fireEvent.click(pane.querySelector("button")!);
   await waitFor(() => expect(list).toHaveBeenCalledWith("/repo", true));
 });
+
+it("renders Customizations with Installed and Browse tabs and Skills, Plugins, and MCP categories", async () => {
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  expect(screen.getByRole("heading", { name: "Customizations", level: 1 })).toBeTruthy();
+  const installedTab = screen.getByRole("tab", { name: /Installed/ });
+  const browseTab = screen.getByRole("tab", { name: "Browse" });
+  expect(installedTab.getAttribute("aria-selected")).toBe("true");
+  expect(browseTab.getAttribute("aria-selected")).toBe("false");
+  expect(screen.getByRole("button", { name: /^Skills/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Plugins/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^MCP/ })).toBeTruthy();
+
+  fireEvent.click(browseTab);
+  expect(browseTab.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("customizations-browse")).toBeTruthy();
+  expect(screen.getByText("Recommended MCP servers")).toBeTruthy();
+  await waitFor(() => expect(list).toHaveBeenCalledWith("/repo", false));
+});

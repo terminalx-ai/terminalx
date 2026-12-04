@@ -1,12 +1,13 @@
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft } from "@/icons";
+import { X } from "@/icons";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { IssueListItem } from "@/components/issues/IssueListItem";
 import { AutomationSourceFields, defaultLinearTrigger, defaultPullRequestTrigger, eventTriggerReady, RunsPerDayField, runsPerDayValid } from "@/components/automations/AutomationSourceFields";
 import { PrecheckSection, precheckReady } from "@/components/automations/PrecheckSection";
@@ -18,9 +19,9 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 import { useSessionStore } from "@/lib/sessions";
 import type { Automation, AutomationInput, AutomationIssueReport, AutomationIssueTrigger, AutomationSchedule, AutomationWorkspace, ScheduleKind, SchedulePreset } from "@/types/automations";
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
-const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-const WARNING_NOTE = "col-span-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-2xs leading-relaxed text-muted-foreground";
+const INPUT = "h-9 w-full rounded-xl border border-hairline bg-well px-3 text-sm outline-none ring-offset-background transition-colors focus:border-ring/50 focus:ring-2 focus:ring-ring/20";
+const LABEL = "flex flex-col gap-1.5 text-xs font-medium text-foreground";
+const WARNING_NOTE = "col-span-2 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground";
 
 function localTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -342,47 +343,64 @@ export function AutomationEditor({
   if (!open) return null;
 
   return (
-    <div className="automation-workspace flex h-full min-h-0 min-w-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b border-hairline px-4 py-3">
-        <Button variant="ghost" size="sm" aria-label={`Back to ${backLabel.toLowerCase()}`} onClick={() => onOpenChange(false)}>
-          <ArrowLeft /> {backLabel}
-        </Button>
-        <div className="mx-1 h-5 w-px bg-hairline" />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base font-semibold">{automation ? "Edit automation" : "New automation"}</h1>
-          <p className="truncate text-xs text-muted-foreground">Save a prompt and run it manually or on {thisComputer} while the app is open.</p>
-        </div>
-      </header>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        showClose={false}
+        layout="pinned"
+        width="max-w-[48rem]"
+        overlayClassName="bg-black/50 backdrop-blur-[2px]"
+        data-testid="automation-editor-modal"
+        className="automation-workspace max-h-[min(46rem,calc(100dvh-2.5rem))] gap-0 overflow-hidden rounded-[24px] border-0 bg-popover p-0 text-popover-foreground shadow-[0_24px_80px_rgba(0,0,0,0.48),inset_0_0_0_0.5px_var(--border)]"
+      >
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-6 py-4">
+          <div className="min-w-0 flex-1">
+            <DialogTitle className="truncate text-lg font-semibold tracking-tight text-foreground">
+              {automation ? "Edit automation" : "New automation"}
+            </DialogTitle>
+            <DialogDescription className="mt-0.5 truncate text-xs text-muted-foreground">
+              Save a prompt and run it manually or on {thisComputer} while the app is open.
+            </DialogDescription>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 rounded-full"
+            aria-label={`Back to ${backLabel.toLowerCase()}`}
+            onClick={() => onOpenChange(false)}
+          >
+            <X />
+          </Button>
+        </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 scrollbar-thin">
-        <div className="mx-auto max-w-5xl">
-          <div className="automation-editor-grid grid gap-x-4 gap-y-3">
-          <label className={LABEL}>
-            Name
-            <input autoFocus value={input.name} onChange={(event) => patch({ name: event.target.value })} className={INPUT} placeholder="Weekday build check" />
-          </label>
-          <label className={LABEL}>
-            Project
-            <select value={input.projectPath} onChange={(event) => {
-              patch({ projectPath: event.target.value, sessionId: null });
-              if (input.issueTrigger) patchIssueTrigger({ repo: "" });
-              if (input.eventTrigger?.source.kind === "githubPullRequest") patch({ eventTrigger: { ...input.eventTrigger, source: { ...input.eventTrigger.source, repo: "" } } });
-            }} className={INPUT}>
-              {store.projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}
-            </select>
-          </label>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
+          <div className="mx-auto max-w-4xl">
+            <div className="automation-editor-grid grid gap-x-4 gap-y-4">
+              <label className={LABEL}>
+                Name
+                <input autoFocus value={input.name} onChange={(event) => patch({ name: event.target.value })} className={INPUT} placeholder="Weekday build check" />
+              </label>
+              <label className={LABEL}>
+                Project
+                <select value={input.projectPath} onChange={(event) => {
+                  patch({ projectPath: event.target.value, sessionId: null });
+                  if (input.issueTrigger) patchIssueTrigger({ repo: "" });
+                  if (input.eventTrigger?.source.kind === "githubPullRequest") patch({ eventTrigger: { ...input.eventTrigger, source: { ...input.eventTrigger.source, repo: "" } } });
+                }} className={INPUT}>
+                  {store.projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}
+                </select>
+              </label>
 
-          <label className={`${LABEL} col-span-2`}>
-            Prompt
-            <textarea
-              {...textProps}
-              value={input.prompt}
-              onChange={(event) => patch({ prompt: event.target.value })}
-              rows={5}
-              className="w-full resize-y rounded-lg bg-well px-3 py-2 text-xs leading-relaxed outline-none focus:ring-2 focus:ring-ring/30"
-              placeholder="Describe the recurring task exactly as you would in a new session."
-            />
-          </label>
+              <label className={`${LABEL} col-span-2`}>
+                Prompt
+                <textarea
+                  {...textProps}
+                  value={input.prompt}
+                  onChange={(event) => patch({ prompt: event.target.value })}
+                  rows={5}
+                  className="w-full resize-y rounded-xl border border-hairline bg-well px-3.5 py-2.5 text-sm leading-relaxed outline-none transition-colors focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
+                  placeholder="Describe the recurring task exactly as you would in a new session."
+                />
+              </label>
 
           <div className="col-span-2 flex flex-wrap gap-2">
             <SessionAgentControls selection={selection} pipeline={pipelineLaunch} disabled={saving} />
@@ -579,18 +597,19 @@ export function AutomationEditor({
           </div>
 
           {input.harness && (
-            <div className="mt-3 flex items-center gap-1.5 text-2xs text-faint">
+            <div className="mt-4 flex items-center gap-1.5 text-xs text-faint">
               <AgentMark id={input.harness} className="size-3.5" decorative /> Runs use a real {store.harnesses.find((harness) => harness.id === input.harness)?.name ?? "agent"} session.
             </div>
           )}
-          {error && <div className="mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+          {error && <div className="mt-3 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</div>}
+          </div>
         </div>
-      </div>
 
-      <footer className="flex shrink-0 justify-end gap-2 border-t border-hairline px-4 py-3">
-        <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-        <Button variant="accent" disabled={!canSave || saving} onClick={() => void save()}>{saving ? "Saving…" : automation ? "Save changes" : "Create automation"}</Button>
-      </footer>
-    </div>
+        <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-hairline bg-chrome/40 px-6 py-4">
+          <Button variant="ghost" className="rounded-full px-4" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="accent" className="rounded-full px-4" disabled={!canSave || saving} onClick={() => void save()}>{saving ? "Saving…" : automation ? "Save changes" : "Create automation"}</Button>
+        </footer>
+      </DialogContent>
+    </Dialog>
   );
 }
