@@ -1,5 +1,44 @@
 # TerminalX changelog
 
+## 0.2.47
+
+- Chat: a structured chat engine for Claude Code (stream-json), Codex (a
+  pooled app-server) and ACP agents, with recovery of a reply that was cut
+  off and a stall watchdog. Switching a tab between Chat and Terminal and
+  the legacy PTY mode are now behind Settings → Experimental, off by default
+  (PRO-606, #1742).
+- Faster turns: checkpoints are taken after a turn in the background, git
+  work goes through a three-lane limiter, Codex's help and version output is
+  cached, and a context-limit stop offers "Compact in place" (PRO-605,
+  #1742).
+- Sign-in: re-authenticating a local account is no longer blocked, a chat's
+  recovery banner signs in inline, and a Claude sign-in that keeps failing
+  stops retrying instead of looping (PRO-610, #1742).
+- Notifications: clicking one focuses its session, the app tells when macOS
+  alerts or Focus hide them and links to System Settings, sounds are
+  coalesced, and the pane flashes its rim (PRO-607, #1742).
+- SSH machines: add a machine from `~/.ssh/config` in one click; TerminalX
+  deploys its runtime there, signs agents in through a relay, and fails over
+  between machines (PRO-608, #1742).
+- Phone: code and diff viewers, copyable code blocks, notifications
+  dismissed on one device are dismissed on the others, and an offline cache
+  of sessions (PRO-609, #1742).
+- Up to four panes side by side, each keeping its width (#1746).
+- Built-in MCP server: agents can create, prompt, rename and archive
+  sessions with the tab's own token (a tab cannot prompt itself), and ACP
+  agents now get the server too (#1746).
+- Browser: pick a page element and attach its selector, text and HTML to a
+  note (#1746).
+- Behind Settings → Experimental, off by default: custom ACP agents added in
+  Settings and approved in a native dialog, Cursor, read-only Jira issues,
+  Slack direct messages and mentions that wake bot duties, and GitLab merge
+  requests through `glab` (#1746).
+- Settings: Agent tools over MCP names all eleven built-in tools (#1741).
+- Cloud desktop: a whole XFCE session with a panel, menu, wallpaper, file
+  manager and terminal, with Chrome and the terminal side by side; the
+  terminal now opens with the runtime's shell (PRO-206, #1738).
+- Dependency updates: `cookie` 0.18.3 (#1740) and `ws` 8.23.0 (#1739).
+
 ## 0.2.46
 
 - Skills: install a skill from a Git repository (#1735).
