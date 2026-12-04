@@ -1,19 +1,24 @@
-//! Live Swarm Mode Backend & Shared Message Board Runtime (PRO-616).
+//! Live Swarm Mode Backend & Shared Message Board Runtime (PRO-616 / PRO-621).
 //!
 //! Pure-Rust shared swarm board manager compatible with both desktop (`desktop`
 //! feature) and headless `terminalx-serve` (`--no-default-features --workspace`):
 //! - Persistent + in-memory shared message board under `$TERMINALX_HOME/swarms/<swarm-id>/`
-//!   with atomic `plan.json` writes and append-only `board.jsonl` replay.
-//! - Monotonic message sequencing (`seq = 1, 2, ...`), `@mention` extraction
-//!   (ignoring email addresses), `[done]` marker detection, and zero-polling
-//!   async `wait_for_mention` wakeup via `tokio::sync::broadcast`.
-//! - Worker roster lifecycle (`working` / `waiting` / `blocked` / `stopped` / `done` / `killed`)
-//!   with optional isolated git worktree creation (`share` / `branch`) or `inherit`.
+//!   with crash-safe atomic writes (`temp + sync_all + rename`) for `plan.json`,
+//!   `checkpoint.json`, `members.json`, `board.jsonl`, `overview.json`, and `host.json`.
+//! - AntiMatter V2 parity member cursor & model state (`desired_model` / `applied_model`,
+//!   `wake_mode`, `wait_since`, `last_read_seq`, `last_nudged_seq`, `last_park_blocked_seq`,
+//!   `desired_state` / `phase`, channel subscriptions, and session/tab bindings).
+//! - Unicode word-boundary safe `@mention`, `@all`, `@<prefix>` (sharded `-<N>` groups),
+//!   and active subscribed `@#<channel>` (plus wildcard `*`) matching (`concerned_by`).
+//! - Delivery-leased wake queue (`park`, `read_for_member`, `take_wake_if`, `ack_wake`,
+//!   `on_turn_completed`) and crash recovery returning in-flight leases as
+//!   `uncertain_deliveries` without auto-resending.
+//! - Validated structured `publish_overview` and host telemetry (`SwarmHostStats`).
 //! - Live desktop event broadcast (`swarm_board_event`) and Tauri IPC commands.
 
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -29,17 +34,43 @@ use uuid::Uuid;
 /// Tauri event channel emitted whenever a swarm board changes.
 pub const SWARM_BOARD_EVENT: &str = "swarm_board_event";
 
-const BROADCAST_CAPACITY: usize = 256;
-const DEFAULT_COORDINATOR_MODEL: &str = "claude-opus-4-6";
-const DEFAULT_WORKER_MODEL: &str = "claude-sonnet-4-6";
+/// Schema version for `SwarmOverviewInput`.
+pub const SWARM_OVERVIEW_VERSION: u32 = 1;
 
-static MENTION_BOUNDARY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(^|[\s(\[{:,;"'`])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b"#)
-        .expect("valid mention regex")
-});
+/// Schema version for `SwarmCheckpoint`.
+pub const SWARM_CHECKPOINT_VERSION: u32 = 1;
+
+/// Allowed task states for structured `SwarmOverviewTask`.
+pub const VALID_OVERVIEW_TASK_STATES: &[&str] = &[
+    "queued", "active", "blocked", "review", "done", "failed",
+];
+
+/// Error returned when a member attempts to park without reading a delivered wake.
+pub const ERR_READ_REQUIRED_BEFORE_PARK: &str =
+    "read_board is required before parking after a delivered wake";
+
+/// Error recorded when a turn ends in `Working` mode without reading a delivered wake.
+pub const ERR_TURN_ENDED_WITHOUT_READ: &str =
+    "invocation ended without reading its delivered wake; stopped to prevent repeated execution";
+
+const BROADCAST_CAPACITY: usize = 256;
+const MEMBER_STATE_RUNNING: &str = "RUNNING";
+const MEMBER_STATE_KILLED: &str = "KILLED";
 
 static DONE_MARKER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|\s)\[done\](?:\s|$)").expect("valid done regex"));
+
+fn default_member_state_running() -> String {
+    MEMBER_STATE_RUNNING.to_string()
+}
+
+fn default_next_lease() -> u64 {
+    1
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 // ---------------------------------------------------------------------------
 // Data Model (camelCase JSON aligned with `src/lib/swarmBoard.ts`)
@@ -56,6 +87,16 @@ pub enum SwarmMemberState {
     Stopped,
     Done,
     Killed,
+}
+
+/// AntiMatter V2 wake mode for a swarm member.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SwarmWakeMode {
+    #[default]
+    Working,
+    Mentions,
+    Anything,
 }
 
 /// Workspace isolation mode for a spawned swarm worker.
@@ -106,8 +147,33 @@ pub struct SwarmMember {
     pub id: String,
     pub name: String,
     pub role: String,
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub desired_model: String,
+    #[serde(default)]
+    pub applied_model: String,
     pub state: SwarmMemberState,
+    #[serde(default)]
+    pub wake_mode: SwarmWakeMode,
+    #[serde(default)]
+    pub wait_since: u64,
+    #[serde(default)]
+    pub last_read_seq: u64,
+    #[serde(default)]
+    pub last_nudged_seq: u64,
+    #[serde(default)]
+    pub last_park_blocked_seq: u64,
+    #[serde(default = "default_member_state_running")]
+    pub desired_state: String,
+    #[serde(default = "default_member_state_running")]
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     pub owned_slice: String,
     #[serde(default)]
     pub workspace_mode: SwarmWorkspaceMode,
@@ -123,6 +189,68 @@ pub struct SwarmMember {
     pub last_post_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+}
+
+impl SwarmMember {
+    /// Whether this member is currently live (neither killed in UI state nor desired/phase).
+    pub fn is_live(&self) -> bool {
+        self.state != SwarmMemberState::Killed
+            && !self.desired_state.eq_ignore_ascii_case(MEMBER_STATE_KILLED)
+            && !self.phase.eq_ignore_ascii_case(MEMBER_STATE_KILLED)
+    }
+
+    /// Effective model: `applied_model` when non-empty, otherwise `desired_model`.
+    pub fn effective_model(&self) -> &str {
+        let applied = self.applied_model.trim();
+        if !applied.is_empty() {
+            applied
+        } else {
+            self.desired_model.trim()
+        }
+    }
+
+    /// Keep `model` synchronized with [`Self::effective_model`].
+    pub fn sync_model(&mut self) {
+        self.model = self.effective_model().to_string();
+    }
+
+    fn normalize_after_load(&mut self) {
+        if self.desired_model.trim().is_empty()
+            && self.applied_model.trim().is_empty()
+            && !self.model.trim().is_empty()
+        {
+            self.desired_model = self.model.trim().to_string();
+        }
+        if self.desired_state.trim().is_empty() {
+            self.desired_state = if self.state == SwarmMemberState::Killed {
+                MEMBER_STATE_KILLED.to_string()
+            } else {
+                MEMBER_STATE_RUNNING.to_string()
+            };
+        }
+        if self.phase.trim().is_empty() {
+            self.phase = if self.state == SwarmMemberState::Killed {
+                MEMBER_STATE_KILLED.to_string()
+            } else {
+                MEMBER_STATE_RUNNING.to_string()
+            };
+        }
+        if !self.is_live() {
+            self.state = SwarmMemberState::Killed;
+            self.desired_state = MEMBER_STATE_KILLED.to_string();
+            self.phase = MEMBER_STATE_KILLED.to_string();
+        }
+        if let Some(ref mut chs) = self.channels {
+            *chs = normalize_channel_list(chs);
+        }
+        self.sync_model();
+    }
+
+    fn mark_killed(&mut self) {
+        self.state = SwarmMemberState::Killed;
+        self.desired_state = MEMBER_STATE_KILLED.to_string();
+        self.phase = MEMBER_STATE_KILLED.to_string();
+    }
 }
 
 /// Status of a goal thread on the swarm board (matches `SwarmThreadStatus`).
@@ -216,6 +344,160 @@ pub struct SwarmBoardMessage {
     pub is_done: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_control: bool,
+}
+
+/// A delivery-leased wake for an idle swarm member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmWake {
+    pub member: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    pub through: u64,
+    pub lease: u64,
+}
+
+/// Result of `read_for_member`: visible messages, current head, and roster snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberBoardRead {
+    pub messages: Vec<SwarmBoardMessage>,
+    pub head: u64,
+    pub roster: Vec<SwarmMember>,
+}
+
+/// Structured overview goal block published by `@coordinator`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmOverviewGoal {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+}
+
+/// Structured task progress counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmOverviewProgress {
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Structured task item in `SwarmOverviewInput`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmOverviewTask {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub owners: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<SwarmOverviewProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Structured thread grouping tasks in `SwarmOverviewInput`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmOverviewThread {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub tasks: Vec<String>,
+}
+
+/// Coordinator-authored structured overview payload (validated before persisting).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmOverviewInput {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<SwarmOverviewGoal>,
+    #[serde(default)]
+    pub tasks: Vec<SwarmOverviewTask>,
+    #[serde(default)]
+    pub threads: Vec<SwarmOverviewThread>,
+}
+
+/// Host-stamped overview persisted atomically in `overview.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedSwarmOverview {
+    pub overview: SwarmOverviewInput,
+    pub revision: u64,
+    pub source: String,
+    pub updated_at: String,
+}
+
+/// Host runtime telemetry persisted atomically in `host.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmHostStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub tool_events: u64,
+    #[serde(default)]
+    pub tool_failures: u64,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// Versioned crash-recovery checkpoint persisted atomically to `checkpoint.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmCheckpoint {
+    pub version: u32,
+    pub swarm_id: String,
+    #[serde(default)]
+    pub roster: Vec<SwarmMember>,
+    #[serde(default)]
+    pub messages: Vec<SwarmBoardMessage>,
+    #[serde(default)]
+    pub pending: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub leased: BTreeMap<String, SwarmWake>,
+    #[serde(default = "default_next_lease")]
+    pub next_lease: u64,
+    #[serde(default)]
+    pub subscriptions: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub active_channels: Vec<String>,
+    #[serde(default)]
+    pub archived_channels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+/// Reconstructed runtime state returned by [`restore_checkpoint`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredState {
+    pub swarm_id: String,
+    pub roster: Vec<SwarmMember>,
+    pub messages: Vec<SwarmBoardMessage>,
+    pub pending: BTreeMap<String, u64>,
+    pub next_lease: u64,
+    pub subscriptions: BTreeMap<String, Vec<String>>,
+    pub active_channels: HashSet<String>,
+    pub archived_channels: HashSet<String>,
 }
 
 /// Full swarm snapshot matching `SwarmBoardState` in `src/lib/swarmBoard.ts`.
@@ -233,6 +515,10 @@ pub struct SwarmSnapshot {
     pub last_read_seq: u64,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview: Option<PublishedSwarmOverview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_stats: Option<SwarmHostStats>,
 }
 
 /// Lightweight summary returned by `list_swarms`.
@@ -273,6 +559,13 @@ pub enum SwarmBoardEvent {
         name: String,
         state: SwarmMemberState,
     },
+    MemberModelSwitched {
+        swarm_id: String,
+        name: String,
+        model: String,
+        desired_model: String,
+        applied_model: String,
+    },
     MemberKilled {
         swarm_id: String,
         name: String,
@@ -283,6 +576,14 @@ pub enum SwarmBoardEvent {
         tasks: Vec<SwarmPlanTask>,
         threads: Vec<SwarmThread>,
     },
+    OverviewPublished {
+        swarm_id: String,
+        overview: PublishedSwarmOverview,
+    },
+    HostStatsUpdated {
+        swarm_id: String,
+        host_stats: SwarmHostStats,
+    },
 }
 
 /// Optional metadata when posting a board message.
@@ -291,15 +592,39 @@ pub struct PostMessageOptions {
     pub thread_id: Option<String>,
     pub reply_to_seq: Option<u64>,
     pub tags: Vec<String>,
+    pub channel: Option<String>,
+    pub is_control: bool,
 }
 
 // ---------------------------------------------------------------------------
-// Mention & Handle Helpers
+// Mention, Channel & Handle Helpers
 // ---------------------------------------------------------------------------
 
 /// Normalize a worker handle: trim, strip leading `@`s, and lowercase.
 pub fn normalize_handle(raw: &str) -> String {
     raw.trim().trim_start_matches('@').to_ascii_lowercase()
+}
+
+/// Normalize a channel name: trim, strip leading `@` and `#`, and lowercase.
+pub fn normalize_channel(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('@').trim_start_matches('#');
+    if trimmed == "*" {
+        "*".to_string()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn normalize_channel_list(channels: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in channels {
+        let ch = normalize_channel(raw);
+        if !ch.is_empty() && seen.insert(ch.clone()) {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Validate a roster handle (lowercase alphanumeric, `-`, `_`, 1..=32 chars).
@@ -322,25 +647,209 @@ pub fn validate_handle(raw: &str) -> Result<String> {
     Ok(handle)
 }
 
-/// Extract unique normalized `@mention` handles from `text`, ignoring email addresses
-/// (e.g. `dev@example.com`). Mirrors `extractMentions` in `src/lib/swarmBoard.ts`.
-pub fn extract_mentions(text: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut ordered = Vec::new();
-    for cap in MENTION_BOUNDARY_RE.captures_iter(text) {
-        if let Some(m) = cap.get(2) {
-            let handle = m.as_str().to_ascii_lowercase();
-            if seen.insert(handle.clone()) {
-                ordered.push(handle);
+/// If `name` ends in `-<N>` where `N >= 1` with no leading zero (e.g. `worker-1`,
+/// `api-worker-12`), returns `Some("<prefix>")`; otherwise returns `None`.
+pub fn member_group_prefix(name: &str) -> Option<&str> {
+    let (prefix, suffix) = name.rsplit_once('-')?;
+    if prefix.is_empty() || suffix.is_empty() {
+        return None;
+    }
+    if suffix.starts_with('0') || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse::<u64>().ok().filter(|&n| n >= 1)?;
+    Some(prefix)
+}
+
+/// Whether `prev` is a Unicode word boundary before an `@mention` or `@#channel`.
+/// Rejects ASCII/Unicode letters, digits, and `_` (e.g. `foo@worker`, `café@worker`, `user_1@worker`).
+fn is_mention_boundary_before(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| !c.is_alphanumeric() && c != '_')
+}
+
+/// Whether `next` is a Unicode word boundary after a mention/channel token.
+/// Rejects letters, digits, `_`, and `-` so `@worker` never matches `@worker-1`, `@worker_2`, or `@workeré`.
+fn is_mention_boundary_after(next: Option<char>) -> bool {
+    next.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-')
+}
+
+/// Scan `text` for Unicode word-boundary safe `@<handle>` and `@#<channel>` tokens.
+fn scan_mentions_and_channels(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut seen_handles = HashSet::new();
+    let mut handles = Vec::new();
+    let mut seen_channels = HashSet::new();
+    let mut channels = Vec::new();
+
+    let mut prev_char: Option<char> = None;
+    let mut iter = text.char_indices().peekable();
+
+    while let Some((idx, ch)) = iter.next() {
+        if ch == '@' && is_mention_boundary_before(prev_char) {
+            let after_at = &text[idx + 1..];
+            if let Some(after_hash) = after_at.strip_prefix('#') {
+                // Parse @#<channel>
+                let mut token_len = 0usize;
+                for (off, c) in after_hash.char_indices() {
+                    if off == 0 {
+                        if c.is_ascii_alphanumeric() {
+                            token_len = off + c.len_utf8();
+                        } else {
+                            break;
+                        }
+                    } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        token_len = off + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if token_len > 0 && token_len <= 64 {
+                    let next_char = after_hash[token_len..].chars().next();
+                    if is_mention_boundary_after(next_char) {
+                        let chan = after_hash[..token_len].to_ascii_lowercase();
+                        if seen_channels.insert(chan.clone()) {
+                            channels.push(chan);
+                        }
+                    }
+                }
+            } else {
+                // Parse @<handle>
+                let mut token_len = 0usize;
+                for (off, c) in after_at.char_indices() {
+                    if off == 0 {
+                        if c.is_ascii_alphanumeric() {
+                            token_len = off + c.len_utf8();
+                        } else {
+                            break;
+                        }
+                    } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        token_len = off + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if token_len > 0 && token_len <= 32 {
+                    let next_char = after_at[token_len..].chars().next();
+                    if is_mention_boundary_after(next_char) {
+                        let handle = after_at[..token_len].to_ascii_lowercase();
+                        if seen_handles.insert(handle.clone()) {
+                            handles.push(handle);
+                        }
+                    }
+                }
             }
         }
+        prev_char = Some(ch);
     }
-    ordered
+
+    (handles, channels)
+}
+
+/// Extract unique normalized `@mention` handles from `text`, ignoring email addresses
+/// and respecting Unicode word boundaries (e.g. `foo@worker` and `café@worker` do not match).
+pub fn extract_mentions(text: &str) -> Vec<String> {
+    scan_mentions_and_channels(text).0
+}
+
+/// Extract unique normalized `@#<channel>` references from `text` using Unicode word boundaries.
+pub fn extract_channel_mentions(text: &str) -> Vec<String> {
+    scan_mentions_and_channels(text).1
 }
 
 /// Whether `text` contains a standalone `[done]` completion marker (case-insensitive).
 pub fn parse_done_marker(text: &str) -> bool {
     DONE_MARKER_RE.is_match(text)
+}
+
+/// Whether `message` is a control message (explicit flag or `"control"` tag).
+pub fn is_control_message(message: &SwarmBoardMessage) -> bool {
+    message.is_control || message.tags.iter().any(|t| t.eq_ignore_ascii_case("control"))
+}
+
+/// Whether `member` is subscribed to `channel` (exact match or wildcard `"*"`).
+pub fn member_subscribed_to_channel(member: &SwarmMember, channel: &str) -> bool {
+    let target = normalize_channel(channel);
+    if target.is_empty() {
+        return true;
+    }
+    let Some(ref subs) = member.channels else {
+        return false;
+    };
+    subs.iter().any(|s| {
+        let norm = normalize_channel(s);
+        norm == "*" || norm == target
+    })
+}
+
+/// Whether `member` can see `message`: main channel messages are always visible;
+/// named channel messages require the channel to be active AND the member subscribed (or `*`).
+pub fn member_sees_message(
+    member: &SwarmMember,
+    message: &SwarmBoardMessage,
+    active_channels: &HashSet<String>,
+) -> bool {
+    let Some(ref raw_ch) = message.channel else {
+        return true;
+    };
+    let ch = normalize_channel(raw_ch);
+    if ch.is_empty() {
+        return true;
+    }
+    active_channels.contains(&ch) && member_subscribed_to_channel(member, &ch)
+}
+
+/// AntiMatter V2 `concerned_by` predicate: determines whether `message` should wake `member`.
+///
+/// Rules:
+/// - Dead/killed members, `Working` members, control messages, self-posts, and any message
+///   with `seq <= member.wait_since` never wake.
+/// - Member must be able to see the message (main channel or active subscribed channel).
+/// - `Anything`: wakes on any visible message.
+/// - `Mentions`: wakes on Unicode word-boundary safe `@<exact-name>` (case-insensitive),
+///   `@all`, `@<prefix>` where `member.name` ends in `-<N>` (`N >= 1`, no leading zero),
+///   or `@#<channel>` when `<channel>` is in `active_channels` and `member` is subscribed
+///   (or holds wildcard `"*"`).
+pub fn concerned_by(
+    member: &SwarmMember,
+    message: &SwarmBoardMessage,
+    active_channels: &HashSet<String>,
+) -> bool {
+    if !member.is_live() {
+        return false;
+    }
+    if member.wake_mode == SwarmWakeMode::Working {
+        return false;
+    }
+    if is_control_message(message) {
+        return false;
+    }
+    if message.seq <= member.wait_since {
+        return false;
+    }
+    let target = normalize_handle(&member.name);
+    if target.is_empty() || normalize_handle(&message.sender) == target {
+        return false;
+    }
+    if !member_sees_message(member, message, active_channels) {
+        return false;
+    }
+
+    match member.wake_mode {
+        SwarmWakeMode::Working => false,
+        SwarmWakeMode::Anything => true,
+        SwarmWakeMode::Mentions => {
+            let (mentions, chan_mentions) = scan_mentions_and_channels(&message.text);
+            let group_prefix = member_group_prefix(&target);
+            if mentions
+                .iter()
+                .any(|m| m == &target || m == "all" || group_prefix == Some(m.as_str()))
+            {
+                return true;
+            }
+            chan_mentions.iter().any(|ch| {
+                active_channels.contains(ch) && member_subscribed_to_channel(member, ch)
+            })
+        }
+    }
 }
 
 /// Whether `message` wakes `member_name` (never wakes the sender on their own post).
@@ -349,6 +858,9 @@ pub fn message_matches_waiter(
     member_name: &str,
     mentions_only: bool,
 ) -> bool {
+    if is_control_message(message) {
+        return false;
+    }
     let target = normalize_handle(member_name);
     if target.is_empty() {
         return false;
@@ -368,7 +880,122 @@ pub fn message_matches_waiter(
             .map(|m| normalize_handle(m))
             .collect()
     };
-    mentions.iter().any(|m| m == &target || m == "all")
+    let group_prefix = member_group_prefix(&target);
+    mentions
+        .iter()
+        .any(|m| m == &target || m == "all" || group_prefix == Some(m.as_str()))
+}
+
+// ---------------------------------------------------------------------------
+// Checkpoint Restore (Pure Function)
+// ---------------------------------------------------------------------------
+
+/// Restore swarm runtime state from serialized `checkpoint.json` bytes.
+///
+/// Any wakes that were in-flight (`leased`) at crash time are returned as
+/// `uncertain_deliveries` and are NOT re-inserted into `pending` (no auto-resending).
+pub fn restore_checkpoint(bytes: &[u8]) -> Result<(RestoredState, Vec<SwarmWake>)> {
+    let mut checkpoint: SwarmCheckpoint =
+        serde_json::from_slice(bytes).context("parse swarm checkpoint")?;
+    if checkpoint.version != SWARM_CHECKPOINT_VERSION {
+        bail!(
+            "unsupported checkpoint version {}: expected {}",
+            checkpoint.version,
+            SWARM_CHECKPOINT_VERSION
+        );
+    }
+
+    // Merge explicit subscriptions map <-> member.channels and normalize members.
+    for member in &mut checkpoint.roster {
+        let name = normalize_handle(&member.name);
+        member.name = name.clone();
+        if let Some(subs) = checkpoint.subscriptions.get(&name) {
+            let normalized = normalize_channel_list(subs);
+            if member.channels.is_none() || !normalized.is_empty() {
+                member.channels = Some(normalized);
+            }
+        } else if let Some(ref chs) = member.channels {
+            let normalized = normalize_channel_list(chs);
+            member.channels = Some(normalized.clone());
+            checkpoint.subscriptions.insert(name, normalized);
+        }
+        member.normalize_after_load();
+    }
+
+    let live_members: HashSet<String> = checkpoint
+        .roster
+        .iter()
+        .filter(|m| m.is_live())
+        .map(|m| m.name.clone())
+        .collect();
+
+    // Collect in-flight leased wakes as uncertain_deliveries without re-queuing them.
+    let mut uncertain_deliveries: Vec<SwarmWake> = checkpoint.leased.into_values().collect();
+    uncertain_deliveries.sort_by(|a, b| a.member.cmp(&b.member).then_with(|| a.lease.cmp(&b.lease)));
+
+    let max_leased_id = uncertain_deliveries.iter().map(|w| w.lease).max().unwrap_or(0);
+    let next_lease = checkpoint.next_lease.max(max_leased_id + 1).max(1);
+
+    // Filter pending to live members only (never re-inserting uncertain_deliveries).
+    let pending: BTreeMap<String, u64> = checkpoint
+        .pending
+        .into_iter()
+        .filter_map(|(k, through)| {
+            let norm = normalize_handle(&k);
+            if live_members.contains(&norm) {
+                Some((norm, through))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut messages = checkpoint.messages;
+    messages.sort_by_key(|m| m.seq);
+
+    let archived_channels: HashSet<String> = checkpoint
+        .archived_channels
+        .into_iter()
+        .map(|c| normalize_channel(&c))
+        .filter(|c| !c.is_empty() && c != "*")
+        .collect();
+
+    let mut active_channels: HashSet<String> = checkpoint
+        .active_channels
+        .into_iter()
+        .map(|c| normalize_channel(&c))
+        .filter(|c| !c.is_empty() && c != "*" && !archived_channels.contains(c))
+        .collect();
+
+    for subs in checkpoint.subscriptions.values() {
+        for ch in subs {
+            let norm = normalize_channel(ch);
+            if !norm.is_empty() && norm != "*" && !archived_channels.contains(&norm) {
+                active_channels.insert(norm);
+            }
+        }
+    }
+    for msg in &messages {
+        if let Some(ref ch) = msg.channel {
+            let norm = normalize_channel(ch);
+            if !norm.is_empty() && norm != "*" && !archived_channels.contains(&norm) {
+                active_channels.insert(norm);
+            }
+        }
+    }
+
+    let restored = RestoredState {
+        swarm_id: checkpoint.swarm_id,
+        roster: checkpoint.roster,
+        messages,
+        pending,
+        next_lease,
+        subscriptions: checkpoint.subscriptions,
+        active_channels,
+        archived_channels,
+    };
+
+    Ok((restored, uncertain_deliveries))
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +1008,14 @@ pub struct SwarmInstance {
     pub plan: SwarmPlan,
     pub messages: Vec<SwarmBoardMessage>,
     pub dir: PathBuf,
+    pub overview: Option<PublishedSwarmOverview>,
+    pub host_stats: SwarmHostStats,
+    pub pending: BTreeMap<String, u64>,
+    pub leased: BTreeMap<String, SwarmWake>,
+    pub next_lease: u64,
+    pub active_channels: HashSet<String>,
+    pub archived_channels: HashSet<String>,
+    pub uncertain_deliveries: Vec<SwarmWake>,
     tx: broadcast::Sender<SwarmBoardEvent>,
 }
 
@@ -391,6 +1026,14 @@ impl SwarmInstance {
             plan,
             messages,
             dir,
+            overview: None,
+            host_stats: SwarmHostStats::default(),
+            pending: BTreeMap::new(),
+            leased: BTreeMap::new(),
+            next_lease: 1,
+            active_channels: HashSet::new(),
+            archived_channels: HashSet::new(),
+            uncertain_deliveries: Vec::new(),
             tx,
         }
     }
@@ -400,7 +1043,27 @@ impl SwarmInstance {
         self.dir.join("plan.json")
     }
 
-    /// Path to this swarm's append-only `board.jsonl`.
+    /// Path to this swarm's atomic `members.json`.
+    pub fn members_path(&self) -> PathBuf {
+        self.dir.join("members.json")
+    }
+
+    /// Path to this swarm's atomic `checkpoint.json`.
+    pub fn checkpoint_path(&self) -> PathBuf {
+        self.dir.join("checkpoint.json")
+    }
+
+    /// Path to this swarm's atomic `overview.json`.
+    pub fn overview_path(&self) -> PathBuf {
+        self.dir.join("overview.json")
+    }
+
+    /// Path to this swarm's atomic `host.json`.
+    pub fn host_path(&self) -> PathBuf {
+        self.dir.join("host.json")
+    }
+
+    /// Path to this swarm's crash-safe `board.jsonl`.
     pub fn board_path(&self) -> PathBuf {
         self.dir.join("board.jsonl")
     }
@@ -408,6 +1071,43 @@ impl SwarmInstance {
     /// Path to this swarm's isolated worker worktrees directory.
     pub fn worktrees_dir(&self) -> PathBuf {
         self.dir.join("worktrees")
+    }
+
+    /// Highest message sequence number currently on the board (0 when empty).
+    pub fn head_seq(&self) -> u64 {
+        self.messages.last().map_or(0, |m| m.seq)
+    }
+
+    /// Build the explicit member -> subscribed channels map for checkpoints.
+    pub fn subscriptions_map(&self) -> BTreeMap<String, Vec<String>> {
+        let mut map = BTreeMap::new();
+        for member in &self.plan.members {
+            if let Some(ref chs) = member.channels {
+                map.insert(member.name.clone(), normalize_channel_list(chs));
+            }
+        }
+        map
+    }
+
+    /// Build a serializable version-1 [`SwarmCheckpoint`].
+    pub fn build_checkpoint(&self) -> SwarmCheckpoint {
+        let mut active: Vec<String> = self.active_channels.iter().cloned().collect();
+        active.sort();
+        let mut archived: Vec<String> = self.archived_channels.iter().cloned().collect();
+        archived.sort();
+        SwarmCheckpoint {
+            version: SWARM_CHECKPOINT_VERSION,
+            swarm_id: self.plan.swarm_id.clone(),
+            roster: self.plan.members.clone(),
+            messages: self.messages.clone(),
+            pending: self.pending.clone(),
+            leased: self.leased.clone(),
+            next_lease: self.next_lease,
+            subscriptions: self.subscriptions_map(),
+            active_channels: active,
+            archived_channels: archived,
+            updated_at: Some(self.plan.updated_at.clone()),
+        }
     }
 
     /// Build a full snapshot matching `SwarmBoardState` in `src/lib/swarmBoard.ts`.
@@ -424,6 +1124,8 @@ impl SwarmInstance {
             last_read_seq: self.plan.last_read_seq,
             created_at: self.plan.created_at.clone(),
             updated_at: self.plan.updated_at.clone(),
+            overview: self.overview.clone(),
+            host_stats: Some(self.host_stats.clone()),
         }
     }
 
@@ -434,13 +1136,16 @@ impl SwarmInstance {
             .members
             .iter()
             .filter(|m| {
-                matches!(
-                    m.state,
-                    SwarmMemberState::Working | SwarmMemberState::Waiting | SwarmMemberState::Blocked
-                )
+                m.is_live()
+                    && matches!(
+                        m.state,
+                        SwarmMemberState::Working
+                            | SwarmMemberState::Waiting
+                            | SwarmMemberState::Blocked
+                    )
             })
             .count();
-        let latest_seq = self.messages.last().map_or(0, |m| m.seq);
+        let latest_seq = self.head_seq();
         SwarmSummary {
             swarm_id: self.plan.swarm_id.clone(),
             title: self.plan.title.clone(),
@@ -460,21 +1165,92 @@ impl SwarmInstance {
         self.tx.subscribe()
     }
 
+    fn coordinator_model(&self) -> String {
+        self.plan
+            .members
+            .iter()
+            .find(|m| m.name == "coordinator")
+            .map(|m| m.effective_model().to_string())
+            .unwrap_or_default()
+    }
+
+    fn refresh_host_busy_flag(&mut self) {
+        self.host_stats.busy = self
+            .plan
+            .members
+            .iter()
+            .any(|m| m.is_live() && m.wake_mode == SwarmWakeMode::Working);
+    }
+
+    fn rescan_pending_for_member(&mut self, handle: &str) {
+        let Some(member) = self.plan.members.iter().find(|m| m.name == handle) else {
+            self.pending.remove(handle);
+            return;
+        };
+        if !member.is_live() || member.wake_mode == SwarmWakeMode::Working {
+            self.pending.remove(handle);
+            return;
+        }
+        let max_match = self
+            .messages
+            .iter()
+            .filter(|msg| concerned_by(member, msg, &self.active_channels))
+            .map(|msg| msg.seq)
+            .max();
+        match max_match {
+            Some(through) => {
+                self.pending.insert(handle.to_string(), through);
+            }
+            None => {
+                self.pending.remove(handle);
+            }
+        }
+    }
+
     fn persist_plan(&self) -> Result<()> {
         crate::store::ensure_dir(self.dir.clone())?;
         crate::store::write_json(&self.plan_path(), &self.plan)
     }
 
-    fn append_message_log(&self, message: &SwarmBoardMessage) -> Result<()> {
+    fn persist_members(&self) -> Result<()> {
         crate::store::ensure_dir(self.dir.clone())?;
-        let line = serde_json::to_string(message).context("serialize swarm board message")?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.board_path())
-            .with_context(|| format!("open {}", self.board_path().display()))?;
-        writeln!(file, "{line}")?;
-        file.flush()?;
+        crate::store::write_json(&self.members_path(), &self.plan.members)
+    }
+
+    fn persist_checkpoint(&self) -> Result<()> {
+        crate::store::ensure_dir(self.dir.clone())?;
+        let checkpoint = self.build_checkpoint();
+        crate::store::write_json(&self.checkpoint_path(), &checkpoint)
+    }
+
+    fn persist_overview(&self) -> Result<()> {
+        if let Some(ref overview) = self.overview {
+            crate::store::ensure_dir(self.dir.clone())?;
+            crate::store::write_json(&self.overview_path(), overview)?;
+        }
+        Ok(())
+    }
+
+    fn persist_host_stats(&self) -> Result<()> {
+        crate::store::ensure_dir(self.dir.clone())?;
+        crate::store::write_json(&self.host_path(), &self.host_stats)
+    }
+
+    fn persist_board_atomic(&self) -> Result<()> {
+        crate::store::ensure_dir(self.dir.clone())?;
+        let mut buf = Vec::new();
+        for message in &self.messages {
+            let line = serde_json::to_string(message).context("serialize swarm board message")?;
+            buf.extend_from_slice(line.as_bytes());
+            buf.push(b'\n');
+        }
+        crate::store::write_atomic(&self.board_path(), &buf)
+    }
+
+    fn persist_state_files(&self) -> Result<()> {
+        self.persist_plan()?;
+        self.persist_members()?;
+        self.persist_checkpoint()?;
         Ok(())
     }
 }
@@ -511,7 +1287,9 @@ impl SwarmManager {
         match Self::open_default() {
             Ok(mgr) => mgr,
             Err(error) => {
-                log::warn!("failed to open default swarm board store ({error:#}); using fallback temp dir");
+                log::warn!(
+                    "failed to open default swarm board store ({error:#}); using fallback temp dir"
+                );
                 let fallback = std::env::temp_dir().join("terminalx-swarms");
                 let _ = fs::create_dir_all(&fallback);
                 Self::with_root(fallback).unwrap_or_else(|_| Self::empty(std::env::temp_dir()))
@@ -537,7 +1315,7 @@ impl SwarmManager {
         }
     }
 
-    /// Root directory where `<swarm-id>/plan.json` and `<swarm-id>/board.jsonl` are stored.
+    /// Root directory where `<swarm-id>/plan.json`, `checkpoint.json`, and `board.jsonl` are stored.
     pub fn swarms_root(&self) -> &Path {
         &self.swarms_root
     }
@@ -556,7 +1334,11 @@ impl SwarmManager {
         self.global_tx.subscribe()
     }
 
-    fn emit_event(&self, swarm_tx: Option<&broadcast::Sender<SwarmBoardEvent>>, event: SwarmBoardEvent) {
+    fn emit_event(
+        &self,
+        swarm_tx: Option<&broadcast::Sender<SwarmBoardEvent>>,
+        event: SwarmBoardEvent,
+    ) {
         if let Some(tx) = swarm_tx {
             let _ = tx.send(event.clone());
         }
@@ -571,7 +1353,7 @@ impl SwarmManager {
         }
     }
 
-    /// Reload persisted swarms from `$TERMINALX_HOME/swarms/*/plan.json` + `board.jsonl`.
+    /// Reload persisted swarms from `$TERMINALX_HOME/swarms/*`.
     pub fn load_persisted_swarms(&self) -> Result<usize> {
         if !self.swarms_root.exists() {
             return Ok(0);
@@ -601,13 +1383,29 @@ impl SwarmManager {
         Ok(loaded)
     }
 
-    /// Create a new swarm session with a default `coordinator` member, initial goal thread,
-    /// atomic `plan.json`, and empty `board.jsonl`.
+    /// Create a new swarm session with a `coordinator` member, initial goal thread,
+    /// atomic `plan.json` / `members.json` / `checkpoint.json` / `host.json`, and empty `board.jsonl`.
     pub fn create_swarm(
         &self,
         title: impl Into<String>,
         goal: impl Into<String>,
         root_dir: impl Into<String>,
+    ) -> Result<SwarmSnapshot> {
+        self.create_swarm_with_options(title, goal, root_dir, None, None, None)
+    }
+
+    /// Create a new swarm session with optional coordinator model and `(session_id, tab_id)` binding.
+    ///
+    /// Never hardcodes a fallback coordinator model: when `coordinator_model` is `None` or empty,
+    /// the coordinator's `desired_model` and `model` start as `""`.
+    pub fn create_swarm_with_options(
+        &self,
+        title: impl Into<String>,
+        goal: impl Into<String>,
+        root_dir: impl Into<String>,
+        coordinator_model: Option<String>,
+        session_id: Option<String>,
+        tab_id: Option<String>,
     ) -> Result<SwarmSnapshot> {
         let title = title.into().trim().to_string();
         let goal = goal.into().trim().to_string();
@@ -619,16 +1417,39 @@ impl SwarmManager {
             bail!("swarm goal cannot be empty");
         }
 
+        let desired_model = coordinator_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_default();
+        let session_id = session_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let tab_id = tab_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         let now = Utc::now().to_rfc3339();
         let swarm_id = format!("swarm-{}", Uuid::new_v4().simple());
         let dir = crate::store::ensure_dir(self.swarms_root.join(&swarm_id))?;
 
-        let coordinator = SwarmMember {
+        let mut coordinator = SwarmMember {
             id: format!("member-coordinator-{}", &swarm_id[6..14]),
             name: "coordinator".to_string(),
             role: "Swarm Coordinator".to_string(),
-            model: DEFAULT_COORDINATOR_MODEL.to_string(),
+            model: desired_model.clone(),
+            desired_model,
+            applied_model: String::new(),
             state: SwarmMemberState::Waiting,
+            wake_mode: SwarmWakeMode::Mentions,
+            wait_since: 0,
+            last_read_seq: 0,
+            last_nudged_seq: 0,
+            last_park_blocked_seq: 0,
+            desired_state: MEMBER_STATE_RUNNING.to_string(),
+            phase: MEMBER_STATE_RUNNING.to_string(),
+            channels: None,
+            session_id,
+            tab_id,
             owned_slice: goal.clone(),
             workspace_mode: SwarmWorkspaceMode::Inherit,
             worktree_path: if root_dir.is_empty() {
@@ -642,6 +1463,7 @@ impl SwarmManager {
             last_post_seq: 0,
             brief: Some(goal.clone()),
         };
+        coordinator.sync_model();
 
         let initial_thread = SwarmThread {
             id: "goal".to_string(),
@@ -665,14 +1487,13 @@ impl SwarmManager {
             last_read_seq: 0,
         };
 
-        let instance = SwarmInstance::new(plan, Vec::new(), dir);
-        instance.persist_plan()?;
-        // Touch empty board.jsonl so downstream watchers/readers can immediately open it.
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(instance.board_path())
-            .with_context(|| format!("create {}", instance.board_path().display()))?;
+        let mut instance = SwarmInstance::new(plan, Vec::new(), dir);
+        if !instance.coordinator_model().is_empty() {
+            instance.host_stats.model = Some(instance.coordinator_model());
+        }
+        instance.persist_state_files()?;
+        instance.persist_board_atomic()?;
+        instance.persist_host_stats()?;
 
         let snapshot = instance.snapshot();
         let tx = instance.tx.clone();
@@ -693,8 +1514,118 @@ impl SwarmManager {
         Ok(snapshot)
     }
 
+    /// Idempotently bind a `(session_id, tab_id)` as `@coordinator` for a swarm.
+    ///
+    /// If the tab is already bound to a live `@coordinator`, returns that existing swarm's
+    /// snapshot (optionally populating `desired_model` if currently unset). Otherwise creates
+    /// a new swarm bound to `(session_id, tab_id)`.
+    pub fn register_or_get_coordinator(
+        &self,
+        session_id: impl Into<String>,
+        tab_id: impl Into<String>,
+        root_dir: impl Into<String>,
+        title: impl Into<String>,
+        goal: impl Into<String>,
+        model: Option<String>,
+    ) -> Result<SwarmSnapshot> {
+        let session_id = session_id.into().trim().to_string();
+        let tab_id = tab_id.into().trim().to_string();
+        if session_id.is_empty() || tab_id.is_empty() {
+            bail!("session_id and tab_id are required to register a coordinator");
+        }
+
+        if let Some((existing_swarm_id, member_name)) =
+            self.lookup_member_by_tab(&session_id, &tab_id)
+        {
+            if member_name != "coordinator" {
+                bail!(
+                    "tab ({session_id}/{tab_id}) is already bound to '@{member_name}' in swarm '{existing_swarm_id}'"
+                );
+            }
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(&existing_swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{existing_swarm_id}' not found"))?;
+            if let Some(m) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                if let Some(coord) = inst.plan.members.iter_mut().find(|x| x.name == "coordinator")
+                {
+                    if coord.desired_model.is_empty() && coord.applied_model.is_empty() {
+                        coord.desired_model = m.to_string();
+                        coord.sync_model();
+                        inst.host_stats.model = Some(coord.effective_model().to_string());
+                        inst.plan.updated_at = Utc::now().to_rfc3339();
+                        inst.persist_state_files()?;
+                        inst.persist_host_stats()?;
+                    }
+                }
+            }
+            return Ok(inst.snapshot());
+        }
+
+        self.create_swarm_with_options(title, goal, root_dir, model, Some(session_id), Some(tab_id))
+    }
+
+    /// Bind a `(session_id, tab_id)` to a swarm member on the roster.
+    pub fn bind_member_tab(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        session_id: impl Into<String>,
+        tab_id: impl Into<String>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let session_id = session_id.into().trim().to_string();
+        let tab_id = tab_id.into().trim().to_string();
+        if session_id.is_empty() || tab_id.is_empty() {
+            bail!("session_id and tab_id cannot be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let member = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        member.session_id = Some(session_id);
+        member.tab_id = Some(tab_id);
+        member.last_active_at = Some(now.clone());
+        let updated = member.clone();
+        inst.plan.updated_at = now;
+        inst.persist_state_files()?;
+        Ok(updated)
+    }
+
+    /// Look up the `(swarm_id, member_name)` currently bound to `(session_id, tab_id)`.
+    pub fn lookup_member_by_tab(&self, session_id: &str, tab_id: &str) -> Option<(String, String)> {
+        let sid = session_id.trim();
+        let tid = tab_id.trim();
+        if sid.is_empty() || tid.is_empty() {
+            return None;
+        }
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let mut matches: Vec<(String, String)> = Vec::new();
+        for (swarm_id, inst) in swarms.iter() {
+            for member in &inst.plan.members {
+                if member.is_live()
+                    && member.session_id.as_deref() == Some(sid)
+                    && member.tab_id.as_deref() == Some(tid)
+                {
+                    matches.push((swarm_id.clone(), member.name.clone()));
+                }
+            }
+        }
+        matches.sort();
+        matches.into_iter().next()
+    }
+
     /// Register a new worker on the swarm roster, optionally provisioning an isolated git
     /// worktree (`share` / `branch`), and post its `@name` assignment brief to the shared board.
+    ///
+    /// When `model` is empty, the worker inherits `@coordinator`'s effective model.
     #[allow(clippy::too_many_arguments)]
     pub fn add_worker(
         &self,
@@ -741,11 +1672,7 @@ impl SwarmManager {
             role_raw.trim().to_string()
         };
         let model_raw = model.into();
-        let model = if model_raw.trim().is_empty() {
-            DEFAULT_WORKER_MODEL.to_string()
-        } else {
-            model_raw.trim().to_string()
-        };
+        let explicit_model = model_raw.trim().to_string();
         let brief = brief.into().trim().to_string();
         if brief.is_empty() {
             bail!("worker brief cannot be empty");
@@ -756,8 +1683,9 @@ impl SwarmManager {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| summarize_slice(&brief));
 
-        // Phase 1: validate membership and prepare workspace path outside heavy locks.
-        let (root_dir, worktrees_dir, default_thread_id) = {
+        // Phase 1: validate membership, resolve inherited coordinator model, and prepare workspace
+        // outside heavy locks.
+        let (root_dir, worktrees_dir, default_thread_id, inherited_model) = {
             let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get(swarm_id)
@@ -766,7 +1694,7 @@ impl SwarmManager {
                 .plan
                 .members
                 .iter()
-                .any(|m| m.name == handle && m.state != SwarmMemberState::Killed)
+                .any(|m| m.name == handle && m.is_live())
             {
                 bail!("worker '@{handle}' already exists in swarm '{swarm_id}'");
             }
@@ -775,7 +1703,14 @@ impl SwarmManager {
                 inst.plan.root_dir.clone(),
                 inst.worktrees_dir(),
                 fallback_thread,
+                inst.coordinator_model(),
             )
+        };
+
+        let resolved_model = if explicit_model.is_empty() {
+            inherited_model
+        } else {
+            explicit_model
         };
 
         let worktree_path = prepare_worker_workspace(
@@ -792,12 +1727,27 @@ impl SwarmManager {
             .or(default_thread_id);
 
         let now = Utc::now().to_rfc3339();
-        let member = SwarmMember {
-            id: format!("member-{handle}-{}", &Uuid::new_v4().simple().to_string()[..8]),
+        let mut member = SwarmMember {
+            id: format!(
+                "member-{handle}-{}",
+                &Uuid::new_v4().simple().to_string()[..8]
+            ),
             name: handle.clone(),
             role,
-            model,
+            model: resolved_model.clone(),
+            desired_model: resolved_model,
+            applied_model: String::new(),
             state: SwarmMemberState::Working,
+            wake_mode: SwarmWakeMode::Working,
+            wait_since: 0,
+            last_read_seq: 0,
+            last_nudged_seq: 0,
+            last_park_blocked_seq: 0,
+            desired_state: MEMBER_STATE_RUNNING.to_string(),
+            phase: MEMBER_STATE_RUNNING.to_string(),
+            channels: None,
+            session_id: None,
+            tab_id: None,
             owned_slice: slice,
             workspace_mode,
             worktree_path,
@@ -807,6 +1757,7 @@ impl SwarmManager {
             last_post_seq: 0,
             brief: Some(brief.clone()),
         };
+        member.sync_model();
 
         let tx = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
@@ -815,15 +1766,19 @@ impl SwarmManager {
                 .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
             // Replace a previously killed member with the same name or push fresh.
             if let Some(existing) = inst.plan.members.iter_mut().find(|m| m.name == handle) {
-                if existing.state != SwarmMemberState::Killed {
+                if existing.is_live() {
                     bail!("worker '@{handle}' already exists in swarm '{swarm_id}'");
                 }
                 *existing = member.clone();
             } else {
                 inst.plan.members.push(member.clone());
             }
+            inst.pending.remove(&handle);
+            inst.leased.remove(&handle);
+            inst.refresh_host_busy_flag();
             inst.plan.updated_at = now;
-            inst.persist_plan()?;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
             inst.tx.clone()
         };
 
@@ -849,14 +1804,202 @@ impl SwarmManager {
                 thread_id: effective_thread,
                 reply_to_seq: None,
                 tags: vec!["brief".to_string()],
+                channel: None,
+                is_control: false,
             },
         )?;
 
         Ok(member)
     }
 
+    /// Switch a live member's desired model (empty/None inherits `@coordinator`'s effective model
+    /// for workers). Clears `applied_model` and syncs `model` immediately.
+    pub fn switch_model(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        model: Option<String>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let now = Utc::now().to_rfc3339();
+        let (updated, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let coord_model = inst.coordinator_model();
+            let member = inst
+                .plan
+                .members
+                .iter_mut()
+                .find(|m| m.name == handle)
+                .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+            if !member.is_live() {
+                bail!("cannot switch model of killed member '@{handle}'");
+            }
+            let requested = model
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty());
+            let target_model = match requested {
+                Some(m) => m,
+                None if handle != "coordinator" => coord_model,
+                None => String::new(),
+            };
+            member.desired_model = target_model;
+            member.applied_model.clear();
+            member.sync_model();
+            member.last_active_at = Some(now.clone());
+            let updated = member.clone();
+            if handle == "coordinator" {
+                inst.host_stats.model = if updated.effective_model().is_empty() {
+                    None
+                } else {
+                    Some(updated.effective_model().to_string())
+                };
+            }
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
+            (updated, inst.tx.clone())
+        };
+
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberModelSwitched {
+                swarm_id: swarm_id.to_string(),
+                name: updated.name.clone(),
+                model: updated.model.clone(),
+                desired_model: updated.desired_model.clone(),
+                applied_model: updated.applied_model.clone(),
+            },
+        );
+
+        Ok(updated)
+    }
+
+    /// Record the runtime-confirmed `applied_model` for a member and sync `member.model`.
+    pub fn set_applied_model(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        applied_model: impl Into<String>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let applied = applied_model.into().trim().to_string();
+        let now = Utc::now().to_rfc3339();
+        let (updated, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let member = inst
+                .plan
+                .members
+                .iter_mut()
+                .find(|m| m.name == handle)
+                .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+            member.applied_model = applied;
+            member.sync_model();
+            member.last_active_at = Some(now.clone());
+            let updated = member.clone();
+            if handle == "coordinator" && !updated.effective_model().is_empty() {
+                inst.host_stats.model = Some(updated.effective_model().to_string());
+            }
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
+            (updated, inst.tx.clone())
+        };
+
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberModelSwitched {
+                swarm_id: swarm_id.to_string(),
+                name: updated.name.clone(),
+                model: updated.model.clone(),
+                desired_model: updated.desired_model.clone(),
+                applied_model: updated.applied_model.clone(),
+            },
+        );
+
+        Ok(updated)
+    }
+
+    /// Register or reactivate a named channel in the swarm.
+    pub fn create_channel(&self, swarm_id: &str, channel: &str) -> Result<String> {
+        let ch = normalize_channel(channel);
+        if ch.is_empty() || ch == "*" {
+            bail!("channel name '{channel}' is invalid");
+        }
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        inst.archived_channels.remove(&ch);
+        inst.active_channels.insert(ch.clone());
+        inst.plan.updated_at = Utc::now().to_rfc3339();
+        inst.persist_checkpoint()?;
+        Ok(ch)
+    }
+
+    /// Archive/deactivate a named channel so `@#<channel>` and channel messages no longer wake members.
+    pub fn archive_channel(&self, swarm_id: &str, channel: &str) -> Result<String> {
+        let ch = normalize_channel(channel);
+        if ch.is_empty() || ch == "*" {
+            bail!("channel name '{channel}' is invalid");
+        }
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        inst.active_channels.remove(&ch);
+        inst.archived_channels.insert(ch.clone());
+        inst.plan.updated_at = Utc::now().to_rfc3339();
+        inst.persist_checkpoint()?;
+        Ok(ch)
+    }
+
+    /// Configure a member's channel subscriptions (supports wildcard `"*"`).
+    /// Any non-wildcard channels not explicitly archived become active channels.
+    pub fn set_member_channels(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        channels: Option<Vec<String>>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let normalized = channels.map(|list| normalize_channel_list(&list));
+        let now = Utc::now().to_rfc3339();
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+
+        if let Some(ref chs) = normalized {
+            for ch in chs {
+                if ch != "*" && !inst.archived_channels.contains(ch) {
+                    inst.active_channels.insert(ch.clone());
+                }
+            }
+        }
+
+        let member = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        member.channels = normalized;
+        member.last_active_at = Some(now.clone());
+        let updated = member.clone();
+        inst.plan.updated_at = now;
+        inst.persist_state_files()?;
+        Ok(updated)
+    }
+
     /// Append a monotonically sequenced message to a swarm's board, parsing `@mentions`,
-    /// updating the author's `last_post_seq`, notifying `wait_for_mention` subscribers,
+    /// fast-forwarding the author's `last_read_seq` and `wait_since`, enqueuing coalesced
+    /// wakes for concerned parked members, notifying `wait_for_mention` subscribers,
     /// and emitting a live `SwarmBoardEvent::MessagePosted`.
     pub fn post_message(
         &self,
@@ -867,7 +2010,7 @@ impl SwarmManager {
         self.post_message_with_options(swarm_id, author, text, PostMessageOptions::default())
     }
 
-    /// Post a message with optional `thread_id`, `reply_to_seq`, and `tags`.
+    /// Post a message with optional `thread_id`, `reply_to_seq`, `tags`, `channel`, and `is_control`.
     pub fn post_message_with_options(
         &self,
         swarm_id: &str,
@@ -887,6 +2030,10 @@ impl SwarmManager {
 
         let mentions = extract_mentions(&text);
         let is_done = parse_done_marker(&text);
+        let channel = options
+            .channel
+            .map(|c| normalize_channel(&c))
+            .filter(|c| !c.is_empty() && c != "*");
         let now = Utc::now().to_rfc3339();
 
         let (message, tx) = {
@@ -894,11 +2041,17 @@ impl SwarmManager {
             let inst = swarms
                 .get_mut(swarm_id)
                 .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
-            let next_seq = inst.messages.last().map_or(1, |m| m.seq + 1);
+            let next_seq = inst.head_seq() + 1;
             let thread_id = options
                 .thread_id
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty());
+
+            if let Some(ref ch) = channel {
+                if !inst.archived_channels.contains(ch) {
+                    inst.active_channels.insert(ch.clone());
+                }
+            }
 
             let message = SwarmBoardMessage {
                 seq: next_seq,
@@ -910,17 +2063,44 @@ impl SwarmManager {
                 reply_to_seq: options.reply_to_seq,
                 is_done,
                 tags: options.tags,
+                channel,
+                is_control: options.is_control,
             };
 
-            inst.append_message_log(&message)?;
             inst.messages.push(message.clone());
 
+            // Author fast-forward: members never wake on their own posts.
             if let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == sender) {
                 member.last_post_seq = next_seq;
+                member.last_read_seq = member.last_read_seq.max(next_seq);
+                member.wait_since = member.wait_since.max(next_seq);
                 member.last_active_at = Some(now.clone());
+                if let Some(&through) = inst.pending.get(&sender) {
+                    if through <= member.wait_since {
+                        inst.pending.remove(&sender);
+                    }
+                }
             }
+
+            // Enqueue coalesced wakes for every concerned parked member.
+            let active_channels = inst.active_channels.clone();
+            let concerned_names: Vec<String> = inst
+                .plan
+                .members
+                .iter()
+                .filter(|m| concerned_by(m, &message, &active_channels))
+                .map(|m| m.name.clone())
+                .collect();
+            for name in concerned_names {
+                inst.pending
+                    .entry(name)
+                    .and_modify(|through| *through = (*through).max(next_seq))
+                    .or_insert(next_seq);
+            }
+
             inst.plan.updated_at = now;
-            inst.persist_plan()?;
+            inst.persist_board_atomic()?;
+            inst.persist_state_files()?;
 
             (message, inst.tx.clone())
         };
@@ -968,6 +2148,699 @@ impl SwarmManager {
             None => iter.collect(),
         };
         Ok(messages)
+    }
+
+    /// Read board messages visible to `name` after `since` (with optional `limit`),
+    /// returning visible messages, current `head`, and roster, while monotonically advancing
+    /// `member.last_read_seq` through `head`.
+    pub fn read_for_member(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        limit: Option<usize>,
+    ) -> Result<MemberBoardRead> {
+        let handle = normalize_handle(name);
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let head = inst.head_seq();
+        let active_channels = inst.active_channels.clone();
+
+        let member_idx = inst
+            .plan
+            .members
+            .iter()
+            .position(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+
+        let visible_iter = inst
+            .messages
+            .iter()
+            .filter(|m| {
+                m.seq > since && member_sees_message(&inst.plan.members[member_idx], m, &active_channels)
+            })
+            .cloned();
+        let messages: Vec<SwarmBoardMessage> = match limit {
+            Some(max) => visible_iter.take(max).collect(),
+            None => visible_iter.collect(),
+        };
+
+        let prev_read = inst.plan.members[member_idx].last_read_seq;
+        let next_read = prev_read.max(head);
+        if next_read > prev_read {
+            let now = Utc::now().to_rfc3339();
+            inst.plan.members[member_idx].last_read_seq = next_read;
+            inst.plan.members[member_idx].last_active_at = Some(now.clone());
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+        }
+
+        Ok(MemberBoardRead {
+            messages,
+            head,
+            roster: inst.plan.members.clone(),
+        })
+    }
+
+    /// Advance the board or a specific member's `last_read_seq` monotonically.
+    pub fn mark_read(
+        &self,
+        swarm_id: &str,
+        up_to_seq: Option<u64>,
+        member: Option<&str>,
+    ) -> Result<u64> {
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let head = inst.head_seq();
+        let target = up_to_seq.unwrap_or(head).min(head);
+        let now = Utc::now().to_rfc3339();
+
+        let new_seq = if let Some(member_name) = member.filter(|s| !s.trim().is_empty()) {
+            let handle = normalize_handle(member_name);
+            let m = inst
+                .plan
+                .members
+                .iter_mut()
+                .find(|m| m.name == handle)
+                .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+            m.last_read_seq = m.last_read_seq.max(target);
+            m.last_active_at = Some(now.clone());
+            m.last_read_seq
+        } else {
+            inst.plan.last_read_seq = inst.plan.last_read_seq.max(target);
+            inst.plan.last_read_seq
+        };
+
+        inst.plan.updated_at = now;
+        inst.persist_state_files()?;
+        Ok(new_seq)
+    }
+
+    /// Park a member in `Mentions` or `Anything` wake mode after `since`.
+    ///
+    /// Invariants:
+    /// - Enforces `last_read_seq >= last_nudged_seq` (recording `last_park_blocked_seq` and
+    ///   returning [`ERR_READ_REQUIRED_BEFORE_PARK`] when violated).
+    /// - Rejects if the member is dead/killed, has an active delivery lease, passes
+    ///   `SwarmWakeMode::Working`, or specifies `since > head`.
+    /// - Sets `wait_since = max(since, last_read_seq)` and `wake_mode = mode`, clears any
+    ///   stale pending wake, and immediately re-scans existing messages so concurrent posts
+    ///   landing before `park` are never lost.
+    pub fn park(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        mode: SwarmWakeMode,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        if mode == SwarmWakeMode::Working {
+            bail!("park mode must be Mentions or Anything");
+        }
+        let now = Utc::now().to_rfc3339();
+
+        let (updated, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let head = inst.head_seq();
+            if since > head {
+                bail!("cannot park '@{handle}' at since={since} beyond board head {head}");
+            }
+            if inst.leased.contains_key(&handle) {
+                bail!("cannot park '@{handle}' while a wake delivery lease is active");
+            }
+            let member_idx = inst
+                .plan
+                .members
+                .iter()
+                .position(|m| m.name == handle)
+                .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+
+            if !inst.plan.members[member_idx].is_live() {
+                bail!("cannot park killed member '@{handle}'");
+            }
+
+            if inst.plan.members[member_idx].last_read_seq
+                < inst.plan.members[member_idx].last_nudged_seq
+            {
+                let blocked_at = inst.plan.members[member_idx].last_nudged_seq;
+                inst.plan.members[member_idx].last_park_blocked_seq = blocked_at;
+                inst.plan.updated_at = now;
+                inst.persist_state_files()?;
+                bail!("{ERR_READ_REQUIRED_BEFORE_PARK}");
+            }
+
+            {
+                let m = &mut inst.plan.members[member_idx];
+                m.wait_since = since.max(m.last_read_seq);
+                m.wake_mode = mode;
+                m.state = SwarmMemberState::Waiting;
+                m.last_active_at = Some(now.clone());
+            }
+
+            // Clear stale pending wake and immediately re-scan messages so posts before park
+            // are never missed.
+            inst.pending.remove(&handle);
+            inst.rescan_pending_for_member(&handle);
+            inst.refresh_host_busy_flag();
+            inst.plan.updated_at = now;
+            let updated = inst.plan.members[member_idx].clone();
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
+            (updated, inst.tx.clone())
+        };
+
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberStateChanged {
+                swarm_id: swarm_id.to_string(),
+                name: updated.name.clone(),
+                state: updated.state,
+            },
+        );
+
+        Ok(updated)
+    }
+
+    /// Deterministically lease one coalesced wake for an idle, non-leased member in sorted
+    /// member-name order, assigning a monotonic `lease: u64`.
+    pub fn take_wake_if<F>(&self, swarm_id: &str, mut available_fn: F) -> Option<SwarmWake>
+    where
+        F: FnMut(&SwarmMember) -> bool,
+    {
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms.get_mut(swarm_id)?;
+
+        // Collect dead/stale entries to prune and locate the first available member in sorted order.
+        let mut stale_keys = Vec::new();
+        let mut chosen: Option<(String, u64, Option<String>, Option<String>)> = None;
+
+        for (member_name, &through) in &inst.pending {
+            let Some(member) = inst.plan.members.iter().find(|m| &m.name == member_name) else {
+                stale_keys.push(member_name.clone());
+                continue;
+            };
+            if !member.is_live()
+                || member.wake_mode == SwarmWakeMode::Working
+                || through <= member.wait_since
+            {
+                stale_keys.push(member_name.clone());
+                continue;
+            }
+            if inst.leased.contains_key(member_name) {
+                continue;
+            }
+            if available_fn(member) {
+                chosen = Some((
+                    member.name.clone(),
+                    through,
+                    member.session_id.clone(),
+                    member.tab_id.clone(),
+                ));
+                break;
+            }
+        }
+
+        let pruned = !stale_keys.is_empty();
+        for key in stale_keys {
+            inst.pending.remove(&key);
+        }
+
+        if let Some((member_name, through, session_id, tab_id)) = chosen {
+            inst.pending.remove(&member_name);
+            let lease = inst.next_lease.max(1);
+            inst.next_lease = lease + 1;
+            let wake = SwarmWake {
+                member: member_name.clone(),
+                session_id,
+                tab_id,
+                through,
+                lease,
+            };
+            inst.leased.insert(member_name, wake.clone());
+            if let Err(err) = inst.persist_checkpoint() {
+                log::warn!("failed to persist swarm checkpoint after leasing wake: {err:#}");
+            }
+            return Some(wake);
+        }
+
+        if pruned {
+            let _ = inst.persist_checkpoint();
+        }
+        None
+    }
+
+    /// Acknowledge or reject a previously leased [`SwarmWake`].
+    ///
+    /// - Verifies exact `wake.lease` match against the active lease.
+    /// - On `accepted == true`: advances `last_nudged_seq = max(last_nudged_seq, wake.through)`
+    ///   and transitions member into `SwarmWakeMode::Working`.
+    /// - On `accepted == false`: releases the lease and re-queues `wake.through` without
+    ///   advancing cursors.
+    pub fn ack_wake(&self, swarm_id: &str, wake: &SwarmWake, accepted: bool) -> Result<()> {
+        let handle = normalize_handle(&wake.member);
+        let now = Utc::now().to_rfc3339();
+        let mut emit_state_change: Option<(broadcast::Sender<SwarmBoardEvent>, String, SwarmMemberState)> = None;
+
+        {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            match inst.leased.get(&handle) {
+                Some(active) if active.lease == wake.lease => {}
+                Some(active) => {
+                    bail!(
+                        "wake lease mismatch for '@{handle}': active lease is {}, got {}",
+                        active.lease,
+                        wake.lease
+                    );
+                }
+                None => {
+                    bail!("no active wake lease for '@{handle}' (got lease {})", wake.lease);
+                }
+            }
+            inst.leased.remove(&handle);
+
+            if accepted {
+                if let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) {
+                    if member.is_live() {
+                        member.last_nudged_seq = member.last_nudged_seq.max(wake.through);
+                        member.wake_mode = SwarmWakeMode::Working;
+                        member.state = SwarmMemberState::Working;
+                        member.last_active_at = Some(now.clone());
+                        inst.pending.remove(&handle);
+                        emit_state_change =
+                            Some((inst.tx.clone(), handle.clone(), SwarmMemberState::Working));
+                    }
+                }
+                inst.refresh_host_busy_flag();
+                inst.plan.updated_at = now;
+                inst.persist_state_files()?;
+                inst.persist_host_stats()?;
+            } else {
+                if let Some(member) = inst.plan.members.iter().find(|m| m.name == handle) {
+                    if member.is_live() && member.wake_mode != SwarmWakeMode::Working {
+                        inst.pending
+                            .entry(handle)
+                            .and_modify(|t| *t = (*t).max(wake.through))
+                            .or_insert(wake.through);
+                    }
+                }
+                inst.persist_checkpoint()?;
+            }
+        }
+
+        if let Some((tx, name, state)) = emit_state_change {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::MemberStateChanged {
+                    swarm_id: swarm_id.to_string(),
+                    name,
+                    state,
+                },
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Handle completion of a member's agent turn.
+    ///
+    /// - On `Some(err)`: records the error in `host_stats.errors` and kills the member.
+    /// - On `None` while `wake_mode == Working`:
+    ///   - If `last_read_seq < last_nudged_seq`, records [`ERR_TURN_ENDED_WITHOUT_READ`] in
+    ///     `host_stats.errors` and kills the member to prevent repeated execution.
+    ///   - Otherwise auto-parks the member in `SwarmWakeMode::Mentions` at `last_read_seq`
+    ///     and re-scans messages.
+    pub fn on_turn_completed(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        err_msg: Option<&str>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let now = Utc::now().to_rfc3339();
+
+        let (updated, tx, killed, state_changed, stats_updated) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let member_idx = inst
+                .plan
+                .members
+                .iter()
+                .position(|m| m.name == handle)
+                .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+
+            let mut killed = false;
+            let mut state_changed = false;
+            let mut stats_updated = false;
+
+            if let Some(err) = err_msg {
+                let msg = err.trim();
+                inst.host_stats.errors.push(if msg.is_empty() {
+                    format!("@{handle}: turn failed")
+                } else {
+                    msg.to_string()
+                });
+                inst.plan.members[member_idx].mark_killed();
+                inst.plan.members[member_idx].last_active_at = Some(now.clone());
+                inst.pending.remove(&handle);
+                inst.leased.remove(&handle);
+                killed = true;
+                stats_updated = true;
+            } else if inst.plan.members[member_idx].is_live() {
+                if inst.plan.members[member_idx].wake_mode == SwarmWakeMode::Working {
+                    if inst.plan.members[member_idx].last_read_seq
+                        < inst.plan.members[member_idx].last_nudged_seq
+                    {
+                        inst.host_stats
+                            .errors
+                            .push(ERR_TURN_ENDED_WITHOUT_READ.to_string());
+                        inst.plan.members[member_idx].mark_killed();
+                        inst.plan.members[member_idx].last_active_at = Some(now.clone());
+                        inst.pending.remove(&handle);
+                        inst.leased.remove(&handle);
+                        killed = true;
+                        stats_updated = true;
+                    } else {
+                        {
+                            let m = &mut inst.plan.members[member_idx];
+                            m.wait_since = m.wait_since.max(m.last_read_seq);
+                            m.wake_mode = SwarmWakeMode::Mentions;
+                            m.state = SwarmMemberState::Waiting;
+                            m.last_active_at = Some(now.clone());
+                        }
+                        inst.pending.remove(&handle);
+                        inst.rescan_pending_for_member(&handle);
+                        state_changed = true;
+                    }
+                } else if inst.plan.members[member_idx].state != SwarmMemberState::Waiting {
+                    inst.plan.members[member_idx].state = SwarmMemberState::Waiting;
+                    inst.plan.members[member_idx].last_active_at = Some(now.clone());
+                    state_changed = true;
+                }
+            }
+
+            inst.refresh_host_busy_flag();
+            inst.plan.updated_at = now;
+            let updated = inst.plan.members[member_idx].clone();
+            let stats_snapshot = if stats_updated {
+                Some(inst.host_stats.clone())
+            } else {
+                None
+            };
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
+            (updated, inst.tx.clone(), killed, state_changed, stats_snapshot)
+        };
+
+        if killed {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::MemberKilled {
+                    swarm_id: swarm_id.to_string(),
+                    name: updated.name.clone(),
+                },
+            );
+        } else if state_changed {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::MemberStateChanged {
+                    swarm_id: swarm_id.to_string(),
+                    name: updated.name.clone(),
+                    state: updated.state,
+                },
+            );
+        }
+        if let Some(host_stats) = stats_updated {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::HostStatsUpdated {
+                    swarm_id: swarm_id.to_string(),
+                    host_stats,
+                },
+            );
+        }
+
+        Ok(updated)
+    }
+
+    /// Validate and atomically publish a coordinator-authored structured overview.
+    ///
+    /// Validation:
+    /// - `version == 1`
+    /// - Every task owner exists in the swarm roster
+    /// - Every task state (when provided) is in [`VALID_OVERVIEW_TASK_STATES`]
+    /// - Every thread task ID references a task in `input.tasks`
+    /// - On any validation error, prior `overview.json` is left untouched.
+    pub fn publish_overview(
+        &self,
+        swarm_id: &str,
+        input: SwarmOverviewInput,
+    ) -> Result<PublishedSwarmOverview> {
+        if input.version != SWARM_OVERVIEW_VERSION {
+            bail!(
+                "unsupported overview version {}: expected {}",
+                input.version,
+                SWARM_OVERVIEW_VERSION
+            );
+        }
+
+        let goal = match input.goal {
+            Some(g) => {
+                let title = g.title.trim().to_string();
+                if title.is_empty() {
+                    bail!("overview goal title cannot be empty");
+                }
+                Some(SwarmOverviewGoal {
+                    title,
+                    line: g
+                        .line
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty()),
+                })
+            }
+            None => None,
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let (published, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+
+            let roster_names: HashSet<&str> =
+                inst.plan.members.iter().map(|m| m.name.as_str()).collect();
+
+            let mut task_ids = HashSet::new();
+            let mut normalized_tasks = Vec::with_capacity(input.tasks.len());
+            for task in input.tasks {
+                let id = task.id.trim().to_string();
+                if id.is_empty() {
+                    bail!("overview task id cannot be empty");
+                }
+                if !task_ids.insert(id.clone()) {
+                    bail!("duplicate overview task id '{id}'");
+                }
+                let title = task.title.trim().to_string();
+                if title.is_empty() {
+                    bail!("overview task '{id}' title cannot be empty");
+                }
+                let mut owners = Vec::with_capacity(task.owners.len());
+                for raw_owner in task.owners {
+                    let owner = normalize_handle(&raw_owner);
+                    if owner.is_empty() || !roster_names.contains(owner.as_str()) {
+                        bail!("overview task '{id}' references unknown owner '{raw_owner}'");
+                    }
+                    if !owners.contains(&owner) {
+                        owners.push(owner);
+                    }
+                }
+                let state = match task.state {
+                    Some(raw_state) => {
+                        let st = raw_state.trim().to_string();
+                        if !VALID_OVERVIEW_TASK_STATES.contains(&st.as_str()) {
+                            bail!(
+                                "overview task '{id}' has invalid state '{raw_state}'; expected one of: {}",
+                                VALID_OVERVIEW_TASK_STATES.join(", ")
+                            );
+                        }
+                        Some(st)
+                    }
+                    None => None,
+                };
+                if let Some(ref p) = task.progress {
+                    if p.done > p.total {
+                        bail!(
+                            "overview task '{id}' has invalid progress {}/{} (done exceeds total)",
+                            p.done,
+                            p.total
+                        );
+                    }
+                }
+                normalized_tasks.push(SwarmOverviewTask {
+                    id,
+                    title,
+                    owners,
+                    state,
+                    progress: task.progress,
+                    note: task
+                        .note
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty()),
+                });
+            }
+
+            let mut thread_ids = HashSet::new();
+            let mut normalized_threads = Vec::with_capacity(input.threads.len());
+            for thread in input.threads {
+                let id = thread.id.trim().to_string();
+                if id.is_empty() {
+                    bail!("overview thread id cannot be empty");
+                }
+                if !thread_ids.insert(id.clone()) {
+                    bail!("duplicate overview thread id '{id}'");
+                }
+                let title = thread.title.trim().to_string();
+                if title.is_empty() {
+                    bail!("overview thread '{id}' title cannot be empty");
+                }
+                let mut refs = Vec::with_capacity(thread.tasks.len());
+                for raw_tid in thread.tasks {
+                    let tid = raw_tid.trim().to_string();
+                    if !task_ids.contains(&tid) {
+                        bail!("overview thread '{id}' references unknown task '{raw_tid}'");
+                    }
+                    refs.push(tid);
+                }
+                normalized_threads.push(SwarmOverviewThread {
+                    id,
+                    title,
+                    goal: thread
+                        .goal
+                        .map(|g| g.trim().to_string())
+                        .filter(|g| !g.is_empty()),
+                    tasks: refs,
+                });
+            }
+
+            let next_revision = inst.overview.as_ref().map_or(1, |prev| prev.revision + 1);
+            let published = PublishedSwarmOverview {
+                overview: SwarmOverviewInput {
+                    version: SWARM_OVERVIEW_VERSION,
+                    goal,
+                    tasks: normalized_tasks,
+                    threads: normalized_threads,
+                },
+                revision: next_revision,
+                source: "coordinator".to_string(),
+                updated_at: now.clone(),
+            };
+
+            inst.overview = Some(published.clone());
+            inst.plan.updated_at = now;
+            inst.persist_overview()?;
+            inst.persist_plan()?;
+            (published, inst.tx.clone())
+        };
+
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::OverviewPublished {
+                swarm_id: swarm_id.to_string(),
+                overview: published.clone(),
+            },
+        );
+
+        Ok(published)
+    }
+
+    /// Return the latest published overview for `swarm_id`, if any.
+    pub fn get_overview(&self, swarm_id: &str) -> Result<Option<PublishedSwarmOverview>> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst.overview.clone())
+    }
+
+    /// Return current host telemetry stats for `swarm_id`.
+    pub fn get_host_stats(&self, swarm_id: &str) -> Result<SwarmHostStats> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst.host_stats.clone())
+    }
+
+    /// Record a tool event (and optional failure/error) in `host.json`.
+    pub fn record_host_tool_event(
+        &self,
+        swarm_id: &str,
+        failed: bool,
+        error: Option<&str>,
+    ) -> Result<SwarmHostStats> {
+        self.update_host_stats(swarm_id, |stats| {
+            stats.tool_events += 1;
+            if failed {
+                stats.tool_failures += 1;
+            }
+            if let Some(err) = error.map(str::trim).filter(|e| !e.is_empty()) {
+                stats.errors.push(err.to_string());
+            }
+        })
+    }
+
+    /// Set host `busy` flag and persist `host.json`.
+    pub fn set_host_busy(&self, swarm_id: &str, busy: bool) -> Result<SwarmHostStats> {
+        self.update_host_stats(swarm_id, |stats| {
+            stats.busy = busy;
+        })
+    }
+
+    /// Mutate host stats atomically, persist `host.json`, and broadcast `HostStatsUpdated`.
+    pub fn update_host_stats<F>(&self, swarm_id: &str, f: F) -> Result<SwarmHostStats>
+    where
+        F: FnOnce(&mut SwarmHostStats),
+    {
+        let (stats, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            f(&mut inst.host_stats);
+            inst.persist_host_stats()?;
+            (inst.host_stats.clone(), inst.tx.clone())
+        };
+
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::HostStatsUpdated {
+                swarm_id: swarm_id.to_string(),
+                host_stats: stats.clone(),
+            },
+        );
+
+        Ok(stats)
+    }
+
+    /// Return any in-flight leased wakes recovered on startup from `checkpoint.json`.
+    pub fn uncertain_deliveries(&self, swarm_id: &str) -> Result<Vec<SwarmWake>> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst.uncertain_deliveries.clone())
     }
 
     /// Zero-polling async wakeup for a swarm member.
@@ -1111,10 +2984,35 @@ impl SwarmManager {
                 .find(|m| m.name == handle)
                 .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
             member.state = state;
+            match state {
+                SwarmMemberState::Killed => {
+                    member.mark_killed();
+                    inst.pending.remove(&handle);
+                    inst.leased.remove(&handle);
+                }
+                SwarmMemberState::Working => {
+                    member.desired_state = MEMBER_STATE_RUNNING.to_string();
+                    member.phase = MEMBER_STATE_RUNNING.to_string();
+                    member.wake_mode = SwarmWakeMode::Working;
+                }
+                SwarmMemberState::Waiting => {
+                    member.desired_state = MEMBER_STATE_RUNNING.to_string();
+                    member.phase = MEMBER_STATE_RUNNING.to_string();
+                    if member.wake_mode == SwarmWakeMode::Working {
+                        member.wake_mode = SwarmWakeMode::Mentions;
+                    }
+                }
+                SwarmMemberState::Blocked | SwarmMemberState::Stopped | SwarmMemberState::Done => {
+                    member.desired_state = MEMBER_STATE_RUNNING.to_string();
+                    member.phase = MEMBER_STATE_RUNNING.to_string();
+                }
+            }
             member.last_active_at = Some(now.clone());
             let updated = member.clone();
+            inst.refresh_host_busy_flag();
             inst.plan.updated_at = now;
-            inst.persist_plan()?;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
             (updated, inst.tx.clone())
         };
 
@@ -1150,11 +3048,15 @@ impl SwarmManager {
                 .iter_mut()
                 .find(|m| m.name == handle)
                 .ok_or_else(|| anyhow!("worker '@{handle}' not found in swarm '{swarm_id}'"))?;
-            member.state = SwarmMemberState::Killed;
+            member.mark_killed();
             member.last_active_at = Some(now.clone());
             let updated = member.clone();
+            inst.pending.remove(&handle);
+            inst.leased.remove(&handle);
+            inst.refresh_host_busy_flag();
             inst.plan.updated_at = now;
-            inst.persist_plan()?;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
 
@@ -1200,15 +3102,10 @@ impl SwarmManager {
 // Disk Replay & Git Worktree Helpers
 // ---------------------------------------------------------------------------
 
-fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
-    let plan_path = dir.join("plan.json");
-    let plan: SwarmPlan = crate::store::read_json(&plan_path)?
-        .ok_or_else(|| anyhow!("missing or empty {}", plan_path.display()))?;
-
-    let board_path = dir.join("board.jsonl");
+fn load_board_jsonl(board_path: &Path) -> Result<Vec<SwarmBoardMessage>> {
     let mut messages = Vec::new();
     if board_path.exists() {
-        let file = fs::File::open(&board_path)
+        let file = fs::File::open(board_path)
             .with_context(|| format!("open {}", board_path.display()))?;
         let reader = BufReader::new(file);
         for (idx, line) in reader.lines().enumerate() {
@@ -1230,7 +3127,79 @@ fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
         }
     }
     messages.sort_by_key(|m| m.seq);
-    Ok(SwarmInstance::new(plan, messages, dir.to_path_buf()))
+    Ok(messages)
+}
+
+fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
+    let plan_path = dir.join("plan.json");
+    let mut plan: SwarmPlan = crate::store::read_json(&plan_path)?
+        .ok_or_else(|| anyhow!("missing or empty {}", plan_path.display()))?;
+
+    let checkpoint_path = dir.join("checkpoint.json");
+    let mut instance = if checkpoint_path.exists() {
+        let bytes = fs::read(&checkpoint_path)
+            .with_context(|| format!("read {}", checkpoint_path.display()))?;
+        let (restored, uncertain) = restore_checkpoint(&bytes)?;
+        plan.members = restored.roster;
+        let mut messages = restored.messages;
+        // Reconcile any messages present in board.jsonl with higher seq than checkpoint.
+        let disk_messages = load_board_jsonl(&dir.join("board.jsonl"))?;
+        if disk_messages.last().map_or(0, |m| m.seq) > messages.last().map_or(0, |m| m.seq) {
+            let max_cp = messages.last().map_or(0, |m| m.seq);
+            for msg in disk_messages {
+                if msg.seq > max_cp {
+                    messages.push(msg);
+                }
+            }
+            messages.sort_by_key(|m| m.seq);
+        }
+        let mut inst = SwarmInstance::new(plan, messages, dir.to_path_buf());
+        inst.pending = restored.pending;
+        inst.next_lease = restored.next_lease;
+        inst.active_channels = restored.active_channels;
+        inst.archived_channels = restored.archived_channels;
+        inst.uncertain_deliveries = uncertain;
+        inst
+    } else {
+        // Legacy directory fallback: members.json (if present) or plan.members + board.jsonl.
+        let members_path = dir.join("members.json");
+        if let Some(members) = crate::store::read_json::<Vec<SwarmMember>>(&members_path)? {
+            plan.members = members;
+        }
+        for member in &mut plan.members {
+            member.normalize_after_load();
+        }
+        let messages = load_board_jsonl(&dir.join("board.jsonl"))?;
+        let mut inst = SwarmInstance::new(plan, messages, dir.to_path_buf());
+        for m in &inst.plan.members {
+            if let Some(ref chs) = m.channels {
+                for ch in chs {
+                    let norm = normalize_channel(ch);
+                    if !norm.is_empty() && norm != "*" {
+                        inst.active_channels.insert(norm);
+                    }
+                }
+            }
+        }
+        for msg in &inst.messages {
+            if let Some(ref ch) = msg.channel {
+                let norm = normalize_channel(ch);
+                if !norm.is_empty() && norm != "*" {
+                    inst.active_channels.insert(norm);
+                }
+            }
+        }
+        inst
+    };
+
+    if let Some(overview) = crate::store::read_json::<PublishedSwarmOverview>(&dir.join("overview.json"))? {
+        instance.overview = Some(overview);
+    }
+    if let Some(host_stats) = crate::store::read_json::<SwarmHostStats>(&dir.join("host.json"))? {
+        instance.host_stats = host_stats;
+    }
+
+    Ok(instance)
 }
 
 fn summarize_slice(brief: &str) -> String {
@@ -1354,8 +3323,9 @@ pub mod commands {
     use std::sync::Arc;
 
     use super::{
-        PostMessageOptions, SwarmBoardMessage, SwarmMachineTarget, SwarmManager, SwarmMember,
-        SwarmMemberState, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
+        normalize_channel, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
+        SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
+        SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
         SwarmWorkspaceMode,
     };
 
@@ -1365,10 +3335,26 @@ pub mod commands {
         title: String,
         goal: String,
         root_dir: String,
+        coordinator_model: Option<String>,
+        session_id: Option<String>,
+        tab_id: Option<String>,
     ) -> Result<SwarmSnapshot, String> {
-        manager
-            .create_swarm(title, goal, root_dir)
-            .map_err(|e| format!("{e:#}"))
+        let sid = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let tid = tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let res = match (sid, tid) {
+            (Some(s), Some(t)) => {
+                manager.register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
+            }
+            _ => manager.create_swarm_with_options(
+                title,
+                goal,
+                root_dir,
+                coordinator_model,
+                session_id,
+                tab_id,
+            ),
+        };
+        res.map_err(|e| format!("{e:#}"))
     }
 
     #[tauri::command]
@@ -1380,6 +3366,16 @@ pub mod commands {
 
     #[tauri::command]
     pub fn swarm_get_snapshot(
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        swarm_id: String,
+    ) -> Result<SwarmSnapshot, String> {
+        manager
+            .get_swarm_snapshot(&swarm_id)
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    #[tauri::command]
+    pub fn swarm_get(
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
     ) -> Result<SwarmSnapshot, String> {
@@ -1401,8 +3397,10 @@ pub mod commands {
         machine_target: Option<SwarmMachineTarget>,
         owned_slice: Option<String>,
         thread_id: Option<String>,
+        session_id: Option<String>,
+        tab_id: Option<String>,
     ) -> Result<SwarmMember, String> {
-        manager
+        let mut member = manager
             .add_worker_with_options(
                 &swarm_id,
                 name,
@@ -1414,10 +3412,32 @@ pub mod commands {
                 owned_slice,
                 thread_id,
             )
+            .map_err(|e| format!("{e:#}"))?;
+        if let (Some(sid), Some(tid)) = (
+            session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            member = manager
+                .bind_member_tab(&swarm_id, &member.name, sid, tid)
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        Ok(member)
+    }
+
+    #[tauri::command]
+    pub fn swarm_switch_model(
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        swarm_id: String,
+        name: String,
+        model: Option<String>,
+    ) -> Result<SwarmMember, String> {
+        manager
+            .switch_model(&swarm_id, &name, model)
             .map_err(|e| format!("{e:#}"))
     }
 
     #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     pub fn swarm_post_message(
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
@@ -1426,6 +3446,7 @@ pub mod commands {
         thread_id: Option<String>,
         reply_to_seq: Option<u64>,
         tags: Option<Vec<String>>,
+        channel: Option<String>,
     ) -> Result<SwarmBoardMessage, String> {
         manager
             .post_message_with_options(
@@ -1436,6 +3457,8 @@ pub mod commands {
                     thread_id,
                     reply_to_seq,
                     tags: tags.unwrap_or_default(),
+                    channel,
+                    is_control: false,
                 },
             )
             .map_err(|e| format!("{e:#}"))
@@ -1448,9 +3471,43 @@ pub mod commands {
         since: Option<u64>,
         limit: Option<usize>,
         seqs: Option<Vec<u64>>,
+        member: Option<String>,
+        channel: Option<String>,
     ) -> Result<Vec<SwarmBoardMessage>, String> {
+        let mut messages = match (member.as_deref().map(str::trim).filter(|s| !s.is_empty()), seqs.as_deref()) {
+            (Some(m), None) => manager
+                .read_for_member(&swarm_id, m, since.unwrap_or(0), limit)
+                .map(|r| r.messages)
+                .map_err(|e| format!("{e:#}"))?,
+            _ => manager
+                .read_board(&swarm_id, since, limit, seqs.as_deref())
+                .map_err(|e| format!("{e:#}"))?,
+        };
+        if let Some(ch) = channel
+            .as_deref()
+            .map(normalize_channel)
+            .filter(|c| !c.is_empty())
+        {
+            messages.retain(|msg| {
+                msg.channel
+                    .as_deref()
+                    .map(normalize_channel)
+                    .as_deref()
+                    == Some(ch.as_str())
+            });
+        }
+        Ok(messages)
+    }
+
+    #[tauri::command]
+    pub fn swarm_mark_read(
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        swarm_id: String,
+        up_to_seq: Option<u64>,
+        member: Option<String>,
+    ) -> Result<u64, String> {
         manager
-            .read_board(&swarm_id, since, limit, seqs.as_deref())
+            .mark_read(&swarm_id, up_to_seq, member.as_deref())
             .map_err(|e| format!("{e:#}"))
     }
 
@@ -1489,6 +3546,37 @@ pub mod commands {
             .kill_worker(&swarm_id, &name)
             .map_err(|e| format!("{e:#}"))
     }
+
+    #[tauri::command]
+    pub fn swarm_publish_overview(
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        swarm_id: String,
+        overview: SwarmOverviewInput,
+    ) -> Result<PublishedSwarmOverview, String> {
+        manager
+            .publish_overview(&swarm_id, overview)
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    #[tauri::command]
+    pub fn swarm_get_overview(
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        swarm_id: String,
+    ) -> Result<Option<PublishedSwarmOverview>, String> {
+        manager
+            .get_overview(&swarm_id)
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    #[tauri::command]
+    pub fn swarm_host_stats(
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        swarm_id: String,
+    ) -> Result<SwarmHostStats, String> {
+        manager
+            .get_host_stats(&swarm_id)
+            .map_err(|e| format!("{e:#}"))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1498,6 +3586,52 @@ pub mod commands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_member(name: &str, wake_mode: SwarmWakeMode, wait_since: u64) -> SwarmMember {
+        SwarmMember {
+            id: format!("m-{name}"),
+            name: name.to_string(),
+            role: "Worker".to_string(),
+            model: String::new(),
+            desired_model: String::new(),
+            applied_model: String::new(),
+            state: SwarmMemberState::Waiting,
+            wake_mode,
+            wait_since,
+            last_read_seq: 0,
+            last_nudged_seq: 0,
+            last_park_blocked_seq: 0,
+            desired_state: MEMBER_STATE_RUNNING.to_string(),
+            phase: MEMBER_STATE_RUNNING.to_string(),
+            channels: None,
+            session_id: None,
+            tab_id: None,
+            owned_slice: String::new(),
+            workspace_mode: SwarmWorkspaceMode::Inherit,
+            worktree_path: None,
+            machine_target: SwarmMachineTarget::default(),
+            last_active_at: None,
+            active_thread_id: None,
+            last_post_seq: 0,
+            brief: None,
+        }
+    }
+
+    fn test_msg(seq: u64, sender: &str, text: &str) -> SwarmBoardMessage {
+        SwarmBoardMessage {
+            seq,
+            sender: sender.to_string(),
+            text: text.to_string(),
+            created_at: "2026-12-04T00:00:00Z".to_string(),
+            thread_id: None,
+            mentions: extract_mentions(text),
+            reply_to_seq: None,
+            is_done: parse_done_marker(text),
+            tags: Vec::new(),
+            channel: None,
+            is_control: false,
+        }
+    }
 
     #[test]
     fn extract_mentions_handles_handles_punctuation_and_ignores_emails() {
@@ -1510,16 +3644,515 @@ mod tests {
             extract_mentions("@worker-1 check with @worker-2 then @WORKER-1"),
             vec!["worker-1", "worker-2"]
         );
-        // Email addresses must NOT be parsed as mentions.
+        // Email addresses & Unicode word prefixes must NOT be parsed as mentions.
         assert_eq!(
             extract_mentions("Contact dev@example.com or ops+alerts@corp.io about @worker-1"),
             vec!["worker-1"]
         );
         assert!(extract_mentions("Send mail to user.name@domain.org").is_empty());
+        assert!(extract_mentions("foo@worker café@worker 日本語@worker user_1@worker").is_empty());
+        assert!(extract_mentions("@workeré should not match worker").is_empty());
 
         assert!(parse_done_marker("@coordinator [done] Finished backend"));
         assert!(parse_done_marker("[DONE]"));
         assert!(!parse_done_marker("Not [done]yet"));
+    }
+
+    #[test]
+    fn concerned_by_enforces_unicode_boundaries_prefix_channels_and_control() {
+        let mut active = HashSet::new();
+        active.insert("ops".to_string());
+        active.insert("backend".to_string());
+
+        let worker = test_member("worker", SwarmWakeMode::Mentions, 0);
+        let worker_1 = test_member("worker-1", SwarmWakeMode::Mentions, 0);
+        let worker_2 = test_member("worker-2", SwarmWakeMode::Mentions, 0);
+        let worker_0 = test_member("worker-0", SwarmWakeMode::Mentions, 0);
+        let worker_01 = test_member("worker-01", SwarmWakeMode::Mentions, 0);
+
+        // Exact case-insensitive match with boundaries
+        assert!(concerned_by(&worker, &test_msg(1, "coordinator", "hey @WORKER!"), &active));
+        assert!(concerned_by(&worker, &test_msg(1, "coordinator", "(@worker)"), &active));
+        // Must NOT match inside foo@worker, café@worker, @worker-1, @workeré
+        assert!(!concerned_by(&worker, &test_msg(1, "coordinator", "foo@worker"), &active));
+        assert!(!concerned_by(&worker, &test_msg(1, "coordinator", "café@worker"), &active));
+        assert!(!concerned_by(&worker, &test_msg(1, "coordinator", "@worker-1"), &active));
+        assert!(!concerned_by(&worker, &test_msg(1, "coordinator", "@workeré"), &active));
+
+        // @<prefix> wakes worker-1 and worker-2 (N >= 1, no leading zero), NOT worker-0 or worker-01
+        let prefix_msg = test_msg(2, "coordinator", "@worker sync up");
+        assert!(concerned_by(&worker_1, &prefix_msg, &active));
+        assert!(concerned_by(&worker_2, &prefix_msg, &active));
+        assert!(!concerned_by(&worker_0, &prefix_msg, &active));
+        assert!(!concerned_by(&worker_01, &prefix_msg, &active));
+
+        // @all wakes live parked members, @all-hands does not
+        assert!(concerned_by(&worker_1, &test_msg(3, "coordinator", "@all freeze"), &active));
+        assert!(!concerned_by(&worker_1, &test_msg(3, "coordinator", "@all-hands freeze"), &active));
+
+        // @#<channel> matching: active + subscribed or wildcard "*"
+        let mut ops_sub = test_member("sre", SwarmWakeMode::Mentions, 0);
+        ops_sub.channels = Some(vec!["ops".to_string()]);
+        let mut wildcard_sub = test_member("watcher", SwarmWakeMode::Mentions, 0);
+        wildcard_sub.channels = Some(vec!["*".to_string()]);
+        let mut dev_sub = test_member("dev", SwarmWakeMode::Mentions, 0);
+        dev_sub.channels = Some(vec!["backend".to_string()]);
+
+        let ops_ping = test_msg(4, "coordinator", "check alert @#ops");
+        assert!(concerned_by(&ops_sub, &ops_ping, &active));
+        assert!(concerned_by(&wildcard_sub, &ops_ping, &active));
+        assert!(!concerned_by(&dev_sub, &ops_ping, &active));
+        assert!(!concerned_by(&worker, &ops_ping, &active));
+        // Boundary check on @#ops
+        assert!(!concerned_by(&ops_sub, &test_msg(4, "coordinator", "foo@#ops"), &active));
+        // Inactive channel must NOT wake even wildcard "*"
+        let ghost_ping = test_msg(5, "coordinator", "ping @#ghost");
+        assert!(!concerned_by(&wildcard_sub, &ghost_ping, &active));
+
+        // Anything mode sees main and subscribed active channels, NOT unsubscribed or inactive
+        let mut ops_any = test_member("sre-any", SwarmWakeMode::Anything, 0);
+        ops_any.channels = Some(vec!["ops".to_string()]);
+        let mut msg_in_ops = test_msg(6, "coordinator", "deploying");
+        msg_in_ops.channel = Some("ops".to_string());
+        let mut msg_in_backend = test_msg(7, "coordinator", "pr merged");
+        msg_in_backend.channel = Some("backend".to_string());
+        assert!(concerned_by(&ops_any, &msg_in_ops, &active));
+        assert!(!concerned_by(&ops_any, &msg_in_backend, &active));
+
+        // Control messages and seq <= wait_since are always ignored
+        let mut ctrl = test_msg(8, "coordinator", "@all @worker-1 @#ops control notice");
+        ctrl.is_control = true;
+        assert!(!concerned_by(&worker_1, &ctrl, &active));
+        assert!(!concerned_by(&ops_any, &ctrl, &active));
+
+        let parked_at_5 = test_member("worker-1", SwarmWakeMode::Mentions, 5);
+        assert!(!concerned_by(&parked_at_5, &test_msg(5, "coordinator", "@worker-1 old"), &active));
+        assert!(concerned_by(&parked_at_5, &test_msg(6, "coordinator", "@worker-1 new"), &active));
+    }
+
+    #[test]
+    fn no_hardcoded_default_models_and_worker_inherits_coordinator_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+
+        // Coordinator created without explicit model must have empty model (never hardcoded Opus).
+        let bare = mgr.create_swarm("Bare Swarm", "No hardcoded model", "").unwrap();
+        assert_eq!(bare.workers[0].model, "");
+        assert_eq!(bare.workers[0].desired_model, "");
+        assert_eq!(bare.workers[0].applied_model, "");
+
+        let bare_worker = mgr
+            .add_worker(
+                &bare.swarm_id,
+                "w1",
+                "Worker",
+                "",
+                SwarmWorkspaceMode::Inherit,
+                "Work without hardcoded model",
+                None,
+            )
+            .unwrap();
+        assert_eq!(bare_worker.model, "");
+        assert_eq!(bare_worker.desired_model, "");
+
+        // Coordinator with explicit model -> worker with empty model inherits coordinator's model.
+        let custom = mgr
+            .create_swarm_with_options(
+                "Custom Model Swarm",
+                "Verify model inheritance",
+                "",
+                Some("custom-coord-model-v2".into()),
+                Some("sess-1".into()),
+                Some("tab-1".into()),
+            )
+            .unwrap();
+        assert_eq!(custom.workers[0].effective_model(), "custom-coord-model-v2");
+        assert_eq!(custom.workers[0].model, "custom-coord-model-v2");
+
+        let inherited = mgr
+            .add_worker(
+                &custom.swarm_id,
+                "w2",
+                "Worker",
+                "",
+                SwarmWorkspaceMode::Inherit,
+                "Inherit coordinator model",
+                None,
+            )
+            .unwrap();
+        assert_eq!(inherited.desired_model, "custom-coord-model-v2");
+        assert_eq!(inherited.model, "custom-coord-model-v2");
+
+        // applied_model takes precedence over desired_model in effective_model() and model.
+        let applied = mgr
+            .set_applied_model(&custom.swarm_id, "w2", "runtime-confirmed-model")
+            .unwrap();
+        assert_eq!(applied.desired_model, "custom-coord-model-v2");
+        assert_eq!(applied.applied_model, "runtime-confirmed-model");
+        assert_eq!(applied.effective_model(), "runtime-confirmed-model");
+        assert_eq!(applied.model, "runtime-confirmed-model");
+
+        // switch_model updates desired_model, clears applied_model, and syncs model.
+        let switched = mgr
+            .switch_model(&custom.swarm_id, "w2", Some("next-model".into()))
+            .unwrap();
+        assert_eq!(switched.desired_model, "next-model");
+        assert_eq!(switched.applied_model, "");
+        assert_eq!(switched.model, "next-model");
+    }
+
+    #[test]
+    fn post_before_park_race_and_author_fast_forward() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Race Swarm", "Test post-before-park", "").unwrap();
+
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "worker-1",
+            "Worker",
+            "model-a",
+            SwarmWorkspaceMode::Inherit,
+            "Initial brief",
+            None,
+        )
+        .unwrap(); // seq 1 (@worker-1 brief)
+
+        // Worker reads board (last_read_seq advances to 1) while still Working.
+        let read1 = mgr
+            .read_for_member(&swarm.swarm_id, "worker-1", 0, None)
+            .unwrap();
+        assert_eq!(read1.head, 1);
+        assert_eq!(read1.messages.len(), 1);
+
+        // Concurrent post arrives BEFORE worker-1 calls park!
+        let msg2 = mgr
+            .post_message(&swarm.swarm_id, "coordinator", "@worker-1 urgent follow-up")
+            .unwrap();
+        assert_eq!(msg2.seq, 2);
+
+        // Coordinator fast-forwarded its own cursors on post, so it never wakes on its own post.
+        let snap = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
+        let coord = snap.workers.iter().find(|w| w.name == "coordinator").unwrap();
+        assert_eq!(coord.last_read_seq, 2);
+        assert_eq!(coord.wait_since, 2);
+
+        // Now worker-1 parks at since=1 -> park MUST re-scan and immediately queue wake through 2!
+        mgr.park(&swarm.swarm_id, "worker-1", 1, SwarmWakeMode::Mentions)
+            .unwrap();
+        let wake = mgr
+            .take_wake_if(&swarm.swarm_id, |_| true)
+            .expect("concurrent post before park must be immediately leased");
+        assert_eq!(wake.member, "worker-1");
+        assert_eq!(wake.through, 2);
+        assert_eq!(wake.lease, 1);
+    }
+
+    #[test]
+    fn wake_queue_lease_ack_requeue_sorted_order_and_unread_wake_enforcement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Queue Swarm", "Test wake queue invariants", "").unwrap();
+
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "zeta",
+            "Worker",
+            "m1",
+            SwarmWorkspaceMode::Inherit,
+            "Zeta slice",
+            None,
+        )
+        .unwrap(); // seq 1
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "alpha",
+            "Worker",
+            "m1",
+            SwarmWorkspaceMode::Inherit,
+            "Alpha slice",
+            None,
+        )
+        .unwrap(); // seq 2
+        mgr.bind_member_tab(&swarm.swarm_id, "alpha", "sess-a", "tab-a")
+            .unwrap();
+
+        // Both read up to head=2 and park.
+        mgr.read_for_member(&swarm.swarm_id, "zeta", 0, None).unwrap();
+        mgr.read_for_member(&swarm.swarm_id, "alpha", 0, None).unwrap();
+        mgr.park(&swarm.swarm_id, "zeta", 2, SwarmWakeMode::Mentions)
+            .unwrap();
+        mgr.park(&swarm.swarm_id, "alpha", 2, SwarmWakeMode::Mentions)
+            .unwrap();
+
+        // Post two messages mentioning @all -> wakes coalesce through seq 4.
+        mgr.post_message(&swarm.swarm_id, "coordinator", "@all step 1")
+            .unwrap(); // seq 3
+        mgr.post_message(&swarm.swarm_id, "coordinator", "@all step 2")
+            .unwrap(); // seq 4
+
+        // Deterministic sorted order: alpha before zeta!
+        let w1 = mgr.take_wake_if(&swarm.swarm_id, |_| true).unwrap();
+        assert_eq!(w1.member, "alpha");
+        assert_eq!(w1.session_id.as_deref(), Some("sess-a"));
+        assert_eq!(w1.tab_id.as_deref(), Some("tab-a"));
+        assert_eq!(w1.through, 4);
+        assert_eq!(w1.lease, 1);
+
+        // Cannot park alpha while delivery lease is active.
+        assert!(mgr
+            .park(&swarm.swarm_id, "alpha", 2, SwarmWakeMode::Mentions)
+            .is_err());
+
+        // Wrong lease is rejected without clearing active lease.
+        let mut bad_lease = w1.clone();
+        bad_lease.lease = 999;
+        assert!(mgr.ack_wake(&swarm.swarm_id, &bad_lease, true).is_err());
+
+        // Rejecting delivery re-queues alpha without advancing cursors; next lease is monotonic.
+        mgr.ack_wake(&swarm.swarm_id, &w1, false).unwrap();
+        let w2 = mgr.take_wake_if(&swarm.swarm_id, |_| true).unwrap();
+        assert_eq!(w2.member, "alpha");
+        assert_eq!(w2.through, 4);
+        assert_eq!(w2.lease, 2);
+
+        // Accepting delivery advances last_nudged_seq to 4 and transitions alpha to Working.
+        mgr.ack_wake(&swarm.swarm_id, &w2, true).unwrap();
+
+        // Attempting to park before calling read_for_member MUST fail with exact error!
+        let park_err = mgr
+            .park(&swarm.swarm_id, "alpha", 2, SwarmWakeMode::Mentions)
+            .unwrap_err();
+        assert!(
+            format!("{park_err:#}").contains(ERR_READ_REQUIRED_BEFORE_PARK),
+            "unexpected park error: {park_err:#}"
+        );
+        let snap_after_block = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
+        let alpha = snap_after_block
+            .workers
+            .iter()
+            .find(|w| w.name == "alpha")
+            .unwrap();
+        assert_eq!(alpha.last_park_blocked_seq, 4);
+
+        // Ending alpha's turn without reading its delivered wake halts/kills alpha and records error!
+        let halted = mgr
+            .on_turn_completed(&swarm.swarm_id, "alpha", None)
+            .unwrap();
+        assert_eq!(halted.state, SwarmMemberState::Killed);
+        assert!(!halted.is_live());
+        let stats = mgr.get_host_stats(&swarm.swarm_id).unwrap();
+        assert!(stats
+            .errors
+            .iter()
+            .any(|e| e == ERR_TURN_ENDED_WITHOUT_READ));
+
+        // Meanwhile zeta's wake can be leased, accepted, read, and auto-parked cleanly on turn completion.
+        let wz = mgr.take_wake_if(&swarm.swarm_id, |_| true).unwrap();
+        assert_eq!(wz.member, "zeta");
+        assert_eq!(wz.lease, 3);
+        mgr.ack_wake(&swarm.swarm_id, &wz, true).unwrap();
+        mgr.read_for_member(&swarm.swarm_id, "zeta", 2, None).unwrap();
+        let auto_parked = mgr.on_turn_completed(&swarm.swarm_id, "zeta", None).unwrap();
+        assert!(auto_parked.is_live());
+        assert_eq!(auto_parked.wake_mode, SwarmWakeMode::Mentions);
+        assert_eq!(auto_parked.wait_since, 4);
+        assert_eq!(auto_parked.state, SwarmMemberState::Waiting);
+    }
+
+    #[test]
+    fn publish_overview_validates_and_preserves_prior_on_rejection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Overview Swarm", "Test overview", "").unwrap();
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "backend",
+            "Rust",
+            "model-x",
+            SwarmWorkspaceMode::Inherit,
+            "Build core",
+            None,
+        )
+        .unwrap();
+
+        let valid_v1 = SwarmOverviewInput {
+            version: 1,
+            goal: Some(SwarmOverviewGoal {
+                title: "Ship V2".into(),
+                line: Some("Core parity".into()),
+            }),
+            tasks: vec![SwarmOverviewTask {
+                id: "t1".into(),
+                title: "Implement queue".into(),
+                owners: vec!["backend".into()],
+                state: Some("active".into()),
+                progress: Some(SwarmOverviewProgress { done: 2, total: 5 }),
+                note: Some("On track".into()),
+            }],
+            threads: vec![SwarmOverviewThread {
+                id: "th1".into(),
+                title: "Backend".into(),
+                goal: Some("Finish core".into()),
+                tasks: vec!["t1".into()],
+            }],
+        };
+
+        let pub1 = mgr.publish_overview(&swarm.swarm_id, valid_v1).unwrap();
+        assert_eq!(pub1.revision, 1);
+        assert_eq!(pub1.source, "coordinator");
+        assert!(tmp
+            .path()
+            .join("swarms")
+            .join(&swarm.swarm_id)
+            .join("overview.json")
+            .exists());
+
+        // Invalid version rejected
+        let mut bad_ver = pub1.overview.clone();
+        bad_ver.version = 2;
+        assert!(mgr.publish_overview(&swarm.swarm_id, bad_ver).is_err());
+
+        // Unknown owner rejected
+        let mut bad_owner = pub1.overview.clone();
+        bad_owner.tasks[0].owners = vec!["nonexistent".into()];
+        assert!(mgr.publish_overview(&swarm.swarm_id, bad_owner).is_err());
+
+        // Invalid state rejected
+        let mut bad_state = pub1.overview.clone();
+        bad_state.tasks[0].state = Some("bogus".into());
+        assert!(mgr.publish_overview(&swarm.swarm_id, bad_state).is_err());
+
+        // Unknown thread task ID rejected
+        let mut bad_thread = pub1.overview.clone();
+        bad_thread.threads[0].tasks = vec!["t-missing".into()];
+        assert!(mgr.publish_overview(&swarm.swarm_id, bad_thread).is_err());
+
+        // Prior overview on disk and in memory must be untouched (still revision 1)!
+        let current = mgr.get_overview(&swarm.swarm_id).unwrap().unwrap();
+        assert_eq!(current, pub1);
+        let snap = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
+        assert_eq!(snap.overview.as_ref(), Some(&pub1));
+
+        // Second valid publish bumps revision monotonically to 2.
+        let mut valid_v2 = pub1.overview.clone();
+        valid_v2.tasks[0].state = Some("done".into());
+        valid_v2.tasks[0].progress = Some(SwarmOverviewProgress { done: 5, total: 5 });
+        let pub2 = mgr.publish_overview(&swarm.swarm_id, valid_v2).unwrap();
+        assert_eq!(pub2.revision, 2);
+    }
+
+    #[test]
+    fn crash_restore_returns_in_flight_leases_as_uncertain_deliveries_without_resending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("swarms");
+        let mgr = SwarmManager::with_root(root.clone()).unwrap();
+        let swarm = mgr
+            .create_swarm_with_options(
+                "Crash Swarm",
+                "Test atomic checkpoint recovery",
+                "",
+                Some("coord-model".into()),
+                Some("s-coord".into()),
+                Some("t-coord".into()),
+            )
+            .unwrap();
+
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "alice",
+            "Worker",
+            "",
+            SwarmWorkspaceMode::Inherit,
+            "Alice brief",
+            None,
+        )
+        .unwrap(); // seq 1
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "bob",
+            "Worker",
+            "",
+            SwarmWorkspaceMode::Inherit,
+            "Bob brief",
+            None,
+        )
+        .unwrap(); // seq 2
+
+        mgr.set_member_channels(&swarm.swarm_id, "alice", Some(vec!["ops".into()]))
+            .unwrap();
+        mgr.read_for_member(&swarm.swarm_id, "alice", 0, None).unwrap();
+        mgr.read_for_member(&swarm.swarm_id, "bob", 0, None).unwrap();
+        mgr.park(&swarm.swarm_id, "alice", 2, SwarmWakeMode::Mentions)
+            .unwrap();
+        mgr.park(&swarm.swarm_id, "bob", 2, SwarmWakeMode::Mentions)
+            .unwrap();
+
+        // Trigger wakes for both alice and bob
+        mgr.post_message(&swarm.swarm_id, "coordinator", "@all crash test")
+            .unwrap(); // seq 3
+
+        // Lease alice's wake (in-flight), leave bob's wake pending, then simulate crash before ack!
+        let leased_alice = mgr.take_wake_if(&swarm.swarm_id, |_| true).unwrap();
+        assert_eq!(leased_alice.member, "alice");
+        assert_eq!(leased_alice.lease, 1);
+
+        let cp_path = root.join(&swarm.swarm_id).join("checkpoint.json");
+        let cp_bytes = fs::read(&cp_path).unwrap();
+        let (restored, uncertain) = restore_checkpoint(&cp_bytes).unwrap();
+        assert_eq!(uncertain, vec![leased_alice.clone()]);
+        assert!(
+            !restored.pending.contains_key("alice"),
+            "in-flight leased wake must NOT be auto-requeued"
+        );
+        assert_eq!(restored.pending.get("bob"), Some(&3));
+        assert_eq!(restored.subscriptions.get("alice"), Some(&vec!["ops".to_string()]));
+        assert!(restored.next_lease > leased_alice.lease);
+
+        // Reload full SwarmManager from disk and verify uncertain deliveries and non-resending.
+        let reloaded = SwarmManager::with_root(root).unwrap();
+        assert_eq!(
+            reloaded.uncertain_deliveries(&swarm.swarm_id).unwrap(),
+            vec![leased_alice]
+        );
+        // Only bob's pending wake should be leased on restart; alice is NOT auto-resent!
+        let next = reloaded.take_wake_if(&swarm.swarm_id, |_| true).unwrap();
+        assert_eq!(next.member, "bob");
+        assert!(next.lease >= 2);
+        assert!(reloaded.take_wake_if(&swarm.swarm_id, |_| true).is_none());
+    }
+
+    #[test]
+    fn register_or_get_coordinator_is_idempotent_and_tab_lookup_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+
+        let first = mgr
+            .register_or_get_coordinator(
+                "sess-1",
+                "tab-1",
+                "/repo",
+                "Swarm One",
+                "Ship feature",
+                Some("tab-model-v1".into()),
+            )
+            .unwrap();
+        let second = mgr
+            .register_or_get_coordinator(
+                "sess-1",
+                "tab-1",
+                "/repo",
+                "Swarm One Again",
+                "Different goal",
+                Some("tab-model-v2".into()),
+            )
+            .unwrap();
+        assert_eq!(first.swarm_id, second.swarm_id);
+        assert_eq!(mgr.list_swarms().len(), 1);
+        assert_eq!(
+            mgr.lookup_member_by_tab("sess-1", "tab-1"),
+            Some((first.swarm_id.clone(), "coordinator".to_string()))
+        );
     }
 
     #[test]
@@ -1544,6 +4177,9 @@ mod tests {
 
         let swarm_dir = root.join(&created.swarm_id);
         assert!(swarm_dir.join("plan.json").exists());
+        assert!(swarm_dir.join("members.json").exists());
+        assert!(swarm_dir.join("checkpoint.json").exists());
+        assert!(swarm_dir.join("host.json").exists());
         assert!(swarm_dir.join("board.jsonl").exists());
 
         // Add worker + post messages + update plan
@@ -1552,7 +4188,7 @@ mod tests {
                 &created.swarm_id,
                 "backend-dev",
                 "Rust Backend",
-                "claude-sonnet-4-6",
+                "test-worker-model",
                 SwarmWorkspaceMode::Inherit,
                 "Implement swarm_board.rs runtime and tests.",
                 Some(SwarmMachineTarget {
@@ -1703,6 +4339,9 @@ mod tests {
 
         let killed = mgr.kill_worker(&swarm.swarm_id, "worker-a").unwrap();
         assert_eq!(killed.state, SwarmMemberState::Killed);
+        assert!(!killed.is_live());
+        assert_eq!(killed.desired_state, "KILLED");
+        assert_eq!(killed.phase, "KILLED");
         assert!(
             !wt_path.exists(),
             "killing a Share worker should clean up its isolated worktree"
@@ -1723,7 +4362,7 @@ mod tests {
             &swarm.swarm_id,
             "alice",
             "Worker",
-            "claude-sonnet-4-6",
+            "test-model-1",
             SwarmWorkspaceMode::Inherit,
             "Handle slice A",
             None,
@@ -1733,7 +4372,7 @@ mod tests {
             &swarm.swarm_id,
             "bob",
             "Worker",
-            "claude-sonnet-4-6",
+            "test-model-1",
             SwarmWorkspaceMode::Inherit,
             "Handle slice B",
             None,
@@ -1806,7 +4445,19 @@ mod tests {
                 name: "p3-rpc".into(),
                 role: "RPC".into(),
                 model: "gpt-5.4".into(),
+                desired_model: "gpt-5.4".into(),
+                applied_model: String::new(),
                 state: SwarmMemberState::Working,
+                wake_mode: SwarmWakeMode::Working,
+                wait_since: 0,
+                last_read_seq: 2,
+                last_nudged_seq: 1,
+                last_park_blocked_seq: 0,
+                desired_state: "RUNNING".into(),
+                phase: "RUNNING".into(),
+                channels: Some(vec!["ops".into()]),
+                session_id: Some("sess-1".into()),
+                tab_id: Some("tab-1".into()),
                 owned_slice: "WorkspaceRpcClient".into(),
                 workspace_mode: SwarmWorkspaceMode::Share,
                 worktree_path: Some("/tmp/wt".into()),
@@ -1825,6 +4476,13 @@ mod tests {
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"kind\":\"memberAdded\""));
         assert!(json.contains("\"swarmId\":\"swarm-1\""));
+        assert!(json.contains("\"desiredModel\":\"gpt-5.4\""));
+        assert!(json.contains("\"wakeMode\":\"working\""));
+        assert!(json.contains("\"lastReadSeq\":2"));
+        assert!(json.contains("\"lastNudgedSeq\":1"));
+        assert!(json.contains("\"desiredState\":\"RUNNING\""));
+        assert!(json.contains("\"sessionId\":\"sess-1\""));
+        assert!(json.contains("\"tabId\":\"tab-1\""));
         assert!(json.contains("\"ownedSlice\":\"WorkspaceRpcClient\""));
         assert!(json.contains("\"workspaceMode\":\"share\""));
         assert!(json.contains("\"worktreePath\":\"/tmp/wt\""));
@@ -1835,5 +4493,20 @@ mod tests {
 
         let decoded: SwarmBoardEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn source_contains_zero_hardcoded_opus_or_sonnet_model_strings() {
+        let src = include_str!("swarm_board.rs");
+        let forbidden_a = ["claude", "-", "opus"].concat();
+        let forbidden_b = ["claude", "-", "sonnet"].concat();
+        assert!(
+            !src.to_ascii_lowercase().contains(&forbidden_a),
+            "swarm_board.rs must not hardcode {forbidden_a}"
+        );
+        assert!(
+            !src.to_ascii_lowercase().contains(&forbidden_b),
+            "swarm_board.rs must not hardcode {forbidden_b}"
+        );
     }
 }
