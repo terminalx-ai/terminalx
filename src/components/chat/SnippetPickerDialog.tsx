@@ -115,7 +115,7 @@ export function SnippetPickerDialog({
           />
         </div>
 
-        <div id="snippet-picker-list" ref={listRef} role="listbox" aria-label="Snippets" className="max-h-72 overflow-y-auto p-1.5">
+        <div id="snippet-picker-list" ref={listRef} role="listbox" aria-label="Snippets" className="max-h-72 overflow-y-auto scrollbar-thin p-1.5">
           {snippets.length === 0 ? (
             <div className="flex flex-col items-center gap-2.5 px-4 py-8 text-center" data-testid="snippets-empty-state">
               <Bookmark aria-hidden className="size-5 text-faint" />

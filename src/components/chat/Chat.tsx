@@ -531,7 +531,7 @@ export const Chat = memo(function Chat({
       {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} data-chat-scroller className="min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]">
-        <div ref={content} className="mx-auto w-full max-w-3xl px-6 pb-5 pt-6">
+        <div ref={content} className="mx-auto w-full max-w-[780px] px-6 pb-5 pt-6">
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>

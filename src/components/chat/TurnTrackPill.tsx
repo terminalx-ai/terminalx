@@ -131,7 +131,7 @@ export function TurnTrackPill({
       data-testid="turn-track-pill"
       data-track={effectiveValue}
       className={cn(
-        "inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle p-0.5 text-2xs",
+        "inline-flex items-center rounded-full border-[0.5px] border-border-subtle bg-surface-subtle p-0.5 text-xs",
         disabled && "pointer-events-none opacity-55",
         className,
       )}
@@ -163,17 +163,17 @@ export function TurnTrackPill({
             }}
             onKeyDown={(event) => handleKeyDown(event, option.id)}
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
               checked ? activeTone : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
               isDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-muted-foreground",
             )}
           >
-            <Icon aria-hidden className="size-2.5 shrink-0" />
+            <Icon aria-hidden className="size-3 shrink-0" />
             <span>{option.label}</span>
             {option.id === "queue" && queuedCount > 0 && (
               <span
                 data-testid="turn-track-queue-count"
-                className="ml-0.5 inline-flex min-w-3.5 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground tabular-nums"
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-xs leading-tight text-foreground tabular-nums"
               >
                 {queuedCount}
               </span>

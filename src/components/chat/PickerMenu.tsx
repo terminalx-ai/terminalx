@@ -63,11 +63,11 @@ export function PickerMenu({
       role="listbox"
       aria-label={title}
       className={cn(
-        "max-h-72 overflow-y-auto scrollbar-thin p-1",
-        !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-panel bg-popover shadow-elevated hairline animate-fade-in",
+        "max-h-72 overflow-y-auto scrollbar-thin p-1.5",
+        !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-xl border-[0.5px] border-hairline bg-popover shadow-[var(--shadow-elevated),inset_0_0_0_0.5px_var(--card-edge,transparent)] animate-fade-in",
       )}
     >
-      {!hasGroups && <div className="px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint">{title}</div>}
+      {!hasGroups && <div className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-faint">{title}</div>}
       {items.length === 0 && (
         emptyContent ?? <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>
       )}
@@ -83,7 +83,7 @@ export function PickerMenu({
                 data-picker-group={it.group}
                 data-testid={it.section ? "picker-section" : undefined}
                 className={cn(
-                  "px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint",
+                  "px-2 py-1 text-xs font-medium uppercase tracking-wide text-faint",
                   i > 0 && "mt-1 border-t border-hairline pt-2",
                 )}
               >
@@ -101,7 +101,7 @@ export function PickerMenu({
                 onPick(it);
               }}
               className={cn(
-                "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs",
+                "flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors",
                 i === highlighted ? "bg-veil-strong text-foreground" : "text-foreground/90",
               )}
             >

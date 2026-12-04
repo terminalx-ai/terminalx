@@ -343,11 +343,11 @@ describe("a settled turn's header and footer", () => {
       ],
     }) as unknown as Turn;
 
-  it("leads the folded header with its chevron and the kinds of tools, and puts duration · time in the footer (PRO-378)", () => {
+  it("leads the folded header with Worked for duration, chevron and tool kinds, and puts duration · time in the footer (PRO-378)", () => {
     setPrefs({ foldToolCalls: true, secondOpinionButton: true });
     render(<TurnBlock turn={{ ...worked("ok"), usage: { inputTokens: 66, cacheReadTokens: 720, cacheWriteTokens: 214, outputTokens: 574 } }} sessionId="s" stream={[]} working={false} onSecondOpinion={vi.fn()} />);
     const header = screen.getByTestId("turn-fold");
-    expect(header.textContent).toBe("2 tool calls");
+    expect(header.textContent).toBe("Worked for 14s · 2 tool calls");
     expect(header.firstElementChild?.tagName.toLowerCase()).toBe("svg");
     expect(header.querySelectorAll("[data-testid=tool-kinds] svg")).toHaveLength(1);
     expect(header.getAttribute("aria-expanded")).toBe("false");
@@ -359,6 +359,22 @@ describe("a settled turn's header and footer", () => {
     expect(footer.textContent).toContain("41 tok/s");
     expect(screen.getByRole("button", { name: "Copy answer" }).className).not.toContain("opacity-0");
     expect(screen.getByRole("button", { name: "Second opinion" }).querySelector("svg")).not.toBeNull();
+  });
+
+  it("summarizes a reasoning-only folded turn as Thought for Xs", () => {
+    setPrefs({ foldToolCalls: true });
+    const thoughtTurn: Turn = {
+      ...turn([]),
+      completed: { status: "ok", ts: "2026-10-03T00:01:00Z", durationMs: 9_000 },
+      toolCount: 0,
+      editedFiles: 0,
+      work: [
+        { kind: "reasoning", key: "r1", seq: 2, text: "Check edge cases first.", durationMs: 9_000 },
+        { kind: "text", key: "a2", seq: 3, text: "All clear." },
+      ],
+    } as unknown as Turn;
+    render(<TurnBlock turn={thoughtTurn} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-fold").textContent).toBe("Thought for 9s");
   });
 
   it("says a stopped or failed turn plainly in the footer", () => {

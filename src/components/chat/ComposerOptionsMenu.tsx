@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, Check, Ellipsis, Link2, MessageCircleQuestion, Mic, Paperclip, Shield, Sparkles } from "@/icons";
+import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, Check, Ellipsis, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -28,6 +28,7 @@ export function ComposerOptionsMenu({
   hasSnippets = false,
   snippetsShortcut,
   onOpenSnippets,
+  onSlashCommand,
   onMentionFile,
   onAttachFiles,
   onOpenAiEditor,
@@ -54,6 +55,7 @@ export function ComposerOptionsMenu({
   hasSnippets?: boolean;
   snippetsShortcut?: string;
   onOpenSnippets?: () => void;
+  onSlashCommand?: () => void;
   onMentionFile?: () => void;
   onAttachFiles?: () => void;
   onOpenAiEditor?: () => void;
@@ -80,7 +82,7 @@ export function ComposerOptionsMenu({
       onToggleSideQuestion ||
       (onToggleVoiceMode && (voiceModeActive || voiceBarOpen)),
   );
-  const hasOverflowEntries = Boolean(narrow && (onMentionFile || onAttachFiles || onOpenAiEditor || onToggleDictate || onToggleVoiceMode));
+  const hasOverflowEntries = Boolean(narrow && (onSlashCommand || onMentionFile || onAttachFiles || onOpenAiEditor || onToggleDictate || onToggleVoiceMode));
   if (!hasComposerEntries && !hasOverflowEntries) return null;
 
   return (
@@ -91,7 +93,7 @@ export function ComposerOptionsMenu({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="shrink-0"
+            className="shrink-0 rounded-full"
             disabled={disabled}
             aria-label="More composer actions"
             data-testid="composer-options-menu"
@@ -100,7 +102,7 @@ export function ComposerOptionsMenu({
           </Button>
         </DropdownMenuTrigger>
       </WithTooltip>
-      <DropdownMenuContent align="end" className="min-w-[14rem]">
+      <DropdownMenuContent align="end" className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
         <DropdownMenuLabel>Composer actions</DropdownMenuLabel>
         {canPlanMode && onTogglePlanMode && (
           <DropdownMenuItem
@@ -154,16 +156,23 @@ export function ComposerOptionsMenu({
         {hasOverflowEntries && (
           <>
             {hasComposerEntries && <DropdownMenuSeparator />}
+            {onSlashCommand && (
+              <DropdownMenuItem onSelect={onSlashCommand} data-testid="composer-overflow-slash">
+                <Slash aria-hidden />
+                <span className="flex-1">Slash commands</span>
+                <span className="ml-auto pl-3 font-mono text-xs text-faint">/</span>
+              </DropdownMenuItem>
+            )}
             {onMentionFile && (
               <DropdownMenuItem onSelect={onMentionFile} data-testid="composer-overflow-mention">
                 <AtSign aria-hidden />
                 <span className="flex-1">Mention a file</span>
-                <span className="ml-auto pl-3 font-mono text-2xs text-faint">@</span>
+                <span className="ml-auto pl-3 font-mono text-xs text-faint">@</span>
               </DropdownMenuItem>
             )}
             {onAttachFiles && (
               <DropdownMenuItem onSelect={onAttachFiles} data-testid="composer-overflow-attach">
-                <Paperclip aria-hidden />
+                <Plus aria-hidden />
                 <span className="flex-1">Add attachment</span>
               </DropdownMenuItem>
             )}

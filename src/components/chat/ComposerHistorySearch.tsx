@@ -55,7 +55,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
         onChange={(event) => { setQuery(event.target.value); setRow(0); }}
         onKeyDown={onKeyDown}
       />
-      <ul id="composer-history-results" role="listbox" aria-label="Messages" className="mt-2 max-h-72 overflow-y-auto">
+      <ul id="composer-history-results" role="listbox" aria-label="Messages" className="mt-2 max-h-72 overflow-y-auto scrollbar-thin">
         {results.map((text, index) => (
           <li key={text} id={`composer-history-${index}`} role="option" aria-selected={index === active}>
             <button

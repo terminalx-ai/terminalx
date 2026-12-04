@@ -3,7 +3,7 @@ import { Popover } from "radix-ui";
 import { caretPosition } from "@/lib/caretPosition";
 import { cn } from "@/lib/cn";
 
-export const CARET_POPOVER_SURFACE = "z-(--z-menu) rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in";
+export const CARET_POPOVER_SURFACE = "z-(--z-menu) rounded-xl border-[0.5px] border-hairline bg-popover text-popover-foreground shadow-[var(--shadow-elevated),inset_0_0_0_0.5px_var(--card-edge,transparent)] animate-fade-in";
 
 /**
  * A list hung under one character of a textarea (the `#` or `@` that asked

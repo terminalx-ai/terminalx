@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type RefObject } from "react";
-import { Paperclip } from "@/icons";
+import { Plus } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -679,9 +679,9 @@ export function AttachButton({ attach, disabled = false, hideButton = false }: {
         }}
       />
       {!hideButton && (
-        <WithTooltip label="Attach files">
-          <Button variant="ghost" size="icon-sm" aria-label="Attach files" className="shrink-0" disabled={disabled} onClick={() => void attach.chooseFiles()}>
-            <Paperclip />
+        <WithTooltip label="Add context or attach files">
+          <Button variant="ghost" size="icon-sm" aria-label="Attach files" className="shrink-0 rounded-full" disabled={disabled} onClick={() => void attach.chooseFiles()}>
+            <Plus />
           </Button>
         </WithTooltip>
       )}

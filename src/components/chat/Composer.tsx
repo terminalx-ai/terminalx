@@ -7,7 +7,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageCircleQuestion, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageCircleQuestion, MessageSquare, Shield, ShieldAlert, ShieldCheck, Slash, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -146,11 +146,9 @@ const PERSON = "person:";
 const NO_HISTORY: string[] = [];
 
 /**
- * The radius of the button in the composer's bottom-right corner: the box's
- * own (rounded-2xl, 20px) less its padding (p-2.5, 10px), so the two curves
- * run parallel instead of meeting at different arcs.
+ * Circular primary action button (Send / Stop) in the Onyx composer toolbar.
  */
-const CORNER = "rounded-[calc(var(--radius-2xl)-10px)]";
+const CORNER = "rounded-full";
 
 /** Screen 14.07's no-access message for the people the server named, by the names the draft used. */
 function refusal(noAccess: readonly string[], mentioned: readonly MentionPerson[], people: ComposerPeople): MentionRefused {
@@ -1383,6 +1381,17 @@ export function Composer({
       setCaret(next.length);
     });
   }, [draft, onDraftChange]);
+  const startSlash = useCallback(() => {
+    const next = draft.startsWith("/") ? draft : draft ? `/${draft}` : "/";
+    onDraftChange(next);
+    setDismissedToken(null);
+    requestAnimationFrame(() => {
+      ref.current?.focus({ preventScroll: true });
+      const pos = next === "/" ? 1 : next.length;
+      ref.current?.setSelectionRange(pos, pos);
+      setCaret(pos);
+    });
+  }, [draft, onDraftChange]);
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
@@ -1434,7 +1443,7 @@ export function Composer({
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-3xl flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[780px] flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
       {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
       {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
@@ -1470,7 +1479,7 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-2xl border border-border-subtle bg-composer p-2.5 shadow-composer transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          "relative rounded-2xl border-[0.5px] border-border-subtle bg-composer px-3 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-accent/35",
         )}
@@ -1663,7 +1672,7 @@ export function Composer({
             className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-1 pb-2"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 text-2xs font-medium text-muted-foreground">Follow-up</span>
+              <span className="shrink-0 text-xs font-medium text-muted-foreground">Follow-up</span>
               <TurnTrackPill
                 value={activeTurnTrack}
                 onChange={setTurnTrack}
@@ -1673,7 +1682,7 @@ export function Composer({
                 disabled={disabled || sending}
               />
             </div>
-            <span className="hidden min-w-0 truncate text-2xs text-faint sm:inline">
+            <span className="hidden min-w-0 truncate text-xs text-faint sm:inline">
               {activeTurnTrack === "interrupt"
                 ? "Interrupts the active turn and sends now"
                 : activeTurnTrack === "steer" && effectiveCanSteer
@@ -1738,11 +1747,11 @@ export function Composer({
         {/* Too narrow for one row (a 760 px window with a bot's chat list open), the right-hand controls wrap to a
             second row instead of leaving the composer. The model picker counts as its 3rem least for that and grows
             back to its full label (`max-w-max`) whenever there is room, so a row that fits looks as it did. */}
-        <div className="mt-1 flex flex-wrap items-center gap-1" data-composer-toolbar>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1" data-composer-toolbar>
           <DropdownMenu {...modelMenu.root}>
             <DropdownMenuTrigger asChild {...modelMenu.trigger}>
               {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). */}
-              <Button variant="ghost" size="sm" className="min-w-12 max-w-max flex-[1_1_3rem] gap-1.5 overflow-hidden px-2 text-muted-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
+              <Button variant="ghost" size="sm" className="min-w-12 max-w-max flex-[1_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2.5 text-muted-foreground hover:border-border-subtle hover:bg-surface-hover" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
                 <AgentMark id={tab.harness} className="size-3.5 shrink-0" />
                 <span className="min-w-0 truncate text-foreground">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
@@ -1751,7 +1760,7 @@ export function Composer({
                 <ChevronDown className="size-3 text-faint" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-[15rem]">
+            <DropdownMenuContent align="start" className="min-w-[15rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
               {!noModels && (
                 <ModelSearchInput
                   value={modelQuery}
@@ -1766,7 +1775,7 @@ export function Composer({
                     No models match “{modelQuery.trim()}”
                   </div>
                 ) : (
-                  <div className="max-h-60 overflow-y-auto py-1">
+                  <div className="max-h-60 overflow-y-auto scrollbar-thin py-1">
                     <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(id) => { pickModel(id); modelMenu.root.onOpenChange(false); }}>
                       {filteredModels.map((m) => {
                         const note = m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models);
@@ -1835,7 +1844,7 @@ export function Composer({
                     />
                   </DropdownMenuSubContent>
                 ) : (
-                  <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+                  <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
                     <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={pickModel}>
                       {modelGroups(models).map((group) => (
                         <Fragment key={group.title ?? "models"}>
@@ -1959,7 +1968,7 @@ export function Composer({
                   type="button"
                   variant={sideQuestionOpen ? "secondary" : "ghost"}
                   size="icon-sm"
-                  className="shrink-0"
+                  className="shrink-0 rounded-full"
                   aria-label="Side question"
                   aria-pressed={sideQuestionOpen}
                   data-testid="side-question-trigger"
@@ -1973,12 +1982,28 @@ export function Composer({
             <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
               turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
               onCompact={() => onSend("/compact", [])} />
+            {!isNarrow && (
+              <WithTooltip label="Slash commands" keys={["/"]}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0 rounded-full"
+                  aria-label="Slash commands"
+                  data-testid="composer-slash-trigger"
+                  disabled={disabled}
+                  onClick={startSlash}
+                >
+                  <Slash className="size-3.5" />
+                </Button>
+              </WithTooltip>
+            )}
             {!isNarrow && (fileSource || mentioning) && (
               <WithTooltip label={mentioning ? "Mention a person or file" : "Mention a file"} keys={["@"]}>
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  className="shrink-0"
+                  className="shrink-0 rounded-full"
                   aria-label={mentioning ? "Mention a person or file" : "Mention a file"}
                   disabled={disabled}
                   onClick={startMention}
@@ -2025,6 +2050,7 @@ export function Composer({
               hasSnippets={snippets.length > 0}
               snippetsShortcut={snippetsShortcutHint}
               onOpenSnippets={() => setSnippetsOpen(true)}
+              onSlashCommand={startSlash}
               onMentionFile={fileSource ? startMention : undefined}
               onAttachFiles={() => void attach.chooseFiles()}
               onOpenAiEditor={showAiEditor && aiEditor ? () => setAiEditorOpen(true) : undefined}
@@ -2150,14 +2176,14 @@ export function Composer({
         </div>
       )}
       {switched && tab.requestedModel === switched.to && <ModelSwitchNotice model={labelOf(switched.to)} onUndo={undoSwitch} />}
-      {setupRunning && <div className="mt-1.5 px-2 text-2xs text-muted-foreground" role="status">Setup running</div>}
+      {setupRunning && <div className="mt-1.5 px-2 text-xs text-muted-foreground" role="status">Setup running</div>}
       {pendingNote && (
-        <div className="mt-1.5 px-2 text-2xs text-muted-foreground" role="status" data-testid="composer-settings-pending">
+        <div className="mt-1.5 px-2 text-xs text-muted-foreground" role="status" data-testid="composer-settings-pending">
           {pendingNote}
         </div>
       )}
       {settingsNote && (
-        <div className={cn("mt-1.5 px-2 text-2xs", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
+        <div className={cn("mt-1.5 px-2 text-xs", settingsNoteWarning ? "text-warning" : "text-muted-foreground")} role="status" data-testid="composer-settings-note">
           {settingsNote}
         </div>
       )}
@@ -2200,7 +2226,7 @@ function PermissionChip({ permissions: p, onOpen, microphone, planShortcut }: { 
         <Button
           variant="ghost"
           size="sm"
-          className={cn("shrink-0 gap-1.5 px-2", p.tone === "danger" ? "text-destructive" : p.tone === "plan" ? "text-info" : "text-muted-foreground")}
+          className={cn("shrink-0 gap-1.5 rounded-full border border-transparent px-2.5 hover:border-border-subtle hover:bg-surface-hover", p.tone === "danger" ? "text-destructive" : p.tone === "plan" ? "text-info" : "text-muted-foreground")}
           title={p.lock ?? `Permission mode: ${p.label}`}
           aria-label={`Permission mode: ${p.lock ?? p.label}`}
           data-testid="permission-mode"
@@ -2210,7 +2236,7 @@ function PermissionChip({ permissions: p, onOpen, microphone, planShortcut }: { 
           <ChevronDown className="size-3 text-faint" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[16rem]">
+      <DropdownMenuContent align="start" className="min-w-[16rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
         <DropdownMenuLabel>Permissions</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={p.picked ?? p.reported} onValueChange={p.onChoose}>
           {/* A mode set in the terminal that the picker does not offer is still the one in force. */}

@@ -16,6 +16,13 @@ import {
   WorkspaceDiffCard,
 } from "./TerminalxMcpCards";
 import { ArtifactPublishedCard } from "./ArtifactPublishedCard";
+import {
+  ManageSwarmToolCard,
+  swarmMcpToolName,
+  SwarmPostMessageCard,
+  SwarmReadBoardCard,
+  SwarmWaitCard,
+} from "./SwarmToolCards";
 
 const REGISTRY = new Map<string, ToolCardRenderer>();
 
@@ -48,6 +55,12 @@ export function resolveToolRenderer(call: ToolCall): ToolCardRenderer | null {
   const txTool = terminalxMcpToolName(call.name);
   if (txTool) {
     const mapped = getToolRenderer(`mcp__terminalx__${txTool}`);
+    if (mapped) return mapped;
+  }
+
+  const swarmTool = swarmMcpToolName(call.name);
+  if (swarmTool) {
+    const mapped = getToolRenderer(`mcp__terminalx__${swarmTool}`);
     if (mapped) return mapped;
   }
 
@@ -114,5 +127,10 @@ registerToolRenderer(["mcp__terminalx__open_browser_tab", "open_browser_tab"], O
 registerToolRenderer(["mcp__terminalx__ask_user_question", "ask_user_question"], AskUserQuestionCard);
 // Local artifact publish chat card (PRO-245).
 registerToolRenderer("terminalx.artifact.publish", ArtifactPublishedCard);
+// Swarm coordination MCP tool cards.
+registerToolRenderer(["mcp__terminalx__manage_swarm", "manage_swarm", "mcp__terminalx__swarm", "swarm"], ManageSwarmToolCard);
+registerToolRenderer(["mcp__terminalx__post_message", "post_message"], SwarmPostMessageCard);
+registerToolRenderer(["mcp__terminalx__read_board", "read_board"], SwarmReadBoardCard);
+registerToolRenderer(["mcp__terminalx__swarm_wait", "swarm_wait"], SwarmWaitCard);
 
 export type { ToolCardProps, ToolCardRenderer };
