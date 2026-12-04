@@ -77,7 +77,7 @@ struct Dispatch { epoch: String, lease: String, command: String, params: Value }
 pub(crate) fn receive(request: &ControlRequest, current: &super::client::AttachmentIdentity) -> Result<(String, Value), ControlError> {
     if request.command != "window.dispatch" { return Err(unavailable("Only registered window dispatch is accepted.")); }
     let dispatch: Dispatch = serde_json::from_value(request.params.clone()).map_err(|_| unavailable("Invalid window dispatch."))?;
-    if dispatch.epoch != current.epoch || dispatch.lease != current.lease || !(supported(&dispatch.command) || matches!(dispatch.command.as_str(), "environment.snapshot" | "agentKey.snapshot")) {
+    if dispatch.epoch != current.epoch || dispatch.lease != current.lease || !(supported(&dispatch.command) || matches!(dispatch.command.as_str(), "environment.snapshot" | "agentKey.snapshot" | "account.refresh")) {
         return Err(unavailable("This request does not belong to the current desktop attachment."));
     }
     Ok((dispatch.command,dispatch.params))
@@ -683,5 +683,27 @@ mod tests {
         assert_eq!(request.join().unwrap().unwrap_err().code,"desktop_unavailable");
         assert!(lifetime.window.call("browser.status",json!({})).is_err());
         assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn receive_accepts_account_refresh_and_rejects_unknown_internal_commands() {
+        let current = super::super::client::AttachmentIdentity {
+            epoch: "epoch-1".into(),
+            lease: "lease-1".into(),
+        };
+        let req = |command: &str| ControlRequest {
+            id: "req-1".into(),
+            token: String::new(),
+            command: "window.dispatch".into(),
+            params: json!({
+                "epoch": "epoch-1",
+                "lease": "lease-1",
+                "command": command,
+                "params": {},
+            }),
+        };
+        let (cmd, _) = receive(&req("account.refresh"), &current).expect("account.refresh should be accepted");
+        assert_eq!(cmd, "account.refresh");
+        assert!(receive(&req("account.unknown"), &current).is_err());
     }
 }

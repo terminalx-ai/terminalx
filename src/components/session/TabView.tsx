@@ -42,6 +42,8 @@ import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
+import { parseSwarmCommand } from "@/lib/swarmCommand";
+import { showRunView } from "@/lib/orchestration";
 import { sentMessages } from "@/components/chat/useComposerHistory";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
@@ -1523,6 +1525,7 @@ export function TabView({
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
             onAppSlashCommand: local && ptyFirst ? handleAppSlashCommand : undefined,
+            onSwarmCreated: local ? () => showRunView(session.id, true) : undefined,
             mentionExtras,
           }}
         />
@@ -1809,8 +1812,8 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
   const draft = useDraft(tabId);
   const liveFollowUps = usePrefs().followUps;
   const showSteer = canSteer && liveFollowUps !== "now";
-  // A /goal is checked as it is sent (PRO-380): it never goes as a steer, which would pass it to the agent as words.
-  const steerable = goalCommand(draft) === null;
+  // A /goal or /swarm is checked as it is sent: it never goes as a steer, which would pass it to the agent as words.
+  const steerable = goalCommand(draft) === null && parseSwarmCommand(draft) === null;
   return (
     <>
       {showSteer && draft.trim() && steerable && (

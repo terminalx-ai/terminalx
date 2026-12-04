@@ -4,6 +4,8 @@ import { recoveryOffer } from "@/lib/recovery";
 import type { PendingAsk } from "@/lib/transcript";
 import { PermissionCard, QuestionCard } from "@/components/chat/AskCards";
 import { PlanCard } from "@/components/chat/PlanCard";
+import { SecretRequestApproval } from "./SecretRequestApproval";
+import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { Button } from "@/components/ui/button";
 import type { ModelInfo } from "@/lib/api";
 import { modelOptionText } from "@/lib/models";
@@ -112,6 +114,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
         const aside = i === asks.length - 1 ? stop : null;
         return <div key={ask.requestId}>{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
           ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
+          : isSecretRequestAsk(ask)
+          ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={option => void onPermission(ask.requestId, option)} />
           : ask.kind === "permission"
           ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} aside={aside} onAnswer={option => void onPermission(ask.requestId, option)} />
           : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>;
@@ -134,6 +138,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     {accounts?.error && (kind === "usage_limit" || kind === "signed_out") && <p role="alert" className="mt-1 text-warning" data-testid="account-switch-error">{accounts.error}</p>}
     {asks.map(ask => <div key={ask.requestId} className="mt-2">{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
       ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
+      : isSecretRequestAsk(ask)
+      ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={option => void onPermission(ask.requestId, option)} />
       : ask.kind === "permission"
       ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} onAnswer={option => void onPermission(ask.requestId, option)} />
       : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>)}

@@ -1,0 +1,193 @@
+import { useState } from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TabEntry } from "@/types/session";
+import type { SwarmSnapshot } from "@/lib/swarmClient";
+
+const mockInvoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Kbd: ({ children }: { children: import("react").ReactNode }) => <kbd>{children}</kbd>,
+  KbdGroup: ({ keys }: { keys: string[] }) => <span>{keys.join("")}</span>,
+}));
+vi.mock("@/lib/models", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/models")>("@/lib/models");
+  return {
+    ...actual,
+    useModels: () => [{ id: "claude-sonnet-4-6", label: "Sonnet", harness: "claude", efforts: [], defaultEffort: null }],
+  };
+});
+
+import { Composer } from "./Composer";
+import {
+  consumePendingSwarmOpen,
+  getActiveSwarmId,
+  setActiveSwarmId,
+  SWARM_LAUNCHED_EVENT,
+} from "@/lib/swarmCommand";
+
+const tab: TabEntry = {
+  id: "tab-swarm-1",
+  title: "Claude",
+  harness: "claude",
+  model: "claude-sonnet-4-6",
+  permissionMode: "default",
+  status: "idle",
+  created: "2026-12-04T00:00:00Z",
+  modified: "2026-12-04T00:00:00Z",
+};
+
+function makeSnapshot(swarmId: string, goal: string): SwarmSnapshot {
+  return {
+    swarmId,
+    title: goal,
+    goal,
+    rootDir: "/repo",
+    workers: [
+      {
+        id: "coordinator",
+        name: "coordinator",
+        role: "Coordinator",
+        model: "claude-sonnet-4-6",
+        state: "working",
+        ownedSlice: goal,
+        machineTarget: { kind: "local", hostId: "local", label: "Local" },
+        workspaceMode: "inherit",
+        lastPostSeq: 0,
+      },
+    ],
+    threads: [{ id: "general", title: goal, status: "active", createdAt: "2026-12-04T00:00:00Z" }],
+    messages: [],
+    tasks: [],
+    lastReadSeq: 0,
+    createdAt: "2026-12-04T00:00:00Z",
+    updatedAt: "2026-12-04T00:00:00Z",
+  };
+}
+
+function SwarmComposerHarness({
+  onSend = vi.fn(),
+  onSwarmCreated = vi.fn(),
+  initialDraft = "",
+}: {
+  onSend?: () => void;
+  onSwarmCreated?: (snapshot: SwarmSnapshot) => void;
+  initialDraft?: string;
+}) {
+  const [draft, setDraft] = useState(initialDraft);
+  return (
+    <Composer
+      tab={tab}
+      cwd="/repo"
+      busy={false}
+      draft={draft}
+      onDraftChange={setDraft}
+      onSend={onSend}
+      onStop={vi.fn()}
+      onSetModel={vi.fn()}
+      onSetEffort={vi.fn()}
+      onSetMode={vi.fn()}
+      onSwarmCreated={onSwarmCreated}
+      richEditor={false}
+    />
+  );
+}
+
+beforeEach(() => {
+  mockInvoke.mockReset();
+  mockInvoke.mockResolvedValue(null);
+  setActiveSwarmId(null);
+  consumePendingSwarmOpen();
+});
+
+afterEach(() => {
+  cleanup();
+  setActiveSwarmId(null);
+  consumePendingSwarmOpen();
+});
+
+describe("Composer /swarm slash command wiring (PRO-616)", () => {
+  it("lists /swarm in the slash command palette and inserts /swarm on selection", async () => {
+    mockInvoke.mockResolvedValue([]);
+    render(<SwarmComposerHarness />);
+
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/sw", selectionStart: 3 } });
+
+    const option = await screen.findByRole("option", { name: /\/swarm/ });
+    expect(option).toBeTruthy();
+
+    fireEvent.mouseDown(option);
+    await waitFor(() => expect(box.value).toBe("/swarm "));
+  });
+
+  it("keeps bare /swarm or invalid --workers in composer with an inline alert", async () => {
+    const onSend = vi.fn();
+    const onSwarmCreated = vi.fn();
+    render(<SwarmComposerHarness onSend={onSend} onSwarmCreated={onSwarmCreated} />);
+
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/swarm", selectionStart: 6 } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Type a goal after /swarm");
+    expect(box.value).toBe("/swarm");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onSwarmCreated).not.toHaveBeenCalled();
+
+    fireEvent.change(box, { target: { value: "/swarm Ship it --workers 99", selectionStart: 25 } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("between 1 and 16");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("bootstraps a live swarm via swarm_create, emits callback + window event, and clears draft", async () => {
+    const snapshot = makeSnapshot("swarm-99", "Ship Phase 3");
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") return snapshot;
+      if (command === "swarm_add_worker") return snapshot.workers[0];
+      if (command === "swarm_get_snapshot") return snapshot;
+      return [];
+    });
+
+    const onSend = vi.fn();
+    const onSwarmCreated = vi.fn();
+    const launchedEvents: SwarmSnapshot[] = [];
+    const listener = (e: Event) => launchedEvents.push((e as CustomEvent<SwarmSnapshot>).detail);
+    window.addEventListener(SWARM_LAUNCHED_EVENT, listener);
+
+    try {
+      render(<SwarmComposerHarness onSend={onSend} onSwarmCreated={onSwarmCreated} />);
+      const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "/swarm Ship Phase 3 --workers 2", selectionStart: 29 } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => expect(onSwarmCreated).toHaveBeenCalledWith(snapshot));
+      expect(mockInvoke).toHaveBeenCalledWith("swarm_create", {
+        title: "Ship Phase 3",
+        goal: "Ship Phase 3",
+        rootDir: "/repo",
+      });
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "swarm_add_worker",
+        expect.objectContaining({ swarmId: "swarm-99", name: "worker-1" }),
+      );
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "swarm_add_worker",
+        expect.objectContaining({ swarmId: "swarm-99", name: "worker-2" }),
+      );
+      expect(onSend).not.toHaveBeenCalled();
+      expect(box.value).toBe("");
+      expect(getActiveSwarmId()).toBe("swarm-99");
+      expect(launchedEvents).toHaveLength(1);
+      expect(launchedEvents[0]?.swarmId).toBe("swarm-99");
+    } finally {
+      window.removeEventListener(SWARM_LAUNCHED_EVENT, listener);
+    }
+  });
+});

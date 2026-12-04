@@ -8,6 +8,8 @@ import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock } from "./TurnBlock";
 import { PermissionCard, QuestionCard } from "./AskCards";
 import { PlanCard } from "./PlanCard";
+import { SecretRequestApproval } from "@/components/session/SecretRequestApproval";
+import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { RaccoonRunner, RaccoonScene } from "@/components/raccoon/Raccoon";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
@@ -609,6 +611,13 @@ export const Chat = memo(function Chat({
                   onHandOff={onHandOffPlan}
                   onSavePlan={onSavePlan}
                   onLeavePlanMode={onLeavePlanMode}
+                />
+              ) : isSecretRequestAsk(ask) ? (
+                <SecretRequestApproval
+                  ask={ask}
+                  busy={answering}
+                  blockedReason={answerBlockedReason}
+                  onAnswer={(o) => onAnswerPermission(ask.requestId, o)}
                 />
               ) : ask.kind === "permission" ? (
                 <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => void onAnswerPermission(ask.requestId, o)} />

@@ -1,0 +1,107 @@
+# Self-hosted TerminalX runtime stack (PRO-619).
+#
+# Quickstart:
+#   docker compose -f infra/self-hosted/docker-compose.yml up -d
+#
+# With optional self-hosted Noise_NK relay:
+#   docker compose -f infra/self-hosted/docker-compose.yml --profile relay up -d
+
+services:
+  terminalx-serve:
+    image: ${TERMINALX_SERVE_IMAGE:-ghcr.io/terminalx/terminalx-serve:latest}
+    build:
+      context: ../..
+      dockerfile: infra/self-hosted/Dockerfile.serve
+    container_name: terminalx-serve
+    user: "10001:10001"
+    read_only: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/terminalx:rw,noexec,nosuid,size=256m,uid=10001,gid=10001
+      - /tmp:rw,noexec,nosuid,size=128m
+    environment:
+      TERMINALX_HOME: /var/lib/terminalx
+      HOME: /run/terminalx/home
+      TMPDIR: /run/terminalx/tmp
+      XDG_RUNTIME_DIR: /run/terminalx
+      RUST_LOG: ${RUST_LOG:-info}
+      # Optional: connect through a self-hosted Noise_NK relay endpoint.
+      TERMINALX_RELAY_ENDPOINT: ${TERMINALX_RELAY_ENDPOINT:-}
+      # Optional: 1Password Connect Server integration for zero-context secret injection.
+      OP_CONNECT_HOST: ${OP_CONNECT_HOST:-}
+      OP_CONNECT_TOKEN_FILE: ${OP_CONNECT_TOKEN_FILE:-}
+    command:
+      - --data-dir
+      - /var/lib/terminalx
+      - --idle-grace-seconds
+      - "${TERMINALX_IDLE_GRACE_SECONDS:-300}"
+    ports:
+      # Bind loopback by default; switch to LAN/Tailscale IP only when direct connections are enabled.
+      - "${TERMINALX_BIND_ADDR:-127.0.0.1}:6768:6768"
+    volumes:
+      - terminalx-data:/var/lib/terminalx
+      - ${TERMINALX_WORKSPACES_DIR:-./workspaces}:/workspaces
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/usr/local/bin/terminalx-serve --version >/dev/null 2>&1 && test -d /var/lib/terminalx && test -w /run/terminalx",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: ${TERMINALX_MEMORY_LIMIT:-2G}
+          pids: 512
+
+  # Optional self-hosted Noise_NK end-to-end encrypted relay (`--profile relay`).
+  # All client/host frames are encrypted end-to-end; the relay only forwards ciphertext.
+  noise-relay:
+    image: ${TERMINALX_NOISE_RELAY_IMAGE:-ghcr.io/terminalx/noise-nk-relay:latest}
+    profiles:
+      - relay
+    container_name: terminalx-noise-relay
+    user: "10001:10001"
+    read_only: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/noise-relay:rw,noexec,nosuid,size=64m,uid=10001,gid=10001
+    environment:
+      NOISE_NK_LISTEN_ADDR: "0.0.0.0:8443"
+      NOISE_NK_STATIC_KEY_FILE: /var/lib/noise-relay/static.key
+      NOISE_NK_HEALTH_ADDR: "127.0.0.1:8081"
+      RUST_LOG: ${RELAY_RUST_LOG:-info}
+    ports:
+      - "${TERMINALX_RELAY_PORT:-8443}:8443"
+    volumes:
+      - noise-relay-state:/var/lib/noise-relay
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "test -d /run/noise-relay && (exec 3<>/dev/tcp/127.0.0.1/8081) 2>/dev/null || exit 1",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 128
+
+volumes:
+  terminalx-data:
+  noise-relay-state:

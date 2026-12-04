@@ -153,6 +153,9 @@ mod media;
 mod media_types;
 mod attachments;
 pub mod artifacts;
+pub mod artifact_preview;
+pub mod enterprise_secrets;
+pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
 mod artifacts_commands;
 mod branch_overview;
@@ -275,6 +278,7 @@ mod native_menu;
 mod chat_windows;
 pub mod relay_e2ee;
 pub mod remote;
+pub mod workspace_rpc_uds;
 pub mod machine_account;
 pub mod machine_host;
 pub mod machine_wire;
@@ -295,10 +299,14 @@ mod recovery;
 mod reply_block;
 mod recovery_log;
 mod continuation;
+pub mod release_hardening;
+pub mod resident_agents;
 pub mod skills;
 mod skill_install;
 pub mod structured_chat;
+pub mod swarm_board;
 pub mod terminal_host;
+pub mod voice_duplex;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -530,6 +538,13 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| account::focus_main_window(app)));
     builder
         .manage(media::MediaServer::default())
+        .manage(artifact_preview::ArtifactPreviewRegistry::new())
+        .manage(Arc::new(remote_dev_proxy::RemoteDevProxyRegistry::new()))
+        .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
+        .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
+            let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
+            artifact_preview::handle_tauri_request(&registry, &request)
+        })
         .plugin(navigation_guard_plugin())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -593,6 +608,13 @@ pub fn run() {
             cloud_remote.watch_identity(app.handle().clone());
             account.configure(&app.config().identifier)?;
             account.attach_app(app.handle());
+            {
+                let emit_handle = app.handle().clone();
+                app.state::<Arc<swarm_board::SwarmManager>>()
+                    .set_event_sink(move |event| {
+                        let _ = emit_handle.emit(swarm_board::SWARM_BOARD_EVENT, &event);
+                    });
+            }
             pairing.configure(Arc::new(app.handle().clone()), app.path().app_log_dir().ok(), &app.config().identifier)?;
             app.state::<AppState>().keep_awake.start_monitor(app.handle().clone());
             // Pairing codes and approvals from this window prove it is the
@@ -1645,6 +1667,29 @@ pub fn run() {
             terminal_host::commands::save_terminal_snapshot,
             terminal_host::commands::load_terminal_snapshot,
             terminal_host::commands::delete_terminal_snapshot,
+            artifact_preview::register_artifact_preview,
+            artifact_preview::unregister_artifact_preview,
+            remote_dev_proxy::commands::start_remote_dev_proxy,
+            remote_dev_proxy::commands::stop_remote_dev_proxy,
+            remote_dev_proxy::commands::list_remote_dev_proxies,
+            resident_agents::commands::list_resident_personas,
+            resident_agents::commands::evaluate_resident_rotation,
+            resident_agents::commands::next_habit_occurrences,
+            swarm_board::commands::swarm_create,
+            swarm_board::commands::swarm_list,
+            swarm_board::commands::swarm_get_snapshot,
+            swarm_board::commands::swarm_add_worker,
+            swarm_board::commands::swarm_post_message,
+            swarm_board::commands::swarm_read_board,
+            swarm_board::commands::swarm_update_plan,
+            swarm_board::commands::swarm_update_member_state,
+            swarm_board::commands::swarm_kill_worker,
+            voice_duplex::commands::voice_model_status,
+            voice_duplex::commands::format_voice_speak_output,
+            enterprise_secrets::parse_op_secret_ref,
+            enterprise_secrets::evaluate_dpop_scope_narrowing,
+            release_hardening::commands::evaluate_release_rollout,
+            release_hardening::commands::plan_remote_update,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());

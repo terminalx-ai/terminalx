@@ -1,0 +1,479 @@
+/**
+ * Full-Duplex Voice Mode Composer Integration (PRO-617).
+ *
+ * Bridges `VoiceModeBar` and `createVoiceModeController` to:
+ * - Tauri commands `voice_model_status` and `format_voice_speak_output`
+ * - Browser SpeechRecognition + SpeechSynthesis playback with instant barge-in
+ * - Completed agent replies and `<speak>` tool/tag directives
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Radio } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { WithTooltip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
+import type { Turn } from "@/lib/transcript";
+import {
+  createVoiceModeController,
+  extractSpeakDirectives,
+  invokeFormatVoiceSpeakOutput,
+  invokeVoiceModelStatus,
+  sanitizeSpeechPreview,
+  toVoiceModelReadinessSummary,
+  type AgentToolCallLike,
+  type VoiceInputMode,
+  type VoiceModeController,
+  type VoiceModeState,
+} from "@/lib/voiceMode";
+import { VoiceModeBar } from "./VoiceModeBar";
+
+interface SpeechRecognitionAlternativeLike {
+  transcript?: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
+  0?: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex?: number;
+  results?: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error?: string;
+  message?: string;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onspeechstart: (() => void) | null;
+  onsoundstart: (() => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+function getSpeechSynthesis(): SpeechSynthesis | null {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  return window.speechSynthesis ?? null;
+}
+
+const BENIGN_SPEECH_ERRORS = new Set(["aborted", "no-speech"]);
+
+function latestCompletedAssistantReply(turns: readonly Turn[] | undefined): {
+  key: string;
+  text: string;
+} | null {
+  if (!turns || turns.length === 0) return null;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (!turn || turn.live) continue;
+    const text = turn.finalText?.trim();
+    if (text) {
+      return { key: `${turn.key}:${text.length}`, text };
+    }
+  }
+  return null;
+}
+
+export interface UseVoiceModeSessionOptions {
+  disabled?: boolean;
+  turns?: readonly Turn[];
+  modelsDir?: string | null;
+  onSubmitTranscript?: (transcript: string) => void;
+}
+
+export interface VoiceModeSession {
+  open: boolean;
+  state: VoiceModeState;
+  controller: VoiceModeController;
+  toggleOpen: () => void;
+  toggleActive: () => void;
+  toggleMute: () => void;
+  interrupt: () => void;
+  setInputMode: (mode: VoiceInputMode) => void;
+  pushToTalkDown: () => void;
+  pushToTalkUp: () => void;
+  refreshModelStatus: () => Promise<void>;
+  speakAgentReply: (text: string, toolCalls?: readonly AgentToolCallLike[]) => Promise<void>;
+}
+
+export function useVoiceModeSession({
+  disabled = false,
+  turns,
+  modelsDir = null,
+  onSubmitTranscript,
+}: UseVoiceModeSessionOptions = {}): VoiceModeSession {
+  const [open, setOpen] = useState(false);
+  const submitRef = useRef(onSubmitTranscript);
+  submitRef.current = onSubmitTranscript;
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const playbackCounterRef = useRef(0);
+  const lastSpokenReplyKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  const stopRecognition = useCallback(() => {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (!recognition) return;
+    recognition.onresult = null;
+    recognition.onspeechstart = null;
+    recognition.onsoundstart = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    try {
+      recognition.abort();
+    } catch {
+      try {
+        recognition.stop();
+      } catch {
+        // Ignore teardown errors when browser speech recognition is already stopped.
+      }
+    }
+  }, []);
+
+  const cancelBrowserTts = useCallback(() => {
+    try {
+      getSpeechSynthesis()?.cancel();
+    } catch {
+      // Ignore synthesis cancel errors in non-browser/jsdom environments.
+    }
+  }, []);
+
+  const controllerRef = useRef<VoiceModeController | null>(null);
+
+  const startRecognition = useCallback(() => {
+    const Ctor = getSpeechRecognitionCtor();
+    const controller = controllerRef.current;
+    if (!Ctor || !controller) return;
+
+    stopRecognition();
+    try {
+      const recognition = new Ctor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang =
+        typeof navigator !== "undefined" && navigator.language ? navigator.language : "en-US";
+
+      const handleSpeechOnset = () => {
+        const current = controller.getState();
+        if (!current.enabled || current.isMuted) return;
+        controller.handleUserSpeechOnset(1);
+      };
+      recognition.onspeechstart = handleSpeechOnset;
+      recognition.onsoundstart = handleSpeechOnset;
+
+      recognition.onresult = (event) => {
+        const results = event.results;
+        if (!results || results.length === 0) return;
+        let interim = "";
+        let finalText = "";
+        const startIndex = event.resultIndex ?? 0;
+        for (let i = startIndex; i < results.length; i += 1) {
+          const item = results[i];
+          const transcript = item?.[0]?.transcript?.trim() ?? "";
+          if (!transcript) continue;
+          if (item?.isFinal) {
+            finalText = finalText ? `${finalText} ${transcript}` : transcript;
+          } else {
+            interim = interim ? `${interim} ${transcript}` : transcript;
+          }
+        }
+        if (interim) {
+          controller.handleUserSpeechOnset(0.8);
+          controller.handleInterimTranscript(interim);
+        }
+        if (finalText) {
+          controller.handleFinalTranscript(finalText);
+        }
+      };
+
+      recognition.onerror = (event) => {
+        const code = event.error ?? "";
+        if (!code || BENIGN_SPEECH_ERRORS.has(code)) return;
+        controller.dispatch({
+          type: "SET_ERROR",
+          message: event.message || `Speech recognition error (${code})`,
+        });
+      };
+
+      recognition.onend = () => {
+        if (!mountedRef.current || recognitionRef.current !== recognition) return;
+        const current = controller.getState();
+        if (current.enabled && !current.isMuted && current.inputMode === "hands-free") {
+          try {
+            recognition.start();
+          } catch {
+            // Browser may reject immediate restart if mic was revoked.
+          }
+        }
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      // Gracefully keep controller active even if browser speech capture cannot start.
+    }
+  }, [stopRecognition]);
+
+  if (!controllerRef.current) {
+    controllerRef.current = createVoiceModeController({
+      onStartCapture: () => {
+        startRecognition();
+      },
+      onStopCapture: () => {
+        stopRecognition();
+      },
+      onCancelTts: () => {
+        cancelBrowserTts();
+      },
+      onSubmitTranscript: (transcript) => {
+        submitRef.current?.(transcript);
+      },
+      onSpeakChunk: (playbackId, text) => {
+        const synth = getSpeechSynthesis();
+        const Utterance =
+          typeof window !== "undefined"
+            ? (window as unknown as { SpeechSynthesisUtterance?: typeof SpeechSynthesisUtterance })
+                .SpeechSynthesisUtterance
+            : undefined;
+        if (!synth || !Utterance) {
+          return;
+        }
+        try {
+          const utterance = new Utterance(text);
+          utterance.onend = () => {
+            if (!mountedRef.current) return;
+            controllerRef.current?.handleTtsChunkFinished(playbackId);
+          };
+          utterance.onerror = () => {
+            if (!mountedRef.current) return;
+            controllerRef.current?.handleTtsChunkFinished(playbackId);
+          };
+          synth.speak(utterance);
+        } catch {
+          // Ignore synthesis playback failures in test/headless runtimes.
+        }
+      },
+    });
+  }
+
+  const controller = controllerRef.current;
+  const [state, setState] = useState<VoiceModeState>(() => controller.getState());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const unsubscribe = controller.subscribe(setState);
+    return () => {
+      mountedRef.current = false;
+      unsubscribe();
+      controller.stop();
+      stopRecognition();
+      cancelBrowserTts();
+    };
+  }, [controller, stopRecognition, cancelBrowserTts]);
+
+  useEffect(() => {
+    if (disabled && controller.getState().enabled) {
+      controller.stop();
+    }
+  }, [disabled, controller]);
+
+  const refreshModelStatus = useCallback(async () => {
+    try {
+      const readiness = await invokeVoiceModelStatus(modelsDir);
+      if (!mountedRef.current || !readiness || typeof readiness !== "object") return;
+      controller.dispatch({
+        type: "SET_MODEL_READINESS",
+        readiness: toVoiceModelReadinessSummary(readiness),
+      });
+    } catch {
+      // Keep OS Speech fallback when desktop voice model inspection is unavailable.
+    }
+  }, [controller, modelsDir]);
+
+  const speakAgentReply = useCallback(
+    async (text: string, toolCalls?: readonly AgentToolCallLike[]) => {
+      if (!controller.getState().enabled) return;
+      const directives = extractSpeakDirectives({ text, toolCalls });
+      let chunks: string[] = [];
+
+      if (directives.length > 0) {
+        chunks = directives.map((directive) => directive.text).filter(Boolean);
+      } else {
+        try {
+          const formatted = await invokeFormatVoiceSpeakOutput(text);
+          if (formatted && Array.isArray(formatted.chunks) && formatted.chunks.length > 0) {
+            chunks = formatted.chunks;
+          } else if (formatted?.spokenText?.trim()) {
+            chunks = [formatted.spokenText.trim()];
+          }
+        } catch {
+          // Fall back to lightweight client-side speech preview sanitizer.
+        }
+        if (chunks.length === 0) {
+          const preview = sanitizeSpeechPreview(text);
+          if (preview) chunks = [preview];
+        }
+      }
+
+      if (!mountedRef.current || !controller.getState().enabled || chunks.length === 0) return;
+      playbackCounterRef.current += 1;
+      controller.handleAgentSpeak(`voice-tts-${playbackCounterRef.current}`, chunks);
+    },
+    [controller],
+  );
+
+  // Automatically speak newly completed assistant turns while Voice Mode is active.
+  useEffect(() => {
+    if (!state.enabled) {
+      lastSpokenReplyKeyRef.current = null;
+      return;
+    }
+    const latest = latestCompletedAssistantReply(turns);
+    if (!latest) return;
+    if (lastSpokenReplyKeyRef.current === null) {
+      lastSpokenReplyKeyRef.current = latest.key;
+      return;
+    }
+    if (latest.key === lastSpokenReplyKeyRef.current) return;
+    lastSpokenReplyKeyRef.current = latest.key;
+    void speakAgentReply(latest.text);
+  }, [turns, state.enabled, speakAgentReply]);
+
+  const toggleActive = useCallback(() => {
+    if (disabled) return;
+    const current = controller.getState();
+    if (current.enabled) {
+      controller.stop();
+    } else {
+      setOpen(true);
+      controller.start();
+      void refreshModelStatus();
+    }
+  }, [disabled, controller, refreshModelStatus]);
+
+  const toggleOpen = useCallback(() => {
+    if (disabled) return;
+    setOpen((wasOpen) => {
+      if (wasOpen) {
+        if (controller.getState().enabled) {
+          controller.stop();
+        }
+        return false;
+      }
+      if (!controller.getState().enabled) {
+        controller.start();
+        void refreshModelStatus();
+      }
+      return true;
+    });
+  }, [disabled, controller, refreshModelStatus]);
+
+  const toggleMute = useCallback(() => {
+    const next = controller.toggleMute();
+    if (next.isMuted) {
+      stopRecognition();
+    } else if (next.enabled) {
+      startRecognition();
+    }
+  }, [controller, startRecognition, stopRecognition]);
+
+  const interrupt = useCallback(() => {
+    controller.interrupt(true);
+  }, [controller]);
+
+  const setInputMode = useCallback(
+    (mode: VoiceInputMode) => {
+      controller.setInputMode(mode);
+    },
+    [controller],
+  );
+
+  const pushToTalkDown = useCallback(() => {
+    controller.pushToTalkDown();
+  }, [controller]);
+
+  const pushToTalkUp = useCallback(() => {
+    controller.pushToTalkUp();
+  }, [controller]);
+
+  return {
+    open,
+    state,
+    controller,
+    toggleOpen,
+    toggleActive,
+    toggleMute,
+    interrupt,
+    setInputMode,
+    pushToTalkDown,
+    pushToTalkUp,
+    refreshModelStatus,
+    speakAgentReply,
+  };
+}
+
+export function VoiceModeToggleButton({
+  session,
+  disabled = false,
+}: {
+  session: VoiceModeSession;
+  disabled?: boolean;
+}) {
+  const active = session.state.enabled;
+  return (
+    <WithTooltip label={active ? "End full-duplex voice mode" : "Full-duplex voice mode"}>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        disabled={disabled}
+        aria-pressed={active}
+        aria-label={active ? "End voice mode" : "Toggle full-duplex voice mode"}
+        data-testid="composer-voice-mode-toggle"
+        className={cn(
+          active
+            ? "bg-accent/15 text-accent hover:bg-accent/20 hover:text-accent"
+            : "text-muted-foreground hover:text-foreground",
+        )}
+        onClick={session.toggleOpen}
+      >
+        <Radio className="size-3.5" aria-hidden="true" />
+      </Button>
+    </WithTooltip>
+  );
+}
+
+export function VoiceModeTray({ session }: { session: VoiceModeSession }) {
+  if (!session.open && !session.state.enabled) return null;
+  return (
+    <VoiceModeBar
+      state={session.state}
+      onToggleActive={session.toggleActive}
+      onToggleMute={session.toggleMute}
+      onInterrupt={session.interrupt}
+      onChangeInputMode={session.setInputMode}
+      onPushToTalkDown={session.pushToTalkDown}
+      onPushToTalkUp={session.pushToTalkUp}
+      className="mb-2"
+    />
+  );
+}

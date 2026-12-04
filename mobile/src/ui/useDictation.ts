@@ -9,6 +9,11 @@ const quiet = () => Array<number>(WAVE_LENGTH).fill(0);
 /** Errors that mean only that nothing more was heard, or that the reader stopped it. */
 const QUIET = new Set(["aborted", "no-speech", "speech-timeout"]);
 
+export interface UseDictationOptions {
+  /** Optional listener receiving normalized `[0, 1]` mic loudness readings (e.g. for two-way voice barge-in). */
+  onVolumeLevel?: (level: number) => void;
+}
+
 /**
  * Whether the phone can dictate. An Android phone may have no speech recognition service at all (none
  * installed, or turned off), where the Mic would only ever fail: it is not offered there. iOS always has one.
@@ -23,7 +28,7 @@ export function recognitionAvailable(os: string = Platform.OS): boolean {
  * phone's language, with words arriving as they are said. `onText` is given
  * all that was said since `start`, to set after what was already typed.
  */
-export function useDictation(onText: (said: string) => void) {
+export function useDictation(onText: (said: string) => void, options?: UseDictationOptions) {
   const [available] = useState(() => recognitionAvailable());
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +36,8 @@ export function useDictation(onText: (said: string) => void) {
   const [levels, setLevels] = useState<number[]>(quiet);
   const deliver = useRef(onText);
   useEffect(() => { deliver.current = onText; });
+  const volumeObserver = useRef(options?.onVolumeLevel);
+  useEffect(() => { volumeObserver.current = options?.onVolumeLevel; });
   // What was said and settled so far: iOS may settle a long dictation a sentence at a time, each result only the newest.
   const settled = useRef("");
   // Cancelled or sent, a result still on its way is not wanted.
@@ -45,6 +52,7 @@ export function useDictation(onText: (said: string) => void) {
   useSpeechRecognitionEvent("volumechange", (event) => {
     const level = Math.max(0, Math.min(1, event.value / 10));
     setLevels((current) => [...current.slice(1), level]);
+    volumeObserver.current?.(level);
   });
   useSpeechRecognitionEvent("end", () => { setListening(false); setLevels(quiet()); });
   useSpeechRecognitionEvent("error", (event) => {

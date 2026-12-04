@@ -2,10 +2,11 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Globe, Plus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, type BrowserPage } from "@/lib/api";
 import { bootBrowser, closeBrowserPage, focusBrowserPage, openBrowserPage, pagesFor, useBrowser } from "@/lib/browser";
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
+import { isArtifactPreviewUrl } from "@/lib/remoteDevProxy";
 import { BrowserView } from "./BrowserView";
 
 /**
@@ -18,7 +19,8 @@ import { BrowserView } from "./BrowserView";
  */
 export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cwd: string; active: boolean }) {
   const state = useBrowser();
-  const pages = pagesFor(state.pages, cwd);
+  const [artifactPages, setArtifactPages] = useState<BrowserPage[]>([]);
+  const pages = [...pagesFor(state.pages, cwd), ...artifactPages];
   const [picked, setPicked] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
@@ -33,8 +35,37 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
   const opened = (id: string) => {
     setPicked(id);
     setAdding(false);
+    if (artifactPages.some((p) => p.id === id)) return;
     // The agent's "current page" follows the reader's pick, so both mean the same page.
     void focusBrowserPage(id).catch((e) => showError("Switch browser page", e));
+  };
+
+  const openArtifact = (url: string) => {
+    const id = `artifact:${Date.now()}`;
+    const entry: BrowserPage = {
+      id,
+      browserPageId: id,
+      profileId: "artifact",
+      tabId: id,
+      url,
+      title: hostOf(url) || "Artifact preview",
+      workspacePath: cwd,
+      created: new Date().toISOString(),
+      active: true,
+      index: pages.length,
+    };
+    setArtifactPages((prev) => [...prev, entry]);
+    setPicked(id);
+    setAdding(false);
+  };
+
+  const closePage = (p: BrowserPage) => {
+    if (artifactPages.some((a) => a.id === p.id)) {
+      setArtifactPages((prev) => prev.filter((a) => a.id !== p.id));
+      if (picked === p.id) setPicked(null);
+      return;
+    }
+    void closeBrowserPage(sessionId, p.id).catch((e) => showError("Close browser page", e));
   };
 
   return (
@@ -61,7 +92,7 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
                   type="button"
                   aria-label={`Close ${p.title || p.url}`}
                   className="flex size-4 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-                  onClick={() => void closeBrowserPage(sessionId, p.id).catch((e) => showError("Close browser page", e))}
+                  onClick={() => closePage(p)}
                 >
                   <X className="size-3" />
                 </button>
@@ -77,7 +108,7 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
       )}
       <div className="min-h-0 flex-1">
         {showStart ? (
-          <StartPage cwd={cwd} onOpened={opened} onCancel={pages.length ? () => setAdding(false) : undefined} />
+          <StartPage cwd={cwd} onOpened={opened} onOpenArtifact={openArtifact} onCancel={pages.length ? () => setAdding(false) : undefined} />
         ) : (
           page && <BrowserView key={page.id} session={{ id: sessionId }} page={page} active={active} compact />
         )}
@@ -96,7 +127,7 @@ function hostOf(url: string): string {
 }
 
 /** No page yet (or a new one): an address, and what this browser is. */
-function StartPage({ cwd, onOpened, onCancel }: { cwd: string; onOpened: (id: string) => void; onCancel?: () => void }) {
+function StartPage({ cwd, onOpened, onOpenArtifact, onCancel }: { cwd: string; onOpened: (id: string) => void; onOpenArtifact?: (url: string) => void; onCancel?: () => void }) {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,6 +136,10 @@ function StartPage({ cwd, onOpened, onCancel }: { cwd: string; onOpened: (id: st
     event.preventDefault();
     const target = url.trim();
     if (!target || busy) return;
+    if (isArtifactPreviewUrl(target) && onOpenArtifact) {
+      onOpenArtifact(target);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
