@@ -66,7 +66,7 @@ export interface SwarmHostStats {
   busy: boolean;
   toolEvents: number;
   toolFailures: number;
-  errors: number;
+  errors: number | string[];
 }
 
 export type SwarmMachineKind = "local" | "ssh" | "cloud-vm";
@@ -186,6 +186,7 @@ const DONE_MARKER_RE = /(?:^|\s)\[done\](?:\s|$)/i;
 
 /** Normalize a worker handle by trimming whitespace, stripping leading `@`, and lowercasing. */
 export function normalizeHandle(raw: string): string {
+  if (typeof raw !== "string") return "";
   return raw.trim().replace(/^@+/, "").toLowerCase();
 }
 

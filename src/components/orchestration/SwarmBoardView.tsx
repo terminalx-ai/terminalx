@@ -578,14 +578,21 @@ export function SwarmBoardView({
                 {effectiveHostStats.toolFailures} failed
               </span>
             )}
-            {effectiveHostStats.errors > 0 && (
-              <span
-                data-testid="swarm-host-errors"
-                className="inline-flex items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive tabular-nums"
-              >
-                {effectiveHostStats.errors} err
-              </span>
-            )}
+            {(() => {
+              const errList = Array.isArray(effectiveHostStats.errors) ? effectiveHostStats.errors : [];
+              const errCount = Array.isArray(effectiveHostStats.errors)
+                ? errList.length
+                : effectiveHostStats.errors;
+              return errCount > 0 ? (
+                <span
+                  data-testid="swarm-host-errors"
+                  title={errList.length > 0 ? errList.join("\n") : undefined}
+                  className="inline-flex items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive tabular-nums"
+                >
+                  {errCount} err
+                </span>
+              ) : null;
+            })()}
           </div>
         )}
 
