@@ -334,12 +334,15 @@ describe("issue session targets", () => {
     expect(screen.getByDisplayValue("terminalx-ai/raccoon")).toBeTruthy();
     expect(screen.getByDisplayValue("label:raccoon")).toBeTruthy();
     expect(await screen.findByText("2 matching issues")).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const modal = screen.getByTestId("automation-editor-modal");
+    expect(modal.getAttribute("role")).toBe("dialog");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Start session" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Back to issues" }));
     expect(await screen.findByRole("button", { name: /#11Fix login timeout/ })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "New automation" })).toBeNull();
+    expect(screen.queryByTestId("automation-editor-modal")).toBeNull();
   });
 
   it("opens the saved automation detail after creating from an issue", async () => {
