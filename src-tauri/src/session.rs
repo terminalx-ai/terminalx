@@ -1764,6 +1764,9 @@ pub struct SessionManager {
     /// Tabs that already attempted an automatic fresh-session fallback after a
     /// corrupted `--resume` crashed on startup (bounded to one retry per tab).
     resume_fallback_tried: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Live Swarm host runtime (PRO-623), lazily opened on first Swarm access
+    /// or eagerly initialized by the headless/local runtime on boot.
+    swarm_host: Arc<std::sync::OnceLock<Arc<crate::swarm_host::SwarmHost>>>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -2514,6 +2517,7 @@ impl SessionManager {
             checkpoint_worker: Arc::new(crate::checkpoint_worker::CheckpointWorker::new()),
             semantic_screens: Arc::default(),
             resume_fallback_tried: Arc::default(),
+            swarm_host: Arc::new(std::sync::OnceLock::new()),
         };
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
@@ -4086,6 +4090,29 @@ impl SessionManager {
     pub fn turn_open(&self, session_id: &str, tab_id: &str) -> bool {
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
         runtime.is_some_and(|runtime| runtime.lock().unwrap().turn_open)
+    }
+
+    /// Whether the tab is currently busy (open turn, pending asks, or queued prompts).
+    pub fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
+        !self.pipeline_idle(session_id, tab_id)
+    }
+
+    /// Access (or lazily open) this runtime's live [`SwarmHost`](crate::swarm_host::SwarmHost).
+    pub fn swarm_host(&self) -> Arc<crate::swarm_host::SwarmHost> {
+        self.swarm_host
+            .get_or_init(|| crate::swarm_host::SwarmHost::open_for_session_manager(self.clone()))
+            .clone()
+    }
+
+    /// Return the live [`SwarmHost`] if it has already been initialized on this manager.
+    pub fn swarm_host_if_loaded(&self) -> Option<Arc<crate::swarm_host::SwarmHost>> {
+        self.swarm_host.get().cloned()
+    }
+
+    /// Install an explicit [`SwarmHost`] (primarily for isolated tests).
+    #[allow(dead_code)]
+    pub fn set_swarm_host(&self, host: Arc<crate::swarm_host::SwarmHost>) -> bool {
+        self.swarm_host.set(host).is_ok()
     }
 
     /// A pipeline may borrow a checkout only after all accepted or queued
@@ -10622,6 +10649,10 @@ impl SessionManager {
         rt.automation_completions_in_flight += 1;
         let completion = AutomationCompletionGuard(rt_arc.clone());
         drop(rt);
+        let swarm_err = match &result {
+            Ok(_) => None,
+            Err(kind) => Some(kind.message()),
+        };
         match result {
             Ok(final_message) => {
                 if let Some(watch) = watch { watch.lock().unwrap().automation_turn_completed(started, finished, final_message.as_deref()); }
@@ -10630,6 +10661,7 @@ impl SessionManager {
             Err(kind) => self.observer.automation_failed(&session, &tab, kind.message()),
         }
         drop(completion);
+        crate::swarm_host::on_turn_completed(self, &session, &tab, swarm_err);
         self.restart_if_due(rt_arc, &session, &tab, tail.as_deref());
     }
 
@@ -11641,6 +11673,19 @@ impl SessionManager {
         let main = subagent.is_none();
         let sign_in_refused = main && matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
         let worked = main && matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
+        let swarm_turn_err = if main {
+            match &payload {
+                Payload::TurnCompleted { status: TurnStatus::Error, detail, .. } => {
+                    Some(detail.clone().unwrap_or_else(|| "turn failed".to_string()))
+                }
+                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
+                    Some(detail.clone().unwrap_or_else(|| "authentication failed".to_string()))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.publish_event_with_checkpoint(rt, payload, subagent, None, observed);
         if main && is_boundary {
             // Whether it moves to another account before its next prompt (#981).
@@ -11692,6 +11737,9 @@ impl SessionManager {
             if self.drain_provider_queue(rt) { return; }
             self.set_status(rt, if rt.recovery.is_some() { TabStatus::Waiting } else if aborted { TabStatus::Idle } else { TabStatus::Completed });
             if main && (worked || (aborted && rt.held_queue.next.is_some())) { self.schedule_held(rt); }
+            if main && !matches!(rt.engine, Engine::Cli(_)) {
+                crate::swarm_host::on_turn_completed(self, &rt.session_id, &rt.tab_id, swarm_turn_err.as_deref());
+            }
         }
     }
 

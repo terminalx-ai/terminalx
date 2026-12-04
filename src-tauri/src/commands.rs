@@ -8595,6 +8595,15 @@ pub struct OrchestratorPatch {
     /// Take every override away: "Reset to defaults".
     #[serde(default)]
     reset_routing: bool,
+    /// Swarm defaults (PRO-624); app-wide only.
+    #[serde(default, deserialize_with = "given")]
+    swarm_coordinator_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_worker_model: Option<Option<String>>,
+    #[serde(default)]
+    swarm_workspace_mode: Option<String>,
+    #[serde(default)]
+    swarm_max_members: Option<u32>,
 }
 
 /// A field that is present, even as `null`, is `Some`: absent is "leave it".
@@ -8654,6 +8663,23 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             return Err(format!("Workers cannot run in {mode}."));
         }
     }
+    if let Some(mode) = &patch.swarm_workspace_mode {
+        if !crate::store::settings::SWARM_WORKSPACE_MODES.contains(&mode.as_str()) {
+            return Err(format!(
+                "Swarm worker workspace mode must be one of {}, not {mode}.",
+                crate::store::settings::SWARM_WORKSPACE_MODES.join(", ")
+            ));
+        }
+    }
+    if let Some(max_members) = patch.swarm_max_members {
+        if !crate::store::settings::valid_swarm_max_members(max_members) {
+            return Err(format!(
+                "Max swarm members must be from {} to {}, not {max_members}.",
+                crate::store::settings::MIN_SWARM_MAX_MEMBERS,
+                crate::store::settings::MAX_SWARM_MAX_MEMBERS,
+            ));
+        }
+    }
     // Every cell is checked before anything is stored.
     use crate::orchestration::routing::{default_route, Route, AGENTS, KINDS};
     let mut cells: Vec<(&str, &str, Option<Route>)> = Vec::new();
@@ -8691,6 +8717,13 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             if patch.reask_verifier.is_some() || patch.accept_base_failures.is_some() || patch.lead_when_ladder_ends.is_some() || patch.resume_after_reset.is_some() || patch.lead_takes_over.is_some() {
                 return Err("What a run decides on its own, and whether the lead takes blocked pieces over, are set for the whole app, not for one project.".into());
             }
+            if patch.swarm_coordinator_model.is_some()
+                || patch.swarm_worker_model.is_some()
+                || patch.swarm_workspace_mode.is_some()
+                || patch.swarm_max_members.is_some()
+            {
+                return Err("Swarm defaults are set for the whole app, not for one project.".into());
+            }
             if let Some(value) = patch.review_diff_lines { project.review_diff_lines = value; }
             if let Some(value) = patch.tries_per_piece { project.tries_per_piece = value; }
             if let Some(value) = patch.effort_ceiling { project.effort_ceiling = value; }
@@ -8719,6 +8752,20 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             if let Some(value) = patch.lead_when_ladder_ends { orchestrator.lead_when_ladder_ends = value; }
             if let Some(value) = patch.resume_after_reset { orchestrator.resume_after_reset = value; }
             if let Some(value) = patch.lead_takes_over { orchestrator.lead_takes_over = value; }
+            if let Some(value) = patch.swarm_coordinator_model {
+                orchestrator.swarm_coordinator_model = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_worker_model {
+                orchestrator.swarm_worker_model = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_workspace_mode { orchestrator.swarm_workspace_mode = value; }
+            if let Some(value) = patch.swarm_max_members { orchestrator.swarm_max_members = value; }
         }
     }
     store::settings::save(&settings).map_err(err)?;

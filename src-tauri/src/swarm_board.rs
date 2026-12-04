@@ -3322,6 +3322,9 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path)
 pub mod commands {
     use std::sync::Arc;
 
+    use serde::de::DeserializeOwned;
+    use serde_json::{json, Value};
+
     use super::{
         normalize_channel, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
         SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
@@ -3329,8 +3332,36 @@ pub mod commands {
         SwarmWorkspaceMode,
     };
 
+    /// Route a swarm command through the attached local runtime's live [`crate::swarm_host::SwarmHost`]
+    /// when available (so UI actions share state with MCP tools, spawn real child tabs, cancel turns on
+    /// kill, and pump wakes), falling back to the desktop [`SwarmManager`] when detached.
+    async fn run_or_fallback<T, F>(
+        app_state: tauri::State<'_, crate::AppState>,
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        operation: &'static str,
+        params: Value,
+        fallback: F,
+    ) -> Result<T, String>
+    where
+        T: DeserializeOwned + Send + 'static,
+        F: FnOnce(Arc<SwarmManager>) -> anyhow::Result<T> + Send + 'static,
+    {
+        let sessions = app_state.sessions().ok();
+        let mgr = manager.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(sessions) = sessions {
+                return sessions.swarm(operation, params).map_err(|e| format!("{e:#}"));
+            }
+            fallback(mgr).map_err(|e| format!("{e:#}"))
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))?
+    }
+
     #[tauri::command]
-    pub fn swarm_create(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn swarm_create(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         title: String,
         goal: String,
@@ -3339,54 +3370,75 @@ pub mod commands {
         session_id: Option<String>,
         tab_id: Option<String>,
     ) -> Result<SwarmSnapshot, String> {
-        let sid = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let tid = tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let res = match (sid, tid) {
-            (Some(s), Some(t)) => {
-                manager.register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
+        let params = json!({
+            "title": title,
+            "goal": goal,
+            "rootDir": root_dir,
+            "coordinatorModel": coordinator_model,
+            "sessionId": session_id,
+            "tabId": tab_id,
+        });
+        run_or_fallback(app_state, manager, "create", params, move |mgr| {
+            let sid = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let tid = tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            match (sid, tid) {
+                (Some(s), Some(t)) => {
+                    mgr.register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
+                }
+                _ => mgr.create_swarm_with_options(
+                    title,
+                    goal,
+                    root_dir,
+                    coordinator_model,
+                    session_id,
+                    tab_id,
+                ),
             }
-            _ => manager.create_swarm_with_options(
-                title,
-                goal,
-                root_dir,
-                coordinator_model,
-                session_id,
-                tab_id,
-            ),
-        };
-        res.map_err(|e| format!("{e:#}"))
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_list(
+    pub async fn swarm_list(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
     ) -> Result<Vec<SwarmSummary>, String> {
-        Ok(manager.list_swarms())
+        run_or_fallback(app_state, manager, "list", json!({}), move |mgr| {
+            Ok(mgr.list_swarms())
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_get_snapshot(
+    pub async fn swarm_get_snapshot(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
     ) -> Result<SwarmSnapshot, String> {
-        manager
-            .get_swarm_snapshot(&swarm_id)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({ "swarmId": swarm_id });
+        run_or_fallback(app_state, manager, "getSnapshot", params, move |mgr| {
+            mgr.get_swarm_snapshot(&swarm_id)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_get(
+    pub async fn swarm_get(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
     ) -> Result<SwarmSnapshot, String> {
-        manager
-            .get_swarm_snapshot(&swarm_id)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({ "swarmId": swarm_id });
+        run_or_fallback(app_state, manager, "get", params, move |mgr| {
+            mgr.get_swarm_snapshot(&swarm_id)
+        })
+        .await
     }
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
-    pub fn swarm_add_worker(
+    pub async fn swarm_add_worker(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
@@ -3400,8 +3452,21 @@ pub mod commands {
         session_id: Option<String>,
         tab_id: Option<String>,
     ) -> Result<SwarmMember, String> {
-        let mut member = manager
-            .add_worker_with_options(
+        let params = json!({
+            "swarmId": swarm_id,
+            "name": name,
+            "role": role,
+            "model": model,
+            "workspaceMode": workspace_mode,
+            "brief": brief,
+            "machineTarget": machine_target,
+            "ownedSlice": owned_slice,
+            "threadId": thread_id,
+            "sessionId": session_id,
+            "tabId": tab_id,
+        });
+        run_or_fallback(app_state, manager, "addWorker", params, move |mgr| {
+            let mut member = mgr.add_worker_with_options(
                 &swarm_id,
                 name,
                 role.unwrap_or_default(),
@@ -3411,34 +3476,41 @@ pub mod commands {
                 machine_target,
                 owned_slice,
                 thread_id,
-            )
-            .map_err(|e| format!("{e:#}"))?;
-        if let (Some(sid), Some(tid)) = (
-            session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        ) {
-            member = manager
-                .bind_member_tab(&swarm_id, &member.name, sid, tid)
-                .map_err(|e| format!("{e:#}"))?;
-        }
-        Ok(member)
+            )?;
+            if let (Some(sid), Some(tid)) = (
+                session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                member = mgr.bind_member_tab(&swarm_id, &member.name, sid, tid)?;
+            }
+            Ok(member)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_switch_model(
+    pub async fn swarm_switch_model(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
         model: Option<String>,
     ) -> Result<SwarmMember, String> {
-        manager
-            .switch_model(&swarm_id, &name, model)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({
+            "swarmId": swarm_id,
+            "name": name,
+            "model": model,
+        });
+        run_or_fallback(app_state, manager, "switchModel", params, move |mgr| {
+            mgr.switch_model(&swarm_id, &name, model)
+        })
+        .await
     }
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
-    pub fn swarm_post_message(
+    pub async fn swarm_post_message(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         author: String,
@@ -3448,8 +3520,17 @@ pub mod commands {
         tags: Option<Vec<String>>,
         channel: Option<String>,
     ) -> Result<SwarmBoardMessage, String> {
-        manager
-            .post_message_with_options(
+        let params = json!({
+            "swarmId": swarm_id,
+            "author": author,
+            "text": text,
+            "threadId": thread_id,
+            "replyToSeq": reply_to_seq,
+            "tags": tags,
+            "channel": channel,
+        });
+        run_or_fallback(app_state, manager, "postMessage", params, move |mgr| {
+            mgr.post_message_with_options(
                 &swarm_id,
                 author,
                 text,
@@ -3461,11 +3542,14 @@ pub mod commands {
                     is_control: false,
                 },
             )
-            .map_err(|e| format!("{e:#}"))
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_read_board(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn swarm_read_board(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         since: Option<u64>,
@@ -3474,108 +3558,159 @@ pub mod commands {
         member: Option<String>,
         channel: Option<String>,
     ) -> Result<Vec<SwarmBoardMessage>, String> {
-        let mut messages = match (member.as_deref().map(str::trim).filter(|s| !s.is_empty()), seqs.as_deref()) {
-            (Some(m), None) => manager
-                .read_for_member(&swarm_id, m, since.unwrap_or(0), limit)
-                .map(|r| r.messages)
-                .map_err(|e| format!("{e:#}"))?,
-            _ => manager
-                .read_board(&swarm_id, since, limit, seqs.as_deref())
-                .map_err(|e| format!("{e:#}"))?,
-        };
-        if let Some(ch) = channel
-            .as_deref()
-            .map(normalize_channel)
-            .filter(|c| !c.is_empty())
-        {
-            messages.retain(|msg| {
-                msg.channel
-                    .as_deref()
-                    .map(normalize_channel)
-                    .as_deref()
-                    == Some(ch.as_str())
-            });
-        }
-        Ok(messages)
+        let params = json!({
+            "swarmId": swarm_id,
+            "since": since,
+            "limit": limit,
+            "seqs": seqs,
+            "member": member,
+            "channel": channel,
+        });
+        run_or_fallback(app_state, manager, "readBoard", params, move |mgr| {
+            let mut messages = match (
+                member.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                seqs.as_deref(),
+            ) {
+                (Some(m), None) => mgr
+                    .read_for_member(&swarm_id, m, since.unwrap_or(0), limit)?
+                    .messages,
+                _ => mgr.read_board(&swarm_id, since, limit, seqs.as_deref())?,
+            };
+            if let Some(ch) = channel
+                .as_deref()
+                .map(normalize_channel)
+                .filter(|c| !c.is_empty())
+            {
+                messages.retain(|msg| {
+                    msg.channel
+                        .as_deref()
+                        .map(normalize_channel)
+                        .as_deref()
+                        == Some(ch.as_str())
+                });
+            }
+            Ok(messages)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_mark_read(
+    pub async fn swarm_mark_read(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         up_to_seq: Option<u64>,
         member: Option<String>,
     ) -> Result<u64, String> {
-        manager
-            .mark_read(&swarm_id, up_to_seq, member.as_deref())
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({
+            "swarmId": swarm_id,
+            "upToSeq": up_to_seq,
+            "member": member,
+        });
+        run_or_fallback(app_state, manager, "markRead", params, move |mgr| {
+            mgr.mark_read(&swarm_id, up_to_seq, member.as_deref())
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_update_plan(
+    pub async fn swarm_update_plan(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         goal: Option<String>,
         tasks: Option<Vec<SwarmPlanTask>>,
         threads: Option<Vec<SwarmThread>>,
     ) -> Result<SwarmPlan, String> {
-        manager
-            .update_plan(&swarm_id, goal, tasks, threads)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({
+            "swarmId": swarm_id,
+            "goal": goal,
+            "tasks": tasks,
+            "threads": threads,
+        });
+        run_or_fallback(app_state, manager, "updatePlan", params, move |mgr| {
+            mgr.update_plan(&swarm_id, goal, tasks, threads)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_update_member_state(
+    pub async fn swarm_update_member_state(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
         state: SwarmMemberState,
     ) -> Result<SwarmMember, String> {
-        manager
-            .update_member_state(&swarm_id, &name, state)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({
+            "swarmId": swarm_id,
+            "name": name,
+            "state": state,
+        });
+        run_or_fallback(app_state, manager, "updateMemberState", params, move |mgr| {
+            mgr.update_member_state(&swarm_id, &name, state)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_kill_worker(
+    pub async fn swarm_kill_worker(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
     ) -> Result<SwarmMember, String> {
-        manager
-            .kill_worker(&swarm_id, &name)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({
+            "swarmId": swarm_id,
+            "name": name,
+        });
+        run_or_fallback(app_state, manager, "killWorker", params, move |mgr| {
+            mgr.kill_worker(&swarm_id, &name)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_publish_overview(
+    pub async fn swarm_publish_overview(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         overview: SwarmOverviewInput,
     ) -> Result<PublishedSwarmOverview, String> {
-        manager
-            .publish_overview(&swarm_id, overview)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({
+            "swarmId": swarm_id,
+            "overview": overview,
+        });
+        run_or_fallback(app_state, manager, "publishOverview", params, move |mgr| {
+            mgr.publish_overview(&swarm_id, overview)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_get_overview(
+    pub async fn swarm_get_overview(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
     ) -> Result<Option<PublishedSwarmOverview>, String> {
-        manager
-            .get_overview(&swarm_id)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({ "swarmId": swarm_id });
+        run_or_fallback(app_state, manager, "getOverview", params, move |mgr| {
+            mgr.get_overview(&swarm_id)
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn swarm_host_stats(
+    pub async fn swarm_host_stats(
+        app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
     ) -> Result<SwarmHostStats, String> {
-        manager
-            .get_host_stats(&swarm_id)
-            .map_err(|e| format!("{e:#}"))
+        let params = json!({ "swarmId": swarm_id });
+        run_or_fallback(app_state, manager, "hostStats", params, move |mgr| {
+            mgr.get_host_stats(&swarm_id)
+        })
+        .await
     }
 }
 

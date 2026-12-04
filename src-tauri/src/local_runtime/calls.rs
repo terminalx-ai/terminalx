@@ -215,6 +215,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
             return Ok(Value::Null);
         }
         "orchestration" => return manager.orchestration(string(&params, "operation")?, params["params"].clone()),
+        "swarm" => return manager.swarm_host().dispatch_runtime_call(string(&params, "operation")?, params["params"].clone()),
         // Bots (PRO-466): the runtime owns `bots.json` and the homes, and announces each change.
         // A change that narrows what a bot may do reaches its running sessions too (PRO-468).
         "bots" => return crate::bots::enforce::call(manager, string(&params, "operation")?, &params["params"]),

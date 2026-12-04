@@ -701,6 +701,8 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         Arc::new(crate::status::StatusState::default()),
         control_endpoint.clone(),
     );
+    // Load persisted swarms so turn completions wake/auto-park members across restarts.
+    let _ = manager.swarm_host();
     if cfg!(target_os = "macos") && options.runtime_kind == RuntimeKind::Local && !options.self_test {
         if let Err(error) = crate::startup::start(manager.clone(), sink.clone(), handed_over) { log::error!("start local startup monitor: {error:#}"); }
     }

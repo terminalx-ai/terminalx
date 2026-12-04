@@ -1,0 +1,1226 @@
+//! Live Swarm Host Runtime: Worker Tab Spawning, Turn-Completion Auto-Park & Event-Driven Wake Pump (PRO-623).
+//!
+//! Bridges the pure-Rust [`SwarmManager`](crate::swarm_board::SwarmManager) board/state machine
+//! with [`SessionManager`](crate::session::SessionManager) (or a mock [`SwarmSessionDriver`] in tests):
+//! - Auto-registers a calling tab as `@coordinator` using its active harness and model (never hardcoding models).
+//! - Spawns real live child worker tabs in the coordinator's session, binding `(session_id, tab_id)` and
+//!   dispatching the initial assignment brief.
+//! - Enforces configurable member cap (`orchestrator.swarm_max_members`, default 6, range 2..=16).
+//! - Reacts to turn completion (`on_turn_completed`) to auto-park idle `Working` members (or halt members
+//!   that ended without reading a delivered wake) and pumps coalesced wakes to idle parked members.
+//! - Cancels active turns on worker kill and cleans up isolated worktrees.
+//! - Compatible with both Desktop (`desktop` feature) and headless `terminalx-serve` (`--no-default-features`).
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{anyhow, bail, Result};
+
+use crate::store::index::AgentTransport;
+use crate::swarm_board::{
+    normalize_handle, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
+    SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
+    SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
+    SwarmWakeMode, SwarmWorkspaceMode, SWARM_BOARD_EVENT,
+};
+
+/// Deep-link URL identifying a live swarm board inside TerminalX.
+pub fn swarm_url(swarm_id: &str) -> String {
+    format!("terminalx://swarm/{swarm_id}")
+}
+
+/// Format the initial prompt dispatched to a newly spawned swarm worker tab.
+pub fn worker_dispatch_prompt(name: &str, brief: &str, isolated_worktree: Option<&str>) -> String {
+    let base = format!(
+        "You are swarm member {name}. Coordinator is @coordinator. Work only in your assigned paths.\n{}",
+        brief.trim()
+    );
+    match isolated_worktree.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(path) => format!("{base}\nIsolated worktree directory: {path}"),
+        None => base,
+    }
+}
+
+/// Format the wake prompt dispatched to a parked swarm member when new relevant messages arrive.
+pub fn wake_prompt(through: u64) -> String {
+    format!(
+        "Swarm wake through sequence {through}. Read the board, respond to relevant messages, and continue your assigned work."
+    )
+}
+
+/// Parse a string workspace mode (`"inherit"`, `"share"`, `"branch"`), defaulting to `Inherit`.
+pub fn parse_workspace_mode(raw: Option<&str>) -> Result<SwarmWorkspaceMode> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(SwarmWorkspaceMode::Inherit),
+        Some(s) if s.eq_ignore_ascii_case("inherit") => Ok(SwarmWorkspaceMode::Inherit),
+        Some(s) if s.eq_ignore_ascii_case("share") => Ok(SwarmWorkspaceMode::Share),
+        Some(s) if s.eq_ignore_ascii_case("branch") => Ok(SwarmWorkspaceMode::Branch),
+        Some(other) => bail!("invalid workspace_mode '{other}': expected inherit, share, or branch"),
+    }
+}
+
+/// Metadata of an existing TerminalX agent tab inspected by [`SwarmHost`].
+#[derive(Clone, Debug, Default)]
+pub struct TabMeta {
+    pub session_id: String,
+    pub tab_id: String,
+    pub harness: String,
+    pub model: String,
+    pub cwd: String,
+    pub permission_mode: Option<String>,
+    pub transport: AgentTransport,
+    pub title: Option<String>,
+}
+
+/// Request to spawn a new child agent tab for a swarm worker.
+#[derive(Clone, Debug)]
+pub struct SpawnWorkerTabRequest {
+    pub session_id: String,
+    pub worker_name: String,
+    pub harness: String,
+    pub model: String,
+    pub transport: AgentTransport,
+    pub permission_mode: Option<String>,
+    pub worktree_path: Option<String>,
+}
+
+/// Runtime adapter connecting [`SwarmHost`] to live agent tabs (`SessionManager` in production,
+/// deterministic mock driver in tests).
+pub trait SwarmSessionDriver: Send + Sync {
+    /// Read metadata for an existing `(session_id, tab_id)`.
+    fn tab_meta(&self, session_id: &str, tab_id: &str) -> Result<TabMeta>;
+
+    /// Create a new live child tab inside `req.session_id` and return its new `tab_id`.
+    fn create_worker_tab(&self, req: &SpawnWorkerTabRequest) -> Result<String>;
+
+    /// Dispatch a prompt to `(session_id, tab_id)`.
+    fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()>;
+
+    /// Cancel/stop any running turn on `(session_id, tab_id)`.
+    fn cancel_turn(&self, session_id: &str, tab_id: &str) -> Result<()>;
+
+    /// Return `true` when `(session_id, tab_id)` is currently executing a turn or has pending work.
+    fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool;
+}
+
+impl SwarmSessionDriver for crate::session::SessionManager {
+    fn tab_meta(&self, session_id: &str, tab_id: &str) -> Result<TabMeta> {
+        let entry = crate::store::index::get(session_id)?;
+        let tab = entry
+            .tab(tab_id)
+            .ok_or_else(|| anyhow!("tab '{tab_id}' not found in session '{session_id}'"))?;
+        Ok(TabMeta {
+            session_id: entry.id.clone(),
+            tab_id: tab.id.clone(),
+            harness: tab.harness.clone(),
+            model: tab.model.clone(),
+            cwd: entry.cwd.clone(),
+            permission_mode: Some(tab.permission_mode.clone()),
+            transport: tab.transport,
+            title: (!entry.title.trim().is_empty()).then(|| entry.title.clone()),
+        })
+    }
+
+    fn create_worker_tab(&self, req: &SpawnWorkerTabRequest) -> Result<String> {
+        let new_tab = crate::session_ops::NewTab {
+            harness: req.harness.clone(),
+            transport: req.transport,
+            model: req.model.clone(),
+            effort: None,
+            permission_mode: req.permission_mode.clone(),
+        };
+        let added = self.add_tab(&req.session_id, &new_tab)?;
+        let title = format!("@{}", req.worker_name);
+        if let Err(err) =
+            crate::session_ops::rename_tab_entry(&req.session_id, &added.id, Some(title))
+        {
+            log::warn!(
+                "swarm worker tab rename failed for {}/{}: {err}",
+                req.session_id,
+                added.id
+            );
+        }
+        if let Some(worktree) = req.worktree_path.as_deref().filter(|p| !p.trim().is_empty()) {
+            let _ = self.add_tab_directory(&req.session_id, &added.id, worktree);
+        }
+        if let Ok(session) = crate::store::index::get(&req.session_id) {
+            self.sink().emit("session_updated", &session);
+        }
+        Ok(added.id)
+    }
+
+    fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()> {
+        self.send(session_id, tab_id, prompt, Vec::new())?;
+        Ok(())
+    }
+
+    fn cancel_turn(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.stop(session_id, tab_id)
+    }
+
+    fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
+        self.is_tab_busy(session_id, tab_id)
+    }
+}
+
+/// Parameters for spawning a swarm worker via [`SwarmHost::spawn_worker`].
+#[derive(Clone, Debug, Default)]
+pub struct SpawnWorkerInput {
+    pub name: String,
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub workspace_mode: Option<SwarmWorkspaceMode>,
+    pub brief: String,
+    pub machine_target: Option<SwarmMachineTarget>,
+    pub owned_slice: Option<String>,
+    pub thread_id: Option<String>,
+    /// Optional explicit cap override (defaults to `settings.orchestrator.swarm_max_members`).
+    pub max_members: Option<u32>,
+    /// Optional explicit `(session_id, tab_id)` if already created externally.
+    pub session_id: Option<String>,
+    pub tab_id: Option<String>,
+}
+
+/// Live Swarm Host coordinating [`SwarmManager`] with real agent tabs.
+pub struct SwarmHost {
+    manager: Arc<SwarmManager>,
+    driver: Arc<dyn SwarmSessionDriver>,
+    pump_lock: Mutex<()>,
+}
+
+impl std::fmt::Debug for SwarmHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SwarmHost")
+            .field("manager", &self.manager)
+            .finish()
+    }
+}
+
+impl SwarmHost {
+    /// Construct a [`SwarmHost`] with an explicit [`SwarmManager`] and [`SwarmSessionDriver`].
+    pub fn new(manager: Arc<SwarmManager>, driver: Arc<dyn SwarmSessionDriver>) -> Self {
+        Self {
+            manager,
+            driver,
+            pump_lock: Mutex::new(()),
+        }
+    }
+
+    /// Open the default `$TERMINALX_HOME/swarms` store wired to a live [`SessionManager`],
+    /// forwarding every [`SwarmBoardEvent`] onto `sessions.sink()` (`swarm_board_event`).
+    pub fn open_for_session_manager(sessions: crate::session::SessionManager) -> Arc<Self> {
+        let manager = Arc::new(SwarmManager::open_default_or_fallback());
+        let sink = sessions.sink().clone();
+        manager.set_event_sink(move |event| {
+            sink.emit(SWARM_BOARD_EVENT, &event);
+        });
+        Arc::new(Self::new(manager, Arc::new(sessions)))
+    }
+
+    /// Access the underlying persistent [`SwarmManager`].
+    pub fn manager(&self) -> &Arc<SwarmManager> {
+        &self.manager
+    }
+
+    /// Resolve an existing member bound to `(session_id, tab_id)`, or auto-register the tab
+    /// as `@coordinator` using its active harness and model (AntiMatter V2 `Host::ensure()`).
+    pub fn ensure_coordinator(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        title: Option<&str>,
+        goal: Option<&str>,
+    ) -> Result<(SwarmSnapshot, String)> {
+        if let Some((swarm_id, member_name)) =
+            self.manager.lookup_member_by_tab(session_id, tab_id)
+        {
+            let snap = self.manager.get_swarm_snapshot(&swarm_id)?;
+            return Ok((snap, member_name));
+        }
+
+        let meta = self.driver.tab_meta(session_id, tab_id)?;
+        let orch = crate::store::settings::load().orchestrator;
+        let resolved_model = if !meta.model.trim().is_empty() {
+            Some(meta.model.trim().to_string())
+        } else {
+            orch.swarm_coordinator_model
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+        };
+        let resolved_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| meta.title.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or("Swarm");
+        let resolved_goal = goal
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(resolved_title);
+
+        let snap = self.manager.register_or_get_coordinator(
+            session_id,
+            tab_id,
+            meta.cwd,
+            resolved_title,
+            resolved_goal,
+            resolved_model,
+        )?;
+        if !meta.harness.trim().is_empty() {
+            let harness = meta.harness.clone();
+            let _ = self.manager.update_host_stats(&snap.swarm_id, |stats| {
+                if stats.adapter.is_none() {
+                    stats.adapter = Some(harness);
+                }
+            });
+        }
+        let refreshed = self
+            .manager
+            .get_swarm_snapshot(&snap.swarm_id)
+            .unwrap_or(snap);
+        Ok((refreshed, "coordinator".to_string()))
+    }
+
+    /// Spawn a new worker in `swarm_id`, enforcing the configurable member cap, preparing
+    /// its workspace, creating a real live child tab when bound to a session, and dispatching
+    /// its initial brief.
+    pub fn spawn_worker(&self, swarm_id: &str, input: SpawnWorkerInput) -> Result<SwarmMember> {
+        let settings = crate::store::settings::load().orchestrator;
+        let max_members = input
+            .max_members
+            .unwrap_or(settings.swarm_max_members)
+            .clamp(
+                crate::store::settings::MIN_SWARM_MAX_MEMBERS,
+                crate::store::settings::MAX_SWARM_MAX_MEMBERS,
+            );
+
+        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let live_count = snap.workers.iter().filter(|m| m.is_live()).count();
+        if live_count >= max_members as usize {
+            bail!(
+                "Swarm member limit reached ({live_count}/{max_members}). Kill a finished worker or raise orchestrator.swarmMaxMembers."
+            );
+        }
+
+        let coordinator = snap.workers.iter().find(|m| m.name == "coordinator");
+        let coord_meta = coordinator
+            .and_then(|c| c.session_id.as_deref().zip(c.tab_id.as_deref()))
+            .and_then(|(sid, tid)| self.driver.tab_meta(sid, tid).ok());
+
+        let workspace_mode = match input.workspace_mode {
+            Some(mode) => mode,
+            None => parse_workspace_mode(Some(&settings.swarm_workspace_mode))
+                .unwrap_or(SwarmWorkspaceMode::Inherit),
+        };
+
+        // Model resolution: explicit request -> settings.swarm_worker_model -> coordinator tab/member model.
+        let resolved_model = input
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                settings
+                    .swarm_worker_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                coord_meta
+                    .as_ref()
+                    .map(|m| m.model.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                coordinator
+                    .map(|c| c.effective_model().trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+
+        let brief_clean = input.brief.trim().to_string();
+        let mut member = self.manager.add_worker_with_options(
+            swarm_id,
+            input.name,
+            input.role.unwrap_or_default(),
+            resolved_model.clone(),
+            workspace_mode,
+            brief_clean.clone(),
+            input.machine_target,
+            input.owned_slice,
+            input.thread_id,
+        )?;
+
+        let explicit_binding = input
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .zip(
+                input
+                    .tab_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            );
+
+        if let Some((sid, tid)) = explicit_binding {
+            member = self
+                .manager
+                .bind_member_tab(swarm_id, &member.name, sid, tid)?;
+        } else if let Some(target_session_id) = input
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| coordinator.and_then(|c| c.session_id.clone()))
+        {
+            let harness = coord_meta
+                .as_ref()
+                .map(|m| m.harness.clone())
+                .filter(|h| !h.trim().is_empty())
+                .unwrap_or_else(|| "claude".to_string());
+            let transport = coord_meta
+                .as_ref()
+                .map(|m| m.transport)
+                .unwrap_or_default();
+            let permission_mode = coord_meta
+                .as_ref()
+                .and_then(|m| m.permission_mode.clone());
+            let isolated_worktree = match workspace_mode {
+                SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
+                    member.worktree_path.clone()
+                }
+                SwarmWorkspaceMode::Inherit => None,
+            };
+
+            let spawn_req = SpawnWorkerTabRequest {
+                session_id: target_session_id.clone(),
+                worker_name: member.name.clone(),
+                harness,
+                model: member.effective_model().to_string(),
+                transport,
+                permission_mode,
+                worktree_path: isolated_worktree.clone(),
+            };
+
+            match self.driver.create_worker_tab(&spawn_req) {
+                Ok(child_tab_id) => {
+                    member = self.manager.bind_member_tab(
+                        swarm_id,
+                        &member.name,
+                        &target_session_id,
+                        &child_tab_id,
+                    )?;
+                    let prompt = worker_dispatch_prompt(
+                        &member.name,
+                        &brief_clean,
+                        isolated_worktree.as_deref(),
+                    );
+                    if let Err(err) =
+                        self.driver
+                            .send_prompt(&target_session_id, &child_tab_id, prompt)
+                    {
+                        let _ = self.manager.record_host_tool_event(
+                            swarm_id,
+                            true,
+                            Some(&format!("dispatch worker '@{}' failed: {err:#}", member.name)),
+                        );
+                        let _ = self.manager.kill_worker(swarm_id, &member.name);
+                        let _ = self.driver.cancel_turn(&target_session_id, &child_tab_id);
+                        return Err(err);
+                    }
+                }
+                Err(err) => {
+                    let _ = self.manager.record_host_tool_event(
+                        swarm_id,
+                        true,
+                        Some(&format!(
+                            "spawn tab for worker '@{}' failed: {err:#}",
+                            member.name
+                        )),
+                    );
+                    let _ = self.manager.kill_worker(swarm_id, &member.name);
+                    return Err(err);
+                }
+            }
+        }
+
+        // Pump in case any parked `Anything` members should wake on the brief message.
+        self.pump(swarm_id);
+
+        Ok(member)
+    }
+
+    /// Permanently kill a worker, cancel any active turn on its bound tab, and clean up its worktree.
+    pub fn kill_worker(&self, swarm_id: &str, name: &str) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        if handle == "coordinator" {
+            bail!("cannot kill the swarm coordinator");
+        }
+        let binding = self
+            .manager
+            .get_swarm_snapshot(swarm_id)?
+            .workers
+            .into_iter()
+            .find(|m| m.name == handle)
+            .and_then(|m| m.session_id.zip(m.tab_id));
+
+        let killed = self.manager.kill_worker(swarm_id, &handle)?;
+        if let Some((sid, tid)) = binding {
+            if let Err(err) = self.driver.cancel_turn(&sid, &tid) {
+                log::warn!("cancel turn for killed swarm worker '@{handle}' ({sid}/{tid}): {err:#}");
+            }
+        }
+        Ok(killed)
+    }
+
+    /// Post a board message and immediately pump wakes for any idle concerned members.
+    pub fn post_message_and_pump(
+        &self,
+        swarm_id: &str,
+        author: &str,
+        text: String,
+        options: PostMessageOptions,
+    ) -> Result<SwarmBoardMessage> {
+        let message = self
+            .manager
+            .post_message_with_options(swarm_id, author, text, options)?;
+        self.pump(swarm_id);
+        Ok(message)
+    }
+
+    /// Park a member in `Mentions` or `Anything` mode and pump in case a concurrent message
+    /// already matched and the member's tab is idle.
+    pub fn park_and_pump(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        mode: SwarmWakeMode,
+    ) -> Result<SwarmMember> {
+        let member = self.manager.park(swarm_id, name, since, mode)?;
+        self.pump(swarm_id);
+        Ok(member)
+    }
+
+    /// Handle completion of a tab's agent turn: auto-parks idle `Working` swarm members
+    /// (or halts members that ended without reading a delivered wake) and pumps pending wakes.
+    pub fn on_turn_completed(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        err_msg: Option<&str>,
+    ) -> Result<Option<SwarmMember>> {
+        let Some((swarm_id, member_name)) =
+            self.manager.lookup_member_by_tab(session_id, tab_id)
+        else {
+            return Ok(None);
+        };
+        let updated = self
+            .manager
+            .on_turn_completed(&swarm_id, &member_name, err_msg)?;
+        self.pump(&swarm_id);
+        Ok(Some(updated))
+    }
+
+    /// Event-driven wake pump: leases coalesced wakes for idle bound members in deterministic
+    /// name order, dispatches the wake prompt, and acknowledges or re-queues each lease.
+    ///
+    /// Returns the number of wakes successfully delivered in this pass.
+    pub fn pump(&self, swarm_id: &str) -> usize {
+        let _guard = self.pump_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut delivered = 0usize;
+        let mut failed_this_pass = HashSet::new();
+
+        loop {
+            let wake = self.manager.take_wake_if(swarm_id, |member| {
+                if failed_this_pass.contains(&member.name) {
+                    return false;
+                }
+                let Some((sid, tid)) =
+                    member.session_id.as_deref().zip(member.tab_id.as_deref())
+                else {
+                    return false;
+                };
+                !self.driver.is_tab_busy(sid, tid)
+            });
+
+            let Some(wake) = wake else {
+                break;
+            };
+
+            let Some((sid, tid)) = wake.session_id.as_deref().zip(wake.tab_id.as_deref()) else {
+                let _ = self.manager.ack_wake(swarm_id, &wake, false);
+                failed_this_pass.insert(wake.member);
+                continue;
+            };
+
+            let prompt = wake_prompt(wake.through);
+            match self.driver.send_prompt(sid, tid, prompt) {
+                Ok(()) => {
+                    if let Err(err) = self.manager.ack_wake(swarm_id, &wake, true) {
+                        log::warn!(
+                            "swarm ack_wake(true) failed for '@{}' in '{swarm_id}': {err:#}",
+                            wake.member
+                        );
+                    } else {
+                        delivered += 1;
+                    }
+                }
+                Err(err) => {
+                    log::warn!(
+                        "swarm wake dispatch failed for '@{}' ({sid}/{tid}): {err:#}",
+                        wake.member
+                    );
+                    let _ = self.manager.update_host_stats(swarm_id, |stats| {
+                        stats.errors.push(format!(
+                            "wake dispatch failed for '@{}': {err:#}",
+                            wake.member
+                        ));
+                    });
+                    let _ = self.manager.ack_wake(swarm_id, &wake, false);
+                    failed_this_pass.insert(wake.member);
+                }
+            }
+        }
+
+        delivered
+    }
+
+    /// Dispatch a typed `runtime.session.swarm` operation (shared by desktop Tauri IPC
+    /// and headless runtime control calls).
+    pub fn dispatch_runtime_call(
+        &self,
+        operation: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        use serde_json::{from_value, to_value};
+        match operation {
+            "create" => {
+                let title = params["title"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("title is required"))?;
+                let goal = params["goal"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("goal is required"))?;
+                let root_dir = params["rootDir"]
+                    .as_str()
+                    .unwrap_or_default();
+                let coordinator_model = params["coordinatorModel"]
+                    .as_str()
+                    .map(str::to_owned);
+                let session_id = params["sessionId"].as_str().map(str::to_owned);
+                let tab_id = params["tabId"].as_str().map(str::to_owned);
+                let snap = match (
+                    session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                ) {
+                    (Some(s), Some(t)) => self.manager.register_or_get_coordinator(
+                        s,
+                        t,
+                        root_dir,
+                        title,
+                        goal,
+                        coordinator_model,
+                    )?,
+                    _ => self.manager.create_swarm_with_options(
+                        title,
+                        goal,
+                        root_dir,
+                        coordinator_model,
+                        session_id,
+                        tab_id,
+                    )?,
+                };
+                Ok(to_value(snap)?)
+            }
+            "list" => {
+                let list: Vec<SwarmSummary> = self.manager.list_swarms();
+                Ok(to_value(list)?)
+            }
+            "getSnapshot" | "get" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let snap: SwarmSnapshot = self.manager.get_swarm_snapshot(swarm_id)?;
+                Ok(to_value(snap)?)
+            }
+            "addWorker" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let workspace_mode: Option<SwarmWorkspaceMode> =
+                    match params.get("workspaceMode") {
+                        Some(v) if !v.is_null() => Some(from_value(v.clone())?),
+                        _ => None,
+                    };
+                let machine_target: Option<SwarmMachineTarget> =
+                    match params.get("machineTarget") {
+                        Some(v) if !v.is_null() => Some(from_value(v.clone())?),
+                        _ => None,
+                    };
+                let input = SpawnWorkerInput {
+                    name: params["name"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("name is required"))?
+                        .to_string(),
+                    role: params["role"].as_str().map(str::to_owned),
+                    model: params["model"].as_str().map(str::to_owned),
+                    workspace_mode,
+                    brief: params["brief"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("brief is required"))?
+                        .to_string(),
+                    machine_target,
+                    owned_slice: params["ownedSlice"].as_str().map(str::to_owned),
+                    thread_id: params["threadId"].as_str().map(str::to_owned),
+                    max_members: None,
+                    session_id: params["sessionId"].as_str().map(str::to_owned),
+                    tab_id: params["tabId"].as_str().map(str::to_owned),
+                };
+                let member = self.spawn_worker(swarm_id, input)?;
+                Ok(to_value(member)?)
+            }
+            "switchModel" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let name = params["name"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("name is required"))?;
+                let model = params["model"].as_str().map(str::to_owned);
+                let member = self.manager.switch_model(swarm_id, name, model)?;
+                Ok(to_value(member)?)
+            }
+            "postMessage" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let author = params["author"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("author is required"))?;
+                let text = params["text"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("text is required"))?
+                    .to_string();
+                let tags: Vec<String> = match params.get("tags") {
+                    Some(v) if !v.is_null() => from_value(v.clone())?,
+                    _ => Vec::new(),
+                };
+                let opts = PostMessageOptions {
+                    thread_id: params["threadId"].as_str().map(str::to_owned),
+                    reply_to_seq: params["replyToSeq"].as_u64(),
+                    tags,
+                    channel: params["channel"].as_str().map(str::to_owned),
+                    is_control: false,
+                };
+                let msg = self.post_message_and_pump(swarm_id, author, text, opts)?;
+                Ok(to_value(msg)?)
+            }
+            "readBoard" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let since = params["since"].as_u64();
+                let limit = params["limit"].as_u64().map(|n| n as usize);
+                let seqs: Option<Vec<u64>> = match params.get("seqs") {
+                    Some(v) if !v.is_null() => Some(from_value(v.clone())?),
+                    _ => None,
+                };
+                let member = params["member"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let mut messages = match (member, seqs.as_deref()) {
+                    (Some(m), None) => self
+                        .manager
+                        .read_for_member(swarm_id, m, since.unwrap_or(0), limit)?
+                        .messages,
+                    _ => self
+                        .manager
+                        .read_board(swarm_id, since, limit, seqs.as_deref())?,
+                };
+                if let Some(ch) = params["channel"]
+                    .as_str()
+                    .map(crate::swarm_board::normalize_channel)
+                    .filter(|c| !c.is_empty())
+                {
+                    messages.retain(|msg| {
+                        msg.channel
+                            .as_deref()
+                            .map(crate::swarm_board::normalize_channel)
+                            .as_deref()
+                            == Some(ch.as_str())
+                    });
+                }
+                Ok(to_value(messages)?)
+            }
+            "markRead" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let up_to_seq = params["upToSeq"].as_u64();
+                let member = params["member"].as_str();
+                let seq = self.manager.mark_read(swarm_id, up_to_seq, member)?;
+                Ok(to_value(seq)?)
+            }
+            "updatePlan" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let goal = params["goal"].as_str().map(str::to_owned);
+                let tasks: Option<Vec<SwarmPlanTask>> = match params.get("tasks") {
+                    Some(v) if !v.is_null() => Some(from_value(v.clone())?),
+                    _ => None,
+                };
+                let threads: Option<Vec<SwarmThread>> = match params.get("threads") {
+                    Some(v) if !v.is_null() => Some(from_value(v.clone())?),
+                    _ => None,
+                };
+                let plan: SwarmPlan = self.manager.update_plan(swarm_id, goal, tasks, threads)?;
+                Ok(to_value(plan)?)
+            }
+            "updateMemberState" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let name = params["name"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("name is required"))?;
+                let state: SwarmMemberState = from_value(params["state"].clone())?;
+                let member = self.manager.update_member_state(swarm_id, name, state)?;
+                Ok(to_value(member)?)
+            }
+            "killWorker" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let name = params["name"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("name is required"))?;
+                let killed = self.kill_worker(swarm_id, name)?;
+                Ok(to_value(killed)?)
+            }
+            "publishOverview" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let overview: SwarmOverviewInput = from_value(params["overview"].clone())?;
+                let published: PublishedSwarmOverview =
+                    self.manager.publish_overview(swarm_id, overview)?;
+                Ok(to_value(published)?)
+            }
+            "getOverview" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let overview = self.manager.get_overview(swarm_id)?;
+                Ok(to_value(overview)?)
+            }
+            "hostStats" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let stats: SwarmHostStats = self.manager.get_host_stats(swarm_id)?;
+                Ok(to_value(stats)?)
+            }
+            other => bail!("unknown swarm operation '{other}'"),
+        }
+    }
+}
+
+/// Hook called by [`crate::session::SessionManager`] when a tab's agent turn completes.
+///
+/// Runs off the caller's thread when the tab belongs to a live swarm so wake dispatches
+/// never re-enter `TabRuntime` locks synchronously.
+pub fn on_turn_completed(
+    sessions: &crate::session::SessionManager,
+    session_id: &str,
+    tab_id: &str,
+    err_msg: Option<&str>,
+) {
+    let Some(host) = sessions.swarm_host_if_loaded() else {
+        return;
+    };
+    if host
+        .manager()
+        .lookup_member_by_tab(session_id, tab_id)
+        .is_none()
+    {
+        return;
+    }
+    let sid = session_id.to_string();
+    let tid = tab_id.to_string();
+    let err_owned = err_msg.map(str::to_owned);
+    std::thread::spawn(move || {
+        if let Err(err) = host.on_turn_completed(&sid, &tid, err_owned.as_deref()) {
+            log::warn!("swarm on_turn_completed failed for {sid}/{tid}: {err:#}");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    struct MockSessionDriver {
+        tabs: Mutex<HashMap<(String, String), TabMeta>>,
+        busy: Mutex<HashMap<(String, String), bool>>,
+        dispatched: Mutex<Vec<(String, String, String)>>,
+        cancelled: Mutex<Vec<(String, String)>>,
+        next_tab_id: AtomicU64,
+        fail_next_send: AtomicBool,
+    }
+
+    impl MockSessionDriver {
+        fn new() -> Self {
+            Self {
+                tabs: Mutex::new(HashMap::new()),
+                busy: Mutex::new(HashMap::new()),
+                dispatched: Mutex::new(Vec::new()),
+                cancelled: Mutex::new(Vec::new()),
+                next_tab_id: AtomicU64::new(1),
+                fail_next_send: AtomicBool::new(false),
+            }
+        }
+
+        fn insert_tab(&self, meta: TabMeta, busy: bool) {
+            let key = (meta.session_id.clone(), meta.tab_id.clone());
+            self.tabs.lock().unwrap().insert(key.clone(), meta);
+            self.busy.lock().unwrap().insert(key, busy);
+        }
+
+        fn set_busy(&self, session_id: &str, tab_id: &str, busy: bool) {
+            self.busy
+                .lock()
+                .unwrap()
+                .insert((session_id.to_string(), tab_id.to_string()), busy);
+        }
+
+        fn dispatched_prompts(&self) -> Vec<(String, String, String)> {
+            self.dispatched.lock().unwrap().clone()
+        }
+
+        fn cancelled_tabs(&self) -> Vec<(String, String)> {
+            self.cancelled.lock().unwrap().clone()
+        }
+    }
+
+    impl SwarmSessionDriver for MockSessionDriver {
+        fn tab_meta(&self, session_id: &str, tab_id: &str) -> Result<TabMeta> {
+            self.tabs
+                .lock()
+                .unwrap()
+                .get(&(session_id.to_string(), tab_id.to_string()))
+                .cloned()
+                .ok_or_else(|| anyhow!("mock tab {session_id}/{tab_id} not found"))
+        }
+
+        fn create_worker_tab(&self, req: &SpawnWorkerTabRequest) -> Result<String> {
+            let n = self.next_tab_id.fetch_add(1, Ordering::SeqCst);
+            let tab_id = format!("tab-worker-{n}");
+            let meta = TabMeta {
+                session_id: req.session_id.clone(),
+                tab_id: tab_id.clone(),
+                harness: req.harness.clone(),
+                model: req.model.clone(),
+                cwd: req.worktree_path.clone().unwrap_or_default(),
+                permission_mode: req.permission_mode.clone(),
+                transport: req.transport,
+                title: Some(format!("@{}", req.worker_name)),
+            };
+            self.insert_tab(meta, false);
+            Ok(tab_id)
+        }
+
+        fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()> {
+            if self.fail_next_send.swap(false, Ordering::SeqCst) {
+                bail!("transient dispatch failure");
+            }
+            self.dispatched.lock().unwrap().push((
+                session_id.to_string(),
+                tab_id.to_string(),
+                prompt,
+            ));
+            self.set_busy(session_id, tab_id, true);
+            Ok(())
+        }
+
+        fn cancel_turn(&self, session_id: &str, tab_id: &str) -> Result<()> {
+            self.cancelled
+                .lock()
+                .unwrap()
+                .push((session_id.to_string(), tab_id.to_string()));
+            self.set_busy(session_id, tab_id, false);
+            Ok(())
+        }
+
+        fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
+            self.busy
+                .lock()
+                .unwrap()
+                .get(&(session_id.to_string(), tab_id.to_string()))
+                .copied()
+                .unwrap_or(false)
+        }
+    }
+
+    #[test]
+    fn full_lifecycle_coordinator_add_worker_wake_pump_auto_park_and_kill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-1".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-model-v1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                permission_mode: Some("bypassPermissions".into()),
+                transport: AgentTransport::StructuredStdio,
+                title: Some("Swarm Coordinator".into()),
+            },
+            true,
+        );
+
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+
+        // 1. Coordinator auto-registers from its active tab.
+        let (snap, who) = host
+            .ensure_coordinator("sess-1", "tab-coord", Some("Parity Swarm"), Some("Ship V2"))
+            .unwrap();
+        assert_eq!(who, "coordinator");
+        assert_eq!(snap.workers.len(), 1);
+        assert_eq!(snap.workers[0].effective_model(), "coord-model-v1");
+
+        // 2. Coordinator adds worker -> creates real child tab inheriting harness & model, dispatches brief.
+        let worker = host
+            .spawn_worker(
+                &snap.swarm_id,
+                SpawnWorkerInput {
+                    name: "backend".into(),
+                    brief: "Implement src-tauri/src/swarm_host.rs".into(),
+                    workspace_mode: Some(SwarmWorkspaceMode::Inherit),
+                    max_members: Some(4),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(worker.name, "backend");
+        assert_eq!(worker.effective_model(), "coord-model-v1");
+        assert_eq!(worker.session_id.as_deref(), Some("sess-1"));
+        let worker_tab = worker.tab_id.clone().expect("child tab id bound");
+
+        let prompts = driver.dispatched_prompts();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].0, "sess-1");
+        assert_eq!(prompts[0].1, worker_tab);
+        assert!(prompts[0].2.starts_with(
+            "You are swarm member backend. Coordinator is @coordinator. Work only in your assigned paths.\nImplement src-tauri/src/swarm_host.rs"
+        ));
+
+        // 3. Coordinator finishes its turn -> auto-parks in Mentions mode.
+        driver.set_busy("sess-1", "tab-coord", false);
+        let coord_after = host
+            .on_turn_completed("sess-1", "tab-coord", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(coord_after.wake_mode, SwarmWakeMode::Mentions);
+        assert_eq!(coord_after.state, SwarmMemberState::Waiting);
+
+        // 4. Worker posts `@coordinator` -> pump immediately wakes idle coordinator!
+        let msg = host
+            .post_message_and_pump(
+                &snap.swarm_id,
+                "backend",
+                "@coordinator [done] swarm_host.rs ready for review".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        let prompts = driver.dispatched_prompts();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1].0, "sess-1");
+        assert_eq!(prompts[1].1, "tab-coord");
+        assert_eq!(prompts[1].2, wake_prompt(msg.seq));
+
+        // Coordinator is now Working with last_nudged_seq == msg.seq.
+        let mid_snap = mgr.get_swarm_snapshot(&snap.swarm_id).unwrap();
+        let coord = mid_snap.workers.iter().find(|m| m.name == "coordinator").unwrap();
+        assert_eq!(coord.wake_mode, SwarmWakeMode::Working);
+        assert_eq!(coord.last_nudged_seq, msg.seq);
+
+        // 5. Coordinator reads board (advancing last_read_seq) and ends turn -> auto-parks cleanly!
+        let read = mgr
+            .read_for_member(&snap.swarm_id, "coordinator", 0, None)
+            .unwrap();
+        assert_eq!(read.head, msg.seq);
+        driver.set_busy("sess-1", "tab-coord", false);
+        let coord_parked = host
+            .on_turn_completed("sess-1", "tab-coord", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(coord_parked.wake_mode, SwarmWakeMode::Mentions);
+        assert_eq!(coord_parked.state, SwarmMemberState::Waiting);
+
+        // 6. Worker finishes its turn -> auto-parks cleanly.
+        driver.set_busy("sess-1", &worker_tab, false);
+        let worker_parked = host
+            .on_turn_completed("sess-1", &worker_tab, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(worker_parked.wake_mode, SwarmWakeMode::Mentions);
+        assert_eq!(worker_parked.state, SwarmMemberState::Waiting);
+
+        // 7. Coordinator kills worker -> marks KILLED and cancels active turn on worker tab.
+        let killed = host.kill_worker(&snap.swarm_id, "backend").unwrap();
+        assert_eq!(killed.state, SwarmMemberState::Killed);
+        assert!(!killed.is_live());
+        assert_eq!(
+            driver.cancelled_tabs(),
+            vec![("sess-1".to_string(), worker_tab)]
+        );
+    }
+
+    #[test]
+    fn member_cap_is_enforced_and_freed_after_kill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s1".into(),
+                tab_id: "t0".into(),
+                harness: "codex".into(),
+                model: "test-model".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr, driver);
+        let (snap, _) = host
+            .ensure_coordinator("s1", "t0", Some("Cap"), Some("Cap goal"))
+            .unwrap();
+
+        // Cap = 2 (coordinator + 1 worker)
+        host.spawn_worker(
+            &snap.swarm_id,
+            SpawnWorkerInput {
+                name: "w1".into(),
+                brief: "First worker".into(),
+                max_members: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let err = host
+            .spawn_worker(
+                &snap.swarm_id,
+                SpawnWorkerInput {
+                    name: "w2".into(),
+                    brief: "Second worker".into(),
+                    max_members: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("limit reached"), "{err}");
+
+        // After killing w1, w2 succeeds.
+        host.kill_worker(&snap.swarm_id, "w1").unwrap();
+        let w2 = host
+            .spawn_worker(
+                &snap.swarm_id,
+                SpawnWorkerInput {
+                    name: "w2".into(),
+                    brief: "Second worker".into(),
+                    max_members: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(w2.name, "w2");
+    }
+
+    #[test]
+    fn busy_tab_defers_wake_and_failed_dispatch_requeues_without_advancing_cursor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s1".into(),
+                tab_id: "t-coord".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            true, // Coordinator is currently busy!
+        );
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        let (snap, _) = host
+            .ensure_coordinator("s1", "t-coord", Some("Defer"), Some("Goal"))
+            .unwrap();
+        let w = host
+            .spawn_worker(
+                &snap.swarm_id,
+                SpawnWorkerInput {
+                    name: "w1".into(),
+                    brief: "Do work".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let w_tab = w.tab_id.unwrap();
+
+        // Coordinator parks while still finishing its turn (busy = true).
+        host.park_and_pump(&snap.swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap();
+
+        // Worker posts @coordinator while coordinator tab is busy -> deferred, not dispatched yet!
+        let msg = host
+            .post_message_and_pump(
+                &snap.swarm_id,
+                "w1",
+                "@coordinator update ready".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            driver.dispatched_prompts().len(),
+            1,
+            "only initial worker dispatch so far"
+        );
+
+        // Next send fails transiently -> lease released and re-queued without advancing last_nudged_seq.
+        driver.set_busy("s1", "t-coord", false);
+        driver.fail_next_send.store(true, Ordering::SeqCst);
+        let delivered = host.pump(&snap.swarm_id);
+        assert_eq!(delivered, 0);
+        let snap_after_fail = mgr.get_swarm_snapshot(&snap.swarm_id).unwrap();
+        let coord = snap_after_fail
+            .workers
+            .iter()
+            .find(|m| m.name == "coordinator")
+            .unwrap();
+        assert_eq!(coord.last_nudged_seq, 0);
+        assert_eq!(coord.wake_mode, SwarmWakeMode::Mentions);
+
+        // On turn completion of worker (or next pump), wake is delivered cleanly!
+        driver.set_busy("s1", &w_tab, false);
+        host.on_turn_completed("s1", &w_tab, None).unwrap();
+        let prompts = driver.dispatched_prompts();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1].1, "t-coord");
+        assert_eq!(prompts[1].2, wake_prompt(msg.seq));
+    }
+}

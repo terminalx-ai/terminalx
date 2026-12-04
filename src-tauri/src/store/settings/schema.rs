@@ -129,6 +129,16 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     cap("orchestrator.projects.*.budgetPoints", 100.0, PERCENT),
     cap("orchestrator.windowCeiling", 100.0, PERCENT),
     cap("orchestrator.projects.*.windowCeiling", 100.0, PERCENT),
+    // PRO-624: Swarm Mode defaults.
+    Constraint { key: "orchestrator.swarmCoordinatorModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.swarmWorkerModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    one_of("orchestrator.swarmWorkspaceMode", &super::SWARM_WORKSPACE_MODES),
+    whole(
+        "orchestrator.swarmMaxMembers",
+        super::MIN_SWARM_MAX_MEMBERS,
+        super::MAX_SWARM_MAX_MEMBERS,
+        "expected a number of swarm members from 2 to 16",
+    ),
     whole("floating.retentionDays", 0, super::MAX_RETENTION_DAYS, "expected days from 0 to 3650"),
     // Turned off is written as null, and null is not "use the default".
     Constraint { key: "floating.shortcut", rule: Rule::StringOrNull, why: "expected a string" },

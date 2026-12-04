@@ -134,6 +134,8 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
         value["machines"][key] = Value::Null;
     }
     value["pairing"]["remoteControl"] = Value::Null;
+    value["orchestrator"]["swarmCoordinatorModel"] = Value::Null;
+    value["orchestrator"]["swarmWorkerModel"] = Value::Null;
     value["preferences"] = PREFERENCE_DEFAULTS.clone();
     value
 });
