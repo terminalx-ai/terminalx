@@ -1857,47 +1857,43 @@ export function Composer({
                   onToggle={onSetFastMode}
                 />
               )}
-              {(onApplyModelLoadout || onApplyFavouriteSlot || (unifiedModels && unifiedModels.length > 0)) && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger data-testid="model-picker-loadouts">
-                      <span className="flex-1">Loadouts (1–5)</span>
-                      <span className="ml-auto pl-3 font-mono text-2xs text-faint">Alt+1–5</span>
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="w-72 p-2">
-                      <ModelLoadoutsPicker
-                        currentProvider={tab.harness}
-                        currentModel={model?.id ?? tab.model}
-                        currentEffort={tab.effort ?? model?.defaultEffort ?? null}
-                        currentLabel={modelName}
-                        models={unifiedModelChoices}
-                        disabled={!!modelLock}
-                        onApplySlot={(slot, slotNumber) => {
-                          handleApplyModelLoadout(slot, slotNumber);
-                          modelMenu.root.onOpenChange(false);
-                        }}
-                        onSelectModel={(choice) => {
-                          if (choice.provider === tab.harness) {
-                            pickModel(choice.model);
-                          } else {
-                            handleApplyModelLoadout(
-                              {
-                                provider: choice.provider,
-                                model: choice.model,
-                                effort: choice.defaultEffort ?? null,
-                                label: choice.label,
-                              },
-                              1,
-                            );
-                          }
-                          modelMenu.root.onOpenChange(false);
-                        }}
-                      />
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                </>
-              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-testid="model-picker-loadouts">
+                  <span className="flex-1">Loadouts (1–5)</span>
+                  <span className="ml-auto pl-3 font-mono text-2xs text-faint">Alt+1–5</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-72 p-2">
+                  <ModelLoadoutsPicker
+                    currentProvider={tab.harness}
+                    currentModel={model?.id ?? tab.model}
+                    currentEffort={tab.effort ?? model?.defaultEffort ?? null}
+                    currentLabel={modelName}
+                    models={unifiedModelChoices}
+                    disabled={!!modelLock}
+                    onApplySlot={(slot, slotNumber) => {
+                      handleApplyModelLoadout(slot, slotNumber);
+                      modelMenu.root.onOpenChange(false);
+                    }}
+                    onSelectModel={(choice) => {
+                      if (choice.provider === tab.harness) {
+                        pickModel(choice.model);
+                      } else {
+                        handleApplyModelLoadout(
+                          {
+                            provider: choice.provider,
+                            model: choice.model,
+                            effort: choice.defaultEffort ?? null,
+                            label: choice.label,
+                          },
+                          1,
+                        );
+                      }
+                      modelMenu.root.onOpenChange(false);
+                    }}
+                  />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
                 </>
               )}
             </DropdownMenuContent>
