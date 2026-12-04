@@ -37,6 +37,8 @@ import { secretStoreShort } from "@/lib/platform";
 import { effectiveYou, notShared, sharingKnown, useCollab } from "@/lib/cloudCollab";
 import { useMachinePlace } from "./workspacePlace";
 import { CloudImageError } from "@/lib/cloudComposer";
+import type { ReplicaSessionRecord } from "@/lib/replicaCache";
+import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { NotSharedNotice } from "./CloudCollab";
 
 /**
@@ -106,6 +108,10 @@ export function agentSessionRows(tabs: CloudAgentTab[]): AgentSessionRow[] {
 export function CloudAgentSessions({
   scope,
   client,
+  unifiedClient: _unifiedClient = null,
+  replicaSessions,
+  replicaStale = false,
+  onSessionsHydrated,
   state,
   workspaceState,
   collabKey,
@@ -114,6 +120,14 @@ export function CloudAgentSessions({
 }: {
   scope: CloudAgentScope;
   client: WorkspaceRpcClient;
+  /** Unified `WorkspaceRpcClient` bridged via `createCloudViewBridge` (PRO-614). */
+  unifiedClient?: UnifiedWorkspaceRpcClient | null;
+  /** Instant stale-while-revalidate session records hydrated from `ReplicaCache` (PRO-614). */
+  replicaSessions?: readonly ReplicaSessionRecord[];
+  /** Whether the replica snapshot is still awaiting live catch-up. */
+  replicaStale?: boolean;
+  /** Persists hydrated live session rows back into `ReplicaCache`. */
+  onSessionsHydrated?: (sessions: ReplicaSessionRecord[]) => Promise<void> | void;
   state: WorkspaceConnectionState;
   /** The API's workspace state (ready, suspended, provisioning, …), when known. */
   workspaceState: string | null;
@@ -170,6 +184,19 @@ export function CloudAgentSessions({
   }, [requestNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = useMemo(() => agentSessionRows(snapshot.tabs), [snapshot.tabs]);
+
+  // Persist live session summaries into ReplicaCache for instant hydration on next open (PRO-614).
+  useEffect(() => {
+    if (!onSessionsHydrated || rows.length === 0) return;
+    const records: ReplicaSessionRecord[] = rows.map((row) => ({
+      id: row.sessionId,
+      title: row.title,
+      status: row.lead.info.status ?? "idle",
+      unreadCount: row.unread ? 1 : 0,
+      updatedAt: row.modified ? Date.parse(row.modified) || Date.now() : Date.now(),
+    }));
+    void onSessionsHydrated(records);
+  }, [rows, onSessionsHydrated]);
 
   if (hidden) {
     return (
@@ -244,6 +271,28 @@ export function CloudAgentSessions({
                 <span className={cn("shrink-0 text-xs", row.lead.info.signIn || row.lead.info.status === "waiting" ? "text-warning" : "text-muted-foreground")}>{turnLabel(row.lead)}</span>
                 {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <Loader2 className="size-3 shrink-0 animate-spin" aria-label="working" />}
                 {row.unread && <span className="size-1.5 shrink-0 rounded-full bg-accent" data-testid="cloud-agent-unread" aria-label="unread" />}
+                <ChevronRight className="size-3.5 shrink-0 text-faint" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : replicaSessions && replicaSessions.length > 0 ? (
+        <ul className="divide-y divide-hairline overflow-y-auto" data-testid="cloud-agent-replica-list">
+          {replicaSessions.map((session) => (
+            <li key={session.id}>
+              <button
+                type="button"
+                data-testid="cloud-agent-replica-session"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-veil/60"
+                onClick={() => onOpenSession(session.id, null)}
+              >
+                <Bot className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">{session.title}</span>
+                {replicaStale && (
+                  <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
+                    Cached
+                  </span>
+                )}
                 <ChevronRight className="size-3.5 shrink-0 text-faint" />
               </button>
             </li>

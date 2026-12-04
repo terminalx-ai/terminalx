@@ -1,11 +1,18 @@
 import { createElement } from "react";
-import { Bookmark, FolderPlus, RotateCw, Shield, SlashSquare, Sparkles, TerminalSquare, Zap } from "@/icons";
+import { Bookmark, FolderPlus, RotateCw, Shield, SlashSquare, Sparkles, TerminalSquare, Users, Zap } from "@/icons";
 import type { SlashCommand } from "@/lib/api";
 import type { PromptSnippet } from "@/lib/prefs";
 import type { PickerItem } from "./PickerMenu";
 
 /** A picker row that is a saved snippet, not an agent command: its id follows. */
 export const SNIPPET_PREFIX = "snippet:";
+
+/** Swarm Mode slash command surfaced in the composer palette (PRO-616). */
+export const SWARM_SLASH_COMMAND = {
+  name: "swarm",
+  description: "Launch a multi-agent swarm board for a goal",
+  argumentHint: "<goal> [--workers N]",
+} as const;
 
 /** TerminalX app-level slash commands listed first in the `/` menu (PRO-211, design 03.07). */
 export type AppSlashCommandName = "clear" | "restart" | "plan" | "compact" | "fast" | "add-dir";
@@ -116,6 +123,7 @@ export function buildSlashPickerItems({
   snippets,
   fastEnabled = false,
   includeAppCommands = true,
+  includeSwarmCommand = false,
 }: {
   harness: string;
   query: string;
@@ -123,6 +131,7 @@ export function buildSlashPickerItems({
   snippets: readonly (PromptSnippet | SlashSnippetLike)[];
   fastEnabled?: boolean;
   includeAppCommands?: boolean;
+  includeSwarmCommand?: boolean;
 }): PickerItem[] {
   const q = query.trim().toLowerCase();
   const matches = (name: string, description = "") =>
@@ -145,6 +154,17 @@ export function buildSlashPickerItems({
         icon: appCommandIcon(cmd.name),
       }))
     : [];
+
+  if (includeSwarmCommand && matches(SWARM_SLASH_COMMAND.name, SWARM_SLASH_COMMAND.description)) {
+    appItems.push({
+      id: SWARM_SLASH_COMMAND.name,
+      label: `/${SWARM_SLASH_COMMAND.name}`,
+      detail: SWARM_SLASH_COMMAND.description,
+      hint: SWARM_SLASH_COMMAND.argumentHint,
+      group: "TerminalX",
+      icon: createElement(Users, { className: "size-3.5" }),
+    });
+  }
 
   const snippetItems: PickerItem[] = snippets
     .filter((snippet) => {
@@ -171,6 +191,7 @@ export function buildSlashPickerItems({
 
   for (const cmd of commands) {
     if (includeAppCommands && APP_COMMAND_NAMES.has(cmd.name.toLowerCase())) continue;
+    if (includeSwarmCommand && cmd.name.toLowerCase() === SWARM_SLASH_COMMAND.name) continue;
     if (!matches(cmd.name, cmd.description)) continue;
     if (cmd.source === "skill") {
       skillCommands.push({

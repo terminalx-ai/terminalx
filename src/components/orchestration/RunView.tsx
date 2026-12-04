@@ -5,6 +5,9 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { PieceStateMark } from "@/components/orchestration/PieceStateMark";
+import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
+import { SwarmBoardView, type SwarmMessageDraft } from "@/components/orchestration/SwarmBoardView";
+import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
 import {
   Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock, CornerUpLeft, FileJson, FileText, FolderOpen, Gauge, GitMerge, GitPullRequestClosed, Info, Layers, LoaderCircle, MessageSquare, Network, Pause, Pencil, Play, RotateCw, ScanSearch,
   Send, Settings, ShieldAlert, ShieldOff, SkipForward, Sparkles, Square, SquareArrowOutUpRight, Terminal, Trash2, TriangleAlert, Users, X,
@@ -13,6 +16,18 @@ import { agent as agentApi, errorMessage, fs, orchestration } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
 import { EFFORT_LABEL, effortChoices, modeLabel, modelForTab, modelLabel, modelOptionText, PERMISSION_MODES, useModels } from "@/lib/models";
+import {
+  PLAN_APPROVAL_GATE_ID,
+  runToSwarmBoardState,
+  runToTaskDag,
+  type GateDecisionOverride,
+} from "@/lib/runViewBridge";
+import type { SwarmMessage, SwarmWorker } from "@/lib/swarmBoard";
+import {
+  SWARM_LAUNCHED_EVENT,
+  consumePendingSwarmOpen,
+  useActiveSwarmId,
+} from "@/lib/swarmCommand";
 import {
   AUTO_STEP_LABEL, blockedSubtitle, budgetText, goesToLead, waitsForReset, capAt, checksFrom, dollarsText, donePieces, mergeButton, pointsText, checkText, conflictReasons, conflictsWith, costText, currentMerge, durationText, estimateText, fellShort, GATE_LABEL, GATE_ORDER, gaveUp, holdText, mainWindow, MERGE_STATE_LABEL, mergeNote, mergeRows, mergeSubtitle, noteRun, numberList, openDependencies, pieceCheck, pieceMode, pieceNumbers, shownPieceState, skippedWith,
   planOf, raisesMode, readOnlyPieces, refusalOf, requestOrchestratorSettings, resetClock, reviewTokens, RUN_STATE_LABEL, TIER_DOT, tokensText, TRY_OUTCOME_LABEL, TRY_STEP_LABEL, useRun, verifyingText,
@@ -59,16 +74,238 @@ function useWideBeside(view: HTMLElement | null, column: HTMLElement | null | un
   return wide;
 }
 
+export type RunViewMode = "run" | "swarm" | "dag";
+
+const RUN_VIEW_MODES: readonly { id: RunViewMode; label: string }[] = [
+  { id: "run", label: "Run" },
+  { id: "swarm", label: "Swarm Board" },
+  { id: "dag", label: "Task DAG" },
+];
+
 /** A session's Run view: the run it leads, or how to start one. `pieceColumn` is the window's right column, beside the
  * title bar, where an open piece is shown when there is room (PRO-383); without it the piece opens under the table. */
-export function RunView({ session, onShowChat, pieceColumn }: { session: SessionEntry; onShowChat: () => void; pieceColumn?: HTMLElement | null }) {
+export function RunView({
+  session,
+  onShowChat,
+  pieceColumn,
+  swarmId,
+  initialMode = "run",
+}: {
+  session: SessionEntry;
+  onShowChat: () => void;
+  pieceColumn?: HTMLElement | null;
+  swarmId?: string | null;
+  initialMode?: RunViewMode;
+}) {
   const run = useRun(session.id);
+  const activeSwarmId = useActiveSwarmId();
+  const effectiveSwarmId = swarmId ?? activeSwarmId;
+  const [mode, setMode] = useState<RunViewMode>(() =>
+    consumePendingSwarmOpen() ? "swarm" : initialMode,
+  );
   const [view, setView] = useState<HTMLDivElement | null>(null);
   const wide = useWideBeside(view, pieceColumn);
+
+  useEffect(() => {
+    const onSwarmLaunched = () => {
+      consumePendingSwarmOpen();
+      setMode("swarm");
+    };
+    window.addEventListener(SWARM_LAUNCHED_EVENT, onSwarmLaunched);
+    return () => window.removeEventListener(SWARM_LAUNCHED_EVENT, onSwarmLaunched);
+  }, []);
+
   if (run === undefined) return <div role="status" aria-label="Reading the run" className="flex min-h-0 flex-1" data-testid="run-view" />;
   return (
     <div ref={setView} className="@container/run flex min-h-0 flex-1 flex-col bg-chat" data-testid="run-view" data-run-state={run?.state ?? "none"}>
-      {run ? <RunBoard key={run.id} run={run} lead={session} onShowChat={onShowChat} column={wide ? pieceColumn ?? null : null} /> : <NoRun session={session} onShowChat={onShowChat} />}
+      <div
+        role="tablist"
+        aria-label="Orchestration view"
+        data-testid="run-view-tabs"
+        className="flex shrink-0 items-center gap-1 border-b border-hairline px-6 py-1.5"
+      >
+        {RUN_VIEW_MODES.map((tab) => {
+          const selected = mode === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              data-testid={`run-view-tab-${tab.id}`}
+              onClick={() => setMode(tab.id)}
+              className={cn(
+                "rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                selected
+                  ? "bg-veil-raised text-foreground"
+                  : "text-muted-foreground hover:bg-veil hover:text-foreground",
+              )}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+      {mode === "run" && (
+        run ? <RunBoard key={run.id} run={run} lead={session} onShowChat={onShowChat} column={wide ? pieceColumn ?? null : null} /> : <NoRun session={session} onShowChat={onShowChat} />
+      )}
+      {mode === "swarm" && (
+        <RunSwarmPanel run={run} session={session} swarmId={effectiveSwarmId} />
+      )}
+      {mode === "dag" && (
+        <RunTaskDagPanel run={run} />
+      )}
+    </div>
+  );
+}
+
+function RunSwarmPanel({
+  run,
+  session,
+  swarmId,
+}: {
+  run: Run | null;
+  session: SessionEntry;
+  swarmId: string | null;
+}) {
+  const { sessions } = useSessionStore();
+  const [extraMessages, setExtraMessages] = useState<SwarmMessage[]>([]);
+  const [lastReadOverride, setLastReadOverride] = useState<number | null>(null);
+
+  const handleSelectWorker = (worker: SwarmWorker) => {
+    const match = sessions.find((s) => s.id === worker.id);
+    if (match) selectSession(match.id);
+  };
+
+  const bridgedState = useMemo(() => {
+    if (!run) return null;
+    const state = runToSwarmBoardState(run, session, extraMessages);
+    if (lastReadOverride != null) {
+      return { ...state, lastReadSeq: Math.max(state.lastReadSeq, lastReadOverride) };
+    }
+    return state;
+  }, [run, session, extraMessages, lastReadOverride]);
+
+  if (swarmId) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
+        <LiveSwarmBoard
+          swarmId={swarmId}
+          onSelectWorker={handleSelectWorker}
+          className="min-h-0 flex-1"
+        />
+      </div>
+    );
+  }
+
+  if (bridgedState) {
+    const handleSendMessage = (draft: SwarmMessageDraft) => {
+      const nextMsg: SwarmMessage = {
+        seq: bridgedState.messages.length + 1,
+        sender: "coordinator",
+        text: draft.text,
+        createdAt: new Date().toISOString(),
+        threadId: draft.threadId ?? bridgedState.swarmId,
+        mentions: draft.mentions,
+        replyToSeq: draft.replyToSeq,
+      };
+      setExtraMessages((prev) => [...prev, nextMsg]);
+    };
+
+    return (
+      <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
+        <SwarmBoardView
+          state={bridgedState}
+          onSendMessage={handleSendMessage}
+          onMarkRead={(seq) => setLastReadOverride(seq)}
+          onSelectWorker={handleSelectWorker}
+          className="min-h-0 flex-1"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
+      <LiveSwarmBoard swarmId={null} className="min-h-0 flex-1" />
+    </div>
+  );
+}
+
+function RunTaskDagPanel({ run }: { run: Run | null }) {
+  const { error, act, clear } = useAction();
+  const [gateOverrides, setGateOverrides] = useState<Record<string, GateDecisionOverride>>({});
+
+  useEffect(() => {
+    setGateOverrides({});
+  }, [run?.id]);
+
+  const dag = useMemo(() => (run ? runToTaskDag(run, gateOverrides) : null), [run, gateOverrides]);
+
+  if (!run || !dag) {
+    return (
+      <div
+        data-testid="run-dag-empty"
+        className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground"
+      >
+        Plan or start an orchestration run to inspect its Task DAG and decision gates.
+      </div>
+    );
+  }
+
+  const recordGate = (nodeId: string, decision: "approved" | "rejected", reason?: string) => {
+    setGateOverrides((prev) => ({
+      ...prev,
+      [nodeId]: { decision, reason, decidedAt: new Date().toISOString() },
+    }));
+  };
+
+  const handleApproveGate = (nodeId: string, reason?: string) => {
+    recordGate(nodeId, "approved", reason);
+    if (nodeId === PLAN_APPROVAL_GATE_ID) {
+      void act("approve", async () => (await orchestration.approve(run.id)).run);
+      return;
+    }
+    if (nodeId.startsWith("gate:piece:")) {
+      const pieceId = nodeId.slice("gate:piece:".length);
+      void act("resolve", () => orchestration.resolveInLead(run.id, pieceId));
+    }
+  };
+
+  const handleRejectGate = (nodeId: string, reason?: string) => {
+    recordGate(nodeId, "rejected", reason);
+    if (nodeId === PLAN_APPROVAL_GATE_ID) {
+      void act("stop", async () => (await orchestration.stop(run.id)).run);
+      return;
+    }
+    if (nodeId.startsWith("gate:piece:")) {
+      const pieceId = nodeId.slice("gate:piece:".length);
+      void act("sendBack", () => orchestration.sendBack(run.id, pieceId));
+    }
+  };
+
+  const handleStartNode = () => {
+    if (run.state === "planned") {
+      void act("start", async () => (await orchestration.start(run.id)).run);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 scrollbar-thin" data-testid="run-dag-panel">
+      {error && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">{error.message}</span>
+          <Button size="xs" variant="ghost" onClick={clear}>Dismiss</Button>
+        </div>
+      )}
+      <TaskDagDock
+        dag={dag}
+        onApproveGate={handleApproveGate}
+        onRejectGate={handleRejectGate}
+        onStartNode={handleStartNode}
+        className="min-h-0 flex-1"
+      />
     </div>
   );
 }

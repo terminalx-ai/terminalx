@@ -1,0 +1,444 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  WORKSPACE_RPC_PROTOCOL,
+  WorkspaceRpcClient,
+  WorkspaceRpcClientError,
+  workspaceRpcTargetKey,
+  type WorkspaceRpcConnectionState,
+  type WorkspaceRpcCursorGapFrame,
+  type WorkspaceRpcEventFrame,
+  type WorkspaceRpcStreamFrame,
+  type WorkspaceRpcSubscribeParams,
+  type WorkspaceRpcTarget,
+  type WorkspaceRpcTransport,
+} from "./workspaceRpcClient";
+
+interface MockTransportController {
+  transport: WorkspaceRpcTransport;
+  requests: { method: string; params: unknown; clientRequestId?: string }[];
+  subscriptions: WorkspaceRpcSubscribeParams[];
+  emit: (channel: string, frame: WorkspaceRpcStreamFrame<unknown>) => void;
+  setState: (state: WorkspaceRpcConnectionState) => void;
+  activeListeners: () => number;
+}
+
+function createMockTransport(
+  target: WorkspaceRpcTarget,
+  handler: (method: string, params: unknown) => unknown = () => ({}),
+): MockTransportController {
+  const requests: { method: string; params: unknown; clientRequestId?: string }[] = [];
+  const subscriptions: WorkspaceRpcSubscribeParams[] = [];
+  const listeners = new Map<string, Set<(frame: WorkspaceRpcStreamFrame<unknown>) => void>>();
+  const stateListeners = new Set<(state: WorkspaceRpcConnectionState) => void>();
+
+  const transport: WorkspaceRpcTransport = {
+    target,
+    async request<TResult = unknown, TParams = Record<string, unknown>>(
+      method: string,
+      params?: TParams,
+      options?: { clientRequestId?: string },
+    ): Promise<TResult> {
+      requests.push({ method, params, clientRequestId: options?.clientRequestId });
+      return (await handler(method, params)) as TResult;
+    },
+    subscribe<TPayload = unknown>(
+      params: WorkspaceRpcSubscribeParams,
+      listener: (frame: WorkspaceRpcStreamFrame<TPayload>) => void,
+    ): () => void {
+      subscriptions.push(params);
+      let channelSet = listeners.get(params.channel);
+      if (!channelSet) {
+        channelSet = new Set();
+        listeners.set(params.channel, channelSet);
+      }
+      const wrapped = listener as (frame: WorkspaceRpcStreamFrame<unknown>) => void;
+      channelSet.add(wrapped);
+      return () => {
+        channelSet?.delete(wrapped);
+        if (channelSet && channelSet.size === 0) {
+          listeners.delete(params.channel);
+        }
+      };
+    },
+    onStateChange(listener) {
+      stateListeners.add(listener);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    },
+  };
+
+  return {
+    transport,
+    requests,
+    subscriptions,
+    emit(channel, frame) {
+      for (const listener of listeners.get(channel) ?? []) {
+        listener(frame);
+      }
+    },
+    setState(state) {
+      for (const listener of stateListeners) {
+        listener(state);
+      }
+    },
+    activeListeners() {
+      let total = 0;
+      for (const set of listeners.values()) total += set.size;
+      return total;
+    },
+  };
+}
+
+describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
+  it("exposes protocol version and deterministic target keys for local, ssh, and cloud", () => {
+    expect(WORKSPACE_RPC_PROTOCOL).toBe("terminalx-workspace-rpc/1");
+    expect(workspaceRpcTargetKey({ kind: "local", workspaceId: "ws-1" })).toBe("local:ws-1");
+    expect(
+      workspaceRpcTargetKey({ kind: "ssh", workspaceId: "ws-2", host: "dev.box", user: "ubuntu", port: 2222 }),
+    ).toBe("ssh:ubuntu@dev.box:2222:ws-2");
+    expect(
+      workspaceRpcTargetKey({ kind: "cloud", organizationId: "org-9", workspaceId: "ws-3" }),
+    ).toBe("cloud:org-9:ws-3");
+  });
+
+  it("routes sessions, git, files, terminal, and structuredChat through one contract across targets", async () => {
+    const targets: WorkspaceRpcTarget[] = [
+      { kind: "local", workspaceId: "local-1", socketPath: "/tmp/tx.sock" },
+      { kind: "ssh", workspaceId: "ssh-1", host: "10.0.0.4", user: "dev" },
+      { kind: "cloud", organizationId: "org-1", workspaceId: "cloud-1" },
+    ];
+
+    for (const target of targets) {
+      let reqCounter = 0;
+      const mock = createMockTransport(target, (method) => {
+        if (method === "rpc.hello") {
+          return {
+            protocol: WORKSPACE_RPC_PROTOCOL,
+            targetKind: target.kind,
+            capabilities: ["sessions/1", "git/1", "files/1", "terminal/1", "structuredChat/1"],
+            generation: 1,
+            latestSequence: 42,
+          };
+        }
+        if (method === "sessions.list") {
+          return [{ id: "s-1", title: "Main", status: "idle", targetKind: target.kind }];
+        }
+        if (method === "git.status") {
+          return { branch: "main", ahead: 0, behind: 0, clean: true, staged: [], unstaged: [], untracked: [] };
+        }
+        if (method === "files.read") {
+          return { path: "README.md", content: "# Hello", encoding: "utf8", size: 7 };
+        }
+        if (method === "terminal.create") {
+          return { ptyId: "pty-1", cols: 120, rows: 40, exited: false };
+        }
+        if (method === "structuredChat.sendTurn") {
+          return { turnId: "turn-1", sessionId: "s-1", acceptedSeq: 43 };
+        }
+        return {};
+      });
+
+      const client = new WorkspaceRpcClient(mock.transport, {
+        newRequestId: () => `id-${++reqCounter}`,
+      });
+
+      const hello = await client.hello();
+      expect(hello.protocol).toBe(WORKSPACE_RPC_PROTOCOL);
+      expect(hello.targetKind).toBe(target.kind);
+
+      const sessions = await client.sessions.list();
+      expect(sessions[0]?.id).toBe("s-1");
+
+      const gitStatus = await client.git.status({ sessionId: "s-1" });
+      expect(gitStatus.branch).toBe("main");
+
+      const file = await client.files.read({ path: "README.md" });
+      expect(file.content).toBe("# Hello");
+
+      const pty = await client.terminal.create({ sessionId: "s-1", cols: 120, rows: 40 });
+      expect(pty.ptyId).toBe("pty-1");
+
+      const turn = await client.structuredChat.sendTurn({
+        sessionId: "s-1",
+        prompt: "Fix tests",
+        mode: "steer",
+      });
+      expect(turn.turnId).toBe("turn-1");
+
+      // Mutations attach deterministic clientRequestId
+      const createCall = mock.requests.find((r) => r.method === "terminal.create");
+      const turnCall = mock.requests.find((r) => r.method === "structuredChat.sendTurn");
+      expect(createCall?.clientRequestId).toBe("id-1");
+      expect(turnCall?.clientRequestId).toBe("id-2");
+
+      await client.close();
+    }
+  });
+
+  it("tracks monotonic afterSequence cursor and deduplicates overlapping events on reconnect", async () => {
+    const mock = createMockTransport({ kind: "cloud", organizationId: "org-1", workspaceId: "ws-1" });
+    const client = new WorkspaceRpcClient(mock.transport);
+    const received: WorkspaceRpcEventFrame<{ text: string }>[] = [];
+
+    const stream = await client.structuredChat.streamTurn<{ text: string }>({
+      sessionId: "sess-1",
+      afterSequence: 10,
+      onEvent: (event) => received.push(event),
+    });
+
+    expect(mock.subscriptions[0]).toMatchObject({
+      channel: "structuredChat:sess-1",
+      afterSequence: 10,
+      sessionId: "sess-1",
+    });
+
+    mock.emit("structuredChat:sess-1", {
+      kind: "event",
+      seq: 11,
+      channel: "structuredChat:sess-1",
+      eventType: "delta",
+      eventId: "ev-11",
+      payload: { text: "hello " },
+    });
+    mock.emit("structuredChat:sess-1", {
+      kind: "event",
+      seq: 12,
+      channel: "structuredChat:sess-1",
+      eventType: "delta",
+      eventId: "ev-12",
+      payload: { text: "world" },
+    });
+
+    expect(stream.getCursor()).toBe(12);
+    expect(received.map((e) => e.seq)).toEqual([11, 12]);
+
+    // Reconnect should resume with afterSequence: 12
+    await stream.reconnect();
+    expect(mock.subscriptions[1]).toMatchObject({
+      channel: "structuredChat:sess-1",
+      afterSequence: 12,
+    });
+
+    // Server replays overlapping seq 11 & 12 plus a duplicate eventId on seq 13, then fresh seq 14
+    mock.emit("structuredChat:sess-1", {
+      kind: "event",
+      seq: 11,
+      channel: "structuredChat:sess-1",
+      eventType: "delta",
+      eventId: "ev-11",
+      payload: { text: "hello " },
+    });
+    mock.emit("structuredChat:sess-1", {
+      kind: "event",
+      seq: 12,
+      channel: "structuredChat:sess-1",
+      eventType: "delta",
+      eventId: "ev-12",
+      payload: { text: "world" },
+    });
+    mock.emit("structuredChat:sess-1", {
+      kind: "event",
+      seq: 13,
+      channel: "structuredChat:sess-1",
+      eventType: "delta",
+      eventId: "ev-12", // duplicate eventId even with newer seq
+      payload: { text: "dup" },
+    });
+    mock.emit("structuredChat:sess-1", {
+      kind: "event",
+      seq: 14,
+      channel: "structuredChat:sess-1",
+      eventType: "delta",
+      eventId: "ev-14",
+      payload: { text: "!" },
+    });
+
+    expect(received.map((e) => e.payload.text)).toEqual(["hello ", "world", "!"]);
+    expect(stream.getCursor()).toBe(14);
+    expect(stream.getStats()).toMatchObject({
+      cursor: 14,
+      deliveredCount: 3,
+      deduplicatedCount: 3,
+      reconnectCount: 1,
+    });
+
+    stream.unsubscribe();
+    expect(mock.activeListeners()).toBe(0);
+  });
+
+  it("detects cursorGap, triggers automatic snapshot resync, and buffers concurrent live events", async () => {
+    const mock = createMockTransport({ kind: "local", workspaceId: "ws-local" });
+    const client = new WorkspaceRpcClient(mock.transport);
+
+    const received: number[] = [];
+    const gaps: WorkspaceRpcCursorGapFrame[] = [];
+    let resolveResync!: (value: { snapshotSeq: number }) => void;
+    const onSnapshotResync = vi.fn(
+      () =>
+        new Promise<{ snapshotSeq: number }>((resolve) => {
+          resolveResync = resolve;
+        }),
+    );
+
+    const stream = await client.sessions.subscribe<{ delta: string }>({
+      sessionId: "s-42",
+      afterSequence: 5,
+      onEvent: (event) => received.push(event.seq),
+      onCursorGap: (gap) => gaps.push(gap),
+      onSnapshotResync,
+    });
+
+    // Server signals eviction gap (client asked after 5, oldest available is 20, latest is 25)
+    mock.emit("sessions:s-42", {
+      kind: "cursorGap",
+      channel: "sessions:s-42",
+      requestedAfterSequence: 5,
+      oldestAvailableSequence: 20,
+      latestSequence: 25,
+      reason: "evicted",
+    });
+
+    expect(gaps).toHaveLength(1);
+    expect(onSnapshotResync).toHaveBeenCalledTimes(1);
+
+    // Events arriving while snapshot fetch is in flight get buffered
+    mock.emit("sessions:s-42", {
+      kind: "event",
+      seq: 24,
+      channel: "sessions:s-42",
+      eventType: "item",
+      payload: { delta: "covered-by-snapshot" },
+    });
+    mock.emit("sessions:s-42", {
+      kind: "event",
+      seq: 27,
+      channel: "sessions:s-42",
+      eventType: "item",
+      payload: { delta: "after-snapshot-2" },
+    });
+    mock.emit("sessions:s-42", {
+      kind: "event",
+      seq: 26,
+      channel: "sessions:s-42",
+      eventType: "item",
+      payload: { delta: "after-snapshot-1" },
+    });
+
+    expect(received).toEqual([]);
+
+    // Snapshot completes at seq 25 -> seq 24 is deduplicated, seq 26 & 27 drain in ascending order
+    resolveResync({ snapshotSeq: 25 });
+    await vi.waitFor(() => {
+      expect(received).toEqual([26, 27]);
+    });
+
+    expect(stream.getCursor()).toBe(27);
+    expect(stream.getStats()).toMatchObject({
+      cursor: 27,
+      gapCount: 1,
+      resyncCount: 1,
+      deliveredCount: 2,
+      deduplicatedCount: 1,
+    });
+
+    stream.unsubscribe();
+  });
+
+  it("triggers snapshot resync on strict contiguous sequence jump and runtime generation changes", async () => {
+    const mock = createMockTransport({ kind: "ssh", workspaceId: "ws-ssh", host: "vm.local" });
+    const client = new WorkspaceRpcClient(mock.transport);
+
+    const received: number[] = [];
+    const gapReasons: string[] = [];
+    let nextSnapshotSeq = 10;
+
+    const stream = await client.terminal.subscribe({
+      ptyId: "pty-9",
+      afterSequence: 0,
+      strictContiguousSequence: true,
+      onEvent: (event) => received.push(event.seq),
+      onCursorGap: (gap) => gapReasons.push(gap.reason ?? "unknown"),
+      onSnapshotResync: () => ({ snapshotSeq: nextSnapshotSeq }),
+    });
+
+    mock.emit("terminal:pty-9", {
+      kind: "event",
+      seq: 1,
+      generation: 1,
+      channel: "terminal:pty-9",
+      eventType: "output",
+      payload: { ptyId: "pty-9", data: "a" },
+    });
+    expect(received).toEqual([1]);
+
+    // Jump from seq 1 to seq 11 triggers sequence_jump gap
+    nextSnapshotSeq = 10;
+    mock.emit("terminal:pty-9", {
+      kind: "event",
+      seq: 11,
+      generation: 1,
+      channel: "terminal:pty-9",
+      eventType: "output",
+      payload: { ptyId: "pty-9", data: "b" },
+    });
+
+    await vi.waitFor(() => {
+      expect(received).toEqual([1, 11]);
+    });
+    expect(gapReasons).toEqual(["sequence_jump"]);
+
+    // Generation bump resets cursor safely via snapshot resync
+    nextSnapshotSeq = 2;
+    mock.emit("terminal:pty-9", {
+      kind: "event",
+      seq: 3,
+      generation: 2,
+      channel: "terminal:pty-9",
+      eventType: "output",
+      payload: { ptyId: "pty-9", data: "c" },
+    });
+
+    await vi.waitFor(() => {
+      expect(received).toEqual([1, 11, 3]);
+    });
+    expect(gapReasons).toEqual(["sequence_jump", "generation_changed"]);
+    expect(stream.getCursor()).toBe(3);
+
+    stream.unsubscribe();
+  });
+
+  it("auto-reconnects active streams on transport reconnect and rejects calls after close", async () => {
+    const mock = createMockTransport({ kind: "cloud", organizationId: "o", workspaceId: "w" });
+    const client = new WorkspaceRpcClient(mock.transport);
+
+    mock.setState({ status: "connected", protocol: WORKSPACE_RPC_PROTOCOL, generation: 1 });
+    const stream = await client.sessions.subscribe({
+      afterSequence: 0,
+      onEvent: () => {},
+    });
+
+    mock.emit("sessions", {
+      kind: "event",
+      seq: 7,
+      channel: "sessions",
+      eventType: "updated",
+      payload: {},
+    });
+    expect(stream.getCursor()).toBe(7);
+
+    mock.setState({ status: "reconnecting", attempt: 1 });
+    mock.setState({ status: "connected", protocol: WORKSPACE_RPC_PROTOCOL, generation: 1 });
+
+    await vi.waitFor(() => {
+      expect(mock.subscriptions).toHaveLength(2);
+    });
+    expect(mock.subscriptions[1]?.afterSequence).toBe(7);
+
+    await client.close();
+    expect(client.isClosed).toBe(true);
+    expect(mock.activeListeners()).toBe(0);
+
+    await expect(client.sessions.list()).rejects.toBeInstanceOf(WorkspaceRpcClientError);
+  });
+});

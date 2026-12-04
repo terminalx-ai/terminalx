@@ -1,0 +1,231 @@
+import { describe, expect, it } from "vitest";
+import {
+  appendSwarmMessage,
+  extractMentions,
+  filterSwarmMessages,
+  filterSwarmWorkers,
+  formatMachineTargetLabel,
+  formatMentionReplyPrefix,
+  GENERAL_THREAD_ID,
+  getSwarmStatusCounts,
+  getUnreadCount,
+  groupMessagesByThread,
+  markSwarmBoardRead,
+  parseDoneMarker,
+  tokenizeMessageContent,
+  type SwarmBoardState,
+} from "./swarmBoard";
+
+function sampleState(): SwarmBoardState {
+  return {
+    swarmId: "swarm-phase3",
+    title: "Phase 3 Hive — Orchestration & RPC",
+    lastReadSeq: 2,
+    workers: [
+      {
+        id: "w-1",
+        name: "coordinator",
+        model: "claude-opus-4-6",
+        state: "waiting",
+        ownedSlice: "Integration & phase merge",
+        machineTarget: { kind: "local", hostId: "mac-studio", label: "Local Mac" },
+        role: "lead",
+      },
+      {
+        id: "w-2",
+        name: "p3-orchestration",
+        model: "claude-sonnet-4-6",
+        state: "working",
+        ownedSlice: "Swarm Board + Task DAG + Resident Agents",
+        machineTarget: { kind: "ssh", hostId: "gpu-box-1" },
+      },
+      {
+        id: "w-3",
+        name: "p3-rpc",
+        model: "gpt-5.4",
+        state: "blocked",
+        ownedSlice: "WorkspaceRpcClient & replica cache",
+        machineTarget: { kind: "cloud-vm", hostId: "vm-us-east-42" },
+      },
+      {
+        id: "w-4",
+        name: "p3-visual",
+        model: "gemini-3-pro",
+        state: "done",
+        ownedSlice: "Fiber annotator & artifact:// previews",
+        machineTarget: { kind: "local", hostId: "local" },
+      },
+    ],
+    threads: [
+      {
+        id: "thread-dag",
+        title: "PRO-616 Task DAG",
+        goal: "Ship cycle-checked scheduler & decision gates",
+        status: "active",
+        ownerWorker: "p3-orchestration",
+        createdAt: "2026-12-03T18:00:00Z",
+      },
+      {
+        id: "thread-rpc",
+        title: "PRO-614 Unified RPC",
+        goal: "Retire local/cloud UI split",
+        status: "blocked",
+        ownerWorker: "p3-rpc",
+        createdAt: "2026-12-03T18:05:00Z",
+      },
+    ],
+    messages: [
+      {
+        seq: 1,
+        sender: "coordinator",
+        text: "@all Kickoff for Phase 3. Keep commits atomic and zero-conflict.",
+        createdAt: "2026-12-03T18:00:00Z",
+      },
+      {
+        seq: 2,
+        sender: "p3-orchestration",
+        text: "@coordinator starting DAG scheduler and resident persona engine.",
+        createdAt: "2026-12-03T18:02:00Z",
+        threadId: "thread-dag",
+      },
+      {
+        seq: 3,
+        sender: "p3-rpc",
+        text: "@coordinator @p3-orchestration blocked on fleet host ID shape (see #2); email dev@example.com for creds.",
+        createdAt: "2026-12-03T18:10:00Z",
+        threadId: "thread-rpc",
+        replyToSeq: 2,
+      },
+      {
+        seq: 4,
+        sender: "p3-visual",
+        text: "@coordinator [done] Fiber annotator and artifact preview landed cleanly.",
+        createdAt: "2026-12-03T18:15:00Z",
+        threadId: "thread-dag",
+        isDone: true,
+      },
+    ],
+  };
+}
+
+describe("swarmBoard (PRO-616)", () => {
+  it("extracts unique normalized @mentions while ignoring email addresses", () => {
+    const mentions = extractMentions(
+      "@Coordinator ping @p3-rpc and @P3-RPC (cc @p3_visual). Contact ops@terminalx.dev or bob@example.com!",
+    );
+    expect(mentions).toEqual(["coordinator", "p3-rpc", "p3_visual"]);
+  });
+
+  it("tokenizes message text into text, @mention, and #seq reference segments losslessly", () => {
+    const raw = "@coordinator see #12 and (@p3-rpc) for details, not a@b.com";
+    const segments = tokenizeMessageContent(raw);
+    expect(segments.map((s) => s.value).join("")).toBe(raw);
+    expect(segments.filter((s) => s.kind === "mention")).toEqual([
+      { kind: "mention", value: "@coordinator", handle: "coordinator" },
+      { kind: "mention", value: "@p3-rpc", handle: "p3-rpc" },
+    ]);
+    expect(segments.filter((s) => s.kind === "seqRef")).toEqual([
+      { kind: "seqRef", value: "#12", seq: 12 },
+    ]);
+  });
+
+  it("detects [done] markers case-insensitively", () => {
+    expect(parseDoneMarker("@coordinator [done] all tests pass")).toBe(true);
+    expect(parseDoneMarker("[DONE] complete")).toBe(true);
+    expect(parseDoneMarker("almost done with tests")).toBe(false);
+  });
+
+  it("computes live status counts and unread counts (overall and per-worker)", () => {
+    const state = sampleState();
+    const counts = getSwarmStatusCounts(state);
+    expect(counts).toEqual({
+      totalWorkers: 4,
+      working: 1,
+      waiting: 1,
+      blocked: 1,
+      stopped: 0,
+      done: 1,
+      killed: 0,
+      totalMessages: 4,
+      unreadMessages: 2,
+    });
+
+    // seq 3 & 4 are unread (> lastReadSeq=2); both mention coordinator, seq 3 mentions p3-orchestration
+    expect(getUnreadCount(state, "coordinator")).toBe(2);
+    expect(getUnreadCount(state, "p3-orchestration")).toBe(1);
+    expect(getUnreadCount(state, "p3-rpc")).toBe(0); // p3-rpc sent seq 3, not mentioned in seq 4
+  });
+
+  it("groups messages into goal threads plus General Hive Feed for unthreaded posts", () => {
+    const groups = groupMessagesByThread(sampleState());
+    expect(groups.map((g) => g.thread.id)).toEqual(["thread-dag", "thread-rpc", GENERAL_THREAD_ID]);
+
+    const dagGroup = groups[0];
+    expect(dagGroup.messages.map((m) => m.seq)).toEqual([2, 4]);
+    expect(dagGroup.unreadCount).toBe(1);
+    expect(dagGroup.latestSeq).toBe(4);
+    expect(dagGroup.participants).toContain("p3-orchestration");
+    expect(dagGroup.participants).toContain("p3-visual");
+
+    const generalGroup = groups[2];
+    expect(generalGroup.messages.map((m) => m.seq)).toEqual([1]);
+    expect(generalGroup.unreadCount).toBe(0);
+  });
+
+  it("filters messages by worker, @mention, thread, unread, and search query", () => {
+    const state = sampleState();
+
+    // Filter by worker (sender OR mentioned OR @all)
+    const forOrch = filterSwarmMessages(state, { worker: "p3-orchestration" });
+    expect(forOrch.map((m) => m.seq)).toEqual([1, 2, 3]);
+
+    // Filter by explicit @mention
+    const mentioningOrch = filterSwarmMessages(state, { mention: "@p3-orchestration" });
+    expect(mentioningOrch.map((m) => m.seq)).toEqual([1, 3]);
+
+    // Filter by @all strictly
+    const allBroadcasts = filterSwarmMessages(state, { mention: "all" });
+    expect(allBroadcasts.map((m) => m.seq)).toEqual([1]);
+
+    // Filter by thread + unread
+    const unreadInDag = filterSwarmMessages(state, { threadId: "thread-dag", onlyUnread: true });
+    expect(unreadInDag.map((m) => m.seq)).toEqual([4]);
+
+    // Free-text query matches #seq and message body
+    expect(filterSwarmMessages(state, { query: "#3" }).map((m) => m.seq)).toEqual([3]);
+    expect(filterSwarmMessages(state, { query: "artifact preview" }).map((m) => m.seq)).toEqual([4]);
+  });
+
+  it("filters workers and formats machine target labels and reply prefixes", () => {
+    const state = sampleState();
+    expect(filterSwarmWorkers(state.workers, "gpu-box").map((w) => w.name)).toEqual(["p3-orchestration"]);
+    expect(filterSwarmWorkers(state.workers, "cloud-vm").map((w) => w.name)).toEqual(["p3-rpc"]);
+
+    expect(formatMachineTargetLabel({ kind: "local", hostId: "local" })).toBe("local");
+    expect(formatMachineTargetLabel({ kind: "ssh", hostId: "gpu-box-1" })).toBe("ssh:gpu-box-1");
+    expect(formatMachineTargetLabel({ kind: "cloud-vm", hostId: "vm-us-east-42" })).toBe("vm:vm-us-east-42");
+
+    expect(formatMentionReplyPrefix("p3-rpc", 3)).toBe("@p3-rpc (re #3) ");
+    expect(formatMentionReplyPrefix("@all")).toBe("@all ");
+  });
+
+  it("appends messages with auto-incrementing seq, parsed mentions, and marks board read", () => {
+    const initial = sampleState();
+    const { state: next, message } = appendSwarmMessage(initial, {
+      sender: "coordinator",
+      text: "@p3-rpc [done] Unblocked — use MachineTarget { kind, hostId }.",
+      threadId: "thread-rpc",
+      replyToSeq: 3,
+      createdAt: "2026-12-03T18:20:00Z",
+    });
+
+    expect(message.seq).toBe(5);
+    expect(message.mentions).toEqual(["p3-rpc"]);
+    expect(message.isDone).toBe(true);
+    expect(getUnreadCount(next)).toBe(3);
+
+    const read = markSwarmBoardRead(next);
+    expect(read.lastReadSeq).toBe(5);
+    expect(getUnreadCount(read)).toBe(0);
+  });
+});

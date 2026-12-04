@@ -1,0 +1,160 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+
+import {
+  bootstrapSwarmFromCommand,
+  deriveSwarmTitle,
+  parseMachineTargetToken,
+  parseSwarmCommand,
+  swarmCommandProblem,
+} from "@/lib/swarmCommand";
+
+beforeEach(() => {
+  mocks.invoke.mockReset();
+});
+
+describe("parseSwarmCommand", () => {
+  it("returns null for non-/swarm messages and empty goal for bare /swarm", () => {
+    expect(parseSwarmCommand("hello world")).toBeNull();
+    expect(parseSwarmCommand("/goal build something")).toBeNull();
+    expect(parseSwarmCommand("/swarms list")).toBeNull();
+
+    expect(parseSwarmCommand("/swarm")).toEqual({ goal: "" });
+    expect(parseSwarmCommand("   /SWARM   ")).toEqual({ goal: "" });
+  });
+
+  it("parses goal plus optional --workers, --model, --target, and --title flags", () => {
+    expect(parseSwarmCommand("/swarm Build X with parallel workers")).toEqual({
+      goal: "Build X with parallel workers",
+    });
+
+    expect(
+      parseSwarmCommand(
+        '/swarm --workers 3 --model claude-sonnet-4-6 --target ssh:gpu-1 --title "Phase 3" Ship live swarm board',
+      ),
+    ).toEqual({
+      goal: "Ship live swarm board",
+      workerCount: 3,
+      model: "claude-sonnet-4-6",
+      machineTarget: { kind: "ssh", hostId: "gpu-1" },
+      title: "Phase 3",
+    });
+
+    expect(
+      parseSwarmCommand(
+        "/swarm Refactor parser -w 2 -m gpt-5.4 --machine=vm:eu-runner",
+      ),
+    ).toEqual({
+      goal: "Refactor parser",
+      workerCount: 2,
+      model: "gpt-5.4",
+      machineTarget: { kind: "cloud-vm", hostId: "eu-runner" },
+    });
+  });
+
+  it("parses machine target tokens across local, ssh, and cloud-vm", () => {
+    expect(parseMachineTargetToken("local")).toEqual({ kind: "local", hostId: "local" });
+    expect(parseMachineTargetToken("ssh:mac-mini")).toEqual({ kind: "ssh", hostId: "mac-mini" });
+    expect(parseMachineTargetToken("vm:west-1")).toEqual({ kind: "cloud-vm", hostId: "west-1" });
+    expect(parseMachineTargetToken("cloud-vm:eu-2")).toEqual({ kind: "cloud-vm", hostId: "eu-2" });
+  });
+
+  it("validates empty goals and out-of-range worker counts", () => {
+    expect(swarmCommandProblem("/swarm")).toBe("empty");
+    expect(swarmCommandProblem("/swarm", true)).toBeNull();
+    expect(swarmCommandProblem("/swarm --workers 0 Build X")).toBe("invalid_workers");
+    expect(swarmCommandProblem("/swarm --workers abc Build X")).toBe("invalid_workers");
+    expect(swarmCommandProblem("/swarm --workers 99 Build X")).toBe("invalid_workers");
+    expect(swarmCommandProblem("/swarm --workers 4 Build X")).toBeNull();
+    expect(swarmCommandProblem("ordinary message")).toBeNull();
+  });
+
+  it("derives concise titles from long goals", () => {
+    expect(deriveSwarmTitle("Short goal")).toBe("Short goal");
+    expect(deriveSwarmTitle("Very long goal", "Custom Title")).toBe("Custom Title");
+    const longGoal = "A".repeat(80);
+    const derived = deriveSwarmTitle(longGoal);
+    expect(derived.endsWith("…")).toBe(true);
+    expect(derived.length).toBeLessThanOrEqual(56);
+  });
+});
+
+describe("bootstrapSwarmFromCommand", () => {
+  it("creates a swarm and spawns requested workers via Tauri commands", async () => {
+    const initialSnapshot = {
+      swarmId: "swarm-live-1",
+      title: "Build search index",
+      goal: "Build search index",
+      rootDir: "/repo",
+      workers: [],
+      threads: [],
+      messages: [],
+      tasks: [],
+      lastReadSeq: 0,
+      createdAt: "2026-12-04T05:00:00Z",
+      updatedAt: "2026-12-04T05:00:00Z",
+    };
+
+    const hydratedSnapshot = {
+      ...initialSnapshot,
+      workers: [{ id: "w1", name: "worker-1" }, { id: "w2", name: "worker-2" }],
+    };
+
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "swarm_create") return initialSnapshot;
+      if (cmd === "swarm_add_worker") return { id: "w", name: "worker" };
+      if (cmd === "swarm_get_snapshot") return hydratedSnapshot;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const result = await bootstrapSwarmFromCommand(
+      "/swarm Build search index --workers 2 --model gpt-5.4 --target ssh:build-1",
+      { rootDir: "/repo" },
+    );
+
+    expect(result).toEqual(hydratedSnapshot);
+    expect(mocks.invoke).toHaveBeenCalledWith("swarm_create", {
+      title: "Build search index",
+      goal: "Build search index",
+      rootDir: "/repo",
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      "swarm_add_worker",
+      expect.objectContaining({
+        swarmId: "swarm-live-1",
+        name: "worker-1",
+        model: "gpt-5.4",
+        workspaceMode: "share",
+        machineTarget: { kind: "ssh", hostId: "build-1" },
+      }),
+    );
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      "swarm_add_worker",
+      expect.objectContaining({
+        swarmId: "swarm-live-1",
+        name: "worker-2",
+        model: "gpt-5.4",
+      }),
+    );
+    expect(mocks.invoke).toHaveBeenCalledWith("swarm_get_snapshot", {
+      swarmId: "swarm-live-1",
+    });
+  });
+
+  it("rejects bare /swarm with a helpful error", async () => {
+    await expect(
+      bootstrapSwarmFromCommand("/swarm", { rootDir: "/repo" }),
+    ).rejects.toThrow(/Provide a goal/i);
+  });
+});
