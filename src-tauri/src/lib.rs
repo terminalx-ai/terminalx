@@ -298,6 +298,7 @@ mod continuation;
 pub mod resident_agents;
 pub mod skills;
 pub mod structured_chat;
+pub mod swarm_board;
 pub mod terminal_host;
 mod store;
 #[cfg(test)]
@@ -531,6 +532,7 @@ pub fn run() {
     builder
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
+        .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
             artifact_preview::handle_tauri_request(&registry, &request)
@@ -598,6 +600,13 @@ pub fn run() {
             cloud_remote.watch_identity(app.handle().clone());
             account.configure(&app.config().identifier)?;
             account.attach_app(app.handle());
+            {
+                let emit_handle = app.handle().clone();
+                app.state::<Arc<swarm_board::SwarmManager>>()
+                    .set_event_sink(move |event| {
+                        let _ = emit_handle.emit(swarm_board::SWARM_BOARD_EVENT, &event);
+                    });
+            }
             pairing.configure(Arc::new(app.handle().clone()), app.path().app_log_dir().ok(), &app.config().identifier)?;
             app.state::<AppState>().keep_awake.start_monitor(app.handle().clone());
             // Pairing codes and approvals from this window prove it is the
@@ -1642,6 +1651,15 @@ pub fn run() {
             resident_agents::commands::list_resident_personas,
             resident_agents::commands::evaluate_resident_rotation,
             resident_agents::commands::next_habit_occurrences,
+            swarm_board::commands::swarm_create,
+            swarm_board::commands::swarm_list,
+            swarm_board::commands::swarm_get_snapshot,
+            swarm_board::commands::swarm_add_worker,
+            swarm_board::commands::swarm_post_message,
+            swarm_board::commands::swarm_read_board,
+            swarm_board::commands::swarm_update_plan,
+            swarm_board::commands::swarm_update_member_state,
+            swarm_board::commands::swarm_kill_worker,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
