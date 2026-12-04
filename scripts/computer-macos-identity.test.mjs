@@ -40,7 +40,6 @@ test('an old helper id appears only in the reset code, its tests and the docs', 
     'scripts/computer-macos-identity.test.mjs',
     'src-tauri/src/computer/permissions.rs',
     'src/components/settings/ComputerUseSettings.test.tsx',
-    'docs/COMPUTER-USE.md',
     'skill-guides/computer-use.md',
     'skill-guides/terminalx-cli.md',
   ])

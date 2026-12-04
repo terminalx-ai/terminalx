@@ -113,7 +113,7 @@ FRONTEND = EVERYTHING + (
     "src/", "packages/", "scripts/", "public/", "patches/", "index.html",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "vite.config.ts", "tsconfig", ".nvmrc",
     "mobile/src/",
-    ".github/workflows/team-e2e-nightly.yml", "bench/orchestration/", "docs/COMPUTER-USE.md", "native/",
+    ".github/workflows/team-e2e-nightly.yml", "bench/orchestration/", "native/",
     "schemas/", "skill-guides/",
     "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json",
     "src-tauri/src/agent_accounts", "src-tauri/src/cli.rs", "src-tauri/src/computer/permissions.rs",

@@ -3,7 +3,7 @@
  * Mechanically enforces repository-wide invariants previously maintained only
  * as prose in docs/RELEASING.md and docs/CONFIRMATIONS.md.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -47,5 +47,37 @@ describe("repository code invariants", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it("forbids dead agent checkpoint scratchpads and keeps CONTRIBUTING.md minimal with valid paths", () => {
+    expect(existsSync(resolve(root, "coord"))).toBe(false);
+
+    const docsDir = resolve(root, "docs");
+    const forbiddenDocs = [];
+    for (const entry of readdirSync(docsDir)) {
+      if (/^(PHASE2-|PRO-)/.test(entry) || entry.endsWith("-STEP1-PR.md") || entry.endsWith("-EVIDENCE.md")) {
+        forbiddenDocs.push(`docs/${entry}`);
+      }
+      const full = join(docsDir, entry);
+      if (statSync(full).isFile() && entry.endsWith(".md")) {
+        const text = readFileSync(full, "utf8");
+        if (/\bALL UNRUN\b/.test(text)) {
+          forbiddenDocs.push(`docs/${entry} (contains ALL UNRUN checkpoint prose)`);
+        }
+      }
+    }
+    expect(forbiddenDocs).toEqual([]);
+
+    const contributing = read("CONTRIBUTING.md");
+    expect(Buffer.byteLength(contributing, "utf8")).toBeLessThanOrEqual(2048);
+
+    const missingRefs = [];
+    for (const match of contributing.matchAll(/(?:`|\()((?:src|src-tauri|scripts|docs|infra|packages|skills|skill-guides|schemas)\/[A-Za-z0-9_./-]+)(?:`|\))/g)) {
+      const ref = match[1].replace(/\/$/, "");
+      if (!existsSync(resolve(root, ref))) {
+        missingRefs.push(ref);
+      }
+    }
+    expect(missingRefs).toEqual([]);
   });
 });

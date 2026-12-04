@@ -107,6 +107,18 @@ function extractTsInterfaceFields(sourceFile, interfaceName) {
     .map((m) => m.name.getText(sourceFile));
 }
 
+function extractTsStringUnion(sourceFile, typeAliasName) {
+  const decl = sourceFile.statements.find(
+    (s) => ts.isTypeAliasDeclaration(s) && s.name.text === typeAliasName,
+  );
+  if (!decl || !ts.isUnionTypeNode(decl.type)) {
+    throw new Error(`String union ${typeAliasName} not found`);
+  }
+  return decl.type.types
+    .filter((t) => ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal))
+    .map((t) => t.literal.text);
+}
+
 describe("AgentEvent Rust ↔ TypeScript contract", () => {
   const rustSource = read("src-tauri/src/events.rs");
   const tsSource = read("packages/portable/src/events.ts");
@@ -138,5 +150,14 @@ describe("AgentEvent Rust ↔ TypeScript contract", () => {
     const rustTags = extractRustTopLevelVariants(rustBlock).map(toSnakeCase).sort();
     const tsTags = extractTsDiscriminatedUnionTags(tsAst, "Delta", "delta").sort();
     expect(tsTags).toEqual(rustTags);
+  });
+
+  it("keeps shared snake_case event enums in 1:1 sync between Rust and TypeScript", () => {
+    for (const enumName of ["ToolType", "TurnStatus", "EditKind", "PermissionOptionKind"]) {
+      const rustBlock = extractRustBlock(rustSource, new RegExp(`pub enum ${enumName}\\s*\\{`));
+      const rustVariants = extractRustTopLevelVariants(rustBlock).map(toSnakeCase).sort();
+      const tsVariants = extractTsStringUnion(tsAst, enumName).sort();
+      expect(tsVariants, `${enumName} mismatch`).toEqual(rustVariants);
+    }
   });
 });

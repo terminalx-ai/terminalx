@@ -960,8 +960,24 @@ export class TranscriptReducer {
           const lifecycle = overrides?.get(item);
           return lifecycle ? { ...item, lifecycle } : { ...item };
         }
-        default:
+        // Immutable items that are never mutated in place after insertion.
+        // Exhaustive switch guarantees tsc fails if a new WorkItem kind is added
+        // without explicitly deciding whether present() must clone it.
+        case "tool_group":
+        case "text":
+        case "reasoning":
+        case "queued":
+        case "message":
+        case "status":
+        case "error":
+        case "retry":
+        case "decision":
+        case "media":
           return item;
+        default: {
+          const _exhaustive: never = item;
+          return _exhaustive;
+        }
       }
     });
     return { ...turn, work: groupWork(work), live };

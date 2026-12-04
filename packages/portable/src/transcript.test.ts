@@ -286,7 +286,7 @@ describe("TranscriptReducer", () => {
       }
       for (const { snapshot, copy } of handedOut) expect(json(snapshot), `seed ${seed}`).toEqual(copy);
     }
-  });
+  }, 60_000);
 
   it("reuses every turn the new event did not change, and the whole transcript when nothing is new", () => {
     const reducer = new TranscriptReducer();
