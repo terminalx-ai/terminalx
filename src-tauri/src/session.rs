@@ -5189,6 +5189,12 @@ impl SessionManager {
     }
 
     fn start_acp(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str) -> Result<()> {
+        self.start_acp_with(rt, rt_arc, entry, tab, cwd, None)
+    }
+
+    /// [`Self::start_acp`] with the program to run given, as a test gives its
+    /// stand-in agent; `None` resolves it from the tab's agent as a launch does.
+    fn start_acp_with(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, tab: &TabEntry, cwd: &str, given: Option<acp::SpawnPlan>) -> Result<()> {
         if crate::computer_targets::chosen(tab)?.is_some() { bail!("This agent does not support the selected desktop attachment; clear it explicitly before starting"); }
         // A bot's work runs only where its rules and access reach (PRO-468).
         crate::bots::chat::refuse_unheld_launch(entry, &tab.harness)?;
@@ -5198,7 +5204,7 @@ impl SessionManager {
         let (tab, _privacy) = self.launching(rt, tab)?;
         // Cursor's agent from the PATH, or a custom agent as it was approved
         // (`harness::custom::approved`); either refuses here when it cannot start.
-        let plan = acp::launch_plan(&tab.harness)?;
+        let plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
         // The built-in TerminalX MCP server, as Claude Code and Codex get it
         // (Experimental › Agent tools over MCP).
         let mcp_servers = store::settings::load().experimental.agent_tools_mcp
