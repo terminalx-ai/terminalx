@@ -148,6 +148,9 @@ jobs:
       - name: tsc
         if: needs.macos-rust-changes.outputs.frontend == 'true'
         run: pnpm exec tsc --noEmit
+      - name: Lint type scale
+        if: needs.macos-rust-changes.outputs.frontend == 'true'
+        run: pnpm lint:type-scale
       - name: Build the frontend
         if: needs.macos-rust-changes.outputs.frontend == 'true'
         run: pnpm exec vite build

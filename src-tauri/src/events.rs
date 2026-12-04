@@ -6,8 +6,9 @@
 //! - Deltas are a preview; the committed event wins. Consumers must render
 //!   correctly with no deltas at all, since some harnesses send none.
 //!
-//! The TypeScript twin lives in `src/types/events.ts` and is kept in step by
-//! hand; `serde` names here are the contract.
+//! The TypeScript twin lives in `packages/portable/src/events.ts` (re-exported
+//! from `src/types/events.ts`) and is enforced by `scripts/events-contract.test.mjs`;
+//! `serde` names here are the contract.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -7,7 +7,7 @@
 //! driven over a pipe: each inbound line becomes a list of `Action`s the
 //! session manager applies, which is what keeps them testable on fixtures.
 //!
-//! Only the PTY-first two are offered to the reader; see `HIDDEN_HARNESSES`.
+//! Which harnesses the UI hides is controlled by `HIDDEN_HARNESSES`.
 
 pub mod acp;
 pub mod acp_registry;

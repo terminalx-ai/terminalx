@@ -175,6 +175,17 @@ impl Authority {
     }
 }
 
+/// Whether a machine-mode runtime serves a method, requires a `projectId`, or
+/// withholds it. Making this a required field on [`Method`] enforces at compile
+/// time that every new RPC method declares its machine classification (replacing
+/// the Markdown table previously parsed from `docs/MACHINES.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineSupport {
+    Served,
+    NeedsProject,
+    NotServed,
+}
+
 pub struct Method {
     pub name: &'static str,
     pub capability: &'static str,
@@ -182,278 +193,280 @@ pub struct Method {
     /// Mutating calls carry a `clientRequestId` and are answered from the
     /// idempotency cache when resent.
     pub idempotent: bool,
+    pub machine: MachineSupport,
 }
 
-const fn method(name: &'static str, capability: &'static str, authority: Authority, idempotent: bool) -> Method {
-    Method { name, capability, authority, idempotent }
+const fn method(name: &'static str, capability: &'static str, authority: Authority, idempotent: bool, machine: MachineSupport) -> Method {
+    Method { name, capability, authority, idempotent, machine }
 }
 
 use Authority::{Manage, Participate};
+use MachineSupport::{NeedsProject, NotServed, Served};
 
 pub const METHODS: &[Method] = &[
-    method("environment.report", "environment/1", Manage, false),
-    method("environment.cancel", "environment/1", Manage, false),
-    method("session.list", "session/1", Participate, false),
-    method("session.get", "session/1", Participate, false),
+    method("environment.report", "environment/1", Manage, false, Served),
+    method("environment.cancel", "environment/1", Manage, false, Served),
+    method("session.list", "session/1", Participate, false, Served),
+    method("session.get", "session/1", Participate, false, Served),
     // A manager's phone may call it too, in a narrow form ([`MANAGER_START`]).
-    method("session.create", "session/1", Manage, true),
-    method("session.close", "session/1", Manage, true),
+    method("session.create", "session/1", Manage, true, NeedsProject),
+    method("session.close", "session/1", Manage, true, Served),
     // Participate may send only to sessions shared with it; the server checks.
-    method("session.send", "session/1", Participate, true),
-    method("session.subscribe", "session/1", Participate, false),
+    method("session.send", "session/1", Participate, true, Served),
+    method("session.subscribe", "session/1", Participate, false, Served),
     // PRO-22: agent tabs. In a cloud workspace, sends, steers, stops and
     // permission decisions come through the API mailbox, never as live calls
     // (docs/CLOUD-AGENT-TABS.md); a runtime with no mailbox takes them live
     // under `agent-commands/1` (PRO-343, below).
-    method("session.tabs", "session/1", Participate, false),
-    method("session.configure", "session/1", Manage, true),
-    method("session.markRead", "session/1", Participate, false),
-    method("session.nudge", "session/1", Participate, false),
+    method("session.tabs", "session/1", Participate, false, Served),
+    method("session.configure", "session/1", Manage, true, Served),
+    method("session.markRead", "session/1", Participate, false, Served),
+    method("session.nudge", "session/1", Participate, false, NotServed),
     // The workspace content key travels only over the E2EE channel. It
     // opens every tab's checkpoint: a participant gets it only while the
     // workspace is shared with them (PRO-30; checked per call against their role).
-    method("keys.get", "keys/1", Participate, false),
-    method("keys.rotate", "keys/1", Manage, true),
-    method("session.unsubscribe", "session/1", Participate, false),
+    method("keys.get", "keys/1", Participate, false, NotServed),
+    method("keys.rotate", "keys/1", Manage, true, NotServed),
+    method("session.unsubscribe", "session/1", Participate, false, Served),
     // CS-12: the session index, through the same `session_ops` as local.
     // Participants never change it, but for a manager's phone adding a tab
     // ([`MANAGER_START`]).
-    method("session.update", "session/2", Manage, true),
-    method("session.addTab", "session/2", Manage, true),
-    method("session.delete", "session/2", Manage, true),
+    method("session.update", "session/2", Manage, true, Served),
+    method("session.addTab", "session/2", Manage, true, Served),
+    method("session.delete", "session/2", Manage, true, Served),
     // #427: Escape for the running turn. Not idempotent on purpose: a call
     // answered from a cache, or sent again after a drop, would interrupt
     // nothing or the wrong turn. A participant needs to be the tab's driver
     // (checked per call, as for a mailbox stop).
-    method("session.interrupt", "session/3", Participate, false),
+    method("session.interrupt", "session/3", Participate, false, Served),
     // #644: native Codex's terminal view moves the tab to Codex's own
     // terminal and starts it, as `pty.control` with `start` starts a CLI; held
     // to the same per-call rules. Only a runtime that makes native tabs has
     // any to move, so no newer version was needed. A resend changes nothing.
-    method("session.toTerminal", "session/3", Participate, true),
+    method("session.toTerminal", "session/3", Participate, true, Served),
     // #1326: what a finished turn changed is the conversation's to read;
     // reviewing it, resetting the chat or forking it changes the workspace's
     // files and sessions, which is a manager's, as `session.configure` is.
     // A resend is answered from the cache: an undo or a reset is not done twice.
-    method("session.turnCheckpoint", "checkpoints/1", Participate, false),
-    method("session.keepTurn", "checkpoints/1", Manage, true),
-    method("session.undoTurn", "checkpoints/1", Manage, true),
-    method("session.restoreUndo", "checkpoints/1", Manage, true),
-    method("session.reset", "checkpoints/1", Manage, true),
-    method("session.fork", "checkpoints/1", Manage, true),
+    method("session.turnCheckpoint", "checkpoints/1", Participate, false, Served),
+    method("session.keepTurn", "checkpoints/1", Manage, true, Served),
+    method("session.undoTurn", "checkpoints/1", Manage, true, Served),
+    method("session.restoreUndo", "checkpoints/1", Manage, true, Served),
+    method("session.reset", "checkpoints/1", Manage, true, Served),
+    method("session.fork", "checkpoints/1", Manage, true, Served),
     // #1327: a handoff adds a tab, as `session.addTab` does, so it is a
     // manager's; a resend is answered from the cache, never a second tab.
     // Its context is read for that handoff only, so by the same manager.
-    method("session.handoff", "handoff/1", Manage, true),
-    method("session.handoffContext", "handoff/1", Manage, false),
+    method("session.handoff", "handoff/1", Manage, true, Served),
+    method("session.handoffContext", "handoff/1", Manage, false, Served),
     // PRO-482: the bots that live here, for the person they belong to (`remote::bots`).
-    method("bots.list", "bots/1", Participate, false),
-    method("bots.home", "bots/1", Participate, false),
-    method("bots.answer", "bots/1", Participate, true),
-    method("bots.importPart", "bots/1", Manage, false),
-    method("bots.import", "bots/1", Manage, true),
-    method("bots.export", "bots/1", Manage, false),
-    method("bots.exportPart", "bots/1", Manage, false),
-    method("bots.remove", "bots/1", Manage, true),
+    method("bots.list", "bots/1", Participate, false, Served),
+    method("bots.home", "bots/1", Participate, false, Served),
+    method("bots.answer", "bots/1", Participate, true, Served),
+    method("bots.importPart", "bots/1", Manage, false, Served),
+    method("bots.import", "bots/1", Manage, true, Served),
+    method("bots.export", "bots/1", Manage, false, Served),
+    method("bots.exportPart", "bots/1", Manage, false, Served),
+    method("bots.remove", "bots/1", Manage, true, Served),
     // PRO-343: the mailbox's steer, stop and permission decision as live
     // calls, on a runtime with no mailbox. Each is decided by the mailbox's
     // own rules (a driver steers and stops, an approver decides) and
     // answered from its durable receipt when resent.
-    method("session.steer", "agent-commands/1", Participate, true),
-    method("session.stop", "agent-commands/1", Participate, true),
-    method("session.decide", "agent-commands/1", Participate, true),
+    method("session.steer", "agent-commands/1", Participate, true, Served),
+    method("session.stop", "agent-commands/1", Participate, true, Served),
+    method("session.decide", "agent-commands/1", Participate, true, Served),
     // #1328: a held follow-up edited, withdrawn or released, live on a
     // runtime with no mailbox (by the mailbox's rules, with its receipts).
-    method("session.followUp", "follow-ups/1", Participate, true),
+    method("session.followUp", "follow-ups/1", Participate, true, Served),
     // What a new session or tab may run; read-only, like `harness::offered`.
-    method("runtime.agents", "agents/1", Participate, false),
+    method("runtime.agents", "agents/1", Participate, false, Served),
     // What the composer of an agent tab offers: read-only, and never more
     // than the caller may send (PRO-88).
-    method("session.commands", "composer/1", Participate, false),
-    method("session.files", "composer/2", Participate, false),
-    method("session.attach", "composer/3", Participate, true),
-    method("session.prs", "composer/5", Participate, false),
-    method("session.prContext", "composer/5", Participate, false),
-    method("pty.create", "pty/1", Manage, true),
-    method("pty.list", "pty/1", Participate, false),
+    method("session.commands", "composer/1", Participate, false, Served),
+    method("session.files", "composer/2", Participate, false, Served),
+    method("session.attach", "composer/3", Participate, true, Served),
+    method("session.prs", "composer/5", Participate, false, Served),
+    method("session.prContext", "composer/5", Participate, false, Served),
+    method("pty.create", "pty/1", Manage, true, NeedsProject),
+    method("pty.list", "pty/1", Participate, false, Served),
     // Input and size belong to the terminal's controller; `pty.control`
     // takes them over explicitly. A participant may only if the workspace is
     // shared with them as a driver (PRO-30; checked per call against their role).
-    method("pty.write", "pty/1", Participate, false),
-    method("pty.resize", "pty/1", Participate, false),
-    method("pty.control", "pty/1", Participate, false),
-    method("pty.kill", "pty/1", Manage, false),
-    method("pty.attach", "pty/1", Participate, false),
-    method("pty.detach", "pty/1", Participate, false),
-    method("fs.list", "fs/1", Participate, false),
-    method("fs.stat", "fs/1", Participate, false),
-    method("fs.read", "fs/1", Participate, false),
-    method("fs.write", "fs/1", Manage, true),
+    method("pty.write", "pty/1", Participate, false, Served),
+    method("pty.resize", "pty/1", Participate, false, Served),
+    method("pty.control", "pty/1", Participate, false, Served),
+    method("pty.kill", "pty/1", Manage, false, Served),
+    method("pty.attach", "pty/1", Participate, false, Served),
+    method("pty.detach", "pty/1", Participate, false, Served),
+    method("fs.list", "fs/1", Participate, false, NeedsProject),
+    method("fs.stat", "fs/1", Participate, false, NeedsProject),
+    method("fs.read", "fs/1", Participate, false, NeedsProject),
+    method("fs.write", "fs/1", Manage, true, NeedsProject),
     // PRO-24: large writes are staged part by part, then committed by fs.write.
-    method("fs.writePart", "fs/1", Manage, true),
-    method("fs.search", "fs/1", Participate, false),
-    method("fs.cancel", "fs/1", Participate, false),
-    method("fs.rename", "fs/1", Manage, true),
-    method("fs.delete", "fs/1", Manage, true),
-    method("fs.mkdir", "fs/1", Manage, true),
-    method("fs.watch", "fs/1", Participate, false),
-    method("fs.unwatch", "fs/1", Participate, false),
+    method("fs.writePart", "fs/1", Manage, true, NeedsProject),
+    method("fs.search", "fs/1", Participate, false, NeedsProject),
+    method("fs.cancel", "fs/1", Participate, false, Served),
+    method("fs.rename", "fs/1", Manage, true, NeedsProject),
+    method("fs.delete", "fs/1", Manage, true, NeedsProject),
+    method("fs.mkdir", "fs/1", Manage, true, NeedsProject),
+    method("fs.watch", "fs/1", Participate, false, NeedsProject),
+    method("fs.unwatch", "fs/1", Participate, false, Served),
     // PRO-25: the file set of a local mirror. It lists what `fs.read`
     // already serves to the same caller, and takes no path.
-    method("mirror.manifest", "mirror/1", Participate, false),
+    method("mirror.manifest", "mirror/1", Participate, false, NotServed),
     // PRO-27: every git call names its repository (`repo`) unless the
     // workspace has exactly one (`remote/git.rs`).
-    method("git.repositories", "git/1", Participate, false),
-    method("git.status", "git/1", Participate, false),
-    method("git.branchBase", "git/1", Participate, false),
-    method("git.branchDiffSize", "git/1", Participate, false),
-    method("git.diff", "git/1", Participate, false),
-    method("git.workingChanges", "git/1", Participate, false),
-    method("git.reviewRange", "git/1", Participate, false),
-    method("git.changesBetween", "git/1", Participate, false),
-    method("git.fileContents", "git/1", Participate, false),
-    method("git.mediaContent", "git/1", Participate, false),
-    method("git.log", "git/1", Participate, false),
-    method("git.branches", "git/1", Participate, false),
-    method("git.prs", "git/1", Participate, false),
-    method("git.prConversation", "git/1", Participate, false),
-    method("git.prReviewerSearch", "git/1", Manage, false),
-    method("git.prConversationAction", "git/1", Manage, true),
-    method("git.prAssociations", "git/1", Participate, false),
-    method("git.prLanded", "git/1", Manage, false),
-    method("git.checkout", "git/1", Manage, true),
+    method("git.repositories", "git/1", Participate, false, NeedsProject),
+    method("git.status", "git/1", Participate, false, NeedsProject),
+    method("git.branchBase", "git/1", Participate, false, NeedsProject),
+    method("git.branchDiffSize", "git/1", Participate, false, NeedsProject),
+    method("git.diff", "git/1", Participate, false, NeedsProject),
+    method("git.workingChanges", "git/1", Participate, false, NeedsProject),
+    method("git.reviewRange", "git/1", Participate, false, NeedsProject),
+    method("git.changesBetween", "git/1", Participate, false, NeedsProject),
+    method("git.fileContents", "git/1", Participate, false, NeedsProject),
+    method("git.mediaContent", "git/1", Participate, false, NeedsProject),
+    method("git.log", "git/1", Participate, false, NeedsProject),
+    method("git.branches", "git/1", Participate, false, NeedsProject),
+    method("git.prs", "git/1", Participate, false, NeedsProject),
+    method("git.prConversation", "git/1", Participate, false, NeedsProject),
+    method("git.prReviewerSearch", "git/1", Manage, false, NeedsProject),
+    method("git.prConversationAction", "git/1", Manage, true, NeedsProject),
+    method("git.prAssociations", "git/1", Participate, false, NeedsProject),
+    method("git.prLanded", "git/1", Manage, false, NeedsProject),
+    method("git.checkout", "git/1", Manage, true, NeedsProject),
     // The author comes from the client; credentials never do.
-    method("git.commit", "git/1", Manage, true),
-    method("git.commitForPush", "git/1", Manage, true),
-    method("git.stage", "git/1", Manage, true),
-    method("git.unstage", "git/1", Manage, true),
-    method("git.fetch", "git/1", Manage, true),
-    method("git.push", "git/1", Manage, true),
-    method("git.pushHead", "git/1", Manage, true),
-    method("git.pull", "git/1", Manage, true),
-    method("git.prCreate", "git/1", Manage, true),
-    method("git.prCreateForSession", "git/1", Manage, true),
+    method("git.commit", "git/1", Manage, true, NeedsProject),
+    method("git.commitForPush", "git/1", Manage, true, NeedsProject),
+    method("git.stage", "git/1", Manage, true, NeedsProject),
+    method("git.unstage", "git/1", Manage, true, NeedsProject),
+    method("git.fetch", "git/1", Manage, true, NeedsProject),
+    method("git.push", "git/1", Manage, true, NeedsProject),
+    method("git.pushHead", "git/1", Manage, true, NeedsProject),
+    method("git.pull", "git/1", Manage, true, NeedsProject),
+    method("git.prCreate", "git/1", Manage, true, NeedsProject),
+    method("git.prCreateForSession", "git/1", Manage, true, NeedsProject),
     // Clears a pending create's cleanup guard once GitHub shows it merged or closed.
-    method("git.prReconcileCreation", "git/1", Manage, true),
-    method("git.prLinkBranch", "git/1", Manage, true),
-    method("git.prUnlink", "git/1", Manage, true),
-    method("git.prReady", "git/1", Manage, true),
-    method("git.prMerge", "git/1", Manage, true),
+    method("git.prReconcileCreation", "git/1", Manage, true, NeedsProject),
+    method("git.prLinkBranch", "git/1", Manage, true, NeedsProject),
+    method("git.prUnlink", "git/1", Manage, true, NeedsProject),
+    method("git.prReady", "git/1", Manage, true, NeedsProject),
+    method("git.prMerge", "git/1", Manage, true, NeedsProject),
     // The bulk worktree clean-up. The scan fetches and names every session,
     // and the removal deletes checkouts: both are the manager's. A resent
     // removal is answered from the idempotency cache, and one that arrives
     // after it finds the worktrees gone and says so.
-    method("cleanup.scan", "cleanup/1", Manage, false),
-    method("cleanup.size", "cleanup/1", Manage, false),
-    method("cleanup.cancel", "cleanup/1", Manage, false),
-    method("cleanup.remove", "cleanup/1", Manage, true),
+    method("cleanup.scan", "cleanup/1", Manage, false, Served),
+    method("cleanup.size", "cleanup/1", Manage, false, Served),
+    method("cleanup.cancel", "cleanup/1", Manage, false, Served),
+    method("cleanup.remove", "cleanup/1", Manage, true, Served),
     // One session's worktree, as the desktop's removal dialog reads and
     // removes it. The read names every session in the worktree and the
     // removal deletes them with it: both are the manager's.
-    method("workspace.disposition", "workspace/1", Manage, false),
-    method("workspace.remove", "workspace/1", Manage, true),
+    method("workspace.disposition", "workspace/1", Manage, false, Served),
+    method("workspace.remove", "workspace/1", Manage, true, Served),
     // The removal that follows a merged pull request. A pass removes
     // worktrees and their branches, and an undo makes them again: all of it
     // is the manager's, as `workspace.remove` is.
-    method("workspace.sweepMerged", "workspace/2", Manage, true),
-    method("workspace.holdMerged", "workspace/2", Manage, true),
-    method("workspace.removedRecords", "workspace/2", Manage, false),
-    method("workspace.restoreRemoved", "workspace/2", Manage, true),
+    method("workspace.sweepMerged", "workspace/2", Manage, true, Served),
+    method("workspace.holdMerged", "workspace/2", Manage, true, Served),
+    method("workspace.removedRecords", "workspace/2", Manage, false, Served),
+    method("workspace.restoreRemoved", "workspace/2", Manage, true, Served),
     // An issue's pipeline: reading it is reading the sessions it names;
     // steering it is the manager's, as starting the sessions was.
-    method("pipeline.reviewers", "pipeline/2", Participate, false),
-    method("pipeline.list", "pipeline/1", Participate, false),
-    method("pipeline.act", "pipeline/1", Manage, true),
-    method("pipeline.resolveConflicts", "pipeline/1", Manage, true),
-    method("pipeline.noteMerge", "pipeline/1", Manage, true),
-    method("pipeline.noteTracker", "pipeline/1", Manage, true),
+    method("pipeline.reviewers", "pipeline/2", Participate, false, Served),
+    method("pipeline.list", "pipeline/1", Participate, false, Served),
+    method("pipeline.act", "pipeline/1", Manage, true, Served),
+    method("pipeline.resolveConflicts", "pipeline/1", Manage, true, Served),
+    method("pipeline.noteMerge", "pipeline/1", Manage, true, NotServed),
+    method("pipeline.noteTracker", "pipeline/1", Manage, true, NotServed),
     // PRO-34 facts before archive or delete (saas contract 10.2): read-only.
-    method("lifecycle.dispositionFacts", "lifecycle/1", Participate, false),
+    method("lifecycle.dispositionFacts", "lifecycle/1", Participate, false, NotServed),
     // PRO-33: free memory and disk of the machine; read-only. A runtime
     // from before it answers `method_not_found`.
-    method("lifecycle.resources", "lifecycle/1", Participate, false),
+    method("lifecycle.resources", "lifecycle/1", Participate, false, Served),
     // PRO-30 (saas contract §21.5): presence, notes and the tab driver
     // lease. Every call also needs the caller to have a role (not `none`).
-    method("collab.state", "collab/1", Participate, false),
-    method("presence.update", "collab/1", Participate, false),
-    method("notes.list", "collab/1", Participate, false),
-    method("notes.post", "collab/1", Participate, true),
-    method("lease.acquire", "collab/1", Participate, false),
-    method("lease.release", "collab/1", Participate, false),
-    method("lease.takeOver", "collab/1", Participate, false),
+    method("collab.state", "collab/1", Participate, false, NotServed),
+    method("presence.update", "collab/1", Participate, false, NotServed),
+    method("notes.list", "collab/1", Participate, false, NotServed),
+    method("notes.post", "collab/1", Participate, true, NotServed),
+    method("lease.acquire", "collab/1", Participate, false, NotServed),
+    method("lease.release", "collab/1", Participate, false, NotServed),
+    method("lease.takeOver", "collab/1", Participate, false, NotServed),
     // PRO-28: a stream to a port is input to whatever listens there, so a
     // participant needs driver access, as for typing into a terminal
     // (checked per call against their role). Listing is reading.
-    method("ports.list", "ports/1", Participate, false),
-    method("ports.open", "ports/1", Participate, false),
-    method("ports.write", "ports/1", Participate, false),
-    method("ports.ack", "ports/1", Participate, false),
-    method("ports.close", "ports/1", Participate, false),
-    method("transfer.preview", "workspace-transfer/3", Manage, false),
-    method("transfer.open", "workspace-transfer/3", Manage, false),
-    method("transfer.read", "workspace-transfer/3", Manage, false),
-    method("transfer.close", "workspace-transfer/3", Manage, false),
-    method("ssh.open", "ssh/1", Participate, false),
-    method("ssh.info", "ssh/1", Participate, false),
-    method("desktop.open", "cloud-desktop/1", Participate, false),
-    method("desktop.write", "cloud-desktop/1", Participate, false),
-    method("desktop.ack", "cloud-desktop/1", Participate, false),
-    method("desktop.close", "cloud-desktop/1", Participate, false),
+    method("ports.list", "ports/1", Participate, false, Served),
+    method("ports.open", "ports/1", Participate, false, Served),
+    method("ports.write", "ports/1", Participate, false, Served),
+    method("ports.ack", "ports/1", Participate, false, Served),
+    method("ports.close", "ports/1", Participate, false, Served),
+    method("transfer.preview", "workspace-transfer/3", Manage, false, NotServed),
+    method("transfer.open", "workspace-transfer/3", Manage, false, NotServed),
+    method("transfer.read", "workspace-transfer/3", Manage, false, NotServed),
+    method("transfer.close", "workspace-transfer/3", Manage, false, NotServed),
+    method("ssh.open", "ssh/1", Participate, false, NotServed),
+    method("ssh.info", "ssh/1", Participate, false, NotServed),
+    method("desktop.open", "cloud-desktop/1", Participate, false, NotServed),
+    method("desktop.write", "cloud-desktop/1", Participate, false, NotServed),
+    method("desktop.ack", "cloud-desktop/1", Participate, false, NotServed),
+    method("desktop.close", "cloud-desktop/1", Participate, false, NotServed),
     // PRO-209: a viewer with control stops the agent driving the cloud
     // browser, and hands the desktop back.
-    method("desktop.takeControl", "cloud-desktop/1", Participate, false),
-    method("desktop.handBack", "cloud-desktop/1", Participate, false),
+    method("desktop.takeControl", "cloud-desktop/1", Participate, false, NotServed),
+    method("desktop.handBack", "cloud-desktop/1", Participate, false, NotServed),
     // PRO-340: the machine and its projects, read-only. Only a runtime that
     // serves its machine has them.
-    method("machine.describe", "machine/1", Participate, false),
-    method("machine.projects", "machine/1", Participate, false),
+    method("machine.describe", "machine/1", Participate, false, Served),
+    method("machine.projects", "machine/1", Participate, false, Served),
     // PRO-345: a paired computer's relay invite (docs/MACHINES.md).
-    method("machine.relayAccess", "machine/2", Manage, false),
+    method("machine.relayAccess", "machine/2", Manage, false, Served),
     // PRO-354: what version the machine runs and what it could update to,
     // read by anyone who operates it; updating it is the manager's. Not
     // idempotent: an update is decided against the state of the moment
     // (blockers, other computers, one already under way).
-    method("machine.updateStatus", "machine/3", Participate, false),
-    method("machine.update", "machine/3", Manage, false),
+    method("machine.updateStatus", "machine/3", Participate, false, Served),
+    method("machine.update", "machine/3", Manage, false, Served),
     // PRO-350: an agent's install or sign-in on the machine runs a command
     // there, so starting one is the manager's, as `pty.create` is. Not
     // idempotent: a second start is refused while the first runs. Following
     // one is the manager's too: a sign-in shows a device code, and whoever
     // completes it chooses the account the machine's CLI signs in to.
-    method("machine.agentSetup", "machine/4", Manage, false),
-    method("machine.agentSetupRunning", "machine/4", Manage, false),
+    method("machine.agentSetup", "machine/4", Manage, false, Served),
+    method("machine.agentSetupRunning", "machine/4", Manage, false, Served),
     // PRO-357: a fresh device token for the paired computer that asks, kept
     // beside the current one until it connects with it. Not idempotent: a
     // repeat makes another token, and the computer keeps the last it saved.
-    method("machine.rotateCredential", "machine/5", Manage, false),
+    method("machine.rotateCredential", "machine/5", Manage, false, Served),
     // PRO-351: a machine's projects from another computer. Each changes the
     // machine's store or names its folders, so all are the manager's. Not
     // idempotent: a browse reads the moment, add/remove answer as the store
     // now stands, and each clone is a new one.
-    method("machine.browse", "machine/6", Manage, false),
-    method("machine.addProject", "machine/6", Manage, false),
-    method("machine.removeProject", "machine/6", Manage, false),
-    method("machine.cloneProject", "machine/6", Manage, false),
-    method("machine.cloneStatus", "machine/6", Manage, false),
-    method("machine.cloneCancel", "machine/6", Manage, false),
+    method("machine.browse", "machine/6", Manage, false, Served),
+    method("machine.addProject", "machine/6", Manage, false, Served),
+    method("machine.removeProject", "machine/6", Manage, false, Served),
+    method("machine.cloneProject", "machine/6", Manage, false, Served),
+    method("machine.cloneStatus", "machine/6", Manage, false, Served),
+    method("machine.cloneCancel", "machine/6", Manage, false, Served),
     // PRO-403: a machine session's Setup and Run. What the session's project
     // saved on the machine, read there; its runs are the machine runtime's
     // own panes, listed by `pty.list` with the session and attached as any
     // terminal. Starting, rerunning or stopping one is the machine's to do.
-    method("machine.sessionActions", "machine/7", Participate, false),
-    method("machine.runAction", "machine/7", Manage, false),
-    method("machine.setupRerun", "machine/7", Manage, false),
-    method("machine.setupStop", "machine/7", Manage, false),
+    method("machine.sessionActions", "machine/7", Participate, false, Served),
+    method("machine.runAction", "machine/7", Manage, false, Served),
+    method("machine.setupRerun", "machine/7", Manage, false, Served),
+    method("machine.setupStop", "machine/7", Manage, false, Served),
     // PRO-408: a machine session's cost, Continue in a new tab and Fix check
     // errors. Reading usage and a continuation's context is a participant's
     // read; reading check logs runs `gh` and writes a file there, so it is
     // the manager's. None is replayed: each reads the moment.
-    method("session.usage", "machine/8", Participate, false),
-    method("session.prepareContinuation", "machine/8", Participate, false),
-    method("session.checkFailures", "machine/8", Manage, false),
+    method("session.usage", "machine/8", Participate, false, Served),
+    method("session.prepareContinuation", "machine/8", Participate, false, Served),
+    method("session.checkFailures", "machine/8", Manage, false, Served),
     // PRO-487: where the machine listens and whether it answers public
     // callers. It opens or closes ports there, so it is the manager's.
-    method("machine.setListen", "machine/9", Manage, false),
+    method("machine.setListen", "machine/9", Manage, false, Served),
 ];
 
 /// Method prefixes of a namespace: `collab/1` spans presence, notes and
@@ -866,26 +879,23 @@ mod tests {
         }
     }
 
-    /// docs/MACHINES.md says, for every method, whether a machine connection
-    /// serves it, needs a project for it, or does not serve it (PRO-339). A
-    /// method is classified there in the change that adds it.
+    /// Every method in [`METHODS`] declares its [`MachineSupport`] at compile
+    /// time; this test checks consistency with `machine::WITHHELD` so a
+    /// withheld capability can never be marked as served on a machine.
     #[test]
     fn every_method_is_classified_for_machines() {
-        let note = include_str!("../../../docs/MACHINES.md");
-        let table = note.split_once("### Method table").expect("docs/MACHINES.md has a method table").1;
-        let table = table.split_once("\n## ").map_or(table, |(table, _)| table);
-        let rows: Vec<&str> = table.lines().filter(|line| line.starts_with("| `")).collect();
+        let mut seen = std::collections::HashSet::new();
         for method in METHODS {
-            let prefix = format!("| `{}` |", method.name);
-            let matching: Vec<&&str> = rows.iter().filter(|row| row.starts_with(&prefix)).collect();
-            assert_eq!(matching.len(), 1, "{} needs exactly one row in the docs/MACHINES.md method table", method.name);
-            let cells: Vec<&str> = matching[0].split('|').map(str::trim).collect();
-            assert_eq!(cells.get(2).copied(), Some(format!("`{}`", method.capability).as_str()), "{}: namespace", method.name);
-            assert!(matches!(cells.get(3).copied(), Some("Served" | "Needs a project" | "Not served")), "{}: classification", method.name);
-        }
-        for row in rows {
-            let name = row.trim_start_matches("| `").split('`').next().unwrap_or_default();
-            assert!(find_method(name).is_some(), "docs/MACHINES.md lists {name}, which is not in METHODS");
+            assert!(seen.insert(method.name), "duplicate method {}", method.name);
+            if crate::remote::machine::WITHHELD.contains(&method.capability) {
+                assert_eq!(
+                    method.machine,
+                    MachineSupport::NotServed,
+                    "{} belongs to withheld capability {} and must be MachineSupport::NotServed",
+                    method.name,
+                    method.capability,
+                );
+            }
         }
     }
 
