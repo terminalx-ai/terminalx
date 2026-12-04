@@ -126,4 +126,32 @@ describe("VoiceModeBar", () => {
     expect(onPushToTalkDown).toHaveBeenCalledTimes(1);
     expect(onPushToTalkUp).toHaveBeenCalledTimes(1);
   });
+
+  it("renders a dismiss control only when onClose is provided", () => {
+    const onClose = vi.fn();
+    const state = createInitialVoiceModeState();
+    const { rerender } = render(
+      <VoiceModeBar
+        state={state}
+        onToggleActive={vi.fn()}
+        onToggleMute={vi.fn()}
+        onInterrupt={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("voice-mode-close")).toBeNull();
+
+    rerender(
+      <VoiceModeBar
+        state={state}
+        onToggleActive={vi.fn()}
+        onToggleMute={vi.fn()}
+        onInterrupt={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("voice-mode-close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

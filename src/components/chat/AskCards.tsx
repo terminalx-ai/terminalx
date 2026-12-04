@@ -82,7 +82,7 @@ export function isSecretQuestion(q: Pick<Question, "question" | "header" | "secr
 const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; tone: "warning" | "info"; children: ReactNode; actions: ReactNode; aside?: ReactNode; note?: ReactNode; heading?: ReactNode; badge?: ReactNode; meta?: string | null; onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void }>(
   function AskShell({ icon, label, tone, children, actions, aside, note, heading, badge, meta, onKeyDown }, ref) {
     const labelText = (
-      <span className={cn("flex shrink-0 items-center gap-1.5 text-2xs font-medium uppercase tracking-wide", tone === "warning" ? "text-warning" : "text-info")}>
+      <span className={cn("tx-status-pill shrink-0 text-2xs uppercase tracking-wide", tone === "warning" ? "tx-pill-waiting" : "tx-pill-working")}>
         {icon}
         {label}
       </span>
@@ -97,7 +97,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
         data-ask-card
         data-toast-avoid=""
         onKeyDown={onKeyDown}
-        className="animate-fade-in overflow-hidden rounded-xl border border-hairline-strong bg-popover outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         {heading ? (
           <>
@@ -107,7 +107,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
               {badge}
               {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
             </div>
-            <div className="divide-y divide-hairline border-t border-hairline empty:hidden">{children}</div>
+            <div className="divide-y divide-border-subtle border-t border-border-subtle empty:hidden">{children}</div>
           </>
         ) : (
           <>
@@ -115,14 +115,14 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
               {labelText}
               {badge}
             </div>
-            <div className="px-4 pb-3.5 pt-1.5">{children}</div>
+            <div className="px-4 pb-3.5 pt-2">{children}</div>
           </>
         )}
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline bg-veil-card px-3 py-2">
-          {aside && <div className="mr-auto flex items-center gap-1.5 pl-1">{aside}</div>}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle bg-veil-card px-4 py-2.5">
+          {aside && <div className="mr-auto flex items-center gap-1.5">{aside}</div>}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5" data-ask-actions>{actions}</div>
         </div>
-        {note && <p className="border-t border-hairline px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">{note}</p>}
+        {note && <p className="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">{note}</p>}
       </div>
     );
   },
@@ -320,7 +320,7 @@ export function PermissionCard({
       {(detail || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
-            <pre className="max-h-60 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-well px-2.5 py-1.5 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+            <pre className="max-h-60 max-w-full overflow-auto whitespace-pre-wrap rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
           )}
           {workdir && <p className="break-words text-xs text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (
@@ -476,7 +476,7 @@ export function AnsweredAskRow({
   return (
     <div
       className={cn(
-        "my-1 flex min-w-0 items-center gap-2 rounded-lg border border-hairline bg-veil-card px-2.5 py-1.5 text-xs",
+        "my-1.5 flex min-w-0 items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs",
         lapsed ? "text-faint" : item.allowed ? "text-muted-foreground" : "text-destructive/85",
       )}
       data-testid="answered-ask"
@@ -718,9 +718,9 @@ export function QuestionCard({
                       key={oi}
                       onClick={() => toggle(clampedTab, oi, activeQuestion.multiSelect)}
                       className={cn(
-                        "group flex items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                        "group flex items-start gap-3 rounded-control border px-3 py-2.5 text-left transition-colors",
                         disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
-                        on ? "border-accent/50 bg-accent/[0.07]" : "border-hairline hover:border-hairline-strong hover:bg-veil-card",
+                        on ? "border-accent/50 bg-accent/[0.07]" : "border-border-subtle hover:border-border-control hover:bg-surface-hover",
                       )}
                     >
                       {/* The choice itself: a radio, or a checkbox where several may be picked. Links in the text stay outside it. */}
@@ -891,9 +891,9 @@ export function TerminalPromptCard({
                     disabled={!answering}
                     onClick={() => setChosen(i)}
                     className={cn(
-                      "group flex items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      "group flex items-start gap-3 rounded-control border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                       answering ? "cursor-pointer" : "cursor-default",
-                      on ? "border-accent/50 bg-accent/[0.07]" : "border-hairline enabled:hover:border-hairline-strong enabled:hover:bg-veil-card",
+                      on ? "border-accent/50 bg-accent/[0.07]" : "border-border-subtle enabled:hover:border-border-control enabled:hover:bg-surface-hover",
                     )}
                   >
                     <span className={cn("mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border", on ? "border-accent bg-accent" : "border-muted-foreground/50")}>

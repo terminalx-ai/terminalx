@@ -30,10 +30,10 @@ export function ArtifactPublishedCard({ call, sessionId: propSessionId, cwd }: T
 
   return (
     <div
-      className="my-2 overflow-hidden rounded-xl border border-hairline bg-card"
+      className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle"
       data-testid="artifact-published-card"
     >
-      <div className="flex items-center gap-2 border-b border-hairline px-3.5 py-2">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2">
         <FileCode2 className="size-3.5 shrink-0 text-accent" />
         <span className="text-xs font-medium text-foreground">Artifact published</span>
         <span

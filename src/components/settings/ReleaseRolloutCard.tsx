@@ -59,14 +59,20 @@ export interface ReleaseRolloutCardProps {
   onApplyRemoteUpdate?: (token: string) => void;
   /** Called when the user clicks to manually check/refresh rollout status. */
   onCheckRollout?: () => void;
+  /** Whether to render the inline Stable/Beta channel selector inside this card (default true). */
+  showChannelSwitch?: boolean;
+  /** Optional externally-managed downgrade channel awaiting confirmation (when channel switch lives outside the card). */
+  pendingDowngradeChannel?: ReleaseChannel | null;
+  /** Called when the user cancels an externally-managed downgrade confirmation. */
+  onCancelDowngrade?: () => void;
   className?: string;
 }
 
 const BADGE_TONE_CLASSES: Record<OrgPolicyBadgeTone, string> = {
-  neutral: "border-hairline bg-well text-muted-foreground",
-  accent: "border-accent/30 bg-accent/10 text-accent",
-  warning: "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  danger: "border-destructive/30 bg-destructive/10 text-destructive",
+  neutral: "border-pill-neutral-border bg-pill-neutral-bg text-pill-neutral-fg",
+  accent: "border-pill-working-border bg-pill-working-bg text-pill-working-fg",
+  warning: "border-pill-waiting-border bg-pill-waiting-bg text-pill-waiting-fg",
+  danger: "border-pill-error-border bg-pill-error-bg text-pill-error-fg",
 };
 
 export function ReleaseRolloutCard({
@@ -84,11 +90,21 @@ export function ReleaseRolloutCard({
   onChannelChange,
   onApplyRemoteUpdate,
   onCheckRollout,
+  showChannelSwitch = true,
+  pendingDowngradeChannel: externalPendingDowngradeChannel,
+  onCancelDowngrade,
   className,
 }: ReleaseRolloutCardProps) {
-  const [pendingDowngradeChannel, setPendingDowngradeChannel] = useState<ReleaseChannel | null>(
-    null,
-  );
+  const [internalPendingDowngradeChannel, setInternalPendingDowngradeChannel] =
+    useState<ReleaseChannel | null>(null);
+  const pendingDowngradeChannel =
+    externalPendingDowngradeChannel !== undefined
+      ? externalPendingDowngradeChannel
+      : internalPendingDowngradeChannel;
+  const clearPendingDowngrade = () => {
+    setInternalPendingDowngradeChannel(null);
+    onCancelDowngrade?.();
+  };
 
   const effectiveTargetVersion = targetVersion ?? currentVersion;
   const effectiveTargetChannel = targetChannel ?? currentChannel;
@@ -154,17 +170,17 @@ export function ReleaseRolloutCard({
       allowDowngradeWithReset: false,
     });
     if (guard.isDowngrade && guard.blocked) {
-      setPendingDowngradeChannel(nextChannel);
+      setInternalPendingDowngradeChannel(nextChannel);
       return;
     }
-    setPendingDowngradeChannel(null);
+    clearPendingDowngrade();
     onChannelChange?.(nextChannel, { allowDowngradeWithReset: false });
   };
 
   const confirmDowngrade = () => {
     if (!pendingDowngradeChannel) return;
     const chosen = pendingDowngradeChannel;
-    setPendingDowngradeChannel(null);
+    clearPendingDowngrade();
     onChannelChange?.(chosen, { allowDowngradeWithReset: true });
   };
 
@@ -176,49 +192,70 @@ export function ReleaseRolloutCard({
       aria-label="Release rollout and update safety"
       data-testid="release-rollout-card"
       className={cn(
-        "flex flex-col gap-3 rounded-lg border border-hairline bg-well p-3.5 text-xs text-foreground",
+        "tx-card-calm flex flex-col gap-3.5 p-4 text-xs text-foreground",
         className,
       )}
     >
       {/* Header: Current Version, Channel Selector & Refresh */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-medium text-foreground">Release Rollout &amp; Safety</h3>
-            <Chip data-testid="release-current-version">
+            <h3 className="text-sm font-medium tracking-[-0.01em] text-foreground">
+              Release Rollout &amp; Safety
+            </h3>
+            <span
+              data-testid="release-current-version"
+              className={cn(
+                "tx-status-pill text-2xs tabular-nums",
+                currentChannel === "beta" ? "tx-pill-working" : "tx-pill-neutral",
+              )}
+            >
               v{normalizedCurrent} · {currentChannel === "beta" ? "Beta" : "Stable"}
-            </Chip>
+            </span>
           </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             Deterministic 5% canary gating, org update policies, and 2-phase remote desktop updates.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Segmented<ReleaseChannel>
-            aria-label="Release channel"
-            value={currentChannel}
-            onChange={handleChannelSelect}
-            options={[
-              {
-                value: "stable",
-                label: "Stable",
-                disabled: isChannelRestricted("stable"),
-              },
-              {
-                value: "beta",
-                label: "Beta",
-                disabled: isChannelRestricted("beta"),
-              },
-            ]}
-          />
-          {onCheckRollout && (
-            <Button size="sm" variant="outline" onClick={onCheckRollout}>
-              <RefreshCw className="size-3.5" />
-              Check rollout
-            </Button>
-          )}
-        </div>
+        {(showChannelSwitch || onCheckRollout) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {showChannelSwitch && (
+              <Segmented<ReleaseChannel>
+                aria-label="Release channel"
+                value={currentChannel}
+                onChange={handleChannelSelect}
+                options={[
+                  {
+                    value: "stable",
+                    label: "Stable",
+                    disabled: isChannelRestricted("stable"),
+                  },
+                  {
+                    value: "beta",
+                    label: "Beta",
+                    disabled: isChannelRestricted("beta"),
+                  },
+                ]}
+              />
+            )}
+            {onCheckRollout && (
+              <Button
+                size="sm"
+                variant={showChannelSwitch ? "outline" : "ghost"}
+                className={
+                  showChannelSwitch
+                    ? "border-border-control bg-background/75 hover:bg-surface-hover"
+                    : "h-7 px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                }
+                onClick={onCheckRollout}
+              >
+                <RefreshCw className="size-3.5" />
+                Check rollout
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Downgrade Guard Confirmation Banner */}
@@ -226,22 +263,25 @@ export function ReleaseRolloutCard({
         <div
           role="alert"
           data-testid="downgrade-warning-banner"
-          className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs"
+          className="flex flex-col gap-2.5 rounded-control border border-pill-error-border bg-pill-error-bg p-3 text-xs"
         >
-          <div className="flex items-start gap-2">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+          <div className="flex items-start gap-2.5">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-pill-error-fg" />
             <div className="min-w-0">
-              <div className="font-medium text-destructive">
+              <div className="font-medium text-pill-error-fg">
                 Downgrade blocked until confirmed
               </div>
-              <p className="mt-0.5 text-foreground">{pendingDowngradeCheck.resetWarning}</p>
+              <p className="mt-0.5 leading-relaxed text-foreground">
+                {pendingDowngradeCheck.resetWarning}
+              </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setPendingDowngradeChannel(null)}
+              className="border-border-control bg-background/80 hover:bg-surface-hover"
+              onClick={clearPendingDowngrade}
             >
               Keep {currentChannel === "beta" ? "Beta" : "Stable"}
             </Button>
@@ -256,7 +296,7 @@ export function ReleaseRolloutCard({
       {orgBadges.length > 0 && (
         <div
           data-testid="org-policy-section"
-          className="flex flex-col gap-2 rounded-md border border-hairline bg-background/60 p-2.5"
+          className="flex flex-col gap-2 rounded-control border border-border-subtle bg-background/75 px-3 py-2.5"
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <Lock className="size-3.5 text-muted-foreground" />
@@ -276,7 +316,7 @@ export function ReleaseRolloutCard({
             <div
               role="alert"
               data-testid="org-freeze-notice"
-              className="flex items-start gap-2 text-xs text-destructive"
+              className="flex items-start gap-2 text-xs leading-relaxed text-pill-error-fg"
             >
               <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
               <span>{activeFreezeBadge.detail}</span>
@@ -290,9 +330,9 @@ export function ReleaseRolloutCard({
         <div
           role="status"
           data-testid="canary-status-row"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-background/60 p-2.5"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border-subtle bg-background/75 px-3 py-2.5"
         >
-          <div className="flex min-w-0 items-start gap-2">
+          <div className="flex min-w-0 items-start gap-2.5">
             {canary.eligible ? (
               <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-add" />
             ) : (
@@ -310,11 +350,11 @@ export function ReleaseRolloutCard({
                         ? "Immediate Channel"
                         : "General Availability"}
                 </span>
-                <Chip data-testid="canary-bucket-chip">
+                <Chip data-testid="canary-bucket-chip" className="tabular-nums">
                   Bucket {canary.bucket} / {canary.thresholdBps} bps
                 </Chip>
               </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">{canary.reason}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{canary.reason}</p>
             </div>
           </div>
         </div>
@@ -325,16 +365,16 @@ export function ReleaseRolloutCard({
         <div
           role="status"
           data-testid="remote-update-status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-background/60 p-2.5"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-control border border-border-subtle bg-background/75 px-3 py-2.5"
         >
-          <div className="flex min-w-0 items-start gap-2">
+          <div className="flex min-w-0 items-start gap-2.5">
             <Smartphone className="mt-0.5 size-4 shrink-0 text-accent" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                 <span>Mobile-triggered remote update</span>
                 <RemotePhaseChip phase={remoteUpdate} />
               </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                 {describeRemoteUpdatePhase(remoteUpdate)}
               </p>
             </div>
@@ -356,9 +396,9 @@ export function ReleaseRolloutCard({
       {watchdog && (
         <div
           data-testid="watchdog-status-row"
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 text-xs text-muted-foreground"
         >
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <Activity
               className={cn(
                 "size-3.5",
@@ -372,7 +412,7 @@ export function ReleaseRolloutCard({
               </strong>
             </span>
           </div>
-          <span>
+          <span className="tabular-nums">
             {watchdog.totalDetected === 0
               ? "0 stalls recorded"
               : `${watchdog.totalDetected} stall${watchdog.totalDetected === 1 ? "" : "s"} recorded (ring buffer: ${watchdog.recentEvents.length})`}
@@ -386,30 +426,30 @@ export function ReleaseRolloutCard({
 function RemotePhaseChip({ phase }: { phase: RemoteUpdatePhase }) {
   switch (phase.phase) {
     case "idle":
-      return <Chip>Idle</Chip>;
+      return <span className="tx-status-pill tx-pill-neutral text-2xs">Idle</span>;
     case "prepared":
       return (
-        <Chip className="border-accent/30 bg-accent/10 text-accent">
+        <span className="tx-status-pill tx-pill-working text-2xs">
           Phase 1 Verified (Ed25519 + SHA-256)
-        </Chip>
+        </span>
       );
     case "draining":
       return (
-        <Chip className="border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+        <span className="tx-status-pill tx-pill-waiting text-2xs">
           Draining {phase.activeTurns} active turn{phase.activeTurns === 1 ? "" : "s"}
-        </Chip>
+        </span>
       );
     case "readyToApply":
       return (
-        <Chip className="border-add/30 bg-add/10 text-add">
+        <span className="tx-status-pill tx-pill-success text-2xs">
           Phase 2 Ready to Apply
-        </Chip>
+        </span>
       );
     case "rejected":
       return (
-        <Chip className="border-destructive/30 bg-destructive/10 text-destructive">
+        <span className="tx-status-pill tx-pill-error text-2xs">
           Rejected
-        </Chip>
+        </span>
       );
   }
 }

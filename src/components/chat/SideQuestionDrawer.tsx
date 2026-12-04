@@ -99,12 +99,12 @@ export function SideQuestionDrawer({
       aria-label="Side question"
       data-testid="side-question-drawer"
       className={cn(
-        "mb-2 flex flex-col overflow-hidden rounded-xl border border-hairline-strong bg-composer shadow-surface",
+        "mb-2 flex flex-col overflow-hidden rounded-panel border border-border-control bg-composer shadow-elevated animate-fade-in",
         className,
       )}
     >
       {/* Header */}
-      <div className="flex items-center gap-2 border-b border-hairline bg-veil-raised/60 px-3 py-1.5 text-xs">
+      <div className="flex items-center gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-2 text-xs">
         <MessageCircleQuestion aria-hidden className="size-3.5 shrink-0 text-accent" />
         <span className="font-medium text-foreground">Side question</span>
         <span className="truncate text-2xs text-muted-foreground">
@@ -118,7 +118,7 @@ export function SideQuestionDrawer({
               data-testid="side-question-snapshot-toggle"
               aria-expanded={showSnapshot}
               onClick={() => setShowSnapshot((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-md border border-hairline bg-background/60 px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded-control border border-border-subtle bg-composer/70 px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               title="Inspect inherited session context snapshot"
             >
               <span>
@@ -181,7 +181,7 @@ export function SideQuestionDrawer({
       {showSnapshot && snapshot && (
         <div
           data-testid="side-question-snapshot-preview"
-          className="max-h-32 overflow-y-auto border-b border-hairline bg-veil-raised/35 px-3 py-2 text-2xs text-muted-foreground"
+          className="max-h-32 overflow-y-auto scrollbar-thin border-b border-border-subtle bg-surface-subtle/60 px-3 py-2 text-2xs text-muted-foreground"
         >
           {snapshot.turns.length === 0 ? (
             <div>No prior turns captured yet. Your side question will run with an empty context snapshot.</div>
@@ -208,7 +208,7 @@ export function SideQuestionDrawer({
       {/* Ephemeral message list */}
       <div
         data-testid="side-question-messages"
-        className="max-h-52 space-y-2 overflow-y-auto px-3 py-2 text-xs"
+        className="max-h-52 space-y-2 overflow-y-auto scrollbar-thin px-3 py-2.5 text-xs"
       >
         {messages.length === 0 ? (
           <div className="py-1 text-muted-foreground" data-testid="side-question-empty">
@@ -220,10 +220,10 @@ export function SideQuestionDrawer({
               key={msg.id}
               data-testid={`side-question-msg-${msg.role}`}
               className={cn(
-                "rounded-lg px-2.5 py-1.5",
+                "rounded-lg px-2.5 py-2",
                 msg.role === "user"
                   ? "ml-6 bg-veil-strong text-foreground"
-                  : "mr-4 border border-hairline bg-background/70 text-foreground",
+                  : "mr-4 border border-border-subtle bg-surface-subtle text-foreground",
               )}
             >
               <div className="whitespace-pre-wrap break-words leading-relaxed">{msg.text}</div>
@@ -233,7 +233,7 @@ export function SideQuestionDrawer({
                     type="button"
                     data-testid={`side-question-insert-${msg.id}`}
                     onClick={() => onInsertIntoDraft(msg.text)}
-                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-veil-raised px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground"
+                    className="inline-flex items-center gap-1 rounded-control border border-border-control bg-composer px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
                     <ArrowDownToLine aria-hidden className="size-2.5" />
                     <span>Insert into draft</span>
@@ -267,7 +267,7 @@ export function SideQuestionDrawer({
       {/* Dedicated input */}
       <form
         onSubmit={(event) => void submit(event)}
-        className="flex items-center gap-1.5 border-t border-hairline px-2.5 py-1.5"
+        className="flex items-center gap-1.5 border-t border-border-subtle bg-surface-subtle/40 px-2.5 py-1.5 focus-within:bg-surface-subtle/75"
       >
         <input
           ref={inputRef}

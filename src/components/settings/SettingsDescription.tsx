@@ -21,7 +21,7 @@ export function MachinesGuideLink() {
 
 /** Shared by Settings headers and standalone sections so their introductions stay in sync. */
 export function SettingsDescription({ section, id, className = "" }: { section: SettingsSection; id?: string; className?: string }) {
-  return <p id={id} className={`text-xs text-muted-foreground ${className}`}>
+  return <p id={id} className={`text-xs leading-relaxed text-muted-foreground ${className}`}>
     {SETTINGS_SECTIONS[section].subtitle}{section === "machines" && <> <MachinesGuideLink /></>}
   </p>;
 }

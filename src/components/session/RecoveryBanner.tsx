@@ -108,14 +108,14 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   if (!kind && asks.length) {
     const stop = <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>;
     return <section aria-label="Session recovery" className={placement === "composer"
-      ? "mx-auto mb-2 flex max-h-[60vh] w-[calc(100%-2rem)] max-w-3xl shrink-0 flex-col gap-2 overflow-auto"
-      : "flex max-h-[50vh] shrink-0 flex-col gap-2 overflow-auto border-b border-hairline p-3"}>
+      ? "mx-auto mb-2 flex max-h-[60vh] w-[calc(100%-2rem)] max-w-3xl shrink-0 flex-col gap-2.5 overflow-auto"
+      : "flex max-h-[50vh] shrink-0 flex-col gap-2.5 overflow-auto border-b border-border-subtle p-3.5"}>
       {asks.map((ask, i) => {
         const aside = i === asks.length - 1 ? stop : null;
         return <div key={ask.requestId}>{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
           ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
           : isSecretRequestAsk(ask)
-          ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={option => void onPermission(ask.requestId, option)} />
+          ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={option => void onPermission(ask.requestId, option)} />
           : ask.kind === "permission"
           ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} aside={aside} onAnswer={option => void onPermission(ask.requestId, option)} />
           : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>;
@@ -129,21 +129,21 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     : offer.message;
   const card = (
     <section aria-label="Session recovery" className={placement === "composer"
-      ? "max-h-[50vh] overflow-auto rounded-xl border border-warning/30 bg-[color-mix(in_oklab,var(--color-warning)_10%,var(--color-chat))] p-3 text-xs shadow-surface"
-      : "max-h-[50vh] shrink-0 overflow-auto border-b border-warning/30 bg-warning/10 p-3 text-xs"}>
-    <p className="font-medium">{orgText?.title ?? offer.title}</p>
-    {(orgText || message !== transcriptFailure) && <p className="mt-1" data-testid={org ? "org-usage-limit" : undefined}>{orgText ? orgText.body : message}</p>}
-    {reset && !org && <p className="mt-1 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}
+      ? "max-h-[50vh] overflow-auto rounded-panel border border-pill-waiting-border bg-[color-mix(in_oklab,var(--color-warning)_9%,var(--color-chat))] px-4 py-3.5 text-xs shadow-elevated"
+      : "max-h-[50vh] shrink-0 overflow-auto border-b border-pill-waiting-border bg-pill-waiting-bg px-4 py-3 text-xs"}>
+    <p className="text-sm font-medium leading-snug text-foreground">{orgText?.title ?? offer.title}</p>
+    {(orgText || message !== transcriptFailure) && <p className="mt-1 leading-relaxed text-foreground/90" data-testid={org ? "org-usage-limit" : undefined}>{orgText ? orgText.body : message}</p>}
+    {reset && !org && <p className="mt-1.5 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}
     {kind === "signed_out" && inlineSignIn && <InlineSignInAction state={inlineSignIn} />}
-    {accounts?.error && (kind === "usage_limit" || kind === "signed_out") && <p role="alert" className="mt-1 text-warning" data-testid="account-switch-error">{accounts.error}</p>}
-    {asks.map(ask => <div key={ask.requestId} className="mt-2">{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
+    {accounts?.error && (kind === "usage_limit" || kind === "signed_out") && <p role="alert" className="mt-1.5 text-warning" data-testid="account-switch-error">{accounts.error}</p>}
+    {asks.map(ask => <div key={ask.requestId} className="mt-2.5">{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
       ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
       : isSecretRequestAsk(ask)
       ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={option => void onPermission(ask.requestId, option)} />
       : ask.kind === "permission"
       ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} onAnswer={option => void onPermission(ask.requestId, option)} />
       : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>)}
-    <div className="mt-2 flex flex-wrap gap-2">
+    <div className="mt-2.5 flex flex-wrap gap-2">
       {org && orgText && <OrgLimitActions limit={org} request={orgText.request} busy={busy} />}
       {(kind === "usage_limit" || kind === "signed_out") && accounts?.choices.map(account => (
         <Button key={account.id} size="sm" disabled={busy || !!accounts.switching} data-testid="continue-with-account"
@@ -157,7 +157,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       {offer.sendContinue && onSendContinue && <Button size="sm" variant="outline" disabled={busy} title={'Send "continue" to the agent in this conversation'} onClick={pressed(onSendContinue)}>Continue here</Button>}
       {offer.chooseModel && (
         <div className="flex items-center gap-1.5">
-          <select onFocus={onOpenModels} onPointerDown={onOpenModels} aria-label="Choose another model" disabled={busy} value={selectedModel} onChange={e => setSelectedModel(e.target.value)} className="h-7 rounded border border-hairline bg-background px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+          <select onFocus={onOpenModels} onPointerDown={onOpenModels} aria-label="Choose another model" disabled={busy} value={selectedModel} onChange={e => setSelectedModel(e.target.value)} className="h-7 rounded-control border border-border-control bg-popover px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
             <option value="" disabled>Choose another model</option>
             {models.map(model => <option key={model.id} value={model.id}>{modelOptionText(model, models)}</option>)}
           </select>

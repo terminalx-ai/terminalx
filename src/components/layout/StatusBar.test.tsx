@@ -40,6 +40,8 @@ vi.mock("@/lib/sessions", () => ({
   }),
 }));
 vi.mock("@/lib/statusPolling", () => ({ useResourceSampling: vi.fn() }));
+const keepAwakeState = vi.hoisted(() => ({ holding: false, reasons: [] as string[] }));
+vi.mock("@/lib/keepAwake", () => ({ useKeepAwake: () => keepAwakeState }));
 const runtimeSwitch = vi.hoisted(() => ({ current: null as import("@/lib/localRuntime").RuntimeSwitch | null }));
 vi.mock("@/lib/localRuntime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/localRuntime")>();
@@ -72,6 +74,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-09-03T12:00:00.000Z"));
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   statusBarWidth = 1_000;
+  keepAwakeState.holding = false;
+  keepAwakeState.reasons = [];
   runtimeSwitch.current = null;
   statusState.settings.visible = true;
   statusState.settings.percent = "used";
@@ -856,4 +860,25 @@ it("bounds Resource and Usage popovers to available viewport height and keeps Re
   fireEvent.click(within(detail).getByRole("button", { name: "Reset now" }));
   const resetDialog = screen.getByRole("dialog", { name: "Reset Codex limits?" });
   expect(usagePopover.contains(resetDialog)).toBe(false);
+});
+
+it("uses calm chrome styling, elevated opaque popovers, and a success pill for keeping awake", () => {
+  resourceFixture();
+  keepAwakeState.holding = true;
+  keepAwakeState.reasons = ["Active agent turn"];
+  const { container } = render(<TooltipProvider><StatusBar /></TooltipProvider>);
+
+  const bar = container.querySelector("[data-status-bar]") as HTMLElement;
+  expect(bar.className).toContain("bg-chrome/85");
+  expect(bar.className).toContain("border-border-subtle");
+
+  const awake = screen.getByTestId("status-keeping-awake");
+  expect(awake.className).toContain("tx-status-pill");
+  expect(awake.className).toContain("tx-pill-success");
+  expect(awake.textContent).toContain("Keeping awake");
+
+  openResources();
+  const resourcePopover = screen.getByText("App resources").closest("[data-status-context-exempt]")!;
+  expect(resourcePopover.className).toContain("bg-popover");
+  expect(resourcePopover.className).toContain("shadow-elevated");
 });

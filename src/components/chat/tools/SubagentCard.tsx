@@ -113,10 +113,10 @@ export function SubagentCard({
   ].filter(Boolean);
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-xl border border-hairline bg-card" data-testid="subagent-card">
+    <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="subagent-card">
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs hover:bg-veil-raised"
+        className="flex cursor-pointer items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-surface-hover"
       >
         <button
           type="button"
@@ -149,12 +149,12 @@ export function SubagentCard({
           </span>
         )}
         {done && !failed && <Check className="ml-auto size-3.5 shrink-0 text-add" aria-hidden />}
-        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", !done && "ml-auto", open && "rotate-90")} />
+        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", !done && "ml-auto", open && "rotate-90")} />
       </div>
 
       {open && (
-        <div className="border-t border-hairline">
-          <div className="flex items-center justify-between gap-2 border-b border-hairline bg-veil-card px-3 py-1.5">
+        <div className="border-t border-border-subtle">
+          <div className="flex items-center justify-between gap-2 border-b border-border-subtle bg-veil-card px-3.5 py-1.5">
             <div className="inline-flex items-center rounded-md border border-hairline bg-background p-0.5 text-2xs" role="tablist" aria-label="Sub-agent transcript view">
               <button
                 type="button"
@@ -249,7 +249,7 @@ export function SubagentCard({
           )}
 
           {footerParts.length > 0 && (
-            <div className="border-t border-hairline bg-veil-card px-3 py-1.5 text-2xs text-faint" data-testid="subagent-footer">
+            <div className="border-t border-border-subtle bg-veil-card px-3.5 py-1.5 text-2xs text-faint" data-testid="subagent-footer">
               {footerParts.join(" · ")}
             </div>
           )}
@@ -288,7 +288,7 @@ export function TaskToolCard({ call, defaultOpen, linkContext }: ToolCardProps) 
     <div className="group/tool" data-testid="task-tool-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm", hasBody && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
         {!done ? (
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" />

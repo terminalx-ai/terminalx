@@ -166,6 +166,11 @@ function TurnBody({
     () => (onReset ?? (onResetAt && turnIndex != null ? (endSeq: number) => onResetAt(endSeq, turnIndex) : undefined)),
     [onReset, onResetAt, turnIndex],
   );
+  const promptUndo = useMemo(() => {
+    const endSeq = turn.completed?.status === "ok" ? turn.completed.seq : undefined;
+    if (!effectiveOnReset || endSeq == null || turn.live) return undefined;
+    return () => effectiveOnReset(endSeq);
+  }, [effectiveOnReset, turn.completed, turn.live]);
   const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
   // Collapse superseded TodoWrite calls in the same turn so the checklist updates in place (PRO-227).
   const todoState = useMemo(() => {
@@ -213,26 +218,26 @@ function TurnBody({
 
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
-    <div className="transcript-turn group/turn flow-root pb-8" data-turn={turn.key}>
+    <div className="transcript-turn group/turn flow-root pb-9" data-turn={turn.key}>
       {/* What TerminalX put in a bot's chat is a card on the left, never the reader's bubble (PRO-539, PRO-518). */}
-      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-4" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-4" onSendAgain={onSendAgain} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onSaveSnippet={onSaveSnippet} />)}
+      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-5" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-5" onSendAgain={onSendAgain} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onSaveSnippet={onSaveSnippet} onUndo={promptUndo} />)}
 
       {foldable ? (
-        <div className="mb-3">
+        <div className="mb-3.5">
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground hover:bg-veil-raised"
+            className="flex max-w-full items-center gap-1.5 rounded-control -mx-2 px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
             data-testid="turn-fold"
           >
-            <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", expanded && "rotate-90")} />
+            <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
             <span className="min-w-0 truncate">{summarize(turn)}</span>
             <ToolKinds items={toolItems} />
           </button>
           {expanded ? (
             <>
-              <div className="ml-1 mt-1 border-l border-hairline pl-3.5" data-testid="turn-fold-body">
+              <div className="ml-1 mt-1.5 border-l border-border-subtle pl-4" data-testid="turn-fold-body">
                 {foldedSteps.map(row)}
               </div>
               {trailingSteps.map(row)}
@@ -242,21 +247,24 @@ function TurnBody({
           )}
         </div>
       ) : (
-        <div className="mb-3 space-y-0.5">
+        <div className="mb-3.5 space-y-1">
           {work.map(row)}
         </div>
       )}
 
       {streamThinking.map((s) => (
-        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-2 flex items-start gap-2 text-xs text-thinking">
-          <Brain className="mt-1 size-3.5 shrink-0 animate-pulse-soft" />
-          <div className="line-clamp-3 whitespace-pre-wrap italic opacity-80"><LinkedText text={s.text.slice(-600)} context={linkContext} /></div>
+        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3 space-y-1 text-xs text-muted-foreground" data-testid="streaming-thinking">
+          <div className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <Brain className="size-3.5 shrink-0 text-thinking animate-pulse-soft" aria-hidden />
+            <span>Thinking<ThinkingElapsed since={workingSince} /></span>
+          </div>
+          <div className="line-clamp-3 border-l border-border-subtle pl-3 whitespace-pre-wrap leading-relaxed italic text-thinking/85"><LinkedText text={s.text.slice(-600)} context={linkContext} /></div>
         </div>
       ))}
       {streamingTool && (
-        <div className="mb-1 flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs">
+        <div className="mb-1.5 flex items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-xs">
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-          <span className="shrink-0 text-warning">{streamingTool.toolName ?? "Calling a tool"}</span>
+          <span className="shrink-0 font-medium text-warning">{streamingTool.toolName ?? "Calling a tool"}</span>
           <span className="min-w-0 truncate font-mono text-xs text-muted-foreground"><LinkedText text={previewFromPartialJson(streamingTool.partialJson)} context={linkContext} /></span>
         </div>
       )}
@@ -276,8 +284,8 @@ function TurnBody({
       })}
 
       {working && !streamText.length && !streamThinking.length && !streamingTool && (
-        <div role="status" className="mb-3 flex items-center gap-2 -mx-1.5 px-1.5 text-xs text-warning" data-testid="working-line">
-          <Loader2 className="size-4 shrink-0 animate-spin" />
+        <div role="status" className="mb-3.5 inline-flex items-center gap-2 text-xs text-warning" data-testid="working-line">
+          <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
           <span>Working<Elapsed since={workingSince} /></span>
         </div>
       )}
@@ -306,7 +314,7 @@ function StreamingMarkdownBlock({
 }) {
   const revealed = usePacedTextReveal(text, streaming);
   return (
-    <div className="mb-3">
+    <div className="mb-3.5">
       <Markdown text={revealed} streaming={streaming} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} />
     </div>
   );
@@ -322,6 +330,18 @@ function Elapsed({ since }: { since?: number }) {
   }, [since]);
   if (since == null || !Number.isFinite(since)) return null;
   return <span className="tabular-nums">{` · ${formatDuration(Math.max(0, now - since))}`}</span>;
+}
+
+/** " for 1s" after Thinking, counting up each second from when the turn started. */
+function ThinkingElapsed({ since }: { since?: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (since == null) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [since]);
+  if (since == null || !Number.isFinite(since)) return <span>…</span>;
+  return <span className="tabular-nums">{` for ${formatDuration(Math.max(1000, now - since))}`}</span>;
 }
 
 /** The kinds of tools a folded turn used, as small icons after its summary, in the order first used. */
@@ -381,7 +401,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
   const hasActions = contextLimit ? !!(onCompact || fresh || freshOff || retry) : !!(retry || fresh || freshOff);
   return (
-    <div ref={ref} role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs" data-testid="turn-failure" data-context-limit={contextLimit || undefined}>
+    <div ref={ref} role="alert" className="mb-3.5 rounded-panel border border-pill-error-border bg-pill-error-bg px-4 py-3 text-xs" data-testid="turn-failure" data-context-limit={contextLimit || undefined}>
       <div className="flex items-start gap-2">
         <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0 flex-1 select-text text-foreground">
@@ -508,10 +528,10 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
   if (!messageTime(ts) && !outcome && !text && !turn.completed && !onSecondOpinion && !onReset) return null;
   const quiet = outcome?.tone === "ok";
   const label = [outcome ? (quiet ? outcome.duration?.replace(/^for /, "") ?? outcome.word : outcome.label) : null, ended ? ended.short : null].filter(Boolean).join(" · ");
-  const icon = "-my-1 flex size-6 items-center justify-center rounded-md text-faint hover:bg-veil-raised hover:text-foreground focus-visible:outline";
-  const hover = "opacity-0 transition-opacity focus-visible:opacity-100 group-hover/turn:opacity-100";
+  const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline";
+  const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
-    <div className="flex min-h-7 flex-wrap items-center gap-x-2 text-xs text-faint" data-testid="turn-footer">
+    <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 text-xs text-faint" data-testid="turn-footer">
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
           {outcome && !quiet && <OutcomeIcon tone={outcome.tone} />}
@@ -535,7 +555,7 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
               <Ellipsis className="size-3.5" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-80">
+          <DropdownMenuContent align="start" className="w-80 shadow-elevated">
             {fork && <>
               <TurnMenuItem icon={<GitFork />} label="Fork to new tab" hint="Same worktree · knows the chat up to here" onSelect={() => fork(endSeq!, "tab")} />
               <TurnMenuItem icon={<FolderGit2 />} label="Fork to new session" hint="New worktree with this turn's files" onSelect={() => fork(endSeq!, "session")} />
@@ -613,7 +633,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
-      return <div className="mb-3"><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}</div>;
+      return <div className="mb-3.5"><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}</div>;
     case "reasoning":
       return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} />;
     case "tool":
@@ -687,7 +707,7 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(item.text), eventSeq: item.seq, inView });
   return (
-    <div ref={ref} className="my-1 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+    <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control border border-pill-error-border bg-pill-error-bg px-3.5 py-2.5 text-xs text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 select-text">
         <span {...section} className="whitespace-pre-wrap"><LinkedText text={item.text} context={linkContext} /></span>
@@ -721,6 +741,7 @@ export function QueuedCard({
   time,
   files,
   onSendNow,
+  onCancel,
   children,
   ...data
 }: {
@@ -734,21 +755,32 @@ export function QueuedCard({
   files?: ReactNode;
   /** Interrupt the agent's turn so this goes now; absent where it cannot. */
   onSendNow?: () => void;
+  /** Cancel/remove this queued message before the agent starts it. */
+  onCancel?: () => void;
   children?: ReactNode;
   [key: `data-${string}`]: string | undefined;
 }) {
   return (
-    <div className="my-3 rounded-lg border border-dashed border-hairline-strong px-3 py-2 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
+    <div className="my-3 rounded-panel border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-xs text-muted-foreground" data-testid="queued-message" {...data}>
       <div className="flex flex-wrap items-center gap-2">
         <Clock className="size-3.5 shrink-0" />
-        {label && <span className="text-xs">{label}</span>}
+        {label && <span className="text-xs font-medium text-foreground/85">{label}</span>}
         {author && <span className="min-w-0 wrap-anywhere" data-user-id={author.userId}>{author.displayName}:</span>}
-        {onSendNow && (
-          <WithTooltip label="Interrupt the agent and send this now">
-            <Button size="xs" variant="outline" className="ml-auto shrink-0" onClick={onSendNow}>
-              <Send /> Send now
-            </Button>
-          </WithTooltip>
+        {(onSendNow || onCancel) && (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {onSendNow && (
+              <WithTooltip label="Interrupt the agent and send this now">
+                <Button size="xs" variant="outline" className="shrink-0" onClick={onSendNow}>
+                  <Send /> Send now
+                </Button>
+              </WithTooltip>
+            )}
+            {onCancel && (
+              <Button size="xs" variant="ghost" className="shrink-0 text-muted-foreground hover:text-foreground" aria-label="Cancel queued message" data-testid="queued-cancel" onClick={onCancel}>
+                <X /> Cancel
+              </Button>
+            )}
+          </div>
         )}
       </div>
       {files ? <div className="mt-1.5">{files}</div> : null}
@@ -800,14 +832,29 @@ function MentionedMedia({ text, linkContext }: { text: string; linkContext: { se
  * in the chat at once, said to be sending, and is replaced by the message the
  * runtime records. Not a turn yet: nothing is measured or folded here.
  */
-export function SendingMessage({ message, cwd, failed = false }: { message: { text: string; images: { url: string; name?: string }[]; files?: { name: string; size?: number }[] }; cwd?: string; failed?: boolean }) {
+export function SendingMessage({ message, cwd, failed = false, onCancel }: { message: { text: string; images: { url: string; name?: string }[]; files?: { name: string; size?: number }[] }; cwd?: string; failed?: boolean; onCancel?: () => void }) {
   const layout = usePrefs().transcriptLayout;
   return (
     <div className="transcript-turn flow-root" data-testid="sending-message" aria-busy={!failed}>
-      <ReaderMessage message={message} cwd={cwd} className="mb-1 opacity-70" />
-      {!failed && <div role="status" className={cn("mb-4 flex px-1 text-2xs text-muted-foreground", layout === "chat" && "justify-end")}>
-        Sending…
-      </div>}
+      <ReaderMessage message={message} cwd={cwd} className="mb-1.5 opacity-75" />
+      {!failed && (
+        <div role="status" className={cn("mb-4 flex items-center gap-2 px-1 text-2xs text-muted-foreground", layout === "chat" && "justify-end")}>
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden className="size-1.5 rounded-full bg-info animate-pulse-soft" />
+            <span>Sending…</span>
+          </span>
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              data-testid="sending-cancel"
+              className="rounded-control px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -853,6 +900,7 @@ function ReaderMessage({
   steered,
   speechKey,
   onSaveSnippet,
+  onUndo,
 }: {
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
   steered?: string;
@@ -863,6 +911,7 @@ function ReaderMessage({
   onSendAgain?: (seq: number) => void;
   speechKey?: string;
   onSaveSnippet?: (text: string) => void;
+  onUndo?: () => void;
 }) {
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
@@ -876,7 +925,7 @@ function ReaderMessage({
       )}
       <div
         className={cn(
-          "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-xl border bg-card px-4 pt-3 pb-2 text-sm leading-relaxed",
+          "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-panel border bg-surface-subtle px-4 pt-3 pb-2.5 text-sm leading-relaxed",
           layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
           steered ? "border-info/40" : "border-hairline",
         )}
@@ -944,7 +993,7 @@ function ReaderMessage({
         )}
         <BubbleTime ts={message.messageTs} />
       </div>
-      {(speechKey || onSaveSnippet) && <PromptHoverActions text={message.text} speechKey={speechKey} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
+      {(speechKey || onSaveSnippet || onUndo) && <PromptHoverActions text={message.text} ts={message.messageTs} speechKey={speechKey} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );
 }
@@ -992,11 +1041,11 @@ function CompactionRow({ item, linkContext }: { item: Extract<WorkItem, { kind: 
   const label = <>{status === "Context compacted" ? "Chat compacted" : status}{tokens}</>;
   // A divider across the column: what came before it is the agent's summary now, not its memory of each message.
   return (
-    <div className="my-3">
+    <div className="my-3.5">
       <div className="flex items-center gap-3 text-xs text-faint" data-testid="compaction-row">
-        <span aria-hidden className="h-px flex-1 bg-hairline" />
+        <span aria-hidden className="h-px flex-1 bg-border-subtle" />
         {item.summary ? (
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-veil-raised hover:text-muted-foreground">
+          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex shrink-0 items-center gap-1.5 rounded-control px-2 py-0.5 transition-colors hover:bg-surface-hover hover:text-muted-foreground">
             <Shrink className="size-3.5 shrink-0" />
             <span>{label}</span>
             <span>· {open ? "Hide summary" : "Show summary"}</span>
@@ -1007,10 +1056,10 @@ function CompactionRow({ item, linkContext }: { item: Extract<WorkItem, { kind: 
             <span>{label}</span>
           </span>
         )}
-        <span aria-hidden className="h-px flex-1 bg-hairline" />
+        <span aria-hidden className="h-px flex-1 bg-border-subtle" />
       </div>
       {open && item.summary && (
-        <div data-testid="compaction-summary" className="mt-2 mb-2 max-h-72 overflow-auto scrollbar-thin border-l border-hairline pl-3 text-xs leading-relaxed whitespace-pre-wrap text-faint select-text">
+        <div data-testid="compaction-summary" className="mt-2 mb-2 max-h-72 overflow-auto scrollbar-thin border-l border-border-subtle pl-3.5 text-xs leading-relaxed whitespace-pre-wrap text-faint select-text">
           <LinkedText text={item.summary} context={linkContext} />
         </div>
       )}
@@ -1027,16 +1076,16 @@ function ReasoningRow({ name, text, durationMs, linkContext }: { name: string; t
     <div>
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md -mx-1.5 px-1.5 py-1.5 text-left text-sm hover:bg-veil-raised"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={open ? "Collapse reasoning" : "Expand reasoning"} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           <Brain className="size-4 shrink-0 text-thinking" />
           <span className="shrink-0 text-thinking">{label}</span>
         </button>
         {!open && first && <span className="min-w-0 truncate text-xs italic text-muted-foreground"><LinkedText text={first} context={linkContext} /></span>}
-        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />
+        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </div>
-      {open && <div {...section} className="ml-6 mb-2 whitespace-pre-wrap text-xs italic text-thinking/90 select-text"><LinkedText text={text} context={linkContext} /></div>}
+      {open && <div {...section} className="ml-6 mb-2 border-l border-border-subtle pl-3 whitespace-pre-wrap text-xs leading-relaxed italic text-thinking/90 select-text"><LinkedText text={text} context={linkContext} /></div>}
     </div>
   );
 }

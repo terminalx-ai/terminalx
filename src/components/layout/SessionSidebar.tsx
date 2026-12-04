@@ -76,8 +76,8 @@ import { LeadGlyph, LeadHoverCard, LeadTrailing, QueuedPieceRow, RunFamiliesCont
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRunsByLead } from "@/lib/orchestration";
 import { familyHolds, nestWorkers, workerTitle } from "@/lib/runFamily";
-import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { statusText } from "@terminalx/portable/sessionStatus";
+import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
+import { statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, type RailProps } from "./ProjectRail";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -287,6 +287,63 @@ export function mixesAgents(sessions: SessionEntry[]): boolean {
   return new Set(sessions.map(conversationAgent).filter(Boolean)).size > 1;
 }
 
+/**
+ * Whether a sidebar row displays git diff stats (`+N -M`) in its trailing meta slot.
+ * Mirrors SessionRowExtras so rows with diff stats suppress redundant text status pills
+ * and keep session titles legible on 268px sidebars.
+ */
+function hasRowDiffStats(
+  peers: readonly SessionEntry[],
+  workspaces: Record<string, Workspace[]>,
+  status: StatusDescription,
+): boolean {
+  let additions = 0;
+  let deletions = 0;
+  const seen = new Set<string>();
+  const byPath = new Map<string, Workspace>();
+  for (const list of Object.values(workspaces)) {
+    for (const workspace of list) {
+      const key = canon(workspace.path);
+      if (!byPath.has(key)) byPath.set(key, workspace);
+    }
+  }
+  for (const peer of peers) {
+    if (peer.worktreeRemoved) continue;
+    const key = canon(peer.cwd);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const workspace = byPath.get(key);
+    if (!workspace) continue;
+    additions += workspace.branchAdditions ?? workspace.additions;
+    deletions += workspace.branchDeletions ?? workspace.deletions;
+  }
+  return rowMeta(status, { additions, deletions }).kind === "lines";
+}
+
+/**
+ * High-signal compact status pill for active/attention/failing sidebar rows.
+ * Idle and completed states — and rows already showing git diff stats (`+N -M`) —
+ * return null so calm rows stay uncluttered and session titles remain legible.
+ */
+export function rowStatusPill(
+  status: StatusDescription,
+  options?: { hasDiffStats?: boolean },
+): { tone: "working" | "waiting" | "error"; label: string; className: string } | null {
+  if (options?.hasDiffStats) return null;
+  switch (status.icon) {
+    case "working":
+      return { tone: "working", label: "Working", className: "tx-pill-working" };
+    case "approval":
+      return { tone: "waiting", label: "Approval", className: "tx-pill-waiting" };
+    case "attention":
+      return { tone: "waiting", label: "Waiting", className: "tx-pill-waiting" };
+    case "failing":
+      return { tone: "error", label: "Error", className: "tx-pill-error" };
+    default:
+      return null;
+  }
+}
+
 const ShowAgents = createContext(false);
 
 /**
@@ -384,14 +441,14 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const addProjectMenu = <AddProjectMenu run={(action) => run(async () => action.run())()} />;
 
   return (
-    <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-hairline" data-testid="sidebar-rail">
+    <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-border-subtle" data-testid="sidebar-rail">
       <SidebarTitlebar onHide={onHide} />
 
       <div className="shrink-0 px-2">
         <AppDestinations onOpenHome={onOpenHome} onNewSession={onNewSession} onSearch={onSearch} onOpenIssues={onOpenIssues} onOpenAgents={onOpenAgents} onOpenAutomations={onOpenAutomations} />
       </div>
 
-      {error && <div className="mx-2 mt-1 shrink-0 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div>}
+      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
 
       <SidebarOrderError />
       <ShowAgents.Provider value={showAgents}>
@@ -412,7 +469,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
           <button
             type="button"
             onClick={newChat}
-            className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel border border-dashed border-border-control bg-surface-subtle/60 px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <SquarePen className="size-4" />
             Start a chat. It joins a project as soon as it works in one.
@@ -476,7 +533,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} />
-      <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2 py-2" data-testid="sidebar-account-row">
+      <div className="flex shrink-0 items-center gap-1 border-t border-border-subtle bg-chrome/40 px-2 py-2" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
         <div className="min-w-0 max-w-[70%]">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />
@@ -563,10 +620,10 @@ export function ListSection({
   const [expanded, toggle] = useFold(`list:${id}`, true);
   const open = expanded || forceOpen || !heading;
   return (
-    <section aria-labelledby={heading ? `list-${id}` : undefined} aria-label={heading ? undefined : label} className="mb-4" {...rest}>
+    <section aria-labelledby={heading ? `list-${id}` : undefined} aria-label={heading ? undefined : label} className="mb-3.5 last:mb-0" {...rest}>
       {heading && (
         <div
-          className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1 rounded-md pr-1", mark ? "mt-2.5 hover:bg-selected/50" : "mt-3")}
+          className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1 rounded-control pr-1 transition-colors duration-150", mark ? "mt-2.5 hover:bg-surface-hover" : "mt-3")}
           onContextMenu={onMenu && ((event) => { event.preventDefault(); onMenu(); })}
           onKeyDown={onMenu && ((event) => {
             if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -820,9 +877,9 @@ function ProjectGroup({
       />
     );
   return (
-    <div ref={sort.ref} style={sort.style} role="group" aria-label={group.name} className="mb-2 last:mb-0">
+    <div ref={sort.ref} style={sort.style} role="group" aria-label={group.name} className="mb-2.5 last:mb-0">
       <DropdownMenu {...menu.root}>
-        <div {...menu.surface} className={cn(actionRow, "relative flex h-7 items-center gap-2 rounded-md pl-2.5 pr-1 hover:bg-selected/50", overviewOpen && "bg-selected")} title={group.path}>
+        <div {...menu.surface} className={cn(actionRow, "relative flex h-7 items-center gap-2 rounded-control pl-2.5 pr-1 transition-colors duration-150 hover:bg-surface-hover", overviewOpen && "bg-selected ring-1 ring-inset ring-hairline")} title={group.path}>
           {sort.handle}
           {/* The picture always tells projects apart (PRO-373): never swapped for the chevron. A click on it still folds
               the project, as before; the keyboard folds with the chevron at the row's end. */}
@@ -836,7 +893,7 @@ function ProjectGroup({
             aria-label={group.project ? `${group.name} overview` : undefined}
             className="flex h-full min-w-0 flex-1 items-center rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
-            <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{group.name}</span>
+            <span className={cn("min-w-0 flex-1 truncate text-xs font-medium transition-colors", overviewOpen ? "text-foreground" : "text-foreground/80 group-hover/row:text-foreground")}>{group.name}</span>
           </button>
           <RowActions>
             <WithTooltip label={`New chat in ${group.name}`}>
@@ -1104,7 +1161,7 @@ function BranchRow({
     <li ref={sort.ref} style={sort.style}>
       <ContextMenu>
       <ContextMenuTrigger asChild>
-      <div className={cn(actionRow, "relative flex h-[30px] items-center rounded-md pr-2.5 text-foreground/90 hover:bg-selected/50")}>
+      <div className={cn(actionRow, "relative flex h-[30px] items-center rounded-control pr-2.5 text-foreground/90 transition-colors duration-150 hover:bg-surface-hover")}>
         {sort.handle}
         <button
           type="button"
@@ -1185,7 +1242,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className="-mx-2 flex h-8 w-[calc(100%+1rem)] items-center gap-2.5 px-4 text-left text-xs text-faint outline-none hover:bg-selected/50 hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="-mx-2 flex h-8 w-[calc(100%+1rem)] items-center gap-2.5 px-4 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <EyeOff className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{projects.length === 1 ? "1 hidden project" : `${projects.length} hidden projects`}</span>
@@ -1194,7 +1251,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
       {open && (
         <ul className="flex flex-col gap-0.5">
           {projects.map((project) => (
-            <li key={project.path} className={cn(actionRow, "relative -mx-2 flex h-8 items-center gap-2 pl-[calc(1rem+10px)] pr-3 text-muted-foreground hover:bg-selected/50")} title={project.path}>
+            <li key={project.path} className={cn(actionRow, "relative -mx-2 flex h-8 items-center gap-2 pl-[calc(1rem+10px)] pr-3 text-muted-foreground transition-colors hover:bg-surface-hover")} title={project.path}>
               <ProjectGlyph project={project} />
               <span className="min-w-0 flex-1 truncate text-xs">{project.name}</span>
               <Button variant="ghost" size="xs" aria-label={`Show ${project.name} in the sidebar`} onClick={() => void updateProject(project.path, { hidden: false }).catch(reportError(`Couldn't show “${project.name}”`))}>
@@ -1221,7 +1278,7 @@ function CleanupLine() {
       type="button"
       onClick={openWorktreeCleanup}
       data-testid="sidebar-cleanup-line"
-      className="mt-1 flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-selected/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="mt-1 flex h-8 w-full items-center gap-2.5 rounded-control px-2.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
       <span className="min-w-0 flex-1 truncate">Clean up {kept} merged {kept === 1 ? "workspace" : "workspaces"}</span>
@@ -1496,7 +1553,7 @@ export function ConversationRow({
   worker?: boolean;
 }) {
   const sort = useSidebarSortable(sortId);
-  const { selectedSessionId } = useSessionStore();
+  const { selectedSessionId, workspaces } = useSessionStore();
   // A lead (PRO-281): its workers nest under it and fold with it; folded, their marks come up to its row. A lead
   // its coordinator started is one of its coordinator's rows and a lead too, with its own workers (PRO-364).
   const { workersOf } = useContext(RunFamiliesContext);
@@ -1529,6 +1586,8 @@ export function ConversationRow({
   const helper = helperActivity(useIssuePipelines(), session.id);
   // One status for all the sessions the row stands for: the mark leads the row, its label is the mark's name (02.04).
   const rowStatus = useSessionRowStatus(peers);
+  const showingDiffStats = hasRowDiffStats(peers, workspaces, rowStatus);
+  const statusPill = !worker && !runLead && !removed && !session.archived ? rowStatusPill(rowStatus, { hasDiffStats: showingDiffStats }) : null;
   // A row is its name and its age: which agent runs it is in the chat, and where it works is in its tooltip.
   // A quick chat under Chats says where it runs: its scratch folder, or the folder it was pointed at (#1464).
   const branchName = locationLabel ?? label ?? branch ?? (isQuickChat(session) ? quickChatPlace(session) : null);
@@ -1544,10 +1603,10 @@ export function ConversationRow({
           className={cn(
             actionRow,
             // Inset and rounded on a 30px pitch (02.04); its content is indented under its project or section.
-            "relative flex items-center gap-2 rounded-md pl-[calc(1rem+var(--indent,0px))] pr-2.5",
+            "relative flex items-center gap-2 rounded-control pl-[calc(1rem+var(--indent,0px))] pr-2.5 transition-colors duration-150",
             worker ? "min-h-7 py-0.5" : "min-h-[30px] py-[5px]",
-            selected ? "bg-selected text-foreground" : "text-foreground/90 hover:bg-selected/50",
-            picked && "bg-info/12 ring-1 ring-inset ring-info/45",
+            selected ? "bg-selected text-foreground ring-1 ring-inset ring-hairline" : "text-foreground/90 hover:bg-surface-hover",
+            picked && "bg-pill-working-bg ring-1 ring-inset ring-pill-working-border",
           )}
           // A folded lead's hover card says more than a title would.
           title={folded ? undefined : [location ?? (branchName ? `${branchName} · ${title}` : title), helper].filter(Boolean).join("\n")}
@@ -1596,8 +1655,18 @@ export function ConversationRow({
               <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-xs", earlierTry && "text-muted-foreground")}>{title}</span>
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
-              {removed && <span className="shrink-0 text-xs text-faint">removed</span>}
-              {session.archived && !inArchive && <span className="shrink-0 text-xs text-faint">archived</span>}
+              {statusPill && (
+                <span
+                  aria-hidden
+                  data-testid="row-status-pill"
+                  data-status-tone={statusPill.tone}
+                  className={cn("tx-status-pill shrink-0 text-2xs", statusPill.className, yieldsToRowActions)}
+                >
+                  {statusPill.label}
+                </span>
+              )}
+              {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-2xs", yieldsToRowActions)}>removed</span>}
+              {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-2xs", yieldsToRowActions)}>archived</span>}
               {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
               {runLead && summary ? <LeadTrailing family={family} folded={folded} summary={summary} fallback={<SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} />} />
                 : worker ? <WorkerTier piece={piece} found={found} session={session} />

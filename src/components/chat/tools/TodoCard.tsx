@@ -50,8 +50,8 @@ export function TodoCard({ call, todoUpdateCount }: ToolCardProps) {
   const updates = todoUpdateCount ?? 1;
 
   return (
-    <div className="my-2 overflow-hidden rounded-xl border border-hairline bg-card" data-testid="todo-card">
-      <div className="flex items-center gap-2 border-b border-hairline px-3.5 py-2">
+    <div className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="todo-card">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2">
         <ListChecks className="size-3.5 shrink-0 text-thinking" />
         <span className="text-xs font-medium text-foreground">Todo list</span>
         <span className="text-xs tabular-nums text-muted-foreground" data-testid="todo-progress">
@@ -89,7 +89,7 @@ export function TodoCard({ call, todoUpdateCount }: ToolCardProps) {
       </ul>
 
       {(updates > 1 || lastAt) && (
-        <div className="border-t border-hairline bg-veil-card px-3.5 py-1.5 text-2xs text-faint" data-testid="todo-footer">
+        <div className="border-t border-border-subtle bg-veil-card px-3.5 py-1.5 text-2xs text-faint" data-testid="todo-footer">
           {updates > 1 ? `Updated ${updates} times` : "Updated once"}
           {lastAt ? ` · last at ${lastAt}` : ""}
         </div>

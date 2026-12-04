@@ -365,3 +365,28 @@ describe("S-22: Markdown privacy & raw HTML media stripping", () => {
     expect(container.innerHTML).not.toContain("evil.example/leak");
   });
 });
+
+describe("MarkdownTable floating controls", () => {
+  it("floats compact table actions on hover/focus without adding an empty top header bar", () => {
+    const md = "| Name | Status |\n| --- | --- |\n| Alpha | Ready |";
+    const { container } = render(<Markdown text={md} />);
+    const wrapper = container.querySelector<HTMLElement>('[data-streamdown="table-wrapper"]');
+    const toolbar = container.querySelector<HTMLElement>("[data-chat-table-toolbar]");
+    const table = container.querySelector<HTMLElement>('table[data-streamdown="table"]');
+
+    expect(wrapper).toBeTruthy();
+    expect(wrapper?.className).toContain("group/table");
+    expect(wrapper?.className).toContain("relative");
+    expect(toolbar).toBeTruthy();
+    expect(toolbar?.dataset.floating).toBe("true");
+    expect(toolbar?.className).toContain("absolute");
+    expect(toolbar?.className).toContain("opacity-0");
+    expect(toolbar?.className).toContain("group-hover/table:opacity-100");
+    expect(toolbar?.className).toContain("group-focus-within/table:opacity-100");
+    expect(table?.className).toContain("my-0!");
+
+    expect(screen.getByRole("button", { name: "Copy table" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download table" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View fullscreen" })).toBeTruthy();
+  });
+});

@@ -83,7 +83,7 @@ export function FollowUpsRow() {
           aria-label="Follow-ups while the agent works"
           value={prefs.followUps}
           onChange={(event) => setPrefs({ followUps: event.target.value as "now" | "hold" })}
-          className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="h-7 rounded-control border border-border-control bg-surface-subtle px-2.5 text-xs text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <option value="hold">Queue</option>
           <option value="now">Steer</option>
@@ -127,7 +127,14 @@ export function DesktopNotificationsRow() {
           />
         }
       />
-      {error && <div className="-mt-2 mb-3 text-xs text-destructive" role="alert">{error}</div>}
+      {error && (
+        <div
+          className="-mt-1 mb-3 rounded-control border border-pill-error-border bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg"
+          role="alert"
+        >
+          {error}
+        </div>
+      )}
       <NotificationSettingsStatusCard />
     </>
   );
@@ -151,7 +158,7 @@ export function CompletionSoundRow() {
             aria-label="Completion sound"
             value={selected}
             onChange={(event) => onChange(event.target.value as CompletionSoundId)}
-            className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="h-7 rounded-control border border-border-control bg-surface-subtle px-2.5 text-xs text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <option value="none">No sound</option>
             {COMPLETION_SOUND_GROUPS.map((group) => (

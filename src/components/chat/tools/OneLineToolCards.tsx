@@ -18,7 +18,7 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
     <div className="group/tool" data-testid="bash-output-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm", hasBody && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
         {!done ? (
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
@@ -56,7 +56,7 @@ export function SkillCard({ call, defaultOpen, linkContext }: ToolCardProps) {
     <div className="group/tool" data-testid="skill-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm", hasBody && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
         {!done ? (
           <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
@@ -95,7 +95,7 @@ export function ScheduleWakeupCard({ call }: ToolCardProps) {
   const failed = !!call.result?.isError;
 
   return (
-    <div className="my-1 flex items-center gap-2 rounded-lg border border-hairline bg-card/60 px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
+    <div className="my-1.5 flex items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
       {!done ? (
         <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
       ) : failed ? (
@@ -124,10 +124,10 @@ export function SendMessageCard({ call, defaultOpen, linkContext }: ToolCardProp
   const hasBody = !!body || !!call.result?.text?.trim();
 
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-hairline bg-card/60" data-testid="send-message-card">
+    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="send-message-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs", hasBody && "cursor-pointer hover:bg-veil-raised")}
+        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
         {!done ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />

@@ -177,4 +177,46 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     fireEvent.click(screen.getByRole("button", { name: "Continue in new session" }));
     expect(onRetryInNewChat).toHaveBeenCalledTimes(1);
   });
+
+  it("renders relative time, Copy, and Undo to this point tooltip under completed user prompts", async () => {
+    const onReset = vi.fn();
+    const nowIso = new Date().toISOString();
+    const events: AgentEvent[] = [
+      { ...at(1, { type: "user_message", text: "First prompt", queued: false }), ts: nowIso, messageTs: nowIso },
+      at(2, { type: "turn_started" }),
+      at(3, { type: "assistant_text", text: "First reply" }),
+      at(4, { type: "turn_completed", status: "ok", finalText: "First reply" }),
+      { ...at(5, { type: "user_message", text: "Second prompt", queued: false }), ts: nowIso, messageTs: nowIso },
+      at(6, { type: "turn_started" }),
+      at(7, { type: "assistant_text", text: "Second reply" }),
+      at(8, { type: "turn_completed", status: "ok", finalText: "Second reply" }),
+    ];
+
+    render(
+      <Chat
+        sessionId="s1"
+        tabId="t1"
+        transcript={buildTranscript(events, false)}
+        stream={[]}
+        live={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        answering={false}
+        onReset={onReset}
+        footer={null}
+      />,
+    );
+
+    expect(screen.getAllByTestId("prompt-relative-time")[0].textContent).toBe("just now");
+    const undoBtn = screen.getByTestId("prompt-undo");
+    expect(undoBtn.getAttribute("aria-label")).toBe("Undo to this point");
+    expect(screen.getByTestId("prompt-undo-tooltip").textContent).toBe("Undo to this point");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy prompt" })[0]);
+    await waitFor(() => expect(copyMock).toHaveBeenCalledWith("First prompt"));
+
+    fireEvent.click(undoBtn);
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(onReset).toHaveBeenCalledWith(4, expect.objectContaining({ turn: 1, removed: [2] }));
+  });
 });

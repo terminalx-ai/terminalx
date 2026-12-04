@@ -205,4 +205,50 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
     expect(onOpenDiagnostics).toHaveBeenCalledOnce();
   });
+
+  it("mounts ReleaseRolloutCard in Settings → Updates wired to channel prefs, downgrade guard, and rollout check", async () => {
+    vi.resetModules();
+    mocks.check.mockResolvedValue(null);
+    const { AboutUpdatesSection } = await import("./AboutUpdateSection");
+    const { getPrefs, setPrefs } = await import("@/lib/prefs");
+    const { searchSettings } = await import("@/lib/settingsSearch");
+
+    // Rollout and canary keywords discover the Updates rows in Settings search.
+    expect(searchSettings("rollout").map((match) => match.id)).toContain("about.updates");
+    expect(searchSettings("canary").map((match) => match.id)).toContain("about.checkUpdates");
+
+    setPrefs({ updateChannel: "beta" });
+    render(
+      <AboutUpdatesSection
+        version="0.3.0-beta.2"
+        stableVersion="0.2.45"
+      />,
+    );
+
+    const rolloutCard = screen.getByTestId("release-rollout-card");
+    expect(rolloutCard).toBeTruthy();
+    expect(screen.getByTestId("release-current-version").textContent).toContain("v0.3.0-beta.2 · Beta");
+    expect(screen.getByTestId("remote-update-status").textContent).toContain("Idle");
+    expect(screen.getByTestId("watchdog-status-row").textContent).toContain("Healthy");
+
+    // Only one authoritative Stable/Beta channel switch is rendered (no duplicate inside ReleaseRolloutCard).
+    expect(screen.queryByRole("radiogroup", { name: "Release channel" })).toBeNull();
+    const updateChannelGroup = screen.getByRole("radiogroup", { name: "Update channel" });
+
+    // Switching Beta -> Stable via the single Update channel switch invokes the downgrade guard in ReleaseRolloutCard.
+    fireEvent.click(updateChannelGroup.querySelectorAll('[role="radio"]')[0]);
+    expect(getPrefs().updateChannel).toBe("beta");
+    expect(screen.getByTestId("downgrade-warning-banner")).toBeTruthy();
+
+    // Confirming downgrade updates prefs.updateChannel to stable.
+    fireEvent.click(screen.getByRole("button", { name: "Switch anyway (acknowledge reset risk)" }));
+    expect(getPrefs().updateChannel).toBe("stable");
+    expect(screen.queryByTestId("downgrade-warning-banner")).toBeNull();
+
+    // Check rollout button delegates to checkForUpdate.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check rollout" }));
+    });
+    expect(mocks.check).toHaveBeenCalledTimes(1);
+  });
 });

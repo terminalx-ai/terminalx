@@ -950,3 +950,18 @@ it.each(["app.nextSession", "app.previousSession", "app.settings"].flatMap((shor
   act(() => requestProjectSettings("/repo"));
   await waitFor(() => expect((screen.getByLabelText(label) as HTMLTextAreaElement).value).toBe("echo preserved"));
 });
+
+it("docks NotificationsOffCard in-flow above the status bar rather than overlapping the top-right notice column", async () => {
+  const { resetNotificationsOffForTest, showNotificationsOff } = await import("@/components/ui/NotificationsOffCard");
+  act(() => resetNotificationsOffForTest());
+  const { container } = render(<AppShell />);
+  const dock = screen.getByTestId("notifications-off-dock");
+  expect(dock.className).toContain("empty:hidden");
+  expect(dock.children).toHaveLength(0);
+
+  act(() => showNotificationsOff({ sessionId: "s-1", sessionTitle: "Approve canary signing secret" }));
+  const card = await screen.findByRole("alert");
+  expect(dock.contains(card)).toBe(true);
+  expect(container.querySelector('[data-notice-column="top"]')?.contains(card)).toBe(false);
+  act(() => resetNotificationsOffForTest());
+});

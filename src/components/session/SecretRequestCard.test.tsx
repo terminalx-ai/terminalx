@@ -2,8 +2,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SecretRequestCard,
+  extractSecretRequestFromToolCall,
   isValidOpSecretUri,
   isValidTargetEnvVar,
+  parseOpSecretUri,
   type SecretRequestCardData,
   type SecretRequestCardState,
 } from "./SecretRequestCard";
@@ -181,5 +183,71 @@ describe("SecretRequestCard", () => {
     expect(isValidTargetEnvVar("DYLD_INSERT_LIBRARIES")).toBe(false);
     expect(isValidTargetEnvVar("PATH")).toBe(false);
     expect(isValidTargetEnvVar("123_INVALID")).toBe(false);
+  });
+
+  it("renders parsed vault/item/section/field segment pills, scopes, and meta without leaking raw secrets", () => {
+    expect(parseOpSecretUri("op://Engineering/Stripe/API/secret_key")).toEqual({
+      vault: "Engineering",
+      item: "Stripe",
+      section: "API",
+      field: "secret_key",
+    });
+    expect(parseOpSecretUri("op://Vault/Item/field")).toEqual({
+      vault: "Vault",
+      item: "Item",
+      field: "field",
+    });
+    expect(parseOpSecretUri("https://example.com/nope")).toBeNull();
+
+    render(
+      <SecretRequestCard
+        request={baseRequest}
+        state="pending"
+        meta="Ask every time · terminalx"
+        scopes={["secrets:read", "deploy:staging"]}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+      />,
+    );
+
+    const segments = screen.getByTestId("secret-ref-segments").textContent ?? "";
+    expect(segments).toContain("Engineering");
+    expect(segments).toContain("Stripe");
+    expect(segments).toContain("API");
+    expect(segments).toContain("secret_key");
+    expect(screen.getByTestId("secret-request-meta").textContent).toBe("Ask every time · terminalx");
+    expect(screen.getByTestId("secret-request-scopes").textContent).toContain("secrets:read");
+    expect(screen.getByTestId("secret-request-scopes").textContent).toContain("deploy:staging");
+  });
+
+  it("extracts allowlisted metadata from historical secret_request tool calls and strips raw secret fields", () => {
+    const rawSecret = "sk_live_TOOL_CALL_SECRET_NEVER_EXPOSE";
+    const extracted = extractSecretRequestFromToolCall({
+      callId: "call-sec-9",
+      name: "secret_request",
+      toolType: "other",
+      seq: 7,
+      input: {
+        secretRef: { vault: "Prod", item: "DeployKey", field: "token" },
+        envVar: "DEPLOY_TOKEN",
+        command: "pnpm release",
+        reason: "Upload signed bundle",
+        secret: rawSecret,
+        plaintext: rawSecret,
+      },
+      result: { text: `injected ${rawSecret}`, isError: false },
+    });
+
+    expect(extracted).toEqual({
+      data: {
+        requestId: "call-sec-9",
+        opUri: "op://Prod/DeployKey/token",
+        envVar: "DEPLOY_TOKEN",
+        command: "pnpm release",
+        reason: "Upload signed bundle",
+      },
+      state: "approved",
+    });
+    expect(JSON.stringify(extracted)).not.toContain(rawSecret);
   });
 });

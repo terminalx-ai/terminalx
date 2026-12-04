@@ -43,18 +43,18 @@ class ComposerChipWidget extends WidgetType {
     span.setAttribute("contenteditable", "false");
     const tone =
       this.chip.kind === "file"
-        ? "bg-mention/15 text-mention border-mention/30"
+        ? "bg-mention/12 text-mention border-mention/25"
         : this.chip.kind === "dir"
-          ? "bg-info/15 text-info border-info/30"
+          ? "bg-info/12 text-info border-info/25"
           : this.chip.kind === "skill"
-            ? "bg-accent/15 text-accent border-accent/30"
+            ? "bg-accent/12 text-accent border-accent/25"
             : this.chip.kind === "thread"
-              ? "bg-warning/15 text-warning border-warning/30"
+              ? "bg-warning/12 text-warning border-warning/25"
               : this.chip.kind === "paste"
-                ? "bg-veil-raised text-foreground border-hairline-strong"
-                : "bg-veil-strong text-foreground border-hairline-strong";
+                ? "bg-surface-subtle text-foreground border-border-control"
+                : "bg-veil-strong text-foreground border-border-control";
     span.className = cn(
-      "tx-composer-chip mx-0.5 inline-flex max-w-[260px] items-center gap-1 truncate rounded-md border px-1.5 py-px align-baseline font-mono text-xs leading-snug select-none",
+      "tx-composer-chip mx-0.5 inline-flex max-w-[260px] items-center gap-1 truncate rounded-control border px-1.5 py-px align-baseline font-mono text-xs leading-snug select-none transition-colors",
       tone,
     );
     span.textContent = this.chip.label;

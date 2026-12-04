@@ -315,3 +315,167 @@ describe("PRO-208 model picker search & shortcuts", () => {
     expect(onSetModel).toHaveBeenCalledWith("claude-sonnet-5-5");
   });
 });
+
+describe("PRO-617 VoiceModeBar mounted in Composer", () => {
+  const baseProps = {
+    tab: baseTab,
+    busy: false,
+    draft: "",
+    onDraftChange: vi.fn(),
+    onSend: vi.fn(),
+    onStop: vi.fn(),
+    onSetModel: vi.fn(),
+    onSetEffort: vi.fn(),
+    onSetMode: vi.fn(),
+  };
+
+  it("keeps VoiceModeBar collapsed when inactive, opens via toolbar toggle, wires mute/PTT, and closes cleanly", async () => {
+    render(<Composer {...baseProps} />);
+
+    // Collapsed by default: VoiceModeBar is hidden while the compact toggle stays in the toolbar.
+    expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
+    const toggleBtn = screen.getByTestId("composer-voice-mode-toggle");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Clicking the toolbar toggle opens VoiceModeBar and starts listening.
+    await act(async () => {
+      fireEvent.click(toggleBtn);
+    });
+    expect(screen.getByTestId("voice-mode-bar")).toBeTruthy();
+    expect(screen.getByTestId("voice-state-badge").textContent).toContain("Listening");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Mute/unmute and switch to Push-to-Talk mode inside the mounted VoiceModeBar.
+    fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    expect(screen.getByRole("button", { name: "Unmute microphone" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to push-to-talk mode" }));
+    expect(screen.getByRole("button", { name: "Hold to talk" })).toBeTruthy();
+
+    // Closing the voice bar stops the active voice session and collapses cleanly.
+    fireEvent.click(screen.getByTestId("voice-mode-close"));
+    expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("folds voice mode toggle into More composer actions when narrow", async () => {
+    render(<Composer {...baseProps} narrow />);
+
+    expect(screen.queryByTestId("composer-voice-mode-toggle")).toBeNull();
+    expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
+
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("composer-option-voice-mode"));
+    });
+    expect(screen.getByTestId("voice-mode-bar")).toBeTruthy();
+    expect(screen.getByTestId("voice-state-badge").textContent).toContain("Listening");
+
+    fireEvent.click(screen.getByTestId("voice-mode-close"));
+    expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
+  });
+
+  it("mounts TurnTrackPill in its own calm sub-bar instead of crowding the primary composer toolbar", () => {
+    const { container } = render(<Composer {...baseProps} busy followUps="now" />);
+
+    const bar = screen.getByTestId("turn-track-bar");
+    expect(within(bar).getByTestId("turn-track-pill")).toBeTruthy();
+
+    const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
+    expect(within(toolbar).queryByTestId("turn-track-pill")).toBeNull();
+    expect(within(toolbar).getByTestId("model-picker")).toBeTruthy();
+  });
+
+  it("routes Queue, Steer, and Interrupt seamlessly via onSendWithTrack and allows consecutive queued messages", async () => {
+    const onSend = vi.fn();
+    const onSendWithTrack = vi.fn(async () => undefined);
+
+    function BusyHarness() {
+      const [draft, setDraft] = useState("");
+      return (
+        <Composer
+          {...baseProps}
+          busy
+          followUps="now"
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={onSend}
+          onSendWithTrack={onSendWithTrack}
+        />
+      );
+    }
+
+    render(<BusyHarness />);
+    const box = screen.getByRole("textbox");
+
+    // Select Queue in TurnTrackPill and send two consecutive queued follow-ups.
+    fireEvent.click(screen.getByTestId("turn-track-queue"));
+    fireEvent.change(box, { target: { value: "First queued follow-up" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(onSendWithTrack).toHaveBeenNthCalledWith(1, "queue", "First queued follow-up", [], undefined);
+
+    fireEvent.change(box, { target: { value: "Second queued follow-up" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(onSendWithTrack).toHaveBeenNthCalledWith(2, "queue", "Second queued follow-up", [], undefined);
+
+    // Switch to Steer and Interrupt and confirm each routes cleanly.
+    fireEvent.click(screen.getByTestId("turn-track-steer"));
+    fireEvent.change(box, { target: { value: "Steer live" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(onSendWithTrack).toHaveBeenNthCalledWith(3, "steer", "Steer live", [], undefined);
+
+    fireEvent.click(screen.getByTestId("turn-track-interrupt"));
+    fireEvent.change(box, { target: { value: "Interrupt now" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(onSendWithTrack).toHaveBeenNthCalledWith(4, "interrupt", "Interrupt now", [], undefined);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("keeps default followUps=now direct send when canSteer is false until Queue is explicitly chosen", async () => {
+    const onSend = vi.fn(async () => undefined);
+    const onSendWithTrack = vi.fn(async () => undefined);
+
+    function NonSteerBusyHarness() {
+      const [draft, setDraft] = useState("");
+      return (
+        <Composer
+          {...baseProps}
+          busy
+          followUps="now"
+          canSteer={false}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={onSend}
+          onSendWithTrack={onSendWithTrack}
+        />
+      );
+    }
+
+    render(<NonSteerBusyHarness />);
+    const box = screen.getByRole("textbox");
+
+    // Without touching TurnTrackPill, default followUps="now" routes through onSend directly.
+    fireEvent.change(box, { target: { value: "Direct follow-up" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(onSend).toHaveBeenCalledWith("Direct follow-up", []);
+    expect(onSendWithTrack).not.toHaveBeenCalled();
+
+    // Explicitly clicking Queue routes through onSendWithTrack("queue", ...).
+    fireEvent.click(screen.getByTestId("turn-track-queue"));
+    fireEvent.change(box, { target: { value: "Explicitly queued" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(onSendWithTrack).toHaveBeenCalledWith("queue", "Explicitly queued", [], undefined);
+  });
+});

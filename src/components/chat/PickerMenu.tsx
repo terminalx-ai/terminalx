@@ -64,7 +64,7 @@ export function PickerMenu({
       aria-label={title}
       className={cn(
         "max-h-72 overflow-y-auto scrollbar-thin p-1",
-        !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-lg bg-popover shadow-surface hairline animate-fade-in",
+        !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-panel bg-popover shadow-elevated hairline animate-fade-in",
       )}
     >
       {!hasGroups && <div className="px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint">{title}</div>}

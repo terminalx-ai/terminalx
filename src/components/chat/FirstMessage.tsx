@@ -44,7 +44,7 @@ export function FirstMessage({ message, session, agent, setup }: {
   return (
     <div data-testid="first-message">
       <SendingMessage message={message} cwd={session.cwd} failed={failed} />
-      <div className="mb-3 rounded-lg px-3 py-2.5 hairline">
+      <div className="mb-3.5 rounded-panel border border-border-subtle bg-surface-subtle px-4 py-3">
         <div className="flex items-center gap-2 text-xs text-foreground">
           <span className="min-w-0 flex-1" role="status">{failed ? "The session started, but the first message was not sent" : "Starting the session"}</span>
           {!failed && <Elapsed since={message.startedAt} />}
