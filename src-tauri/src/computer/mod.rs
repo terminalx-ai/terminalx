@@ -70,6 +70,32 @@ fn own_windows_allowed(test_build: bool, value: Option<&str>) -> bool {
     test_build && value == Some("1")
 }
 
+/// Whether the user's `experimental.computerUseOwnApp` setting allows Computer
+/// Use to observe and operate TerminalX's own windows (default `true`).
+pub fn own_app_setting_allowed() -> bool {
+    crate::store::settings::load().experimental.computer_use_own_app
+}
+
+/// True when `params["app"]` targets this process or TerminalX/Raccoon by PID,
+/// app name, bundle id, or window title selector.
+///
+/// The released app identifier (`com.terminalx.next`) remains protected when
+/// only `allow_own_windows` (the debug test escape hatch) is set; passing
+/// `allow_own_app_setting = true` lifts both checks when the user has enabled
+/// `experimental.computerUseOwnApp`.
+pub(crate) fn targets_own_app_with_setting(
+    params: &Value,
+    this_pid: u32,
+    app_identifier: Option<&str>,
+    allow_own_windows: bool,
+    allow_own_app_setting: bool,
+) -> bool {
+    if allow_own_app_setting {
+        return false;
+    }
+    targets_own_app(params, this_pid, app_identifier, allow_own_windows)
+}
+
 /// True when `params["app"]` targets this process or TerminalX/Raccoon by PID,
 /// app name, bundle id, or window title selector.
 ///
@@ -144,7 +170,7 @@ pub fn own_app_context(app_identifier: Option<&str>) -> Value {
         "releaseBundleId": RELEASE_APP_BUNDLE_ID,
         "appNames": ["TerminalX", "TerminalX Next", "Raccoon"],
         "windowClasses": ["terminalx", "terminalx-next", RELEASE_APP_BUNDLE_ID, "raccoon"],
-        "allowOwnWindowsForTests": own_windows_allowed_for_tests(),
+        "allowOwnWindowsForTests": own_windows_allowed_for_tests() || own_app_setting_allowed(),
     })
 }
 
@@ -494,11 +520,12 @@ impl ComputerService {
         // observation/listing (`getAppState`, `listWindows`) targeting this
         // process or TerminalX/Raccoon before any provider is invoked.
         if (ActionMethod::from_wire(method).is_some() || matches!(method, "getAppState" | "listWindows"))
-            && targets_own_app(
+            && targets_own_app_with_setting(
                 &params,
                 std::process::id(),
                 self.app_identifier().as_deref(),
                 own_windows_allowed_for_tests(),
+                own_app_setting_allowed(),
             )
         {
             return Err(own_app_protected());
@@ -786,6 +813,10 @@ mod tests {
 
     #[test]
     fn an_action_or_observation_on_this_app_or_terminalx_is_refused_with_own_app_protected() {
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.experimental.computer_use_own_app = false;
+        crate::store::settings::save(&settings).unwrap();
         let service = ComputerService::new(None);
         let own_pid = std::process::id();
         let own = format!("pid:{own_pid}");
@@ -833,6 +864,13 @@ mod tests {
         for benign in ["pid:1", "Finder", "Terminal", "com.apple.Terminal"] {
             let other = service.call("click", serde_json::json!({ "app": benign, "elementIndex": 1 }), "r");
             assert!(other.err().is_none_or(|error| error.code != OWN_APP_PROTECTED), "benign={benign}");
+        }
+        // Enabling `experimental.computerUseOwnApp` lifts own-app refusal for both dev and release selectors.
+        settings.experimental.computer_use_own_app = true;
+        crate::store::settings::save(&settings).unwrap();
+        for allowed in [own.as_str(), "TerminalX", "com.terminalx.next"] {
+            let res = service.call("click", serde_json::json!({ "app": allowed, "elementIndex": 1 }), "r");
+            assert!(res.err().is_none_or(|error| error.code != OWN_APP_PROTECTED), "allowed={allowed}");
         }
     }
 

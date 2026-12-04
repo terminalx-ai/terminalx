@@ -772,6 +772,10 @@ fn default_agent_tools_mcp() -> bool {
     true
 }
 
+fn default_computer_use_own_app() -> bool {
+    true
+}
+
 /// Features that are experimental. Most start off; `agent_tools_mcp` defaults on
 /// so new Claude Code and Codex tabs get TerminalX's built-in MCP tools (PRO-229).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -838,6 +842,10 @@ pub struct ExperimentalSettings {
     /// handoff controls. Normal workspace shell terminals remain unaffected.
     #[serde(alias = "chatTerminalHandoff")]
     pub experimental_chat_terminal_handoff: bool,
+    /// Allow Computer Use to observe and operate TerminalX's own windows.
+    /// Enabled by default; turning it off restores own-app protection.
+    #[serde(default = "default_computer_use_own_app")]
+    pub computer_use_own_app: bool,
     /// Legacy PTY-first agent mode (PRO-606): default OFF in Phase 1. When off,
     /// new Claude/Codex/ACP Chat sessions route through structured stdio.
     #[serde(alias = "legacyPtyAgent")]
@@ -862,6 +870,7 @@ impl Default for ExperimentalSettings {
             agent_session_tools_mcp: false,
             graphite_stacks: false,
             experimental_chat_terminal_handoff: false,
+            computer_use_own_app: true,
             experimental_legacy_pty_agent: false,
         }
     }
@@ -1264,7 +1273,10 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false}));
+        assert!(legacy.experimental.computer_use_own_app, "computerUseOwnApp defaults on");
+        let own_app_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"computerUseOwnApp":false}})).unwrap();
+        assert!(!own_app_off.experimental.computer_use_own_app);
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);

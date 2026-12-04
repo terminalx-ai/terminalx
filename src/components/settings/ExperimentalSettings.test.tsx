@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   setGraphiteStacks: vi.fn(),
   setExperimentalChatTerminalHandoff: vi.fn(),
   setExperimentalLegacyPtyAgent: vi.fn(),
+  setComputerUseOwnApp: vi.fn(),
   setAgentSessionToolsMcp: vi.fn(),
   setCursor: vi.fn(),
   setCustomAgents: vi.fn(),
@@ -25,7 +26,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setComputerUseOwnApp: mocks.setComputerUseOwnApp, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -52,6 +53,7 @@ beforeEach(() => {
   mocks.setGraphiteStacks.mockReset();
   mocks.setExperimentalChatTerminalHandoff.mockReset();
   mocks.setExperimentalLegacyPtyAgent.mockReset();
+  mocks.setComputerUseOwnApp.mockReset();
   mocks.setAgentSessionToolsMcp.mockReset();
   mocks.setCursor.mockReset();
   mocks.setCustomAgents.mockReset();
@@ -298,6 +300,26 @@ describe("Settings → Experimental: Chat↔Terminal handoff & Legacy PTY agent 
     fireEvent.click(legacyPtySwitch());
     await waitFor(() => expect(mocks.setExperimentalLegacyPtyAgent).toHaveBeenCalledWith(true));
     await waitFor(() => expect(legacyPtySwitch().getAttribute("aria-checked")).toBe("true"));
+  });
+});
+
+describe("Settings → Experimental: Computer Use on TerminalX", () => {
+  const ownAppSwitch = () => screen.getByRole("switch", { name: "Computer Use on TerminalX" });
+
+  it("defaults ON and persists toggling off and back on", async () => {
+    mocks.setComputerUseOwnApp.mockResolvedValueOnce({ nativeCodex: false, computerUseOwnApp: false });
+    mocks.setComputerUseOwnApp.mockResolvedValueOnce({ nativeCodex: false, computerUseOwnApp: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(ownAppSwitch().hasAttribute("disabled")).toBe(false));
+    expect(ownAppSwitch().getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(ownAppSwitch());
+    await waitFor(() => expect(mocks.setComputerUseOwnApp).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(ownAppSwitch().getAttribute("aria-checked")).toBe("false"));
+
+    fireEvent.click(ownAppSwitch());
+    await waitFor(() => expect(mocks.setComputerUseOwnApp).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(ownAppSwitch().getAttribute("aria-checked")).toBe("true"));
   });
 });
 

@@ -7944,6 +7944,7 @@ pub async fn set_experimental_settings(
     graphite_stacks: Option<bool>,
     experimental_chat_terminal_handoff: Option<bool>,
     experimental_legacy_pty_agent: Option<bool>,
+    computer_use_own_app: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -8000,6 +8001,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = experimental_legacy_pty_agent {
         settings.experimental.experimental_legacy_pty_agent = on;
+    }
+    if let Some(on) = computer_use_own_app {
+        settings.experimental.computer_use_own_app = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched
