@@ -24,7 +24,7 @@ export function FileCrumb({ path, relativePath, className }: { path: string; rel
           ))}
         </span>
       )}
-      <span className="max-w-full shrink-0 truncate text-foreground" data-testid="file-crumb-name">{name}</span>
+      <span className="max-w-full shrink-0 truncate font-medium text-foreground" data-testid="file-crumb-name">{name}</span>
     </span>
   );
 }
@@ -76,7 +76,7 @@ export function FileStatusBadge({ change }: { change: FileChange | null }) {
   const said = [status.word, change.additions > 0 && `${change.additions} added`, change.deletions > 0 && `${change.deletions} removed`].filter(Boolean).join(", ");
   return (
     // In a toolbar too narrow for it, the badge goes before the controls are crushed.
-    <span className={cn("hidden h-5 shrink-0 items-center gap-1 rounded px-1.5 font-mono text-2xs tabular-nums @min-[360px]/editor-toolbar:flex", status.tone)} title={said} aria-label={said} data-testid="file-status" data-status={change.status}>
+    <span className={cn("hidden h-5 shrink-0 items-center gap-1 rounded-full px-1.5 font-mono text-2xs tabular-nums @min-[360px]/editor-toolbar:flex", status.tone)} title={said} aria-label={said} data-testid="file-status" data-status={change.status}>
       <span>{status.letter}</span>
       {counts.map((count) => <span key={count}>{count}</span>)}
     </span>

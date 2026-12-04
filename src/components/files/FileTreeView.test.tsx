@@ -200,7 +200,7 @@ describe("FileTreeView", () => {
       mocks.changes.unstaged = undefined;
     });
 
-    it("heads the tree with the checkout's name and branch, and lists 26px mono rows with no root row", async () => {
+    it("heads the tree with the checkout's name and branch, and lists h-8 text-sm mono rows with no root row", async () => {
       render(<FileTreeView sessionId="f" root="/repos/alpha" rootName="alpha" branch="raccoon/feature" active />);
       await screen.findByText("a.ts");
       const header = screen.getByTestId("file-tree-header");
@@ -210,9 +210,14 @@ describe("FileTreeView", () => {
       expect(within(header).getByRole("button", { name: "Filter" })).toBeTruthy();
       expect(within(header).getByRole("button", { name: "New file" })).toBeTruthy();
       expect(within(header).getByRole("button", { name: "Open file by name" }).textContent).toMatch(/^(⌘P|Ctrl\+P)$/);
+      expect(screen.getByRole("tree").className).toContain("scrollbar-thin");
       const rows = screen.getAllByRole("treeitem");
       expect(rows.map((r) => r.getAttribute("data-path"))).toEqual(["src", "a.ts", "b.ts"]);
-      for (const row of rows) expect(row.className).toMatch(/h-\[26px\].*font-mono|font-mono.*h-\[26px\]/);
+      for (const row of rows) {
+        expect(row.className).toContain("h-8");
+        expect(row.className).toContain("text-sm");
+        expect(row.className).toContain("font-mono");
+      }
       expect(rows[0].querySelector("[data-folder-icon]")).toBeTruthy();
     });
 

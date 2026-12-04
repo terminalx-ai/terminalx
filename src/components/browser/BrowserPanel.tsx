@@ -69,29 +69,31 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="panel-browser">
+    <div className="flex h-full min-h-0 flex-col bg-card" data-testid="panel-browser">
       {pages.length > 0 && (
-        <div role="tablist" aria-label="Pages" className="flex h-[37px] shrink-0 items-stretch gap-1 overflow-x-auto scrollbar-none border-b border-hairline px-2">
+        <div role="tablist" aria-label="Pages" className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-card px-2.5 scrollbar-thin">
           {pages.map((p) => {
             const selected = !showStart && p.id === page?.id;
             return (
               <div
                 key={p.id}
                 className={cn(
-                  // The same height and underline as the chat's tab row, so the two lines meet.
-                  "group relative flex max-w-[11rem] shrink-0 items-center gap-1 pl-2 pr-0.5 text-xs transition-colors",
+                  "group relative flex h-7 max-w-[12rem] shrink-0 items-center gap-1 rounded-full pl-2.5 pr-1 text-xs font-medium transition-colors",
                   selected
-                    ? "text-foreground after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                    ? "bg-selected text-foreground shadow-hairline"
+                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
-                <button type="button" role="tab" aria-selected={selected} className="min-w-0 truncate" title={p.url} onClick={() => opened(p.id)}>
+                <button type="button" role="tab" aria-selected={selected} className="min-w-0 truncate outline-none focus-visible:ring-2 focus-visible:ring-ring/40" title={p.url} onClick={() => opened(p.id)}>
                   {p.title || hostOf(p.url) || "New page"}
                 </button>
                 <button
                   type="button"
                   aria-label={`Close ${p.title || p.url}`}
-                  className="flex size-4 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                  className={cn(
+                    "flex size-4 shrink-0 items-center justify-center rounded-full text-faint transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100",
+                    selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100",
+                  )}
                   onClick={() => closePage(p)}
                 >
                   <X className="size-3" />
@@ -100,7 +102,7 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
             );
           })}
           <WithTooltip label="New page">
-            <Button variant="ghost" size="icon-xs" aria-label="New page" className="shrink-0 self-center" onClick={() => setAdding(true)}>
+            <Button variant="ghost" size="icon-xs" aria-label="New page" className="shrink-0 self-center text-muted-foreground" onClick={() => setAdding(true)}>
               <Plus />
             </Button>
           </WithTooltip>
@@ -152,13 +154,15 @@ function StartPage({ cwd, onOpened, onOpenArtifact, onCancel }: { cwd: string; o
   };
 
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
-      <Globe className="size-6 text-faint" aria-hidden />
-      <div className="space-y-1">
-        <p className="text-sm text-foreground">Open a page beside the chat</p>
-        <p className="text-xs leading-relaxed text-muted-foreground">The agent uses this browser too: you can watch it work, and it can see and act in what you open.</p>
+    <div className="flex h-full flex-col items-center justify-center gap-4 bg-card px-6 text-center">
+      <div className="grid size-11 place-items-center rounded-2xl bg-surface-subtle text-muted-foreground shadow-hairline">
+        <Globe className="size-5" aria-hidden />
       </div>
-      <form onSubmit={submit} className="flex w-full max-w-sm items-center gap-1.5 rounded-lg bg-well px-2 hairline focus-within:ring-1 focus-within:ring-ring/40">
+      <div className="space-y-1">
+        <p className="text-sm font-medium text-foreground">Open a page beside the chat</p>
+        <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">The agent uses this browser too: you can watch it work, and it can see and act in what you open.</p>
+      </div>
+      <form onSubmit={submit} className="flex w-full max-w-sm items-center gap-1.5 rounded-full bg-well py-1 pr-1.5 pl-3.5 shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
         <input
           autoFocus
           aria-label="Address"
@@ -167,7 +171,7 @@ function StartPage({ cwd, onOpened, onOpenArtifact, onCancel }: { cwd: string; o
           onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
           spellCheck={false}
           placeholder="localhost:5173 or a URL"
-          className="h-8 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint"
+          className="h-7 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint"
         />
         <Button type="submit" size="xs" disabled={!url.trim() || busy}>
           {busy ? "Opening…" : "Open"}
@@ -179,9 +183,9 @@ function StartPage({ cwd, onOpened, onOpenArtifact, onCancel }: { cwd: string; o
         </p>
       )}
       {onCancel && (
-        <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={onCancel}>
+        <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
           Back to the open page
-        </button>
+        </Button>
       )}
     </div>
   );

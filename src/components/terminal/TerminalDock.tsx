@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeys } from "@/lib/hotkeys";
-import { ChevronDown, ChevronUp, Plus, Smartphone, X } from "@/icons";
+import { ChevronDown, ChevronUp, Columns2, Eraser, Plus, Smartphone, X } from "@/icons";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { closeTerminal, dockPanes, openDockTerminal, selectSessionTab, useTerminals } from "@/lib/terminal";
+import { closeTerminal, dockPanes, openDockTerminal, peekInstance, selectSessionTab, useTerminals } from "@/lib/terminal";
 import { useSessionStore } from "@/lib/sessions";
 import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
 import type { ActionRun } from "@/lib/actionRunner";
@@ -25,7 +25,7 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 /** Where the project's run actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-export const dockTabClass = (selected: boolean) => cn("flex shrink-0 items-center rounded-t-sm border-b text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40", selected ? "border-foreground/60 text-foreground" : "border-transparent text-muted-foreground hover:text-foreground");
+export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
 
 export function DockDot({ label, className }: { label: string; className: string }) {
   return <span role="img" aria-label={label} title={label} className={cn("ml-1.5 inline-block size-1.5 shrink-0 rounded-full", className)} />;
@@ -77,12 +77,17 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
   const setupHere = !!session && session.cwd !== session.projectPath;
   /** A fixed tab or a docked shell's pane id. */
   const [picked, setPicked] = useState<string | null>(null);
+  const [split, setSplit] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const current = panes.find((pane) => pane.id === picked) ?? panes.at(-1);
+  const secondary = split && panes.length > 1 ? (panes.find((pane) => pane.id !== current?.id) ?? null) : null;
   const view = picked === "setup" || picked === "run" || picked === "device" ? picked : current ? "terminal" : "setup";
   const showingSetup = view === "setup";
   const showingRun = view === "run";
+  useEffect(() => {
+    if (panes.length < 2 && split) setSplit(false);
+  }, [panes.length, split]);
   useEffect(() => {
     if (setups.shown?.sessionId === sessionId) setPicked("setup");
   }, [sessionId, setups.shown]);
@@ -106,6 +111,34 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
       setStarting(false);
     }
   }, [sessionId, cwd, starting]);
+
+  const splitTerminal = useCallback(async () => {
+    if (starting) return;
+    if (panes.length >= 2 && view === "terminal" && open) {
+      setSplit((prev) => !prev);
+      return;
+    }
+    setStarting(true);
+    setError(null);
+    setPrefs({ panelTerminalOpen: true });
+    try {
+      const pane = await openDockTerminal(sessionId, cwd);
+      setPicked(pane.id);
+      if (panes.length >= 1) setSplit(true);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setStarting(false);
+    }
+  }, [starting, panes.length, view, open, sessionId, cwd]);
+
+  const clearCurrent = useCallback(() => {
+    if (!current) return;
+    const term = peekInstance(current.id)?.term;
+    if (!term) return;
+    term.clear();
+    term.focus();
+  }, [current]);
 
   const show = (tab: string) => {
     setPicked(tab);
@@ -141,7 +174,7 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
     <section
       aria-label="Terminal"
       data-testid="panel-terminal"
-      className="relative flex shrink-0 flex-col border-t border-hairline bg-background"
+      className="relative flex shrink-0 flex-col border-t border-hairline bg-card"
       style={open ? { height, maxHeight: "75%" } : undefined}
     >
       {open && (
@@ -173,16 +206,16 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
           className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
-      <div className="flex h-8 shrink-0 items-center gap-1 px-1.5">
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-hairline bg-card px-2">
         <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} title={showConnectedDevices ? toggleLabel : undefined} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
           {open ? <ChevronDown /> : <ChevronUp />}
           {showConnectedDevices && (
-            <span className="absolute -right-0.5 -top-0.5 rounded-sm bg-background text-add" aria-hidden="true">
+            <span className="absolute -right-0.5 -top-0.5 rounded-full bg-card text-add" aria-hidden="true">
               <Smartphone className="size-3" />
             </span>
           )}
         </Button>
-        <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-stretch gap-3 overflow-x-auto pr-2">
+        <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-1 scrollbar-thin">
           <button type="button" role="tab" aria-selected={open && showingSetup} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
             Setup<DockDot {...setupMark} />
           </button>
@@ -196,24 +229,37 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
           )}
           {panes.map((pane) => {
             const selected = open && view === "terminal" && pane.id === current?.id;
+            const isSecondary = open && view === "terminal" && pane.id === secondary?.id;
             const label = panes.length === 1 ? "Terminal" : pane.title;
             return (
-              <div key={pane.id} className="group relative flex shrink-0 items-stretch">
+              <div
+                key={pane.id}
+                className={cn(
+                  "group flex h-6 shrink-0 items-center rounded-full transition-colors",
+                  selected
+                    ? "bg-selected text-foreground shadow-hairline"
+                    : isSecondary
+                      ? "bg-veil-raised text-foreground shadow-hairline"
+                      : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
+              >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={selected}
                   onClick={() => show(pane.id)}
-                  className={dockTabClass(selected)}
+                  className="flex h-full shrink-0 items-center rounded-full pl-2.5 pr-1 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   {label}
                 </button>
-                {/* Over the label's end on hover, so it takes no room and the underline is the label's alone. */}
                 <button
                   type="button"
                   aria-label={`Close ${label}`}
                   onClick={() => void closeTerminal(pane.id)}
-                  className="absolute top-1/2 right-0 flex size-4 -translate-y-1/2 translate-x-1/2 items-center justify-center rounded-sm bg-background text-muted-foreground opacity-0 ring-1 ring-hairline outline-none hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className={cn(
+                    "mr-1 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+                    selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100",
+                  )}
                 >
                   <X className="size-3" />
                 </button>
@@ -232,11 +278,40 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
             {deviceCount > 0 ? `Device · ${deviceCount}` : "Device"}
           </button>
         </div>
-        <WithTooltip label="New terminal">
-          <Button variant="ghost" size="icon-xs" aria-label="New terminal" disabled={starting} onClick={() => void add()} className="text-muted-foreground">
-            <Plus />
-          </Button>
-        </WithTooltip>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <WithTooltip label="New terminal">
+            <Button variant="ghost" size="icon-xs" aria-label="New terminal" disabled={starting} onClick={() => void add()} className="text-muted-foreground">
+              <Plus />
+            </Button>
+          </WithTooltip>
+          <WithTooltip label={secondary ? "Unsplit terminals" : "Split terminal"}>
+            <Button
+              variant={secondary ? "secondary" : "ghost"}
+              size="icon-xs"
+              aria-label="Split terminal"
+              aria-pressed={!!secondary}
+              disabled={starting}
+              onClick={() => void splitTerminal()}
+              className="text-muted-foreground"
+            >
+              <Columns2 />
+            </Button>
+          </WithTooltip>
+          {open && view === "terminal" && current && (
+            <>
+              <WithTooltip label="Clear terminal">
+                <Button variant="ghost" size="icon-xs" aria-label="Clear active terminal" onClick={clearCurrent} className="text-muted-foreground">
+                  <Eraser />
+                </Button>
+              </WithTooltip>
+              <WithTooltip label="Close active terminal">
+                <Button variant="ghost" size="icon-xs" aria-label="Close active terminal" onClick={() => void closeTerminal(current.id)} className="text-muted-foreground">
+                  <X />
+                </Button>
+              </WithTooltip>
+            </>
+          )}
+        </div>
       </div>
       {open && (
         <div className="relative min-h-0 flex-1">
@@ -254,13 +329,34 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
               <ConnectedDevices {...connected} />
             </div>
           )}
-          {panes.map((pane) => (
-            <div key={pane.id} className={cn("absolute inset-0", (view !== "terminal" || pane.id !== current?.id) && "invisible")}>
-              {/* The terminal's own header row (title, Move to tab, Clear); the dock's row has no Move button of its own. */}
-              <TerminalView id={pane.id} visible={view === "terminal" && pane.id === current?.id} redraw={false} moveToTab />
-              {pane.exited && <span className="absolute bottom-2 left-3 rounded bg-popover px-2 py-1 text-2xs text-muted-foreground">Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.</span>}
-            </div>
-          ))}
+          {panes.map((pane) => {
+            const isPrimary = view === "terminal" && pane.id === current?.id;
+            const isSecondary = view === "terminal" && pane.id === secondary?.id;
+            const visible = isPrimary || isSecondary;
+            return (
+              <div
+                key={pane.id}
+                className={cn(
+                  "absolute inset-y-0",
+                  secondary
+                    ? isPrimary
+                      ? "left-0 w-1/2 border-r border-hairline"
+                      : isSecondary
+                        ? "right-0 w-1/2"
+                        : "inset-x-0 invisible"
+                    : cn("inset-x-0", !isPrimary && "invisible"),
+                )}
+              >
+                {/* The terminal's own header row (title, Move to tab, Clear); the dock's row has no Move button of its own. */}
+                <TerminalView id={pane.id} visible={visible} focused={isPrimary} redraw={false} moveToTab />
+                {pane.exited && (
+                  <span className="absolute bottom-2.5 left-3 rounded-full bg-popover px-2.5 py-1 text-2xs text-muted-foreground shadow-elevated hairline">
+                    Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </section>
@@ -276,19 +372,19 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
 function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: string; actions: RepositoryAction[]; runs: Map<string, ActionRun> }) {
   const runKeys = joinKeycaps(useShortcutKeys("session.runAction"));
   if (!actions.length) {
-    return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="run-empty">
+    return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="run-empty">
       <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
       <p className="text-xs text-muted-foreground">No run script yet. Add one in <span className="text-foreground">{RUN_ACTIONS_PLACE}</span>: it starts the project's dev server or app{runKeys ? <>, and {runKeys} runs it</> : null}.</p>
     </div>;
   }
-  return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="run-pane">
+  return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="run-pane">
     <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
     <ul className="flex flex-col gap-1.5">
       {actions.map((action) => {
         const run = runs.get(action.id);
         const running = run?.state === "running";
         const state = runStateText(run);
-        return <li key={action.id} data-action-id={action.id} className="flex min-w-0 items-center gap-2 rounded-md border border-hairline bg-veil-card px-2.5 py-1.5">
+        return <li key={action.id} data-action-id={action.id} className="flex min-w-0 items-center gap-2.5 rounded-xl border border-hairline bg-surface-subtle px-3 py-2">
           <RepositoryIcon value={action.icon} />
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-xs text-foreground">{action.name}</span>

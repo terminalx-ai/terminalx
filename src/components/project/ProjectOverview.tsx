@@ -55,24 +55,24 @@ export function ProjectOverview({ path }: { path: string }) {
   const projectSessions = store.sessions.filter((session) => session.projectPath === path && !session.archived);
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-chat scrollbar-thin" data-testid="project-overview">
+    <div className="h-full min-h-0 overflow-y-auto bg-card scrollbar-thin" data-testid="project-overview">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-8 pb-16 pt-12">
         <header className="flex items-start gap-4">
           {project ? <ProjectGlyph project={project} size={36} /> : null}
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-2xl font-semibold leading-tight tracking-tight text-foreground">{name}</h1>
-            <div className="mt-1.5 flex min-w-0 items-center gap-2 text-xs text-faint">
+            <div className="mt-1.5 flex min-w-0 items-center gap-2 text-sm text-faint">
               {identity?.repo ? (
-                <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="truncate hover:text-foreground">
+                <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="truncate transition-colors hover:text-foreground">
                   github.com/{identity.repo}
                 </button>
               ) : (
-                <span className="min-w-0 truncate font-mono" title={path}>{path.replace(/^\/Users\/[^/]+/, "~")}</span>
+                <span className="min-w-0 truncate font-mono text-xs" title={path}>{path.replace(/^\/Users\/[^/]+/, "~")}</span>
               )}
               {overview?.defaultBranch ? (
                 <>
                   <span aria-hidden className="shrink-0">·</span>
-                  <span className="flex shrink-0 items-center gap-1 font-mono">
+                  <span className="flex shrink-0 items-center gap-1 rounded-full bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground shadow-hairline">
                     <GitBranch className="size-3" />
                     {overview.defaultBranch}
                   </span>
@@ -80,7 +80,7 @@ export function ProjectOverview({ path }: { path: string }) {
               ) : null}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-2">
             <WithTooltip label={revealInFileManager}>
               <Button variant="ghost" size="icon-sm" aria-label={revealInFileManager} onClick={() => void revealItemInDir(path)}>
                 <FolderOpen />
@@ -102,7 +102,7 @@ export function ProjectOverview({ path }: { path: string }) {
           </div>
         </header>
 
-        {error ? <div role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div> : null}
+        {error ? <div role="alert" className="rounded-xl bg-destructive/10 px-4 py-2.5 text-sm text-destructive">{error}</div> : null}
 
         <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat value={overview?.recentCommits} label="Commits" hint="On the default branch, last 30 days" icon={GitCommitHorizontal} loading={loading} />
@@ -115,8 +115,8 @@ export function ProjectOverview({ path }: { path: string }) {
           {projectSessions.length ? <ul className="flex flex-col gap-1">
             {projectSessions.map((session) => (
               <li key={session.id}>
-                <button type="button" onClick={() => selectSession(session.id)} className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-veil-raised">
-                  <span className="min-w-0 flex-1 truncate text-xs">{session.title}</span>
+                <button type="button" onClick={() => selectSession(session.id)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-veil-raised">
+                  <span className="min-w-0 flex-1 truncate text-sm text-foreground">{session.title}</span>
                   <SessionStatus session={session} className="max-w-[50%]" />
                 </button>
               </li>
@@ -131,10 +131,10 @@ export function ProjectOverview({ path }: { path: string }) {
           {overview?.contributors.length ? (
             <ul className="flex flex-col">
               {overview.contributors.map((person, index) => (
-                <li key={person.email} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] items-center gap-5 py-2">
+                <li key={person.email} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] items-center gap-5 py-2.5">
                   <span className="flex min-w-0 items-center gap-2.5">
                     <Avatar login={person.login} name={person.name} />
-                    <span className="truncate text-xs text-foreground" title={person.email}>{person.name}</span>
+                    <span className="truncate text-sm text-foreground" title={person.email}>{person.name}</span>
                   </span>
                   <ActivityStrip days={person.days} tone={STRIP[index % STRIP.length]} />
                   <span className="text-right text-xs tabular-nums text-muted-foreground">
@@ -153,10 +153,10 @@ export function ProjectOverview({ path }: { path: string }) {
             <ul className="flex flex-col gap-1">
               {prs.recent.map((pr) => (
                 <li key={pr.number}>
-                  <button type="button" onClick={() => void openExternalWebUrl(pr.url)} className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-veil-raised">
+                  <button type="button" onClick={() => void openExternalWebUrl(pr.url)} className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-veil-raised">
                     <Avatar login={pr.author} name={pr.author} />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs text-foreground">
+                      <span className="block truncate text-sm text-foreground">
                         <span className="text-faint">#{pr.number}</span> {pr.title}
                       </span>
                       <span className="mt-0.5 block truncate text-xs text-faint">
@@ -177,10 +177,10 @@ export function ProjectOverview({ path }: { path: string }) {
           {overview?.branches.length ? (
             <ul className="flex flex-col">
               {overview.branches.map((branch) => (
-                <li key={branch.name} className="group/branch -mx-2 flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-veil-raised">
+                <li key={branch.name} className="group/branch -mx-2 flex items-center gap-3 rounded-xl px-3 py-2 transition-colors hover:bg-veil-raised">
                   <GitBranch className="size-3.5 shrink-0 text-faint" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-xs text-foreground">{branch.name}</span>
+                    <span className="block truncate font-mono text-sm text-foreground">{branch.name}</span>
                     <span className="mt-0.5 block truncate text-xs text-faint">
                       {branch.subject} · {branch.author} · {relativeTime(branch.committedAt)}
                     </span>
@@ -207,9 +207,9 @@ export function ProjectOverview({ path }: { path: string }) {
           {overview?.latest.length ? (
             <ul className="flex flex-col">
               {overview.latest.map((commit) => (
-                <li key={commit.sha} className="flex items-center gap-3 py-1.5">
+                <li key={commit.sha} className="flex items-center gap-3 py-2">
                   <span className="w-16 shrink-0 font-mono text-xs text-faint">{commit.sha}</span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-foreground">{commit.subject}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-foreground">{commit.subject}</span>
                   <span className="shrink-0 text-xs text-faint">
                     {commit.author} · {relativeTime(commit.at)}
                   </span>
@@ -227,11 +227,11 @@ export function ProjectOverview({ path }: { path: string }) {
 
 function Stat({ value, label, hint, icon: Icon, loading }: { value: number | undefined; label: string; hint?: string; icon: typeof GitBranch; loading: boolean }) {
   return (
-    <div className="flex flex-col gap-5 rounded-xl bg-well/50 p-4 ring-1 ring-inset ring-hairline" title={hint}>
+    <div className="flex flex-col gap-5 rounded-2xl bg-surface-subtle p-4 shadow-hairline" title={hint}>
       <span className="text-2xl font-semibold leading-none tabular-nums text-foreground">
         {value ?? (loading ? <Loader2 className="size-4 animate-spin text-faint" /> : "—")}
       </span>
-      <span className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+      <span className="flex flex-col gap-1.5 text-sm text-muted-foreground">
         <Icon className="size-3.5 text-faint" />
         {label}
       </span>
@@ -242,8 +242,8 @@ function Stat({ value, label, hint, icon: Icon, loading }: { value: number | und
 function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
     <section aria-label={title}>
-      <div className="mb-3 flex items-baseline gap-2 border-b border-hairline pb-2">
-        <h2 className="text-xs font-medium text-foreground">{title}</h2>
+      <div className="mb-3 flex items-baseline gap-2 border-b border-hairline pb-2.5">
+        <h2 className="text-sm font-medium text-foreground">{title}</h2>
         {note ? <span className="text-xs text-faint">{note}</span> : null}
       </div>
       {children}
@@ -252,7 +252,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 }
 
 function Empty({ loading, children }: { loading: boolean; children: React.ReactNode }) {
-  return <div className="py-3 text-xs text-faint">{loading ? "Reading…" : children}</div>;
+  return <div className="py-3 text-sm text-faint">{loading ? "Reading…" : children}</div>;
 }
 
 /** Their GitHub picture when their login is known, else their initials. */

@@ -58,7 +58,7 @@ export function ProjectLeftovers({ path }: { path: string }) {
 
   if (step === "done") {
     return (
-      <div role="status" className="rounded-xl bg-well px-4 py-3 text-xs text-muted-foreground" data-testid="project-leftovers">
+      <div role="status" className="rounded-2xl bg-surface-subtle px-5 py-3.5 text-sm text-muted-foreground shadow-hairline" data-testid="project-leftovers">
         Cleaned up {freed ? bytesText(freed) : "the leftovers"}.
       </div>
     );
@@ -80,11 +80,11 @@ export function ProjectLeftovers({ path }: { path: string }) {
   };
 
   return (
-    <section aria-label="Leftovers from earlier sessions" className="flex flex-col gap-2 rounded-xl bg-well p-4" data-testid="project-leftovers">
+    <section aria-label="Leftovers from earlier sessions" className="flex flex-col gap-3 rounded-2xl bg-surface-subtle p-5 shadow-hairline" data-testid="project-leftovers">
       {step === "offer" ? (
         <>
           <p className="text-sm font-medium text-foreground">{bytes ? `${bytesText(bytes)} left over from earlier sessions` : "Left over from earlier sessions"}</p>
-          <ul className="flex flex-col gap-1 text-xs text-muted-foreground" aria-label="Why they are safe to remove">
+          <ul className="flex flex-col gap-1.5 text-sm text-muted-foreground" aria-label="Why they are safe to remove">
             {SAFE.map((reason) => (
               <li key={reason} className="flex items-start gap-2">
                 <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-add" />
@@ -92,11 +92,11 @@ export function ProjectLeftovers({ path }: { path: string }) {
               </li>
             ))}
           </ul>
-          <p className="text-2xs text-faint">
+          <p className="text-xs text-faint">
             {summary(items)}
             {kept ? `. ${count(kept, "more is", "more are")} kept because ${kept === 1 ? "it has" : "they have"} work that is not merged.` : ""}
           </p>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1 flex flex-wrap items-center gap-2">
             <Button size="sm" variant="secondary" onClick={() => setStep("confirm")}>{bytes ? `Clean up ${bytesText(bytes)}` : "Clean up"}</Button>
             <Button size="sm" variant="ghost" onClick={() => setHidden(true)}>Not now</Button>
           </div>
@@ -104,11 +104,11 @@ export function ProjectLeftovers({ path }: { path: string }) {
       ) : (
         <>
           <p className="text-sm font-medium text-foreground">Delete them for good?</p>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-sm leading-relaxed text-muted-foreground">
             {summary(items)}. They are deleted, not moved to the Trash. Everything is checked again first, and anything used or
             changed since is left alone.
           </p>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1 flex flex-wrap items-center gap-2">
             <Button size="sm" variant="secondary" disabled={step === "removing"} onClick={remove}>{step === "removing" ? "Cleaning up…" : "Delete"}</Button>
             <Button size="sm" variant="ghost" disabled={step === "removing"} onClick={() => setStep("offer")}>Cancel</Button>
           </div>

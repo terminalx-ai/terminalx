@@ -226,7 +226,14 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent showClose={false} width="max-w-[38.5rem]" className="bottom-auto top-11 gap-0 overflow-hidden p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <DialogContent
+        showClose={false}
+        width="max-w-[38.5rem]"
+        overlayClassName="bg-black/55 backdrop-blur-[2px]"
+        className="bottom-auto top-12 gap-0 overflow-hidden rounded-[16px] border border-card-edge bg-popover/95 p-0 shadow-elevated backdrop-blur-xl"
+        data-testid="quick-open-dialog"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
         <DialogTitle className="sr-only">Open file</DialogTitle>
         <div className="flex h-12 items-center gap-2.5 border-b border-hairline px-4 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
           <Search className="size-4 shrink-0 text-muted-foreground" />
@@ -296,7 +303,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
             )}
           </ul>
         )}
-        <div className="flex h-9 items-center gap-4 border-t border-hairline px-4 text-xs text-faint">
+        <div className="flex h-9 items-center gap-4 border-t border-hairline bg-surface-subtle/60 px-4 text-xs text-faint">
           {noMatch ? (
             <span className="flex items-center gap-1.5">
               <Kbd>{keycaps("backspace")[0]}</Kbd>edit the query
@@ -337,10 +344,13 @@ function FileRow({ id, hit, change, selected, onHover, onOpen }: { id: string; h
         tabIndex={-1}
         onMouseEnter={onHover}
         onClick={onOpen}
-        className={cn("flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left", selected ? "bg-veil-strong" : "hover:bg-veil-raised")}
+        className={cn(
+          "flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors",
+          selected ? "bg-selected text-foreground shadow-hairline" : "hover:bg-veil-raised",
+        )}
       >
-        <FileTypeIcon name={hit.name} isDir={false} size={14} className="shrink-0" />
-        <span className="truncate text-xs text-foreground">{hit.name}</span>
+        <FileTypeIcon name={hit.name} isDir={false} size={15} className="shrink-0" />
+        <span className="truncate text-sm font-medium text-foreground">{hit.name}</span>
         <span className="min-w-0 truncate font-mono text-xs text-faint">{dir}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {change && (change.additions > 0 || change.deletions > 0) && (
@@ -392,11 +402,11 @@ function NoMatch({
   onToggleIgnored: () => void;
 }) {
   const where = branch ? `in ${branch}` : "in this worktree";
-  const action = "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:bg-veil hover:text-foreground";
+  const action = "flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border-control bg-card px-3 text-xs font-medium text-muted-foreground shadow-hairline transition-colors hover:bg-veil-raised hover:text-foreground";
   return (
-    <div className="p-1.5">
+    <div className="p-2">
       <div className="py-9 text-center" role="status">
-        <div className="mx-auto grid size-10 place-items-center rounded-lg bg-veil-strong">
+        <div className="mx-auto grid size-10 place-items-center rounded-2xl bg-surface-subtle shadow-hairline">
           <FileX2 className="size-[18px] text-muted-foreground" />
         </div>
         <div className="mt-3 text-sm font-medium text-foreground">No files match “{query}”</div>

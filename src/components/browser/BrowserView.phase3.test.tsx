@@ -75,6 +75,10 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     const iframe = screen.getByTestId("artifact-preview-frame") as HTMLIFrameElement;
     expect(iframe.getAttribute("src")).toBe("artifact://demo-app/index.html");
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(screen.getByTestId("browser-artifact-frame")).toBeTruthy();
+    expect(screen.getByTestId("browser-address-bar").className).toContain("rounded-full");
+    expect(screen.getByTestId("browser-address-bar").className).toContain("shadow-hairline");
+    expect(screen.getByTestId("browser-inspect-button").className).toContain("rounded-full");
     expect(watchScreencast).not.toHaveBeenCalled();
   });
 

@@ -28,7 +28,7 @@ const Label = ({ children }: { children: string }) => <h3 className="text-2xs fo
 
 /** The script, in the mono block the design shows under "After setup". */
 function Script({ text }: { text: string }) {
-  return <pre data-testid="setup-script" className="max-h-32 shrink-0 overflow-auto rounded-md border border-hairline bg-veil-card px-3 py-2 font-mono text-xs leading-5 whitespace-pre text-foreground">{text}</pre>;
+  return <pre data-testid="setup-script" className="max-h-32 shrink-0 overflow-auto rounded-xl border border-hairline bg-surface-subtle px-3 py-2 font-mono text-xs leading-5 whitespace-pre text-foreground scrollbar-thin">{text}</pre>;
 }
 
 /**
@@ -66,13 +66,13 @@ export function WorkspaceSetupPane({ run, sessionId, script }: { run?: Workspace
   const text = run?.command || script?.trim() || "";
 
   if (!run && !text) {
-    return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="setup-empty">
+    return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="setup-empty">
       <Label>After setup</Label>
       <p className="text-xs text-muted-foreground">No setup script yet. Add one in <span className="text-foreground">{SETUP_SCRIPT_PLACE}</span>: it runs once when a workspace is created, to install dependencies and copy local files.</p>
     </div>;
   }
 
-  return <div className="flex h-full flex-col gap-2 overflow-auto px-3 py-2.5" data-testid="setup-pane">
+  return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="setup-pane">
     <div className="flex shrink-0 items-center gap-2">
       <div className="flex-1"><Label>After setup</Label></div>
       {running && <Button size="xs" variant="outline" disabled={starting || run.status === "stopping"} onClick={async () => {
@@ -89,8 +89,8 @@ export function WorkspaceSetupPane({ run, sessionId, script }: { run?: Workspace
     {(error || run?.error) && <p role="alert" className="shrink-0 text-xs text-destructive">{error ?? run?.error}</p>}
     {run && <>
       <Label>Output</Label>
-      <div className="min-h-32 flex-1 overflow-hidden rounded-md border border-hairline" data-testid="setup-output">
-        {run.hasPane ? <TerminalView key={run.paneId} id={run.paneId} visible redraw={false} /> : <pre className="h-full overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs">{log}</pre>}
+      <div className="min-h-32 flex-1 overflow-hidden rounded-xl border border-hairline" data-testid="setup-output">
+        {run.hasPane ? <TerminalView key={run.paneId} id={run.paneId} visible redraw={false} /> : <pre className="h-full overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs scrollbar-thin">{log}</pre>}
       </div>
     </>}
   </div>;

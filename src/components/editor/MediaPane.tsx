@@ -180,10 +180,10 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
 
   const reload = () => { setMedia(null); setRevision((n) => n + 1); };
   return (
-    <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none" data-testid="cloud-media" onKeyDownCapture={(e) => {
+    <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-card outline-none" data-testid="cloud-media" onKeyDownCapture={(e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); }
     }}>
-      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.rel}</span>
         <span className="ml-auto shrink-0 text-faint">Read-only · cloud workspace</span>
         <Button variant="ghost" size="icon-xs" aria-label="Reload media" onClick={reload}><RotateCcw /></Button>
@@ -216,7 +216,7 @@ function ImageSurface({ src, name, onError }: { src: string; name: string; onErr
     setZoom((z) => Math.max(0.05, Math.min(8, (z ?? fit) * factor)));
   };
   return <>
-    <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-1 border-b border-hairline px-2 py-1 text-xs">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-card px-2.5 py-1 text-xs">
       <Button variant="ghost" size="xs" onClick={() => { setZoom(null); host.current?.scrollTo(0, 0); }}>Fit</Button>
       <Button variant="ghost" size="xs" onClick={() => setZoom(1)}>Actual size</Button>
       <Button variant="ghost" size="icon-xs" aria-label="Zoom out" disabled={!size} onClick={() => changeZoom(1 / 1.25)}><ZoomOut /></Button>
@@ -224,7 +224,7 @@ function ImageSurface({ src, name, onError }: { src: string; name: string; onErr
       <span className="text-faint">{zoom === null ? "Fit" : `${Math.round(zoom * 100)}%`}</span>
       {size && <span className="ml-auto text-faint">{size.width} × {size.height}</span>}
     </div>
-    <div ref={host} className="min-h-0 flex-1 overflow-auto" style={{ backgroundColor: "#e5e5e5", backgroundImage: "conic-gradient(#c4c4c4 25%, transparent 0 50%, #c4c4c4 0 75%, transparent 0)", backgroundSize: "20px 20px" }}>
+    <div ref={host} className="min-h-0 flex-1 overflow-auto scrollbar-thin" style={{ backgroundColor: "#e5e5e5", backgroundImage: "conic-gradient(#c4c4c4 25%, transparent 0 50%, #c4c4c4 0 75%, transparent 0)", backgroundSize: "20px 20px" }}>
       <div className="flex min-h-full min-w-full w-max items-center justify-center" style={zoom === null ? { width: "100%", height: "100%" } : undefined}>
         <PrivacyImage ref={image} src={src} alt={name} draggable={false} onError={onError}
           onLoad={(e) => setSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
@@ -251,7 +251,7 @@ function PlaybackSurface({ src, name, video, visible, onError }: { src: string; 
   }, [visible]);
   const props = { ref, controls: true, preload: "metadata", "aria-label": name, onError,
     onPlay: () => { if (!visible || document.hidden) ref.current?.pause(); } };
-  return <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-auto p-4">
+  return <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-auto p-4 scrollbar-thin">
     {video ? <video {...props} playsInline className="max-h-full w-full bg-black" /> : <>
       <p className="break-all text-sm text-muted-foreground">{name}</p>
       <audio {...props} className="w-full" />
