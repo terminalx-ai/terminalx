@@ -3,9 +3,11 @@ import { fs, type LocalPathInfo } from "@/lib/api";
 import { openBrowserTab } from "@/lib/browser";
 import { fileKind, openFile } from "@/lib/editors";
 import { validateExternalWebUrl } from "@/lib/externalUrl";
+import { showPanelTab } from "@/lib/panelTab";
 import { fileManager } from "@/lib/platform";
 import { getPrefs } from "@/lib/prefs";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
+import { setActiveSwarmId } from "@/lib/swarmCommand";
 
 export interface ChatLinkContext {
   /** The session and workspace that rendered the link, captured at render time. */
@@ -18,6 +20,7 @@ export interface ChatLinkContext {
 export type ChatLinkDestination =
   | { kind: "web"; href: string }
   | { kind: "application"; href: string }
+  | { kind: "swarm"; href: string; swarmId: string }
   | { kind: "local"; href: string; path: string; line?: number; col?: number }
   | { kind: "anchor"; href: string }
   | { kind: "rejected"; href: string; reason: string };
@@ -187,6 +190,18 @@ export function parseChatLink(href: string): ChatLinkDestination {
   }
 
   const scheme = trimmed.match(SCHEME)?.[1]?.toLowerCase();
+  if (scheme === "terminalx") {
+    const swarmMatch = trimmed.match(/^terminalx:\/\/swarm\/([A-Za-z0-9._-]+)\/?(?:[?#].*)?$/i);
+    if (swarmMatch?.[1]) {
+      return { kind: "swarm", href: trimmed, swarmId: decodeOnce(swarmMatch[1]) };
+    }
+    if (/^terminalx:\/\/swarm\/?(?:[?#].*)?$/i.test(trimmed)) {
+      return { kind: "swarm", href: trimmed, swarmId: "" };
+    }
+  }
+  if (scheme === "sidecar" && /^sidecar:\/\/swarm\/swarm_board\/?(?:[?#].*)?$/i.test(trimmed)) {
+    return { kind: "swarm", href: trimmed, swarmId: "" };
+  }
   if (scheme === "file") {
     const file = fileUrlPath(trimmed);
     if (file == null) return { kind: "rejected", href, reason: "This file URL is invalid." };
@@ -249,6 +264,11 @@ export async function openChatLink(destination: ChatLinkDestination, context: Ch
   }
   if (destination.kind === "application") {
     await openUrl(destination.href);
+    return;
+  }
+  if (destination.kind === "swarm") {
+    if (destination.swarmId) setActiveSwarmId(destination.swarmId);
+    showPanelTab("swarm");
     return;
   }
   if (destination.kind === "anchor") {

@@ -223,7 +223,9 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
             {destination.kind === "web" ? <>
               <ContextMenuItem onSelect={() => run(() => openChatLinkInBrowser(destination, context, primaryBrowser))}>Open in {BROWSER_NAMES[primaryBrowser]}</ContextMenuItem>
               {prefs.linkActions && hasWorkspace && <ContextMenuItem onSelect={() => run(() => openChatLinkInBrowser(destination, context, alternateBrowser))}>Open in {BROWSER_NAMES[alternateBrowser]}</ContextMenuItem>}
-            </> : destination.kind === "application" ? (
+            </> : destination.kind === "swarm" ? (
+              <ContextMenuItem onSelect={() => run(() => openChatLink(destination, context))}>Open Swarm panel</ContextMenuItem>
+            ) : destination.kind === "application" ? (
               <ContextMenuItem onSelect={() => run(() => openChatLink(destination, context))}>Open with default application</ContextMenuItem>
             ) : destination.kind === "local" ? inspecting === identity ? (
               <ContextMenuItem disabled>Checking destination…</ContextMenuItem>

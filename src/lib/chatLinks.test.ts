@@ -4,7 +4,9 @@ import { openBrowserTab } from "@/lib/browser";
 import { editorLinkContext, getEditors, openFile } from "@/lib/editors";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getPrefs, setPrefs } from "@/lib/prefs";
+import { resetPanelTabs, takePanelTab } from "@/lib/panelTab";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
+import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
 import { openChatLink, parseChatLink } from "./chatLinks";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
@@ -34,6 +36,8 @@ const initialPrefs = getPrefs();
 beforeEach(() => {
   vi.clearAllMocks();
   setPrefs({ ...initialPrefs, linkBrowser: "system" });
+  resetPanelTabs();
+  setActiveSwarmId(null);
 });
 
 describe("chat link parsing", () => {
@@ -162,5 +166,24 @@ describe("chat link routing", () => {
       await expect(openChatLink(parseChatLink(rel), context)).rejects.toThrow("cannot be opened directly");
       expect(fs.openPath).not.toHaveBeenCalled();
     }
+  });
+
+  it("opens terminalx://swarm/<id> links directly in the Swarm right-panel tab", async () => {
+    const dest = parseChatLink("terminalx://swarm/swarm-123_abc");
+    expect(dest).toEqual({
+      kind: "swarm",
+      href: "terminalx://swarm/swarm-123_abc",
+      swarmId: "swarm-123_abc",
+    });
+
+    await openChatLink(dest, context);
+    expect(getActiveSwarmId()).toBe("swarm-123_abc");
+    expect(takePanelTab()).toBe("swarm");
+    expect(getPrefs().panelOpen).toBe(true);
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(openBrowserTab).not.toHaveBeenCalled();
+
+    // Unrecognized terminalx:// sub-paths remain rejected
+    expect(parseChatLink("terminalx://unknown/foo")).toMatchObject({ kind: "rejected" });
   });
 });
