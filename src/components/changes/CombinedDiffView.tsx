@@ -305,18 +305,18 @@ export function CombinedDiffView({
       className={cn("flex h-full min-h-0 flex-col bg-background outline-none", className)}
     >
       {/* Top toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-background px-3 py-1.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-card/85 px-3 py-2 text-xs">
         <span className="font-medium text-foreground tabular-nums">
           {model.totalFiles} {model.totalFiles === 1 ? "file" : "files"}
         </span>
         <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} pill />
         <span className="hidden items-center gap-1 text-2xs text-faint sm:inline-flex">
           Press{" "}
-          <kbd className="rounded border border-hairline-strong bg-well px-1 py-0.5 font-mono text-3xs text-muted-foreground shadow-surface">
+          <kbd className="rounded border border-hairline-strong bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground shadow-surface">
             j
           </kbd>
           /
-          <kbd className="rounded border border-hairline-strong bg-well px-1 py-0.5 font-mono text-3xs text-muted-foreground shadow-surface">
+          <kbd className="rounded border border-hairline-strong bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground shadow-surface">
             k
           </kbd>{" "}
           to navigate files
@@ -338,7 +338,7 @@ export function CombinedDiffView({
             aria-label="Combined diff layout"
             value={mode}
             onChange={setMode}
-            className="h-6 border border-hairline text-2xs"
+            className="h-6 rounded-full border border-hairline text-2xs"
             options={[
               {
                 value: "unified",
@@ -375,6 +375,55 @@ export function CombinedDiffView({
         filter={effectiveFilter}
         onFilterChange={setReviewedFilter}
       />
+
+      {/* Crisp file-jump strip for multi-file review */}
+      {visibleFiles.length > 1 && (
+        <nav
+          aria-label="Changed files"
+          data-testid="combined-diff-file-list"
+          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-hairline bg-well/25 px-3 py-1.5 scrollbar-thin"
+        >
+          {visibleFiles.map((file, idx) => {
+            const isActive = idx === activeIndex;
+            const statusMeta = STATUS_LETTER[file.status];
+            const status = reviewed.getStatus(file.path, file.contentHash);
+            return (
+              <button
+                key={file.anchorId}
+                type="button"
+                aria-current={isActive ? "true" : undefined}
+                onClick={() => jumpToFile(idx)}
+                title={file.path}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  isActive
+                    ? "border-accent/50 bg-accent/12 font-medium text-foreground"
+                    : status.reviewed
+                      ? "border-hairline bg-card/60 text-muted-foreground hover:border-hairline-strong hover:text-foreground"
+                      : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                )}
+              >
+                <span
+                  className={cn(
+                    "font-semibold",
+                    file.status === "added"
+                      ? "text-add"
+                      : file.status === "deleted"
+                        ? "text-destructive"
+                        : file.status === "renamed"
+                          ? "text-info"
+                          : "text-warning",
+                  )}
+                >
+                  {statusMeta.letter}
+                </span>
+                <span className="max-w-44 truncate">{fileName(file.path)}</span>
+                {status.reviewed && <CheckCircle2 aria-hidden className="size-3 text-add" />}
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {sendNotice && (
         <div
@@ -573,20 +622,20 @@ function CombinedFileSection({
       onClick={onFocusFile}
       className={cn(
         // Use overflow-clip rather than overflow-hidden so sticky file headers remain pinned while scrolling.
-        "overflow-clip rounded-lg border bg-background",
+        "overflow-clip rounded-xl border bg-background shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
         !reducedMotion && "transition-[border-color,box-shadow] duration-150",
         active
-          ? "border-accent/55 shadow-card ring-1 ring-accent/20"
+          ? "border-accent/55 ring-1 ring-accent/20"
           : reviewedStatus.reviewed
             ? "border-hairline bg-card/60"
-            : "border-hairline shadow-surface",
+            : "border-hairline",
       )}
     >
       {/* Sticky file header */}
       <header
         className={cn(
-          "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card/95 px-2.5 py-2 text-xs backdrop-blur-xs",
-          collapsed ? "rounded-lg" : "rounded-t-lg border-b border-hairline",
+          "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card/95 px-3 py-2 text-xs backdrop-blur-xs",
+          collapsed ? "rounded-xl" : "rounded-t-xl border-b border-hairline",
         )}
       >
         <button
@@ -611,7 +660,7 @@ function CombinedFileSection({
 
         <span
           className={cn(
-            "grid size-4 shrink-0 place-items-center rounded border font-mono text-3xs font-semibold",
+            "grid size-5 shrink-0 place-items-center rounded-full border font-mono text-2xs font-semibold",
             STATUS_BADGE_TONE[file.status],
           )}
           title={statusMeta.word}

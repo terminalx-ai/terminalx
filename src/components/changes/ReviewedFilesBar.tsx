@@ -86,7 +86,7 @@ export function ReviewedFilesBar({
       {staleCount > 0 && (
         <span
           data-testid="reviewed-stale-summary"
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-warning/30 bg-warning/12 px-1.5 py-0.5 text-2xs font-medium text-warning tabular-nums"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/12 px-2 py-0.5 text-2xs font-medium text-warning tabular-nums"
           title="Files edited after being marked reviewed were automatically reset"
         >
           <RotateCcw aria-hidden className="size-3 shrink-0" />
@@ -98,7 +98,7 @@ export function ReviewedFilesBar({
         <div
           role="group"
           aria-label="Filter reviewed files"
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-hairline bg-well p-0.5 text-2xs"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-hairline bg-well p-0.5 text-2xs"
         >
           <button
             type="button"
@@ -106,7 +106,7 @@ export function ReviewedFilesBar({
             aria-pressed={filter === "all"}
             onClick={() => onFilterChange("all")}
             className={cn(
-              "rounded px-1.5 py-0.5 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              "rounded-full px-2 py-0.5 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
               !reducedMotion && "transition-colors",
               filter === "all"
                 ? "bg-card text-foreground shadow-button"
@@ -121,7 +121,7 @@ export function ReviewedFilesBar({
             aria-pressed={filter === "unreviewed"}
             onClick={() => onFilterChange(filter === "unreviewed" ? "all" : "unreviewed")}
             className={cn(
-              "rounded px-1.5 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              "rounded-full px-2 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
               !reducedMotion && "transition-colors",
               filter === "unreviewed"
                 ? "bg-card text-foreground shadow-button"
@@ -137,7 +137,7 @@ export function ReviewedFilesBar({
               aria-pressed={filter === "stale"}
               onClick={() => onFilterChange(filter === "stale" ? "all" : "stale")}
               className={cn(
-                "rounded px-1.5 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                "rounded-full px-2 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                 !reducedMotion && "transition-colors",
                 filter === "stale"
                   ? "bg-warning/15 text-warning shadow-button"
@@ -212,7 +212,7 @@ export function FileReviewedToggle({
               : "Mark file as reviewed"
         }
         className={cn(
-          "rounded-md border px-2 py-0.5 select-none",
+          "rounded-full border px-2.5 py-0.5 select-none",
           !reducedMotion && "transition-colors duration-150",
           status.reviewed
             ? "border-add/30 bg-add/10 text-add"

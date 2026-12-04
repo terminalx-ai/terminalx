@@ -317,4 +317,39 @@ describe("WorkspacePanes SplitPaneTree integration", () => {
       ?.getAttribute("data-pane-id");
     expect(focusedAfter).not.toBe(focusedBefore);
   });
+
+  it("supports Cmd+D (2-way) and Shift+Cmd+D (3-way) split shortcuts with inset-sheet framing and More Actions menu", () => {
+    const { session, layout } = makeSessionAndLayout();
+
+    render(
+      <WorkspacePanes
+        session={session}
+        selected={{ kind: "agent", id: "tab-chat-1" }}
+        strip
+        layout={layout}
+        selectionRequested={false}
+        continuationOpen={false}
+      />,
+    );
+
+    // Cmd+D opens a 2-way horizontal split with inset-sheet pane framing
+    fireEvent.keyDown(window, { key: "d", metaKey: true });
+    expect(screen.getByTestId("workspace-panes").getAttribute("data-split-mode")).toBe("tree");
+    expect(document.querySelectorAll('[data-pane-sheet="true"]').length).toBe(2);
+
+    // Every split leaf exposes a single-row header with More Actions menu trigger
+    const firstLeafId = document.querySelector("[data-pane-id]")!.getAttribute("data-pane-id")!;
+    expect(screen.getByTestId(`split-pane-more-${firstLeafId}`)).toBeTruthy();
+
+    // Shift+Cmd+D opens the 3-way workbench layout (Chat | Diff | Terminal)
+    fireEvent.keyDown(window, { key: "D", metaKey: true, shiftKey: true });
+    expect(document.querySelectorAll('[data-pane-sheet="true"]').length).toBe(3);
+
+    // Editable inputs ignore Cmd+D so typing/editing is never hijacked
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    fireEvent.keyDown(input, { key: "d", metaKey: true });
+    expect(document.querySelectorAll('[data-pane-sheet="true"]').length).toBe(3);
+    document.body.removeChild(input);
+  });
 });

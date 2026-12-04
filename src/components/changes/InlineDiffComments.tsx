@@ -211,20 +211,20 @@ export function InlineCommentComposer({
     <div
       data-testid="inline-comment-composer"
       className={cn(
-        "mx-3 my-2.5 overflow-hidden rounded-lg border border-accent/45 bg-card font-sans shadow-card",
+        "mx-3 my-2.5 overflow-hidden rounded-xl border border-accent/45 bg-card font-sans shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-hairline bg-well/70 px-3 py-1.5 text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 border-b border-hairline bg-well/65 px-3 py-1.5 text-2xs text-muted-foreground">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 rounded border border-accent/30 bg-accent/12 px-1.5 py-0.5 font-mono font-medium text-accent">
+          <span className="shrink-0 rounded-full border border-accent/30 bg-accent/12 px-2 py-0.5 font-mono font-medium text-accent">
             {formatLineRangeLabel(range)}
           </span>
           <span className="truncate font-mono text-muted-foreground" title={range.filePath}>
             {range.filePath}
           </span>
           {range.side === "old" && (
-            <span className="shrink-0 rounded bg-destructive/12 px-1 py-0.5 font-mono text-3xs text-destructive">
+            <span className="shrink-0 rounded-full bg-destructive/12 px-1.5 py-0.5 font-mono text-2xs text-destructive">
               before
             </span>
           )}
@@ -267,9 +267,9 @@ export function InlineCommentComposer({
 
         <div className="mt-2 flex items-center justify-between gap-2">
           <span className="hidden text-2xs text-faint sm:inline">
-            <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-3xs">⌘/Ctrl+↵</kbd>{" "}
+            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs">⌘/Ctrl+↵</kbd>{" "}
             save ·{" "}
-            <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-3xs">Esc</kbd>{" "}
+            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs">Esc</kbd>{" "}
             cancel
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -338,7 +338,7 @@ export function InlineCommentThreadCard({
     <article
       data-testid={`inline-comment-card-${comment.id}`}
       className={cn(
-        "group/comment mx-3 my-2 overflow-hidden rounded-lg border border-l-2 font-sans text-xs",
+        "group/comment mx-3 my-2 overflow-hidden rounded-xl border border-l-2 font-sans text-xs",
         comment.resolved
           ? "border-hairline border-l-add/60 bg-well/55 opacity-80"
           : comment.sentAt !== undefined
@@ -471,7 +471,7 @@ export function PendingReviewCommentsBar({
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 bg-accent/12 px-2 py-0.5 font-medium text-foreground tabular-nums">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/12 px-2.5 py-0.5 font-medium text-foreground tabular-nums">
           <MessageSquare aria-hidden className="size-3 shrink-0 text-accent" />
           <span>
             {pending.length} pending review {pending.length === 1 ? "comment" : "comments"}
