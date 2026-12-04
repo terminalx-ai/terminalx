@@ -103,6 +103,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "experimental.graphiteStacks",
   "experimental.experimentalChatTerminalHandoff",
   "experimental.experimentalLegacyPtyAgent",
+  "experimental.computerUseOwnApp",
   "experimental.intro",
   "orchestrator.requireApproval",
   "orchestrator.workersPerRun",

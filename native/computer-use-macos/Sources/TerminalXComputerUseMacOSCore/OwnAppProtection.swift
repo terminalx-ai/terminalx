@@ -65,8 +65,12 @@ public enum OwnAppProtection {
         targetPid: Int32,
         targetBundleId: String?,
         owner: ComputerUseOwner?,
-        ownWindowsAllowedForTests: Bool
+        ownWindowsAllowedForTests: Bool,
+        allowOwnApp: Bool = false
     ) -> Reason? {
+        if allowOwnApp {
+            return nil
+        }
         if let targetBundleId, targetBundleId.lowercased() == releaseAppBundleId {
             return .releaseApp
         }

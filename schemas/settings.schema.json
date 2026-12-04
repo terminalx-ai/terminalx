@@ -141,6 +141,10 @@
           "description": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
           "type": "boolean"
         },
+        "computerUseOwnApp": {
+          "description": "Allow Computer Use to observe and operate TerminalX's own windows. On by default; turn off to block agents from reading, screenshotting, or clicking TerminalX's own windows.",
+          "type": "boolean"
+        },
         "cursor": {
           "description": "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
           "type": "boolean"

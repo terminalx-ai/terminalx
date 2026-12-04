@@ -447,6 +447,7 @@ struct Session {
     child: HelperProcess,
     socket_dir: PathBuf,
     capabilities: Value,
+    allow_own_app: bool,
 }
 
 #[cfg(unix)]
@@ -500,25 +501,32 @@ impl MacosNativeProvider {
 
     #[cfg(unix)]
     fn session(&mut self) -> Result<&mut Session, ComputerError> {
+        let desired_allow_own_app = super::own_app_setting_allowed();
+        if self.session.as_ref().is_some_and(|s| s.allow_own_app != desired_allow_own_app) {
+            if let Some(old) = self.session.take() {
+                old.close();
+            }
+        }
         if self.session.is_none() {
-            self.session = Some(self.start()?);
+            self.session = Some(self.start(desired_allow_own_app)?);
         }
         Ok(self.session.as_mut().expect("session was just started"))
     }
 
     #[cfg(unix)]
-    fn start(&self) -> Result<Session, ComputerError> {
+    fn start(&self, allow_own_app: bool) -> Result<Session, ComputerError> {
         if let Some(hook) = &self.before_start {
             hook();
         }
         let launch = (self.resolve)()?;
         let mut started = start_session(&launch.executable, &launch.check)?;
-        match evaluate_handshake(started.handshake()?) {
+        match evaluate_handshake(started.handshake_with_own_app(allow_own_app)?) {
             Handshake::Compatible(capabilities) => Ok(Session {
                 transport: started.transport,
                 child: started.child,
                 socket_dir: started.socket_dir,
                 capabilities,
+                allow_own_app,
             }),
             Handshake::Incompatible { protocol_version } => {
                 started.close();
@@ -633,8 +641,15 @@ pub struct StartedSession {
 #[cfg(unix)]
 impl StartedSession {
     pub fn handshake(&mut self) -> Result<Value, ComputerError> {
+        self.handshake_with_own_app(super::own_app_setting_allowed())
+    }
+
+    pub fn handshake_with_own_app(&mut self, allow_own_app: bool) -> Result<Value, ComputerError> {
         self.transport
-            .request("handshake", handshake_params(super::own_windows_allowed_for_tests()))
+            .request(
+                "handshake",
+                handshake_params_with_own_app(super::own_windows_allowed_for_tests(), allow_own_app),
+            )
             .map_err(|f| f.error)
     }
 
@@ -644,6 +659,7 @@ impl StartedSession {
             child: self.child,
             socket_dir: self.socket_dir,
             capabilities: Value::Null,
+            allow_own_app: false,
         }
         .close();
     }
@@ -653,11 +669,18 @@ impl StartedSession {
 /// only here: the handshake is sent by the app, never forwarded from a
 /// command-line caller, so no request an agent can make carries it.
 pub fn handshake_params(allow_own_windows_for_tests: bool) -> Value {
+    handshake_params_with_own_app(allow_own_windows_for_tests, false)
+}
+
+pub fn handshake_params_with_own_app(allow_own_windows_for_tests: bool, allow_own_app: bool) -> Value {
+    let mut map = serde_json::Map::new();
     if allow_own_windows_for_tests {
-        json!({"allowOwnWindowsForTests": true})
-    } else {
-        json!({})
+        map.insert("allowOwnWindowsForTests".into(), json!(true));
     }
+    if allow_own_app {
+        map.insert("allowOwnApp".into(), json!(true));
+    }
+    Value::Object(map)
 }
 
 /// `sun_path` holds 104 bytes on macOS; a socket deeper than that cannot be

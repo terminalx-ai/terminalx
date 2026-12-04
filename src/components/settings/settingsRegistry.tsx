@@ -750,6 +750,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.experimentalLegacyPtyAgent" },
   }),
   defineSetting({
+    id: "experimental.computerUseOwnApp", section: "experimental", title: "Computer Use on TerminalX",
+    description: "Allow Computer Use to observe and operate TerminalX's own windows. On by default; turn off to block agents from reading, screenshotting, or clicking TerminalX's own windows.",
+    searchTerms: ["experimental", "computer use", "own app", "self", "terminalx", "windows", "accessibility", "screenshot"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.computerUseOwnApp" },
+  }),
+  defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
     description: "A short tour beside sign-in on a first run, and Help › Show intro.",
     searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",

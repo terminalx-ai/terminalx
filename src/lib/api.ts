@@ -4198,6 +4198,8 @@ export interface ExperimentalSettings {
   experimentalChatTerminalHandoff?: boolean;
   /** Launch new Claude, Codex, and ACP tabs in legacy PTY-first agent mode instead of structured stdio (PRO-606). Default OFF. */
   experimentalLegacyPtyAgent?: boolean;
+  /** Allow Computer Use to observe and operate TerminalX's own windows. Default ON. */
+  computerUseOwnApp?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4256,6 +4258,8 @@ export const experimental = {
     invoke<ExperimentalSettings>("set_experimental_settings", { experimentalChatTerminalHandoff }),
   setExperimentalLegacyPtyAgent: (experimentalLegacyPtyAgent: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { experimentalLegacyPtyAgent }),
+  setComputerUseOwnApp: (computerUseOwnApp: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { computerUseOwnApp }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

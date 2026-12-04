@@ -254,6 +254,7 @@ final class Provider {
     private let externalLock: NSLock?
     private var owner: ComputerUseOwner?
     private var ownWindowsAllowedForTests = false
+    private var ownAppAllowedBySetting = false
 
     init(trustMode: HelperTrustMode, lock: NSLock? = nil) {
         self.trustMode = trustMode
@@ -297,7 +298,8 @@ final class Provider {
             targetPid: pid,
             targetBundleId: bundleId,
             owner: owner,
-            ownWindowsAllowedForTests: ownWindowsAllowedForTests
+            ownWindowsAllowedForTests: ownWindowsAllowedForTests,
+            allowOwnApp: ownAppAllowedBySetting
         )
     }
 
@@ -328,11 +330,13 @@ final class Provider {
         case "handshake":
             // Why: only the handshake, which the app sends itself and never
             // forwards from a command-line caller, can ask for the test
-            // escape hatch; a released helper ignores it.
+            // escape hatch or reflect the user's Settings → Experimental
+            // computerUseOwnApp toggle.
             ownWindowsAllowedForTests = OwnAppProtection.honorsTestEscapeHatch(
                 mode: trustMode,
                 requested: params["allowOwnWindowsForTests"]?.bool == true
             )
+            ownAppAllowedBySetting = params["allowOwnApp"]?.bool == true
             return providerHandshake()
         case "listApps":
             return ["apps": listApps().map(renderListedApp)]
@@ -659,6 +663,7 @@ final class Provider {
                 "safety": [
                     "ownAppProtection": true,
                     "ownWindowsAllowedForTests": ownWindowsAllowedForTests,
+                    "ownAppAllowedBySetting": ownAppAllowedBySetting,
                 ],
                 "actions": [
                     "click": true,
