@@ -20,9 +20,9 @@ use std::sync::{
 use serde_json::{json, Value};
 
 use crate::structured_chat::provider::{
-    looks_like_auth_error, snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild,
-    StructuredEvent, StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
-    StructuredUsage, ToolCallStatus,
+    apply_custom_route_env, looks_like_auth_error, snapshot_remainder, ProviderCapabilities,
+    ProviderKind, StdioChild, StructuredEvent, StructuredProvider, StructuredSessionConfig,
+    StructuredTurnStatus, StructuredUsage, ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::{
     ResponseCapability, RuntimeQuestionItem, RuntimeQuestionOption, RuntimeRequest,
@@ -86,6 +86,9 @@ pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
 
     for (k, v) in &config.env {
         cmd.env(k, v);
+    }
+    if let Some(route) = &config.custom_route {
+        apply_custom_route_env(&mut cmd, &ProviderKind::Claude, route);
     }
     cmd
 }
@@ -782,6 +785,13 @@ impl ClaudeStdioDriver {
             pooled_server: false,
             ollama_override: false,
             uses_pty: false,
+            supports_steering: true,
+            supports_thinking_levels: true,
+            supports_elicitation_forms: false,
+            supports_subagents: true,
+            supports_reactive_wakeups: false,
+            supports_dynamic_models: true,
+            supports_openrouter: true,
         }
     }
 }
@@ -875,6 +885,12 @@ mod tests {
             env: Default::default(),
             extra_args: Vec::new(),
             ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
         };
         let cmd = build_claude_command(&cfg);
         let args: Vec<String> = cmd

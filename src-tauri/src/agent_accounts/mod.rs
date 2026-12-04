@@ -32,6 +32,7 @@ use serde_json::{Map, Value};
 
 use crate::agent_keys::{Agent, Entry, Mode, Saved, Store};
 
+pub mod antigravity_login;
 pub mod auto_switch;
 pub mod claude_dir;
 #[cfg(feature = "desktop")]

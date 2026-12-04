@@ -4286,6 +4286,13 @@ export interface StructuredChatCapabilities {
     pooledServer: boolean;
     ollamaOverride: boolean;
     usesPty: boolean;
+    supportsSteering?: boolean;
+    supportsThinkingLevels?: boolean;
+    supportsElicitationForms?: boolean;
+    supportsSubagents?: boolean;
+    supportsReactiveWakeups?: boolean;
+    supportsDynamicModels?: boolean;
+    supportsOpenrouter?: boolean;
   }>;
   codexPool: {
     totalServers: number;
@@ -4297,7 +4304,76 @@ export interface StructuredChatCapabilities {
   activeSessions: number;
 }
 
-/** Unified structured stdio chat engine commands (PRO-606). */
+export interface DiscoveredProviderModel {
+  id: string;
+  label: string;
+  description?: string;
+  efforts: string[];
+  defaultEffort?: string;
+  isDefault: boolean;
+}
+
+export type AntigravityAuthMethod =
+  | "oauth-personal"
+  | "oauth-business"
+  | "gemini-api-key"
+  | "agent-platform";
+
+export interface AntigravityAuthConfig {
+  accountKey: string;
+  authMethod: AntigravityAuthMethod;
+  gcpProject?: string;
+  gcpLocation?: string;
+  hasApiKey: boolean;
+  apiKeyMasked?: string;
+}
+
+export interface AntigravitySignInStatus {
+  flowId: string | null;
+  accountKey: string;
+  phase: "idle" | "starting" | "waiting" | "verifying" | "signed_in" | "failed" | "cancelled";
+  authorizationUrl?: string;
+  redirectUri?: string;
+  error?: string;
+}
+
+export interface AntigravityAllowance {
+  label: string;
+  usedPercent: number;
+  resetAt?: string;
+}
+
+export interface AntigravityUsageSnapshot {
+  available: boolean;
+  rawOutput?: string;
+  allowances: AntigravityAllowance[];
+  error?: string;
+}
+
+export interface OpenRouterUsageSnapshot {
+  connected: boolean;
+  label?: string;
+  usageUsd?: number;
+  limitUsd?: number;
+  limitRemainingUsd?: number;
+  isFreeTier: boolean;
+  error?: string;
+}
+
+export interface AcpRegistryEntry {
+  id: string;
+  name: string;
+  description: string;
+  command: string;
+  args: string[];
+  version?: string;
+  homepage?: string;
+  installHint?: string;
+  supportsOpenrouter: boolean;
+  builtIn: boolean;
+}
+
+/** Unified structured stdio chat engine commands (PRO-606 + Multi-harness). */
 export const structuredChat = {
   start: (config: Record<string, unknown>) => invoke<Record<string, unknown>>("structured_chat_start", { config }),
   send: (sessionId: string, tabId: string, prompt: string) =>
@@ -4313,6 +4389,45 @@ export const structuredChat = {
     invoke<Record<string, unknown>>("structured_chat_replay", { sessionId, tabId, sinceSeq, ackSeq }),
   commandOutput: (sessionId: string, tabId: string, callId: string) =>
     invoke<Record<string, unknown> | null>("structured_chat_command_output", { sessionId, tabId, callId }),
+  discoverModels: (harness: string, accountKey?: string, forceRefresh = false) =>
+    invoke<DiscoveredProviderModel[]>("structured_chat_discover_models", { harness, accountKey, forceRefresh }),
+};
+
+/** Google Antigravity (`agy acp`) terminal-free auth, config & usage commands. */
+export const antigravity = {
+  signInStart: (accountKey = "local") =>
+    invoke<AntigravitySignInStatus>("antigravity_sign_in_start", { accountKey }),
+  signInComplete: (flowId: string, pasted: string) =>
+    invoke<AntigravitySignInStatus>("antigravity_sign_in_complete", { flowId, pasted }),
+  signInCancel: () => invoke<AntigravitySignInStatus>("antigravity_sign_in_cancel"),
+  signInStatus: () => invoke<AntigravitySignInStatus>("antigravity_sign_in_status"),
+  authConfig: (accountKey = "local") =>
+    invoke<AntigravityAuthConfig>("antigravity_auth_config", { accountKey }),
+  setAuthConfig: (params: {
+    accountKey?: string;
+    authMethod: AntigravityAuthMethod;
+    gcpProject?: string;
+    gcpLocation?: string;
+    hasApiKey?: boolean;
+  }) => invoke<AntigravityAuthConfig>("antigravity_set_auth_config", params),
+  saveApiKey: (apiKey: string, accountKey = "local") =>
+    invoke<AntigravityAuthConfig>("antigravity_save_api_key", { accountKey, apiKey }),
+  removeApiKey: (accountKey = "local") =>
+    invoke<AntigravityAuthConfig>("antigravity_remove_api_key", { accountKey }),
+  signOut: (accountKey = "local") =>
+    invoke<AntigravitySignInStatus>("antigravity_sign_out", { accountKey }),
+  usage: (accountKey = "local", forceRefresh = false) =>
+    invoke<AntigravityUsageSnapshot>("antigravity_usage", { accountKey, forceRefresh }),
+};
+
+/** OpenRouter credit balance & usage probe (`/api/v1/key`). */
+export const openrouterUsage = {
+  fetch: (baseUrl?: string) => invoke<OpenRouterUsageSnapshot>("openrouter_usage", { baseUrl }),
+};
+
+/** Official ACP Registry catalog & curated built-in ACP agents. */
+export const acpRegistry = {
+  list: (includeRemote = false) => invoke<AcpRegistryEntry[]>("acp_registry_list", { includeRemote }),
 };
 
 /** Orchestration runs (PRO-274). Approve, stop and edit are the person's: no `terminalx` command approves a run. */

@@ -2429,6 +2429,12 @@ impl SessionManager {
                 env: Default::default(),
                 extra_args: Vec::new(),
                 ollama: None,
+                custom_route: None,
+                auth_method: None,
+                api_key: None,
+                gcp_project: None,
+                gcp_location: None,
+                system_prompt_append: None,
             };
             let info = self.structured_chat.start_session(config, Some(on_event))?;
             rt.engine = Engine::StructuredStdio(TabStructuredState {

@@ -1101,8 +1101,15 @@ impl PooledCodexDriver {
             structured_questions: true,
             structured_cancel: true,
             pooled_server: true,
-            ollama_override: false,
+            ollama_override: true,
             uses_pty: false,
+            supports_steering: true,
+            supports_thinking_levels: true,
+            supports_elicitation_forms: false,
+            supports_subagents: false,
+            supports_reactive_wakeups: false,
+            supports_dynamic_models: true,
+            supports_openrouter: true,
         }
     }
 }
@@ -1341,6 +1348,12 @@ mod tests {
             env: Default::default(),
             extra_args: Vec::new(),
             ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
         };
         let mut proto = CodexProtocol::new(&cfg);
         let init = proto.build_initialize();

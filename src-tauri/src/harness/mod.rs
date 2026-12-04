@@ -10,6 +10,7 @@
 //! Only the PTY-first two are offered to the reader; see `HIDDEN_HARNESSES`.
 
 pub mod acp;
+pub mod acp_registry;
 pub mod by_hand;
 pub mod claude;
 pub mod codex;
@@ -97,28 +98,37 @@ impl HarnessId {
         match s {
             "claude" => Self::Claude,
             "codex" => Self::Codex,
+            "antigravity" | "agy" => Self::Acp("agy".into()),
             "cursor" => Self::Acp("cursor-agent".into()),
-            "opencode" => Self::OpenCode,
+            "opencode" | "opencode2" => Self::OpenCode,
+            "pi" => Self::Acp("pi".into()),
+            "omp" => Self::Acp("omp".into()),
+            "grok" => Self::Acp("grok".into()),
+            "gemini" => Self::Acp("gemini".into()),
+            "copilot" => Self::Acp("copilot".into()),
+            "kiro" => Self::Acp("kiro-cli".into()),
+            "hermes" => Self::Acp("hermes".into()),
+            "goose" => Self::Acp("goose".into()),
+            "cline" => Self::Acp("cline".into()),
+            "devin" => Self::Acp("devin".into()),
+            "kimi" => Self::Acp("kimi".into()),
+            "kilo" => Self::Acp("kilo".into()),
+            "qwen" => Self::Acp("qwen".into()),
+            "droid" => Self::Acp("droid".into()),
+            "auggie" => Self::Acp("auggie".into()),
+            "mimo" => Self::Acp("mimo".into()),
+            "codebuddy" => Self::Acp("codebuddy".into()),
+            "dsh" => Self::Acp("dsh".into()),
+            "fx" => Self::Acp("fx".into()),
             custom if custom::is_custom(custom) => Self::Custom(custom.to_string()),
             other => Self::Other(other.to_string()),
         }
     }
 }
 
-/// The agents this build can drive but does not offer.
-///
-/// Cursor (ACP) and OpenCode still work — their engines, their model entries
-/// and every tab already on disk are untouched, so an existing session opens
-/// and runs exactly as before. They are simply not offered for new work:
-/// with Claude Code and Codex both PTY-first, these two are the only agents
-/// left that have to hand off to a terminal instead of being one, and that is
-/// not a shape the app wants to grow. Hiding rather than deleting keeps the
-/// headless path alive for the tabs that have it, and keeps the door open.
-///
-/// **This list is the whole switch.** Take an id out of it and that agent is
-/// offered again — in the new-session picker, the new-tab menu, Settings →
-/// Agents and the model picker alike. Nothing else knows about the decision.
-pub const HIDDEN_HARNESSES: &[&str] = &["cursor", "opencode"];
+/// Built-in harnesses are now first-class Multi-harness structured providers
+/// offered directly in the picker and Settings → Agents.
+pub const HIDDEN_HARNESSES: &[&str] = &[];
 
 /// Whether the UI offers this harness at all. OpenCode is offered again
 /// while Settings → Experimental → OpenCode is on (PRO-157), Cursor while
@@ -307,29 +317,281 @@ const REGISTRY: &[Spec] = &[
         caps: Capabilities { images: true, steer: true, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
     },
     Spec {
+        id: "antigravity",
+        name: "Antigravity",
+        binary: "agy",
+        packages: &["antigravity-cli"],
+        headless: Headless { commands: &["acp", "usage", "models", "update"], flags: &["--print"] },
+        install_hint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        windows_install_hint: Some("irm https://antigravity.google/cli/install.ps1 | iex"),
+        install_url: "https://antigravity.google/docs/getting-started?tab=cli",
+        setup: Some(Setup {
+            installer: "https://antigravity.google/cli/install.sh",
+            runner: &["bash"],
+            writes: &[".local/bin", ".gemini"],
+            login: &["acp", "--login"],
+            login_elsewhere: Some(&["acp", "--login"]),
+            probe: "https://antigravity.google/cli/install.sh",
+            windows: Some(WindowsSetup {
+                installer: "https://antigravity.google/cli/install.ps1",
+                env: &[],
+                writes: &[r"AppData\Local\agy\bin", ".gemini"],
+            }),
+        }),
+        caps: Capabilities { images: true, steer: true, permission_modes: true, effort: true, slash_commands: true, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
         id: "cursor",
         name: "Cursor",
         binary: "cursor-agent",
         packages: &["cursor-agent"],
-        headless: Headless { commands: &[], flags: &["-p", "--print"] },
+        headless: Headless { commands: &["acp"], flags: &["-p", "--print"] },
         install_hint: "curl https://cursor.com/install -fsS | bash && agent login",
         windows_install_hint: Some("irm 'https://cursor.com/install?win32=true' | iex; agent login"),
         install_url: "https://cursor.com/docs/cli/installation",
         setup: None,
-        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: false, slash_commands: false, at_mentions: false, fork: false, resume: true },
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
     },
     Spec {
         id: "opencode",
         name: "OpenCode",
         binary: "opencode",
-        packages: &["opencode-ai"],
-        headless: Headless { commands: &["run", "serve"], flags: &[] },
+        packages: &["opencode-ai", "@opencode/cli"],
+        headless: Headless { commands: &["run", "serve", "acp"], flags: &[] },
         install_hint: "curl -fsSL https://opencode.ai/install | bash && opencode auth login",
         // Its docs give Windows only a download, no command.
         windows_install_hint: None,
         install_url: "https://opencode.ai/docs",
         setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: true, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "pi",
+        name: "Pi",
+        binary: "pi",
+        packages: &["@earendil-works/pi-coding-agent"],
+        headless: Headless { commands: &[], flags: &["--mode"] },
+        install_hint: "npm install -g @earendil-works/pi-coding-agent",
+        windows_install_hint: Some("npm install -g @earendil-works/pi-coding-agent"),
+        install_url: "https://pi.dev/",
+        setup: None,
+        caps: Capabilities { images: true, steer: true, permission_modes: false, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "omp",
+        name: "omp",
+        binary: "omp",
+        packages: &["omp"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://omp.sh/install | sh",
+        windows_install_hint: None,
+        install_url: "https://omp.sh",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "grok",
+        name: "Grok Build",
+        binary: "grok",
+        packages: &["grok-cli"],
+        headless: Headless { commands: &["agent"], flags: &[] },
+        install_hint: "curl -fsSL https://x.ai/cli/install.sh | bash && grok login",
+        windows_install_hint: None,
+        install_url: "https://docs.x.ai/build/overview",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: true, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "gemini",
+        name: "Gemini CLI",
+        binary: "gemini",
+        packages: &["@google/gemini-cli"],
+        headless: Headless { commands: &[], flags: &["--experimental-acp", "-p"] },
+        install_hint: "npm install -g @google/gemini-cli",
+        windows_install_hint: Some("npm install -g @google/gemini-cli"),
+        install_url: "https://github.com/google-gemini/gemini-cli",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: true, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "copilot",
+        name: "GitHub Copilot",
+        binary: "copilot",
+        packages: &["@github/copilot"],
+        headless: Headless { commands: &[], flags: &["--acp"] },
+        install_hint: "npm install -g @github/copilot",
+        windows_install_hint: Some("npm install -g @github/copilot"),
+        install_url: "https://docs.github.com/copilot",
+        setup: None,
         caps: Capabilities { images: true, steer: false, permission_modes: true, effort: false, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "kiro",
+        name: "Kiro",
+        binary: "kiro-cli",
+        packages: &["kiro-cli"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://cli.kiro.dev/install | bash",
+        windows_install_hint: None,
+        install_url: "https://kiro.dev/cli",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: false, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "hermes",
+        name: "Hermes Agent",
+        binary: "hermes",
+        packages: &["hermes-agent"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+        windows_install_hint: Some("irm https://hermes-agent.nousresearch.com/install.ps1 | iex"),
+        install_url: "https://hermes-agent.nousresearch.com",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "goose",
+        name: "Goose",
+        binary: "goose",
+        packages: &["goose"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+        windows_install_hint: None,
+        install_url: "https://block.github.io/goose",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: false, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "cline",
+        name: "Cline",
+        binary: "cline",
+        packages: &["cline"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "npm install -g cline",
+        windows_install_hint: Some("npm install -g cline"),
+        install_url: "https://cline.bot",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "devin",
+        name: "Devin",
+        binary: "devin",
+        packages: &["devin-cli"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://cli.devin.ai/install.sh | bash",
+        windows_install_hint: Some("irm https://static.devin.ai/cli/setup.ps1 | iex"),
+        install_url: "https://docs.devin.ai/cli",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "kimi",
+        name: "Kimi",
+        binary: "kimi",
+        packages: &["kimi-cli"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://code.kimi.com/install.sh | bash",
+        windows_install_hint: None,
+        install_url: "https://code.kimi.com",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "kilo",
+        name: "Kilo Code",
+        binary: "kilo",
+        packages: &["@kilocode/cli"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "npm install -g @kilocode/cli",
+        windows_install_hint: Some("npm install -g @kilocode/cli"),
+        install_url: "https://kilocode.ai",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "qwen",
+        name: "Qwen Code",
+        binary: "qwen",
+        packages: &["@qwen-code/qwen-code"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "npm install -g @qwen-code/qwen-code",
+        windows_install_hint: Some("npm install -g @qwen-code/qwen-code"),
+        install_url: "https://github.com/QwenLM/qwen-code",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "droid",
+        name: "Droid",
+        binary: "droid",
+        packages: &["@factory/cli"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://app.factory.ai/cli | sh",
+        windows_install_hint: None,
+        install_url: "https://docs.factory.ai",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "auggie",
+        name: "Auggie",
+        binary: "auggie",
+        packages: &["@augmentcode/auggie"],
+        headless: Headless { commands: &[], flags: &["--acp"] },
+        install_hint: "npm install -g @augmentcode/auggie",
+        windows_install_hint: Some("npm install -g @augmentcode/auggie"),
+        install_url: "https://docs.augmentcode.com/cli",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: false, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "mimo",
+        name: "MiMo",
+        binary: "mimo",
+        packages: &["mimo-cli"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "npm install -g mimo-cli",
+        windows_install_hint: Some("npm install -g mimo-cli"),
+        install_url: "https://mimo.xiaomi.com",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "codebuddy",
+        name: "CodeBuddy",
+        binary: "codebuddy",
+        packages: &["@tencent-ai/codebuddy-code"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "npm install -g @tencent-ai/codebuddy-code",
+        windows_install_hint: Some("npm install -g @tencent-ai/codebuddy-code"),
+        install_url: "https://copilot.tencent.com",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: false, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "dsh",
+        name: "dsh",
+        binary: "dsh",
+        packages: &["dsh"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://dsh.dev/install.sh | sh",
+        windows_install_hint: None,
+        install_url: "https://dsh.dev",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
+    },
+    Spec {
+        id: "fx",
+        name: "fx",
+        binary: "fx",
+        packages: &["fx"],
+        headless: Headless { commands: &["acp"], flags: &[] },
+        install_hint: "curl -fsSL https://fx.sh/setup.sh | bash",
+        windows_install_hint: None,
+        install_url: "https://fx.sh",
+        setup: None,
+        caps: Capabilities { images: true, steer: false, permission_modes: true, effort: true, slash_commands: false, at_mentions: false, fork: false, resume: true },
     },
 ];
 
@@ -461,26 +723,16 @@ fn offered_with(settings: &crate::store::settings::Settings) -> Vec<HarnessInfo>
 mod tests {
     use super::*;
 
-    /// PRO-157: OpenCode is offered again only while its Experimental switch is on.
+    /// Multi-harness: Antigravity, OpenCode, Cursor, Pi, Grok, Gemini, Copilot, etc. are offered by default.
     #[test]
-    fn opencode_is_offered_only_with_its_experimental_switch() {
+    fn multi_harness_built_ins_are_offered_by_default() {
         let off = crate::store::settings::ExperimentalSettings::default();
-        let on = crate::store::settings::ExperimentalSettings { opencode: true, ..Default::default() };
-        assert!(visible_with("claude", &off) && visible_with("codex", &off));
-        assert!(!visible_with("opencode", &off) && !visible_with("cursor", &off));
-        assert!(visible_with("opencode", &on));
-        assert!(!visible_with("cursor", &on), "the switch is OpenCode's alone");
-    }
-
-    /// Cursor is offered again only while its own Experimental switch is on.
-    #[test]
-    fn cursor_is_offered_only_with_its_experimental_switch() {
-        let off = crate::store::settings::ExperimentalSettings::default();
-        let on = crate::store::settings::ExperimentalSettings { cursor: true, ..Default::default() };
-        assert!(!visible_with("cursor", &off));
-        assert!(visible_with("cursor", &on));
-        assert!(!visible_with("opencode", &on), "the switch is Cursor's alone");
-        assert!(visible_with("claude", &on) && visible_with("codex", &on));
+        for id in [
+            "claude", "codex", "antigravity", "opencode", "cursor", "pi", "omp", "grok",
+            "gemini", "copilot", "kiro", "hermes", "goose", "cline", "devin",
+        ] {
+            assert!(visible_with(id, &off), "{id} should be visible by default");
+        }
     }
 
     /// An `acp:` id is a custom agent, offered only while its switch is on.
@@ -492,7 +744,6 @@ mod tests {
         let on = crate::store::settings::ExperimentalSettings { custom_agents: true, ..Default::default() };
         assert!(!visible_with("acp:my-agent", &off));
         assert!(visible_with("acp:my-agent", &on));
-        assert!(!visible_with("cursor", &on) && !visible_with("opencode", &on), "the switch is the custom agents' alone");
     }
 
     #[test]
@@ -507,7 +758,7 @@ mod tests {
         assert!(!ids(offered_with(&settings)).iter().any(|id| id == "acp:my-agent"));
         settings.experimental.custom_agents = true;
         assert_eq!(ids(catalog_with(&settings)).last().map(String::as_str), Some("acp:my-agent"));
-        assert_eq!(ids(offered_with(&settings)), ["claude", "codex", "acp:my-agent"]);
+        assert_eq!(ids(offered_with(&settings)).last().map(String::as_str), Some("acp:my-agent"));
     }
 
     /// A chosen program under its own name is still recognised as the agent.
@@ -560,13 +811,13 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_agents_are_kept_but_not_offered() {
+    fn all_registered_built_in_harnesses_are_in_catalog_and_offered() {
         let all: Vec<String> = catalog().into_iter().map(|h| h.id).collect();
-        for id in HIDDEN_HARNESSES {
-            assert!(all.iter().any(|h| h == id), "{id} should still be in the catalog");
-        }
         let offered: Vec<String> = offered().into_iter().map(|h| h.id).collect();
-        assert_eq!(offered, ["claude", "codex"]);
+        for required in ["claude", "codex", "antigravity", "opencode", "cursor", "pi", "grok", "gemini", "copilot"] {
+            assert!(all.iter().any(|h| h == required), "{required} missing from catalog");
+            assert!(offered.iter().any(|h| h == required), "{required} missing from offered");
+        }
     }
 
     fn words(command: &str) -> Option<&'static str> {
@@ -645,7 +896,11 @@ mod tests {
                 assert!(!hint.contains("| bash") && !hint.contains("| sh") && !hint.contains("&&"), "{}: {hint}", spec.id);
                 assert_eq!(hint.is_empty(), spec.windows_install_hint.is_none(), "{}", spec.id);
             } else {
-                assert!(hint.starts_with("curl "), "{}: {hint}", spec.id);
+                assert!(
+                    hint.starts_with("curl ") || hint.starts_with("npm "),
+                    "{}: {hint}",
+                    spec.id
+                );
             }
             assert!(spec.install_url.starts_with("https://"), "{}", spec.id);
         }

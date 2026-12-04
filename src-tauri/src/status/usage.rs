@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod accounts;
+pub mod antigravity;
 mod claude_oauth;
 
 pub const EVENT: &str = "status_usage";
