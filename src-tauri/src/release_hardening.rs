@@ -681,27 +681,26 @@ pub fn parse_ed25519_public_key(encoded: &str) -> Result<[u8; 32], ReleaseHarden
         let mut cursor = blob.as_slice();
         let key_type = read_ssh_len_prefixed(&mut cursor)?;
         let raw_key = read_ssh_len_prefixed(&mut cursor)?;
-        if key_type != b"ssh-ed25519" || raw_key.len() != 32 || !cursor.is_empty() {
+        if key_type != b"ssh-ed25519" || !cursor.is_empty() {
             return Err(ReleaseHardeningError::InvalidEd25519PublicKey(
                 "malformed ssh-ed25519 key blob".into(),
             ));
         }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(raw_key);
+        let key: [u8; 32] = raw_key.try_into().map_err(|_| {
+            ReleaseHardeningError::InvalidEd25519PublicKey("malformed ssh-ed25519 key blob".into())
+        })?;
         return Ok(key);
     }
 
     let raw = base64::engine::general_purpose::STANDARD
         .decode(trimmed)
         .map_err(|e| ReleaseHardeningError::InvalidEd25519PublicKey(format!("invalid base64: {e}")))?;
-    if raw.len() != 32 {
-        return Err(ReleaseHardeningError::InvalidEd25519PublicKey(format!(
-            "expected 32 raw bytes, got {}",
-            raw.len()
-        )));
-    }
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&raw);
+    let raw_len = raw.len();
+    let key: [u8; 32] = raw.try_into().map_err(|_| {
+        ReleaseHardeningError::InvalidEd25519PublicKey(format!(
+            "expected 32 raw bytes, got {raw_len}"
+        ))
+    })?;
     Ok(key)
 }
 
