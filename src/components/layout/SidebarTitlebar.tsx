@@ -73,14 +73,14 @@ export function ViewMenu() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuLabel className="text-2xs font-normal uppercase tracking-[.08em] text-faint">Group by</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-xs font-medium uppercase tracking-[.06em] text-faint">Group by</DropdownMenuLabel>
         {groups.map((group) => (
           <DropdownMenuItem key={group.id} role="menuitemradio" aria-checked={layout === group.id} onSelect={() => setPrefs({ sidebarLayout: group.id })}>
             {group.icon} {group.label}
             {layout === group.id && <Check className="ml-auto" />}
           </DropdownMenuItem>
         ))}
-        <DropdownMenuLabel className="text-2xs font-normal uppercase tracking-[.08em] text-faint">Sort by</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-xs font-medium uppercase tracking-[.06em] text-faint">Sort by</DropdownMenuLabel>
         {(["updated", "created"] as const).map((choice) => (
           <DropdownMenuItem key={choice} role="menuitemradio" aria-checked={!order.custom && sort === choice} disabled={busy} onSelect={() => void selectSidebarSort(choice)}>
             {choice === "updated" ? "Updated" : "Created"}
@@ -96,7 +96,7 @@ export function ViewMenu() {
           Show archived{check(showArchived)}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-2xs font-normal uppercase tracking-[.08em] text-faint">Show</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-xs font-medium uppercase tracking-[.06em] text-faint">Show</DropdownMenuLabel>
         {SIDEBAR_FILTERS.map((entry) => (
           <DropdownMenuItem key={entry.id} role="menuitemradio" aria-checked={filter.filter === entry.id} onSelect={() => setSidebarFilter(entry.id)}>
             {entry.label}

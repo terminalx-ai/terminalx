@@ -239,6 +239,24 @@ describe("a bot's chats (PRO-468)", () => {
   });
 });
 
+describe("swarm and run worker sessions in list layouts", () => {
+  it("hides worker sessions from the top-level list and status layouts while keeping them in the store", async () => {
+    await boot([
+      session("main-chat", chatsPath, at(3)),
+      session("run-worker", "/repos/web", at(2), { runWorker: true }),
+      session("swarm-worker", "/repos/web", at(1), { branch: "swarm/abcdef12/worker-1" }),
+    ]);
+    for (const layout of ["list", "status"] as const) {
+      prefs.setPrefs({ sidebarLayout: layout });
+      mount();
+      const titles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+      expect(titles, layout).toEqual(["Talk main-chat"]);
+      cleanup();
+    }
+    expect(store.getSessions().sessions.map((entry) => entry.id)).toEqual(["main-chat", "run-worker", "swarm-worker"]);
+  });
+});
+
 describe("status grouping and view controls (PRO-164)", () => {
   it("groups each session independently, updates counts and remembers collapsed headers", async () => {
     await boot([session("one", "/repos/web", at(1), { manualStatus: "in_review" }), session("two", "/repos/web", at(2), { manualStatus: "in_review" }), session("three", chatsPath, at(3))]);

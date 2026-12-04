@@ -14,8 +14,8 @@ import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
-import { AppDestinations, type RailProps } from "./ProjectRail";
-import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, RemovedWorkspaces, archivedConversations, conversationLink, locationOf, orderConversations } from "./SessionSidebar";
+import { AppDestinations, resolveSidebarVisibility, type RailProps } from "./ProjectRail";
+import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, RemovedWorkspaces, archivedConversations, conversationLink, isHiddenWorkerSession, locationOf, orderConversations } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -32,7 +32,8 @@ const canon = (path: string) => path.replace(/\/+$/, "");
  * Group by Sections). Rows are the same compact one-line rows as the project layout's: status mark, title, then
  * PR, line counts or age.
  */
-export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenAutomations }: RailProps) {
+export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenAutomations, onOpenSkills, visibility: visibilityOverrides }: RailProps) {
+  const visibility = resolveSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
   const { sidebarLayout, sidebarSort } = usePrefs();
@@ -45,11 +46,17 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   // One row per session: a pipeline's reviewer that was opened as a session of its own folds under its author's (PRO-331).
   const pipelines = useIssuePipelines();
   const folded = useMemo(() => legacyReviewerSessions(pipelines, store.sessions), [pipelines, store.sessions]);
-  // A bot's chats are listed under their bot (PRO-468), in this layout as in the projects one.
+  // A bot's chats are listed under their bot (PRO-468), and swarm/run worker sessions stay hidden from the top-level list.
   const { bots } = useBotStore();
   const rows = useMemo(
-    () => (folded.size || bots.length ? store.sessions.filter((session) => !folded.has(session.id) && !listedUnderBot(session, bots)) : store.sessions),
-    [folded, bots, store.sessions],
+    () =>
+      store.sessions.filter(
+        (session) =>
+          !folded.has(session.id) &&
+          !listedUnderBot(session, bots) &&
+          (visibility.showWorkerSessions || !isHiddenWorkerSession(session)),
+      ),
+    [folded, bots, store.sessions, visibility.showWorkerSessions],
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
   const conversations = useMemo(
@@ -93,19 +100,28 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const hasSections = localSections.length > 0;
 
   return (
-    <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-hairline" data-testid="sidebar-rail">
+    <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden" data-testid="sidebar-rail">
       <SidebarTitlebar onHide={onHide} />
 
       <div className="shrink-0 px-2">
-        <AppDestinations onOpenHome={onOpenHome} onNewSession={onNewSession} onSearch={onSearch} onOpenIssues={onOpenIssues} onOpenAgents={onOpenAgents} onOpenAutomations={onOpenAutomations} />
+        <AppDestinations
+          onOpenHome={onOpenHome}
+          onNewSession={onNewSession}
+          onSearch={onSearch}
+          onOpenIssues={onOpenIssues}
+          onOpenAgents={onOpenAgents}
+          onOpenAutomations={onOpenAutomations}
+          onOpenSkills={onOpenSkills}
+          visibility={visibility}
+        />
       </div>
 
       {error && <div className="mx-2 mt-1 shrink-0 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div>}
 
       <SidebarOrderError />
-      <nav className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-thin px-2 pb-2" aria-label="Conversations" data-testid="conversation-list">
-        {/* Bots (PRO-467) sit above the project lists, only while their experimental switch is on. */}
-        <BotsSidebarSection />
+      <nav className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-visible px-2 pb-2" aria-label="Conversations" data-testid="conversation-list">
+        {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
+        {visibility.showBots && <BotsSidebarSection />}
         <ListHeading label="Sessions" note={byStatus ? "by status" : hasSections ? "sections" : undefined} actions={<ViewMenu />} />
         {/* One drag scope: sessions move between the sections and the main list (PRO-174). */}
         <SidebarDragScope>
@@ -152,7 +168,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} />
-      <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2 pb-2 pt-1" data-testid="sidebar-account-row">
+      <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2.5 py-2" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
         <div className="min-w-0 max-w-[70%]">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />

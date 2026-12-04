@@ -80,7 +80,7 @@ export function StatusBar({
           ref={ref}
           data-status-bar
           data-tier={tier}
-          className="flex h-(--chrome-bar-h) shrink-0 items-center justify-between gap-1.5 overflow-hidden border-t border-border-subtle bg-chrome/85 px-2.5 text-2xs leading-none text-muted-foreground"
+          className="flex h-(--chrome-bar-h) shrink-0 items-center justify-between gap-2 overflow-hidden bg-transparent px-1.5 text-xs leading-none text-faint transition-colors hover:text-muted-foreground"
         >
           <div className="flex min-w-0 flex-1 items-center overflow-hidden">
             {settings.visible ? <UsageCluster tier={tier} onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} /> : null}
@@ -90,7 +90,7 @@ export function StatusBar({
               <WithTooltip label={keepAwake.reasons.length ? `Keeping awake — ${keepAwake.reasons.join("; ")}` : "Keeping this Mac awake"}>
                 <span
                   data-testid="status-keeping-awake"
-                  className="tx-status-pill tx-pill-success h-[18px] text-2xs"
+                  className="tx-status-pill tx-pill-success h-5 text-xs"
                 >
                   <span aria-hidden className="size-1.5 rounded-full bg-add" />
                   {tier !== "icon" ? "Keeping awake" : <span className="sr-only">Keeping awake</span>}

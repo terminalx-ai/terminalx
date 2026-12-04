@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { ProjectRail } from "./ProjectRail";
+import { ProjectRail, type SidebarVisibilityConfig } from "./ProjectRail";
 import { StarReminder } from "@/components/ui/StarReminder";
 
 /** How narrow and how wide the sidebar can be dragged. */
@@ -49,6 +49,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenAutomations,
   onOpenSkills,
   onSearch,
+  visibility,
 }: {
   onToggle: () => void;
   onOpenSettings: () => void;
@@ -60,6 +61,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
+  visibility?: Partial<SidebarVisibilityConfig>;
 }) {
   const { sidebarWidth } = usePrefs();
   const dragging = useRef<{ x: number; w: number } | null>(null);
@@ -135,6 +137,7 @@ export const Sidebar = memo(function Sidebar({
           onOpenAutomations={onOpenAutomations}
           onOpenSkills={onOpenSkills}
           onSearch={onSearch}
+          visibility={visibility}
         />
       </div>
       {/* Sidebar space never reduces the height available for input or approvals. */}

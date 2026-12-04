@@ -869,8 +869,8 @@ it("uses calm chrome styling, elevated opaque popovers, and a success pill for k
   const { container } = render(<TooltipProvider><StatusBar /></TooltipProvider>);
 
   const bar = container.querySelector("[data-status-bar]") as HTMLElement;
-  expect(bar.className).toContain("bg-chrome/85");
-  expect(bar.className).toContain("border-border-subtle");
+  expect(bar.className).toContain("bg-transparent");
+  expect(bar.className).toContain("text-xs");
 
   const awake = screen.getByTestId("status-keeping-awake");
   expect(awake.className).toContain("tx-status-pill");

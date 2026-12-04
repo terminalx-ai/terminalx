@@ -64,7 +64,7 @@ beforeEach(async () => {
 });
 afterEach(cleanup);
 
-const mount = () => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={store.openHome} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={store.openAgents} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
+const mount = (visibility?: Partial<import("./ProjectRail").SidebarVisibilityConfig>) => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={store.openHome} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={store.openAgents} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} visibility={visibility} /></TooltipProvider>);
 const rowsIn = (element: HTMLElement) => within(element).getAllByRole("listitem").map((row) => row.querySelector("[title]")?.getAttribute("title"));
 
 async function boot(list: SessionEntry[]) {
@@ -127,11 +127,11 @@ describe("Home navigation (#1103)", () => {
 });
 
 describe("Overview navigation (PRO-183, PRO-384)", () => {
-  it.each(["simple", "list"] as const)("returns from a session in the %s sidebar", async (sidebarLayout) => {
+  it.each(["simple", "list"] as const)("returns from a session in the %s sidebar when Overview visibility is enabled", async (sidebarLayout) => {
     await boot([session("here", "/repos/web", "2026-11-05T00:00:00Z")]);
     prefs.setPrefs({ sidebarLayout });
     store.selectSession("here");
-    mount();
+    mount({ showOverview: true });
     const home = screen.getByRole("button", { name: /^Overview/ });
     expect(home.getAttribute("aria-pressed")).toBe("false");
 
@@ -194,7 +194,7 @@ describe("project context menus (PRO-187)", () => {
   it.each(["right-click", "Shift+F10", "menu button"])("opens the project's actions with %s", async (input) => {
     await boot([session("here", "/repos/web", "2026-11-05T00:00:00Z")]);
     mount();
-    const title = screen.getByRole("button", { name: "web overview" });
+    const title = screen.getByRole("button", { name: "web" });
     if (input === "right-click") fireEvent.contextMenu(title);
     else if (input === "Shift+F10") fireEvent.keyDown(title, { key: "F10", shiftKey: true });
     else fireEvent.click(screen.getByRole("button", { name: "Project menu for web" }));
@@ -293,10 +293,10 @@ describe("project menu and listing (PRO-386)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Project menu for web" }));
     await act(async () => fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /^Hide project/ })));
     expect(mocks.invoke).toHaveBeenCalledWith("update_project", expect.objectContaining({ patch: { hidden: true } }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "web overview" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "web" })).toBeNull());
     fireEvent.click(within(screen.getByTestId("hidden-projects")).getByRole("button", { name: /1 hidden project/ }));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show web in the sidebar" })));
-    expect(await screen.findByRole("button", { name: "web overview" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "web" })).toBeTruthy();
   });
 });
 
@@ -453,9 +453,24 @@ describe("the conversation list", () => {
     expect(within(screen.getByRole("group", { name: "june" })).getByText("No chats yet")).toBeTruthy();
   });
 
-  it("opens the project's overview from its name, and folds it only from its picture", async () => {
+  it("collapses and expands the project group from its header by default without opening Project Overview", async () => {
     await boot([session("a", "/repos/web", new Date(Date.UTC(2026, 9, 1)).toISOString())]);
     mount();
+    const web = screen.getByRole("group", { name: "web" });
+    const header = within(web).getByRole("button", { name: "web" });
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { fireEvent.click(header); });
+    expect(store.getSessions().view).not.toBe("project");
+    expect(within(web).getByTestId("project-branches").getAttribute("aria-hidden")).toBe("true");
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => { fireEvent.click(header); });
+    expect(within(web).getByTestId("project-branches").getAttribute("aria-hidden")).toBe("false");
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("still opens the project's overview from its name when projectHeaderOpensOverview is enabled", async () => {
+    await boot([session("a", "/repos/web", new Date(Date.UTC(2026, 9, 1)).toISOString())]);
+    mount({ projectHeaderOpensOverview: true });
     const web = screen.getByRole("group", { name: "web" });
     await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "web overview" })); });
     expect(store.getSessions().view).toBe("project");
@@ -556,15 +571,43 @@ describe("the conversation list", () => {
     expect(within(screen.getByTestId("conversation-list")).getByRole("button", { name: /Start a chat/ })).toBeTruthy();
   });
 
-  it("names the app's destinations above the conversations as 02.01 does, with their shortcuts", async () => {
+  it("names the streamlined default destinations above the conversations and hides Overview, Issues, and Bots", async () => {
     await boot([]);
     mount();
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
     const ownText = (button: HTMLElement) => [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["Home", "Overview", "New session", "Search", "Automations", "Issues"]);
-    // A key chip on the first four, as bound now; none on the others.
-    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([true, true, true, true, false, false]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Home", "Search", "Automations", "Customizations"]);
+    // A key chip on the first three, as bound now; none on the others.
+    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([true, true, true, false, false]);
+    expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
     expect(destinations.compareDocumentPosition(screen.getByTestId("conversation-list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("can restore hidden Overview and Issues destinations when explicitly enabled", async () => {
+    await boot([]);
+    mount({ showOverview: true, showIssues: true });
+    const destinations = screen.getByRole("toolbar", { name: "Destinations" });
+    const ownText = (button: HTMLElement) => [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Home", "Overview", "Search", "Automations", "Customizations", "Issues"]);
+  });
+
+  it("hides swarm and run worker sessions from the top-level sidebar list while keeping them in the session store", async () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
+    await boot([
+      session("lead", "/repos/web", at(5), { branch: "main" }),
+      session("worker-run", "/repos/web", at(4), { branch: "feat/worker-run", runWorker: true }),
+      session("worker-branch", "/repos/web", at(3), { branch: "swarm/12345678/worker-1", cwd: "/repos/web/.terminalx/swarms/s1/worktrees/worker-1" }),
+      session("worker-handle", "/repos/web", at(2), {
+        branch: "feat/child",
+        parent: { sessionId: "lead" },
+        tabs: [{ id: "wh-tab", title: "@verifier", harness: "claude", model: "sonnet", permissionMode: "auto", status: "in_progress", created: at(2), modified: at(2) }],
+      }),
+    ]);
+    mount();
+    const titles = [...document.querySelectorAll("[data-row-title]")].map((node) => node.textContent);
+    expect(titles).toEqual(["Talk lead"]);
+    // All four sessions remain intact in the store so the Swarm panel can inspect them.
+    expect(store.getSessionStore().sessions.map((entry) => entry.id)).toEqual(["lead", "worker-run", "worker-branch", "worker-handle"]);
   });
 });
 

@@ -40,7 +40,7 @@ export function MoveToLocalSectionItems({ sessionIds, home, contextMenu = false 
         return <Item key={section.id} role="menuitemradio" aria-checked={current} onSelect={() => { if (!current) runSectionEdit({ kind: "move", sessionIds, sectionId: section.id }); }}>
           {section.emoji ? <span aria-hidden className="grid size-4 shrink-0 place-items-center text-xs leading-none">{section.emoji}</span> : <Folder />}
           <span className="min-w-0 flex-1 truncate">{section.name}</span>
-          <span aria-hidden className="font-mono text-2xs text-faint tabular-nums">{section.sessions.filter((id) => live.has(id)).length}</span>
+          <span aria-hidden className="font-mono text-xs text-faint tabular-nums">{section.sessions.filter((id) => live.has(id)).length}</span>
           <span className="grid w-4 shrink-0 place-items-center">{current && <Check className="text-foreground!" />}</span>
         </Item>;
       })}
@@ -64,16 +64,16 @@ export function GroupHeader({ icon, name, count, open, onToggle, handle, actions
   surface?: Record<string, unknown>; headerRef?: (node: HTMLElement | null) => void; className?: string;
 }) {
   return (
-    <div ref={headerRef} className={cn("group/row relative mt-2 flex h-7 min-w-0 items-center gap-0.5 rounded-md pr-1 hover:bg-selected/50", className)} {...surface}>
-      <button type="button" aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-        <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center">{icon}</span>
-        <span className="min-w-0 truncate text-xs font-medium">{name}</span>
-        <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{count}</span>
+    <div ref={headerRef} className={cn("group/row relative mt-2 flex h-8 min-w-0 items-center gap-0.5 rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover", className)} {...surface}>
+      <button type="button" aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
+        <span className="min-w-0 truncate text-sm font-medium text-foreground/85 group-hover/row:text-foreground">{name}</span>
+        <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{count}</span>
       </button>
       {handle}
       {actions && <span className="hidden shrink-0 items-center gap-0.5 group-hover/row:flex group-focus-within/row:flex group-has-[[data-state=open]]/row:flex">{actions}</span>}
       <button type="button" aria-hidden tabIndex={-1} onClick={onToggle} className={cn("flex size-5 shrink-0 items-center justify-center rounded-sm text-faint outline-none hover:text-muted-foreground", open && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}>
-        <ChevronDown className={cn("size-3 transition-transform", !open && "-rotate-90")} />
+        <ChevronDown className={cn("size-3.5 transition-transform", !open && "-rotate-90")} />
       </button>
     </div>
   );
