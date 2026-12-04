@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Full-colour icons (elementary-xfce, when installed; GTK falls back to
+     Adwaita otherwise) and the default theme. -->
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="Adwaita"/>
+    <property name="IconThemeName" type="string" value="elementary-xfce"/>
+  </property>
+</channel>

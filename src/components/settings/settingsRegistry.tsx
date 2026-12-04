@@ -649,7 +649,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "mcp.servers", section: "mcp", title: "MCP servers",
-    description: "MCP servers for Claude Code and Codex on this Mac: added by URL or command, imported from the agents’ own settings, or shared by your organization.",
+    description: `MCP servers for Claude Code and Codex on ${thisComputer}: added by URL or command, imported from the agents’ own settings, or shared by your organization.`,
     searchTerms: ["mcp", "model context protocol", "servers", "tools", "oauth", "bearer", "token", "headers", "import", "claude", "codex", "shared"], scope: "user",
     storage: { kind: "file", location: `$TERMINALX_HOME/mcp-servers.json (servers); ${secretStore} (tokens); ~/.claude.json and ~/.codex/config.toml (written)` }, layout: "content", hideDescription: true,
   }),
@@ -697,7 +697,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "experimental.agentToolsMcp", section: "experimental", title: "Agent tools over MCP",
-    description: "Register TerminalX's built-in workspace tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions) over MCP for new Claude Code and Codex tabs.",
+    description: "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
     searchTerms: ["experimental", "mcp", "agent", "tools", "terminalx", "claude", "codex", "progress", "diff"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
   }),

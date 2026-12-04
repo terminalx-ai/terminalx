@@ -161,7 +161,7 @@ where
     snapshot
 }
 
-/// Overlay TerminalX's built-in MCP server (`terminalx · 6 tools · built in`)
+/// Overlay TerminalX's built-in MCP server (`terminalx · 11 tools · built in`)
 /// when `Settings › Experimental › Agent tools over MCP` is enabled (PRO-229).
 pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool) -> McpStatusSnapshot {
     if !enabled || !matches!(snapshot.harness.as_str(), "claude" | "codex") {
@@ -1008,7 +1008,7 @@ localdb   npx db-mcp                   -                     disabled  Unsupport
         let on = with_builtin_server(base.clone(), true);
         assert_eq!(on.servers.len(), 2);
         assert_eq!(on.servers[0].name, "terminalx");
-        assert_eq!(on.servers[0].tool_count, Some(6));
+        assert_eq!(on.servers[0].tool_count, Some(crate::mcp_server::TOOL_COUNT));
         assert!(on.servers[0].built_in);
         assert_eq!(on.servers[0].state, McpServerState::Connected);
 

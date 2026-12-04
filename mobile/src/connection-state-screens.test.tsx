@@ -117,7 +117,7 @@ describe("the Sessions header and the machine's row say the same (#983)", () => 
     ["reconnecting", { connectionStage: "cant-connect", connectionAttempt: 7 }, "Connecting…", true],
     ["reading sessions", { connectionStage: "connected", loadingSessions: true }, "Connected", false],
     ["connected", { connectionStage: "connected" }, "Connected", false],
-    ["waiting", { connectionStage: "unreachable", connectionWaiting: true }, "Waiting for Mac…", false],
+    ["waiting", { connectionStage: "unreachable", connectionWaiting: true }, "Waiting for your computer…", false],
     ["offline", { connectionStage: "reconnecting", online: false }, "No internet", false],
   ];
   it.each(states)("%s", async (_name, facts, words, spinner) => {

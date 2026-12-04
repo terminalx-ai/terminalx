@@ -27,3 +27,24 @@ it("shows the command to copy where this system has one", () => {
   expect(screen.getByText("curl -fsSL https://opencode.ai/install | bash")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
 });
+
+// An installed agent whose sign-in command the app does not know is not handed another agent's.
+it("offers no sign-in command for an agent whose own is not known", () => {
+  for (const state of ["unknown", "signed_out"] as const) {
+    render(<AgentSetup harness={harness("curl -fsSL https://opencode.ai/install | bash")} value={{ state, checkedAt: null, version: null }} checking={false} onRefresh={() => undefined} headless />);
+    expect(screen.queryByText(/claude auth login/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
+    expect(screen.queryByText(/run this command/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Setup guide" })).toBeTruthy();
+    cleanup();
+  }
+});
+
+it("shows Claude Code and Codex their own sign-in commands", () => {
+  for (const [id, name, command] of [["claude", "Claude Code", "claude auth login"], ["codex", "Codex", "codex login"]]) {
+    render(<AgentSetup harness={{ ...harness(""), id, name } as HarnessInfo} value={{ state: "signed_out", checkedAt: null, version: null }} checking={false} onRefresh={() => undefined} headless />);
+    expect(screen.getByText(command)).toBeTruthy();
+    expect(screen.getByText(`Open a terminal and run this command to sign in to ${name}.`)).toBeTruthy();
+    cleanup();
+  }
+});

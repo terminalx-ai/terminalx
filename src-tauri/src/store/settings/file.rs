@@ -1037,7 +1037,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        // Clearing the read-only flag is how Windows makes the file writable;
+        // the lint warns about what the same call does on Unix.
         #[cfg(not(unix))]
+        #[allow(clippy::permissions_set_readonly_false)]
         {
             let mut writable = std::fs::metadata(&path).unwrap().permissions();
             writable.set_readonly(false);

@@ -333,9 +333,21 @@ struct Answered {
 
 impl Api {
     pub fn new(base: &str) -> Self {
-        Self { base: base.trim_end_matches('/').to_string(), agent: crate::data_privacy::http_agent().timeout(REQUEST_TIMEOUT).redirects(0).build() }
+        Self {
+            base: base.trim_end_matches('/').to_string(),
+            // Calls here are infrequent (relay session / token refresh), so
+            // pooling idle connections across sleep or network changes leaves
+            // half-open sockets that hang for REQUEST_TIMEOUT.
+            agent: crate::data_privacy::http_agent()
+                .timeout(REQUEST_TIMEOUT)
+                .timeout_connect(Duration::from_secs(10))
+                .max_idle_connections(0)
+                .redirects(0)
+                .build(),
+        }
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn build_path(segments: &[&str], query: &[(&str, String)]) -> Result<String> {
         let mut url = url::Url::parse("https://placeholder.invalid")?;
         {

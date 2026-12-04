@@ -43,8 +43,8 @@ def problems(workflows, pinned):
 
 class RustToolchain(unittest.TestCase):
     def setUp(self):
-        self.text = TOOLCHAIN.read_text()
-        self.workflows = {path.name: path.read_text() for path in sorted(WORKFLOWS.glob("*.y*ml"))}
+        self.text = TOOLCHAIN.read_text(encoding="utf-8")
+        self.workflows = {path.name: path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS.glob("*.y*ml"))}
 
     def test_the_channel_is_one_exact_release(self):
         self.assertRegex(channel(self.text), r"^\d+\.\d+\.\d+$", "rust-toolchain.toml must name an exact release, x.y.z")

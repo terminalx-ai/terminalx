@@ -197,9 +197,9 @@ you make one:
 
 ## Reporting bugs and security issues
 
-Open a GitHub issue for a bug. Include your macOS version, which agent CLI and
-version, and what the tab was doing — attach the relevant part of
-`~/.raccoon/sessions/<id>.jsonl` if you can share it.
+Open a GitHub issue for a bug. Include your operating system and its version,
+which agent CLI and version, and what the tab was doing — attach the relevant
+part of `~/.raccoon/sessions/<id>.jsonl` if you can share it.
 
 For anything with a security impact, do **not** open a public issue. Email
 dudhatparesh@gmail.com — the full policy, including scope and the disclosure

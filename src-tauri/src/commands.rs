@@ -2591,6 +2591,13 @@ pub async fn project_start_defaults(parent: Option<String>) -> CmdResult<crate::
         .map_err(err)
 }
 
+/// The start screen's "Found on this computer": repositories Claude Code and
+/// Codex record that are not projects yet. Read-only; see `found_projects`.
+#[tauri::command]
+pub async fn projects_found() -> CmdResult<Vec<crate::found_projects::FoundProject>> {
+    tauri::async_runtime::spawn_blocking(crate::found_projects::found).await.map_err(err)
+}
+
 /// "Create a project": a new Git repository at `parent/name` holding `template`'s
 /// files in one first commit on `main`, returned as a path to add.
 #[tauri::command]
@@ -3556,6 +3563,35 @@ pub async fn skill_detail(dir_path: String) -> CmdResult<crate::skills::SkillDet
     tauri::async_runtime::spawn_blocking(move || crate::skills::detail(Path::new(&dir_path)).map_err(err))
         .await
         .map_err(err)?
+}
+
+/// Download the repository at `url` (https only) and say which skills it
+/// holds and where each would go. `id` names the download for a cancel.
+#[tauri::command]
+pub async fn skill_install_preview(window: tauri::WebviewWindow, id: String, url: String, folder: Option<String>) -> CmdResult<crate::skill_install::InstallPreview> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(crate::github_process::queued(move || crate::skill_install::preview(&id, &url, folder.as_deref()).map_err(err)))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub fn skill_install_cancel(id: String) {
+    crate::skill_install::cancel(&id);
+}
+
+/// Put a preview away without installing; its download is removed.
+#[tauri::command]
+pub async fn skill_install_discard(token: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::skill_install::discard(&token)).await.map_err(err)
+}
+
+/// Install the previewed skill in `folder` for `agents`, backing up a skill
+/// of that name first. The download is removed afterwards either way.
+#[tauri::command]
+pub async fn skill_install_apply(window: tauri::WebviewWindow, token: String, folder: String, agents: Vec<crate::skill_install::Agent>) -> CmdResult<Vec<crate::agent_configs::Written>> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::skill_install::apply(&token, &folder, &agents).map_err(err)).await.map_err(err)?
 }
 
 /// MCP servers, slash commands and skills in Claude Code's and Codex's own

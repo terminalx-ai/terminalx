@@ -18,7 +18,8 @@ vi.mock("expo-secure-store", () => {
 import { CloudApi } from "../cloud/api";
 import { registerCloudPushToken, unregisterCloudPushToken } from "../notifications/cloud-push";
 import { canonicalHttpsOrigin, canonicalRelayCellUrl, DirectEndpointsSchema, isLanOrPrivateHost } from "../pairing/contracts";
-import { LAN_NETWORK_SECURITY_CONFIG_XML, stripDevUrlSchemes } from "../../plugins/security-hardening.js";
+import { AUTH_CONFIG } from "../auth/protocol";
+import { CLEARTEXT_DENIED_DOMAINS, LAN_NETWORK_SECURITY_CONFIG_XML, stripDevUrlSchemes } from "../../plugins/security-hardening.js";
 
 const mobileRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -101,18 +102,45 @@ describe("S-46: redirect:'error', strict relay/direct URL schemas, and Android c
     expect(DirectEndpointsSchema.safeParse(["http://192.168.1.2:6768"]).success).toBe(false);
   });
 
-  it("disables global Android usesCleartextTraffic in app.json and restricts cleartext to local LAN/loopback in network_security_config.xml", () => {
+  it("lets Android open every ws: direct endpoint the phone accepts, which a computer outside macOS offers by IP address only", () => {
+    // Android's configuration names domains and cannot hold an address range: a base rule that refuses
+    // cleartext would refuse each of these, whatever the phone's own check says.
+    const offered = ["ws://192.168.1.2:6768", "ws://10.0.0.4:6768", "ws://172.20.1.9:6768", "ws://100.64.0.9:6768", "ws://169.254.3.4:6768", "ws://127.0.0.1:6768", "ws://studio.local:6768"];
+    expect(DirectEndpointsSchema.safeParse(offered).success).toBe(true);
+    const cleartext = androidCleartextRules(LAN_NETWORK_SECURITY_CONFIG_XML);
+    for (const endpoint of offered) expect(cleartext.permits(new URL(endpoint).hostname), endpoint).toBe(true);
+
     const appJson = JSON.parse(fs.readFileSync(path.join(mobileRoot, "app.json"), "utf8")) as {
       expo: { plugins: unknown[] };
     };
     const buildProps = appJson.expo.plugins.find((entry) => Array.isArray(entry) && entry[0] === "expo-build-properties") as [string, { android?: { usesCleartextTraffic?: boolean } }] | undefined;
-    expect(buildProps?.[1]?.android?.usesCleartextTraffic).toBe(false);
-    expect(LAN_NETWORK_SECURITY_CONFIG_XML).toContain('<base-config cleartextTrafficPermitted="false" />');
-    expect(LAN_NETWORK_SECURITY_CONFIG_XML).toContain(">localhost</domain>");
-    expect(LAN_NETWORK_SECURITY_CONFIG_XML).toContain(">127.0.0.1</domain>");
-    expect(LAN_NETWORK_SECURITY_CONFIG_XML).toContain(">local</domain>");
+    expect(buildProps?.[1]?.android?.usesCleartextTraffic).toBe(cleartext.base);
+  });
+
+  it("refuses cleartext to TerminalX's own servers on Android, and the phone still refuses ws: to a public host", () => {
+    const cleartext = androidCleartextRules(LAN_NETWORK_SECURITY_CONFIG_XML);
+    const own = [AUTH_CONFIG.authorizeEndpoint, AUTH_CONFIG.sessionEndpoint, AUTH_CONFIG.refreshEndpoint, AUTH_CONFIG.logoutEndpoint, AUTH_CONFIG.accessCodeEndpoint];
+    for (const endpoint of own) expect(cleartext.permits(new URL(endpoint).hostname), endpoint).toBe(false);
+    for (const domain of CLEARTEXT_DENIED_DOMAINS) expect(cleartext.permits(`relay.${domain}`), domain).toBe(false);
+    expect(DirectEndpointsSchema.safeParse(["ws://8.8.8.8:6768"]).success).toBe(false);
+    expect(DirectEndpointsSchema.safeParse(["ws://login.terminalx.ai:6768"]).success).toBe(false);
   });
 });
+
+/** What a network security configuration says about cleartext, read as Android reads it: the most specific domain rule, else the base rule. */
+function androidCleartextRules(xml: string): { base: boolean; permits(host: string): boolean } {
+  const base = /<base-config cleartextTrafficPermitted="(true|false)"/.exec(xml)?.[1] === "true";
+  const rules = [...xml.matchAll(/<domain-config cleartextTrafficPermitted="(true|false)">([\s\S]*?)<\/domain-config>/g)].flatMap((config) =>
+    [...(config[2] ?? "").matchAll(/<domain includeSubdomains="(true|false)">([^<]+)<\/domain>/g)].map((domain) => ({ permitted: config[1] === "true", subdomains: domain[1] === "true", name: domain[2] ?? "" })));
+  return {
+    base,
+    permits(host) {
+      const matching = rules.filter((rule) => host === rule.name || (rule.subdomains && host.endsWith(`.${rule.name}`)));
+      const closest = matching.sort((a, b) => b.name.length - a.name.length)[0];
+      return closest ? closest.permitted : base;
+    },
+  };
+}
 
 describe("S-57: simulator route hooks guarded behind __DEV__ and dev URL scheme stripped in production iOS builds", () => {
   it("strips exp+terminalx-mobile from CFBundleURLTypes while preserving terminalx", () => {

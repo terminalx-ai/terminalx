@@ -408,6 +408,7 @@ pub(crate) struct WatchRecord {
 
 impl Watch {
     /// Keep up with `tail` from where it stands: where its CLI was started.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn new(tail: Arc<Tail>) -> Self {
         Self::for_tab(tail, true)
     }

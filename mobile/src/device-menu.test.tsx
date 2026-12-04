@@ -159,7 +159,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
     const states: [object, string][] = [
       [{ connectionStage: "cant-connect", connectionAttempt: 7 }, "Connecting…"],
       [{ connectionStage: "unreachable", connectionAttempt: 9 }, "Connecting…"],
-      [{ connectionStage: "unreachable", connectionWaiting: true }, "Waiting for Mac…"],
+      [{ connectionStage: "unreachable", connectionWaiting: true }, "Waiting for your computer…"],
       [{ connectionStage: "reconnecting", online: false }, "No internet"],
       [{ connectionStage: "connected", loadingSessions: true }, "Connected"],
     ];

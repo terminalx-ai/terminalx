@@ -399,7 +399,7 @@ pub fn recognise<'a>(argv: impl IntoIterator<Item = &'a str>) -> Option<&'static
     let script = INTERPRETERS.contains(&program_stem(program)).then(|| argv.find(|arg| !arg.starts_with('-'))).flatten();
     let spec = REGISTRY.iter().find(|spec| {
         let named = |word: &str| program_stem(word) == spec.binary;
-        let packaged = |word: &str| spec.packages.iter().any(|package| word.contains(&format!("/{package}/")));
+        let packaged = |word: &str| spec.packages.iter().any(|package| word.replace('\\', "/").contains(&format!("/{package}/")));
         named(program) || script.is_some_and(|script| named(script) || packaged(script))
     }).or_else(|| chosen_spec(program))?;
     // What is left of the command line is the CLI's own.
@@ -412,7 +412,7 @@ pub fn recognise<'a>(argv: impl IntoIterator<Item = &'a str>) -> Option<&'static
 /// name the person's build has (`claude-dev`). Asked only when no agent's
 /// name matched, so a plain `vim` costs one settings read at most.
 fn chosen_spec(program: &str) -> Option<&'static Spec> {
-    if !program.contains('/') {
+    if !program.contains(['/', '\\']) {
         return None;
     }
     let chosen = crate::store::settings::load().agents.executables;
@@ -453,6 +453,21 @@ mod tests {
         assert_eq!(recognise(["/opt/dev/claude-dev"]), Some("claude"));
         assert_eq!(recognise(["/opt/dev/claude-dev", "-p", "hi"]), None, "a headless run is still nobody's session");
         assert_eq!(recognise(["claude-dev"]), None);
+    }
+
+    /// The same on Windows, where a path has no forward slash in it.
+    #[cfg(windows)]
+    #[test]
+    fn a_chosen_program_is_recognised_by_its_windows_path() {
+        let _home = crate::store::temp_home();
+        let program = r"C:\Tools\dev\claude-dev.exe";
+        assert_eq!(recognise([program]), None);
+        let mut settings = crate::store::settings::load();
+        settings.agents.executables.insert("claude".into(), program.into());
+        crate::store::settings::save(&settings).unwrap();
+        assert_eq!(recognise([program]), Some("claude"));
+        assert_eq!(recognise([program, "-p", "hi"]), None, "a headless run is still nobody's session");
+        assert_eq!(recognise(["claude-dev.exe"]), None);
     }
 
     /// What each CLI drew after a 6 KB bracketed paste and nothing else,
@@ -507,6 +522,9 @@ mod tests {
         assert_eq!(words("node /Users/me/.npm/_npx/0ab1/node_modules/.bin/claude"), Some("claude"));
         assert_eq!(words("bun /Users/me/.bun/install/global/node_modules/opencode-ai/bin/opencode"), Some("opencode"));
         assert_eq!(words("node /Users/me/.local/share/cursor-agent/versions/1.2/index.js"), Some("cursor"));
+        // A global npm install on Windows: the same package, under backslashes.
+        assert_eq!(words(r"node.exe C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js --continue"), Some("claude"));
+        assert_eq!(words(r"node.exe C:\Users\me\AppData\Roaming\npm\node_modules\left-pad\index.js"), None);
     }
 
     /// The agent's binary run with no screen is a script's or another

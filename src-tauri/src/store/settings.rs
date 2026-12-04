@@ -785,7 +785,7 @@ pub struct ExperimentalSettings {
     /// Matrix working indicator (PRO-172): animated status grid for working
     /// sessions in the sidebar and Overview, still under reduced motion.
     pub matrix_working_indicator: bool,
-    /// Expose TerminalX's 6 built-in workspace tools over MCP (`raccoon mcp`)
+    /// Expose TerminalX's built-in tools over MCP (`raccoon mcp`)
     /// to new Claude Code and Codex tabs (PRO-229). Enabled by default.
     #[serde(default = "default_agent_tools_mcp")]
     pub agent_tools_mcp: bool,

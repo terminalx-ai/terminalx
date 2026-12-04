@@ -7,8 +7,8 @@ Date: 2026-09-03
 Issue: [#7](https://github.com/terminalx-ai/raccoon/issues/7)
 
 The TerminalX companion is an Expo client of the deployed TerminalX account,
-pairing, relay, and runtime contracts. The Mac remains the source of truth for
-sessions and terminal state. The phone does not need a new hosted backend.
+pairing, relay, and runtime contracts. The paired computer remains the source
+of truth for sessions and terminal state. The phone does not need a new hosted backend.
 
 Operating one desktop from another reuses this pairing (host key, one-time code,
 fingerprint, direct and relay routes) with a different scope and protocol; see
@@ -23,9 +23,10 @@ cell entry points are implemented by
 `apps/relay/src/director/director-server.ts` and
 `apps/relay/src/cell/cell-server.ts`.
 
-Version one is iOS-first and uses an Expo development build. It has four
-screens: Machines, Sessions, Session, and Settings. One Mac connection is
-active at a time, and switching is explicit. There is no phone-only session or
+Version one is iOS-first and uses an Expo development build. The same app
+also builds and runs on Android; see [mobile/README.md](../mobile/README.md).
+It has four screens: Machines, Sessions, Session, and Settings. One computer
+connection is active at a time, and switching is explicit. There is no phone-only session or
 cloud copy of a transcript.
 
 The Expo app renders native views over shared portable event/fold types. It does
@@ -157,6 +158,12 @@ explains why it is needed, and presents a Settings recovery action after denial.
 It does not trigger the prompt merely by opening the app or viewing an
 account-provided machine directory.
 
+The Android build permits plain sockets so a phone can
+reach a computer at its local IP address, and refuses them for TerminalX's own
+servers. Only private, loopback, link-local and `.local` hosts are accepted as
+a direct endpoint, and what crosses the socket is sealed end to end to the key
+pinned at pairing (`mobile/plugins/security-hardening.js`).
+
 Tailscale detection recognizes the full IPv4 CGNAT range `100.64.0.0/10`, not
 all of `100.0.0.0/8`. A `*.ts.net` endpoint may also be described as Tailscale,
 but the label is only a connection hint, never an authentication decision.
@@ -259,7 +266,7 @@ changing what the host publishes breaks old clients with no wire change”.
 **Server:** session RPC is application ciphertext; it has no hosted API route
 and is forwarded verbatim by `apps/relay/src/cell/cell-server.ts`.
 
-After `session.authenticate`, Machines opens the selected Mac, Sessions lists
+After `session.authenticate`, Machines opens the selected computer, Sessions lists
 only host-published session summaries, and Session subscribes to one session.
 The app follows the existing method families for `session.status`,
 `session.roster`, `presence.*`, `chat.*`, `session.tabs.*`, terminal
@@ -293,8 +300,8 @@ connection was re-established), it sends each phone
 previous attachment closes on it, and the phone reconnects; one on the new
 attachment passes it on. Either way the phone reads `sync.capabilities`
 again and shows or hides features without a restart. If the runtime still
-refuses an operation it does not know, the phone says "TerminalX on your Mac
-needs updating or restarting to do this." in place of the runtime's
+refuses an operation it does not know, the phone says "TerminalX on your
+computer needs updating or restarting to do this." in place of the runtime's
 "Unsupported paired-device owner operation.", and the rest of the session
 keeps working.
 

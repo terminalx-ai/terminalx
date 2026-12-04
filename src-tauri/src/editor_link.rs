@@ -79,6 +79,7 @@ pub fn editor_url(editor: SshEditor, workspace_id: &str, path: &str) -> Result<S
 }
 
 /// Whether some application handles the editor's links on this computer.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 enum Handler {
     Installed,
     Missing,
