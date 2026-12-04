@@ -103,7 +103,7 @@ RUST = EVERYTHING + (
     "src/lib/fixtures/", "src/lib/__fixtures__/", "src/lib/mediaTypes.json", "src/lib/repo.ts",
     "src/lib/reservedAttachmentNames.json", "src/lib/userPreferenceDefaults.json",
     "resources/icon-source/",
-    "docs/MACHINES.md", ".github/ISSUE_TEMPLATE/",
+    ".github/ISSUE_TEMPLATE/",
 )
 
 # The frontend: its sources and tooling, the phone app's sources (a desktop
@@ -113,10 +113,11 @@ FRONTEND = EVERYTHING + (
     "src/", "packages/", "scripts/", "public/", "patches/", "index.html",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "vite.config.ts", "tsconfig", ".nvmrc",
     "mobile/src/",
-    ".github/workflows/team-e2e-nightly.yml", "bench/orchestration/", "docs/COMPUTER-USE.md", "native/",
+    ".github/workflows/team-e2e-nightly.yml", "bench/orchestration/", "native/",
     "schemas/", "skill-guides/",
+    "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json",
     "src-tauri/src/agent_accounts", "src-tauri/src/cli.rs", "src-tauri/src/computer/permissions.rs",
-    "src-tauri/src/control.rs", "src-tauri/src/fixtures/", "src-tauri/src/pairing/mod.rs",
+    "src-tauri/src/control.rs", "src-tauri/src/events.rs", "src-tauri/src/fixtures/", "src-tauri/src/lib.rs", "src-tauri/src/pairing/mod.rs",
     "src-tauri/src/pairing/wire.rs", "src-tauri/src/phone/mod.rs", "src-tauri/src/remote/protocol.rs",
     "src-tauri/src/session_names.rs", "src-tauri/src/session_ops.rs", "src-tauri/src/store/settings/schema.rs",
     # What the desktop's own sources import from outside src/ and packages/. test_macos_rust.py fails when a

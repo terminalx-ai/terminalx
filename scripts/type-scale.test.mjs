@@ -71,4 +71,10 @@ describe("PRO-176 shared type scale, codemod and lint rule", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("enforces zero arbitrary Tailwind text sizes across non-test src/", () => {
+    const result = lintTypeScale(["src"]);
+    expect(result.filesScanned).toBeGreaterThan(100);
+    expect(result.violations).toEqual([]);
+  });
 });
