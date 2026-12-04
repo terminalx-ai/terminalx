@@ -23,6 +23,8 @@ import type { HarnessInfo } from "@/types/session";
 import { addedAccounts, AgentAccountsSection, useAgentAccountsView } from "./AgentAccounts";
 import { AgentConfigFileRow, AgentExecutableRow, shortPath } from "./AgentExecutable";
 import { OpenCodeAgent } from "./OpenCodeAgent";
+import { AddAcpAgentButton, CustomAgentDetails, isCustomAgent } from "./CustomAcpAgents";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const BADGES: Record<AgentReadiness["state"], string> = {
@@ -30,6 +32,14 @@ const BADGES: Record<AgentReadiness["state"], string> = {
   signed_out: "Sign in required",
   ready: "Signed in",
   unknown: "Login not checked",
+};
+
+/** A custom ACP agent has no sign-in TerminalX knows of: only whether its program is there. */
+const CUSTOM_BADGES: Record<AgentReadiness["state"], string> = {
+  missing: "Program not found",
+  signed_out: "Sign in required",
+  ready: "Program found",
+  unknown: "Not checked",
 };
 
 /** The badge while a setup run is under way or has stopped (PRO-152). */
@@ -94,6 +104,7 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
     setReadiness((before) => before[id]?.value === value && before[id]?.checking === checking && before[id]?.refresh === refresh ? before : { ...before, [id]: { value, checking, refresh } });
   }, []);
   const loginHeard = useCallback((id: string, status: AgentLoginStatus | null) => setLogins((before) => before[id] === status ? before : { ...before, [id]: status }), []);
+  const customOn = useExperimentalSettings()?.customAgents === true;
   const current = harnesses.find((harness) => harness.id === selected) ?? harnesses[0];
   if (!current) return <p className="text-xs text-faint">Looking for agents…</p>;
   return <div>
@@ -103,7 +114,8 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
         {harnesses.map((harness) => <AgentTabButton key={harness.id} harness={harness} selected={harness.id === current.id}
           readiness={readiness[harness.id]} login={logins[harness.id] ?? null} onSelect={() => setSelected(harness.id)} />)}
       </div>
-      <div className="ml-auto shrink-0 pb-1 pl-3">
+      <div className="ml-auto flex shrink-0 items-center gap-1 pb-1 pl-3">
+        {customOn && <AddAcpAgentButton onAdded={setSelected} />}
         <Button size="xs" variant="ghost" className="text-xs" disabled={busy} onClick={onRecheck}>
           {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Re-check
         </Button>
@@ -134,7 +146,7 @@ function AgentTabButton({ harness, selected, readiness, login, onSelect }: {
   const usingKey = login?.mode === "api_key" && !!login.saved;
   const ready = !run && (usingKey ? login.verified?.ok !== false && !login.problem : readiness?.value?.state === "ready");
   const busy = readiness?.checking || run?.phase === "running" || run?.phase === "checking";
-  const state = run ? runBadge(run) : busy ? "Checking…" : usingKey ? "Using an API key" : BADGES[readiness?.value?.state ?? "unknown"];
+  const state = run ? runBadge(run) : busy ? "Checking…" : usingKey ? "Using an API key" : (isCustomAgent(harness.id) ? CUSTOM_BADGES : BADGES)[readiness?.value?.state ?? "unknown"];
   return <button type="button" role="tab" aria-selected={selected} aria-label={`${harness.name}: ${state}`} title={state} onClick={onSelect}
     className={cn("mr-5 flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
       selected ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
@@ -155,17 +167,21 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
   const recheck = () => { void refreshHarnesses().then(() => readiness?.refresh()).catch(() => readiness?.refresh()); };
   if (harness.id === "opencode") return <OpenCodeAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />;
   if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} checkRun={checkRun} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
+  const custom = isCustomAgent(harness.id);
   return <div>
     <StatusLine dot={value?.state === "ready" ? "ok" : checking ? "busy" : "off"} onRefresh={recheck} refreshing={checking}>
-      {checking ? "Checking…" : BADGES[value?.state ?? "unknown"]}
+      {checking ? "Checking…" : custom ? CUSTOM_BADGES[value?.state ?? "unknown"] : BADGES[value?.state ?? "unknown"]}
     </StatusLine>
-    <Details rows={[
-      ["Version", value?.version ?? null],
-      ["Login", value?.state === "ready" ? (value.loginMethod ?? "Local login found") : null],
-      ["Executable", harness.path ? <Mono>{shortPath(harness.path)}</Mono> : null],
-    ]} />
-    {value?.state !== "ready" && <div className="mt-3"><AgentSetup harness={harness} value={value} checking={checking} onRefresh={recheck} headless /></div>}
-    <AgentFiles harness={harness} onChanged={recheck} />
+    {/* A custom ACP agent (Settings → Experimental): its own program, arguments and variables, with Edit and Remove. */}
+    {custom ? <CustomAgentDetails harness={harness} /> : <>
+      <Details rows={[
+        ["Version", value?.version ?? null],
+        ["Login", value?.state === "ready" ? (value.loginMethod ?? "Local login found") : null],
+        ["Executable", harness.path ? <Mono>{shortPath(harness.path)}</Mono> : null],
+      ]} />
+      {value?.state !== "ready" && <div className="mt-3"><AgentSetup harness={harness} value={value} checking={checking} onRefresh={recheck} headless /></div>}
+      <AgentFiles harness={harness} onChanged={recheck} />
+    </>}
   </div>;
 }
 

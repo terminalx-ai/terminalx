@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { GH_INSTALL_URL, ghInstallCommand } from "@/lib/ghInstall";
-import { errorMessage, gh, pty, type GitHubConnectionStatus } from "@/lib/api";
+import { errorMessage, gh, glab, pty, type GitHubConnectionStatus } from "@/lib/api";
 import type { GitSource } from "@/lib/gitSource";
 import { disposeInstance } from "@/lib/terminal";
 import { Button } from "@/components/ui/button";
@@ -91,6 +91,45 @@ export function GitHubSetup({ status, onRefresh, onConnectingChange }: { status:
     <CommandDetails key={status.details} details={status.details} />
     {connecting && <GitHubLogin key={hostname} hostname={hostname} onClose={() => { setConnecting(false); onConnectingChange?.(false); onRefresh(); }} />}
   </section>;
+}
+
+/**
+ * The GitLab CLI is missing or not signed in: what to run, in a terminal of the
+ * person's own, to see merge requests. TerminalX does not install or sign in to it.
+ */
+export function GitLabSetup({ status, onRefresh }: { status: GitHubConnectionStatus; onRefresh: () => void }) {
+  const missing = status.state === "missing";
+  const unavailable = status.state === "unavailable";
+  const host = status.hostname ? ` on ${status.hostname}` : "";
+  return <section aria-label="GitLab connection" className="m-3 rounded-lg border border-hairline p-5 text-center text-xs">
+    <div className="mx-auto mb-3 grid size-9 place-items-center rounded-md bg-well"><GitPullRequest className="size-4" /></div>
+    <h3 className="text-sm font-medium">{missing ? "Install GitLab CLI" : unavailable ? "Could not check GitLab" : "Sign in to GitLab to see merge requests"}</h3>
+    <p className="mt-1 text-muted-foreground">{missing
+      ? "Install the GitLab CLI (glab), then sign in with it, to work with merge requests."
+      : unavailable ? "Check your connection to GitLab and try again." : `Sign in to your account${host} with the GitLab CLI on this computer.`}</p>
+    {!unavailable && <p className="mt-2 text-muted-foreground">In a terminal: <code className="font-mono">glab auth login</code></p>}
+    <div className="mt-3 flex flex-wrap justify-center gap-2">
+      <Button size="sm" variant={unavailable ? "accent" : "ghost"} onClick={onRefresh}>{unavailable ? "Try again" : "Check again"}</Button>
+    </div>
+    <CommandDetails key={status.details} details={status.details} />
+  </section>;
+}
+
+/** The GitLab CLI's sign-in, in Settings. */
+export function LocalGitLabConnection() {
+  const [status, setStatus] = useState<GitHubConnectionStatus | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    setStatus(null);
+    glab.connectionStatus().then((next) => { if (!cancelled) setStatus(next); }, (error: unknown) => {
+      if (!cancelled) setStatus({ state: "unavailable", details: errorMessage(error) });
+    });
+    return () => { cancelled = true; };
+  }, [tick]);
+  if (!status) return <p role="status" className="mt-2 text-xs text-faint">Checking GitLab…</p>;
+  if (status.state === "connected") return <div className="mt-2 flex items-center gap-2 text-xs"><span role="status" className="text-add">{status.account ? `GitLab signed in as ${status.account}` : "GitLab signed in"}</span><Button size="xs" variant="ghost" onClick={() => setTick((value) => value + 1)}>Check again</Button></div>;
+  return <GitLabSetup status={status} onRefresh={() => setTick((value) => value + 1)} />;
 }
 
 /** The same local GitHub connection in Settings and in the PR panel. */

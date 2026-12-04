@@ -3,8 +3,8 @@ import { joinKeycaps } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
 import { openRowTab, peerEditor, tabNodeId, tabPanelId, useTabRow, type PeerTab, type TabRow } from "@/lib/sessionTabs";
-import { moveTabToPane, otherPane } from "@/lib/tabActions";
-import { paneRatio, panesOf, saveTabLayout, selectPaneTab, tabKey } from "@/lib/tabLayouts";
+import { moveTabToNewPane, moveTabToPane, nextPane } from "@/lib/tabActions";
+import { MAX_PANES, minPaneSize, panesOf, paneSizesOf, saveTabLayout, selectPaneTab, tabKey, withPaneSizes } from "@/lib/tabLayouts";
 import { tabViewIn } from "@/lib/tabFront";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
 import { isTerminalTab } from "@/lib/tabFront";
@@ -61,7 +61,7 @@ export function useWorkspacePaneLayout(session: SessionEntry, selected: Selected
   const keys = row.tabs.map((tab) => tab.key);
   const selectedKey = selected ? tabKey(selected.kind, selected.id) : null;
   const panes = panesOf(row.layout, keys, selectedKey);
-  const split = panes.length === 2;
+  const split = panes.length > 1;
   return { row, keys, selectedKey, panes, split, showStrip: strip || split };
 }
 
@@ -100,10 +100,14 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   const { row, keys, selectedKey, panes, split, showStrip } = layout;
   const focused = panes.find((pane) => pane.tabs.includes(selectedKey ?? "")) ?? panes.find((pane) => pane.id === row.layout.focusedPane) ?? panes[0];
   const root = useRef<HTMLDivElement>(null);
-  const [dragTarget, setDragTarget] = useState<"left" | "right" | null>(null);
+  // A pane's id, or "new" for a new pane at the right.
+  const [dragTarget, setDragTarget] = useState<string | null>(null);
   const target = useRef<typeof dragTarget>(null);
-  const [resizing, setResizing] = useState<number | null>(null);
-  const ratio = resizing ?? paneRatio(row.layout);
+  const [resizing, setResizing] = useState<number[] | null>(null);
+  const sizes = resizing?.length === panes.length ? resizing : paneSizesOf(row.layout, panes);
+  // Where each pane starts, as a share of the width.
+  const starts = sizes.map((_, at) => sizes.slice(0, at).reduce((sum, size) => sum + size, 0));
+  const canOpenPane = panes.length < MAX_PANES && keys.length > 1;
   const views = useTabViews();
   const latest = useRef({ row, keys, selectedKey });
   latest.current = { row, keys, selectedKey };
@@ -117,18 +121,20 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
 
   useEffect(() => { setResizing(null); }, [row.workspace]);
 
-  const focusPane = (id: "left" | "right") => {
+  const focusPane = (id: string) => {
     const pane = panes.find((pane) => pane.id === id);
     const tab = row.tabs.find((tab) => tab.key === pane?.active);
     if (tab && tab.key !== selectedKey) openRowTab(row, tab);
   };
+  // The next pane in turn, from the last back to the first.
   useShortcut("session.focusOtherPane", () => {
-    const other = panes.find((pane) => pane.id !== focused.id);
-    if (other) focusPane(other.id);
+    if (!split) return;
+    focusPane(panes[(panes.indexOf(focused) + 1) % panes.length].id);
   });
   useShortcut("session.moveTabToOtherPane", () => {
     const tab = row.tabs.find((tab) => tab.key === selectedKey);
-    if (tab) moveTabToPane(row, tab, otherPane(row, tab), selected);
+    const to = tab && nextPane(row, tab);
+    if (tab && to) moveTabToPane(row, tab, to, selected);
   });
 
   const paneDrag = {
@@ -137,9 +143,12 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
       let next: typeof dragTarget = null;
       if (box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
         const source = panes.find((pane) => pane.tabs.includes(tab.key));
-        if (!split && keys.length > 1 && x >= box.right - Math.min(64, box.width / 4)) next = "right";
+        // The right edge opens a new pane while there is room for one.
+        // Not for a pane's only tab: moving it would close one pane to open another.
+        if (canOpenPane && (source?.tabs.length ?? 0) > 1 && x >= box.right - Math.min(64, box.width / (4 * panes.length))) next = "new";
         else if (split) {
-          const at = x < box.left + box.width * ratio ? panes[0].id : panes[1].id;
+          const share = (x - box.left) / box.width;
+          const at = panes[starts.reduce((found, start, index) => (share >= start ? index : found), 0)].id;
           if (at !== source?.id) next = at;
         }
       }
@@ -149,19 +158,28 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
     },
     drop(tab: PeerTab) {
       if (!target.current) return false;
-      moveTabToPane(latest.current.row, tab, target.current, selected);
+      if (target.current === "new") moveTabToNewPane(latest.current.row, tab, selected);
+      else moveTabToPane(latest.current.row, tab, target.current, selected);
       return true;
     },
     cancel() { target.current = null; setDragTarget(null); },
   };
-  const saveRatio = (value: number) => saveTabLayout(row.workspace, { ...row.layout, splitRatio: Math.max(0.2, Math.min(0.8, value)) });
-  const pointerRatio = (x: number) => {
-    const box = root.current!.getBoundingClientRect();
-    return Math.max(0.2, Math.min(0.8, (x - box.left) / box.width));
+  const saveSizes = (next: number[]) => saveTabLayout(row.workspace, withPaneSizes(row.layout, panes, next));
+  // The divider after pane `at` moved to `share` of the width: only the two panes beside it change.
+  const resized = (at: number, share: number) => {
+    const min = minPaneSize(panes.length);
+    const pair = sizes[at] + sizes[at + 1];
+    const left = Math.max(min, Math.min(pair - min, share - starts[at]));
+    return sizes.map((size, index) => (index === at ? left : index === at + 1 ? pair - left : size));
   };
+  const pointerShare = (x: number) => {
+    const box = root.current!.getBoundingClientRect();
+    return (x - box.left) / box.width;
+  };
+  const columns = sizes.map((size) => `minmax(0, ${size}fr)`).join(" 5px ");
   return (
     <div ref={root} data-testid="workspace-panes" className="relative grid min-h-0 min-w-0 flex-1 overflow-hidden"
-      style={{ gridTemplateColumns: split ? `minmax(0, ${ratio}fr) 5px minmax(0, ${1 - ratio}fr)` : "minmax(0, 1fr)", gridTemplateRows: showStrip ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)" }}>
+      style={{ gridTemplateColumns: columns, gridTemplateRows: showStrip ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)" }}>
       {showStrip && panes.map((pane, index) => (
         <div key={`strip-${pane.id}`} data-pane-id={pane.id} data-pane-focused={pane.id === focused.id} style={{ gridColumn: index * 2 + 1, gridRow: 1 }} className={cn("min-w-0", split && pane.id === focused.id && "bg-veil-raised")}>
           <WorkspaceTabStrip session={session} selected={row.tabs.find((tab) => tab.key === (split ? pane.active : selectedKey)) ?? null}
@@ -179,16 +197,23 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
             })()} />
         </div>
       ))}
-      {split && <div role="separator" aria-label="Resize tab panes" aria-orientation="vertical" aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(ratio * 100)} tabIndex={0}
-        className="z-20 cursor-col-resize touch-none bg-hairline hover:bg-ring/40 focus-visible:bg-ring/40 outline-none" style={{ gridColumn: 2, gridRow: "1 / -1" }}
-        onPointerDown={(event) => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setResizing(ratio); }}
-        onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) setResizing(pointerRatio(event.clientX)); }}
-        onPointerUp={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; saveRatio(pointerRatio(event.clientX)); event.currentTarget.releasePointerCapture(event.pointerId); setResizing(null); }}
-        onPointerCancel={() => setResizing(null)} onLostPointerCapture={() => setResizing(null)}
-        onKeyDown={(event) => {
-          const value = event.key === "ArrowLeft" ? ratio - 0.05 : event.key === "ArrowRight" ? ratio + 0.05 : event.key === "Home" ? 0.2 : event.key === "End" ? 0.8 : null;
-          if (value !== null) { event.preventDefault(); saveRatio(value); }
-        }} onDoubleClick={() => saveRatio(0.5)} />}
+      {panes.slice(1).map((pane, at) => {
+        // The divider between pane `at` and the one after it.
+        const edge = starts[at + 1];
+        return <div key={`divider-${pane.id}`} role="separator" aria-label={panes.length === 2 ? "Resize tab panes" : `Resize tab panes ${at + 1} and ${at + 2}`} aria-orientation="vertical"
+          aria-valuemin={Math.round((starts[at] + minPaneSize(panes.length)) * 100)} aria-valuemax={Math.round((starts[at] + sizes[at] + sizes[at + 1] - minPaneSize(panes.length)) * 100)} aria-valuenow={Math.round(edge * 100)} tabIndex={0}
+          className="z-20 cursor-col-resize touch-none bg-hairline hover:bg-ring/40 focus-visible:bg-ring/40 outline-none" style={{ gridColumn: at * 2 + 2, gridRow: "1 / -1" }}
+          onPointerDown={(event) => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setResizing(sizes); }}
+          onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) setResizing(resized(at, pointerShare(event.clientX))); }}
+          onPointerUp={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; saveSizes(resized(at, pointerShare(event.clientX))); event.currentTarget.releasePointerCapture(event.pointerId); setResizing(null); }}
+          onPointerCancel={() => setResizing(null)} onLostPointerCapture={() => setResizing(null)}
+          onKeyDown={(event) => {
+            const pair = sizes[at] + sizes[at + 1];
+            const share = event.key === "ArrowLeft" ? edge - 0.05 : event.key === "ArrowRight" ? edge + 0.05 : event.key === "Home" ? 0 : event.key === "End" ? 1 : null;
+            if (share !== null) { event.preventDefault(); saveSizes(resized(at, share)); }
+            else if (event.key === "Enter") { event.preventDefault(); saveSizes(resized(at, starts[at] + pair / 2)); }
+          }} onDoubleClick={() => saveSizes(resized(at, starts[at] + (sizes[at] + sizes[at + 1]) / 2))} />;
+      })}
       {row.tabs.map((tab) => {
         const index = Math.max(0, panes.findIndex((pane) => pane.tabs.includes(tab.key)));
         const pane = panes[index];
@@ -220,7 +245,11 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
       })}
       {!selected && !split && <div className="flex min-h-0 flex-col" style={{ gridColumn: 1, gridRow: showStrip ? 2 : 1 }}>{remote ? remote.empty : <EmptySession session={session} />}</div>}
       {dragTarget && <div data-testid="pane-drop-preview" className="pointer-events-none absolute inset-y-0 z-30 flex items-center justify-center border-2 border-ring bg-ring/10 text-sm font-medium"
-        style={dragTarget === "right" ? { right: 0, width: split ? `${(1 - ratio) * 100}%` : "50%" } : { left: 0, width: `${ratio * 100}%` }}>{split ? "Move to pane" : "Split right"}</div>}
+        style={(() => {
+          if (dragTarget === "new") return { right: 0, width: `${100 / (panes.length + 1)}%` };
+          const at = Math.max(0, panes.findIndex((pane) => pane.id === dragTarget));
+          return { left: `${starts[at] * 100}%`, width: `${sizes[at] * 100}%` };
+        })()}>{dragTarget === "new" ? "Split right" : "Move to pane"}</div>}
     </div>
   );
 });

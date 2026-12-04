@@ -11,6 +11,9 @@
 //! - **Linear**, read with the key in Settings: a comment that mentions it;
 //! - **another bot**: a hand-off, a question or a status addressed to it
 //!   (`bot-messages.json` at the store root, [`post`]);
+//! - **Slack**: a direct message to the bot's Slack app, or a mention of it in
+//!   a channel, as its chat-app connection takes them in
+//!   (`bot-slack-events.json` at the store root, [`note_slack`]);
 //! - **wait until**: a URL, a file or a command's output changes.
 //!
 //! Each event wakes its duty once ([`BotEvent::key`] in the trigger's seen
@@ -41,7 +44,9 @@ use crate::automations::sources::{gh_error, linear_error, SourceError};
 use crate::automations::Automation;
 
 /// The kinds of [`BotSource`], as `kind` names them.
-pub const KINDS: [&str; 6] = ["githubMention", "githubSecurityAlert", "githubBranchCheck", "linearMention", "botMessage", "watch"];
+pub const KINDS: [&str; 8] = ["githubMention", "githubSecurityAlert", "githubBranchCheck", "linearMention", "botMessage", "slackMessage", "slackMention", "watch"];
+/// The kinds that wake on what the bot's Slack app is sent: a direct message, and a mention in a channel.
+pub const SLACK_KINDS: [&str; 2] = ["slackMessage", "slackMention"];
 /// Wakes of one duty, from any of its sources, in an hour and in a day.
 pub const WAKES_PER_HOUR: usize = 6;
 pub const WAKES_PER_DAY: usize = 48;
@@ -225,7 +230,7 @@ impl BotSource {
     /// for mentions, alerts and messages; a watch and a branch's checks wake
     /// on what changed since the first read.
     pub fn only_after_start(&self) -> bool {
-        matches!(self.kind.as_str(), "githubMention" | "githubSecurityAlert" | "linearMention" | "botMessage")
+        matches!(self.kind.as_str(), "githubMention" | "githubSecurityAlert" | "linearMention" | "botMessage" | "slackMessage" | "slackMention")
     }
 
     /// What saving refuses.
@@ -262,6 +267,8 @@ impl BotSource {
             "githubBranchCheck" => format!("a check failed on {} in {}", self.text(&self.fields.branch), self.repo()),
             "linearMention" => format!("@{} mentioned in Linear", self.handle()),
             "botMessage" => "a message from another bot".into(),
+            "slackMessage" => "a Slack direct message to the bot".into(),
+            "slackMention" => "the bot mentioned in Slack".into(),
             _ => "a change it watches".into(),
         }
     }
@@ -391,6 +398,10 @@ pub fn read(automation: &Automation, source: &BotSource, first: bool, since: Opt
         "botMessage" => {
             let owner = super::duties::owner(automation).map(|owner| owner.id).ok_or_else(|| plain("The duty names no bot."))?;
             Ok(messages_for(&owner, source).map_err(|error| plain(format!("{error:#}")))?.into())
+        }
+        "slackMessage" | "slackMention" => {
+            let owner = super::duties::owner(automation).map(|owner| owner.id).ok_or_else(|| plain("The duty names no bot."))?;
+            Ok(slack_events_for(&owner, &source.kind).map_err(|error| plain(format!("{error:#}")))?.into())
         }
         _ => watch(automation, source).map(|event| vec![event].into()),
     }
@@ -802,13 +813,18 @@ struct Waiting {
 /// The bot's duties that are on and wait for messages. One whose record cannot
 /// be read is taken to have seen nothing, so nothing it might want goes.
 fn waiting(bot_id: &str) -> Vec<Waiting> {
+    waiting_on(bot_id, &["botMessage"])
+}
+
+/// The bot's duties that are on and wake on one of `kinds`, as [`waiting`] reads them.
+fn waiting_on(bot_id: &str, kinds: &[&str]) -> Vec<Waiting> {
     super::duties::duties_of(bot_id)
         .unwrap_or_default()
         .into_iter()
         .filter(|duty| duty.enabled)
         .filter_map(|duty| {
             let Some(crate::automations::sources::AutomationEventSource::Bot(source)) = duty.event_trigger.map(|trigger| trigger.source) else { return None };
-            (source.kind == "botMessage").then_some(())?;
+            kinds.contains(&source.kind.as_str()).then_some(())?;
             let seen = match crate::automations::sources::load_seen(&duty.id) {
                 // Not started yet: what is left before it starts is never news to it.
                 Ok(Some(seen)) if seen.initialized => seen,
@@ -927,15 +943,194 @@ pub fn post(sink: &dyn crate::sink::EventSink, from: &Bot, to: &Bot, kind: Messa
     Ok((message, waits))
 }
 
-/// A deleted bot's messages go with it.
+/// A deleted bot's messages, and the Slack events kept for it, go with it.
+/// Both go whatever the other comes to; the first failure is said.
 pub fn forget_bot(bot_id: &str) -> Result<()> {
-    let _lock = INBOX_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let mut inbox = read_inbox()?;
-    let gone = [inbox.bots.remove(bot_id).is_some(), inbox.sent.remove(bot_id).is_some()];
-    if gone.contains(&true) {
-        write_inbox(&inbox)?;
+    let messages = (|| -> Result<()> {
+        let _lock = INBOX_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut inbox = read_inbox()?;
+        let gone = [inbox.bots.remove(bot_id).is_some(), inbox.sent.remove(bot_id).is_some()];
+        if gone.contains(&true) {
+            write_inbox(&inbox)?;
+        }
+        Ok(())
+    })();
+    let slack = (|| -> Result<()> {
+        let _lock = SLACK_INBOX_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut inbox = read_slack_inbox()?;
+        if inbox.bots.remove(bot_id).is_some() {
+            write_slack_inbox(&inbox)?;
+        }
+        Ok(())
+    })();
+    messages.and(slack)
+}
+
+// ------------------------------------------------------------------ what the bot's Slack app is sent
+
+/// A direct message to the bot's Slack app, or a mention of it in a channel, kept for its duties in
+/// `bot-slack-events.json`. Never a token: only where it was sent, by whom, when, and its text capped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackEvent {
+    /// `slackMessage` or `slackMention`.
+    pub kind: String,
+    /// Slack's channel id (a direct message's too).
+    pub channel: String,
+    /// Slack's user id of who wrote it.
+    pub user: String,
+    /// The message's `ts`: with its channel, what it is known by.
+    pub ts: String,
+    pub text: String,
+    /// When the app took it in.
+    pub received_at: String,
+    #[serde(flatten, default)]
+    pub unknown: BTreeMap<String, Value>,
+}
+
+/// What one Slack message `slack::incoming` took is to a duty: a direct message or a mention, from a person. Another
+/// app's post, the app's own, and a sender Slack says is a bot are none; nor is a button press.
+pub fn slack_event(message: &super::chat_apps::Incoming) -> Option<SlackEvent> {
+    let super::chat_apps::Incoming::Message { chat, direct, message: ts, sender, text, .. } = message else { return None };
+    if sender.automated || sender.id.is_empty() || chat.is_empty() || ts.is_empty() {
+        return None;
+    }
+    Some(SlackEvent {
+        kind: if *direct { "slackMessage" } else { "slackMention" }.into(),
+        channel: chat.clone(),
+        user: sender.id.clone(),
+        ts: ts.clone(),
+        text: capped(text, BODY_CHARS),
+        received_at: crate::store::index::now(),
+        unknown: BTreeMap::new(),
+    })
+}
+
+/// What a Slack event is known by in a duty's seen record: its channel and its `ts`.
+pub fn slack_key(event: &SlackEvent) -> String {
+    format!("slack:{}:{}", event.channel, event.ts)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SlackInbox {
+    /// By the bot's id; an entry this build cannot read is kept as it is.
+    #[serde(default)]
+    bots: BTreeMap<String, Vec<Value>>,
+    #[serde(flatten, default)]
+    unknown: BTreeMap<String, Value>,
+}
+
+static SLACK_INBOX_LOCK: Mutex<()> = Mutex::new(());
+
+fn slack_inbox_path() -> Result<PathBuf> {
+    Ok(crate::store::root()?.join("bot-slack-events.json"))
+}
+
+fn read_slack_inbox() -> Result<SlackInbox> {
+    let path = slack_inbox_path()?;
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > INBOX_READ_LIMIT) {
+        bail!("{} is larger than {} MB and is not read", path.display(), INBOX_READ_LIMIT / 1024 / 1024);
+    }
+    Ok(crate::store::read_json::<SlackInbox>(&path)?.unwrap_or_default())
+}
+
+fn write_slack_inbox(inbox: &SlackInbox) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(inbox)?;
+    if bytes.len() > INBOX_WRITE_LIMIT {
+        return Err(refused("The bots' Slack events file is full."));
+    }
+    crate::store::write_atomic(&slack_inbox_path()?, &bytes)
+}
+
+/// The Slack events kept for bot `bot_id`, oldest first; those this build cannot read are not among them.
+pub fn slack_events(bot_id: &str) -> Result<Vec<SlackEvent>> {
+    Ok(read_slack_inbox()?.bots.get(bot_id).into_iter().flatten().filter_map(|value| serde_json::from_value(value.clone()).ok()).collect())
+}
+
+/// The bot's kept Slack events of `kind`, newest first, as a read gives them.
+fn slack_events_for(bot_id: &str, kind: &str) -> Result<Vec<BotEvent>> {
+    let mut list = slack_events(bot_id)?;
+    list.retain(|event| event.kind == kind);
+    Ok(list
+        .into_iter()
+        .rev()
+        .take(READ_EVENTS)
+        .map(|event| BotEvent {
+            key: slack_key(&event),
+            at: Some(event.received_at.clone()),
+            kind: event.kind.clone(),
+            summary: one_line(&if event.kind == "slackMessage" { "A direct message to the bot in Slack".to_owned() } else { format!("The bot was mentioned in Slack channel {}", event.channel) }),
+            by: one_line(&format!("Slack user {}", event.user)),
+            body: capped(&event.text, BODY_CHARS),
+            ..BotEvent::default()
+        })
+        .collect())
+}
+
+/// Whether some duty waiting for Slack has still to read `event`: one of its kind, that has not seen it, and that
+/// started before it came.
+fn slack_needed(event: &SlackEvent, waiting: &[Waiting]) -> bool {
+    let at = DateTime::parse_from_rfc3339(&event.received_at).ok().map(|at| at.with_timezone(&Utc));
+    waiting.iter().any(|duty| {
+        let started = duty.seen.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc));
+        duty.source.kind == event.kind && !duty.seen.events.contains_key(&slack_key(event)) && started.is_none_or(|started| at.is_some_and(|at| at >= started))
+    })
+}
+
+/// Let go of the Slack events kept for `bot_id` that no duty of it may still wake on. Whether anything went.
+fn release_slack_in(inbox: &mut SlackInbox, bot_id: &str, waiting: &[Waiting]) -> bool {
+    let Some(list) = inbox.bots.get_mut(bot_id) else { return false };
+    let before = list.len();
+    list.retain(|value| serde_json::from_value::<SlackEvent>(value.clone()).map_or(true, |event| slack_needed(&event, waiting)));
+    let changed = list.len() != before;
+    if list.is_empty() {
+        inbox.bots.remove(bot_id);
+    }
+    changed
+}
+
+/// Once its duties have read them, the Slack events kept for `bot_id` go.
+pub fn release_slack(bot_id: &str) -> Result<()> {
+    let waiting = waiting_on(bot_id, &SLACK_KINDS);
+    let _lock = SLACK_INBOX_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut inbox = read_slack_inbox()?;
+    if release_slack_in(&mut inbox, bot_id, &waiting) {
+        write_slack_inbox(&inbox)?;
     }
     Ok(())
+}
+
+/// Keep `event` for bot `bot_id`'s duties, and whether it was kept: only when a duty of its kind that has started
+/// waits for it, and once (Slack sends an event again when it was not acknowledged in time). As with messages between
+/// bots, one still unread is never let go to make room: when [`INBOX_PER_BOT`] (or [`INBOX_BYTES_PER_BOT`]) wait
+/// unread for one bot, or the file is full, the new one is refused.
+pub fn note_slack(bot_id: &str, event: SlackEvent) -> Result<bool> {
+    let waiting = waiting_on(bot_id, &SLACK_KINDS);
+    let _lock = SLACK_INBOX_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut inbox = read_slack_inbox()?;
+    let released = release_slack_in(&mut inbox, bot_id, &waiting);
+    if !slack_needed(&event, &waiting) {
+        // What no duty waits for any more (one switched off or removed) goes now, text and all.
+        if released {
+            write_slack_inbox(&inbox)?;
+        }
+        return Ok(false);
+    }
+    let known = |value: &Value| serde_json::from_value::<SlackEvent>(value.clone()).is_ok_and(|kept| kept.kind == event.kind && slack_key(&kept) == slack_key(&event));
+    if inbox.bots.get(bot_id).is_some_and(|list| list.iter().any(known)) {
+        return Ok(false);
+    }
+    if !inbox.bots.contains_key(bot_id) && inbox.bots.len() >= INBOX_BOTS {
+        return Err(refused("Too many bots have Slack events waiting."));
+    }
+    let list = inbox.bots.entry(bot_id.to_owned()).or_default();
+    list.push(serde_json::to_value(&event)?);
+    let bytes: usize = list.iter().map(|value| value.to_string().len()).sum();
+    if list.len() > INBOX_PER_BOT || bytes > INBOX_BYTES_PER_BOT {
+        return Err(refused(format!("{} Slack events wait that the bot's duties have not read yet, the most one bot keeps.", list.len() - 1)));
+    }
+    write_slack_inbox(&inbox)?;
+    Ok(true)
 }
 
 /// How many times the work of a session stands from a person: the hops of the
@@ -1012,6 +1207,10 @@ pub fn event_prompt(template: &str, event: &BotEvent) -> String {
 #[cfg(all(test, unix))]
 #[path = "wakes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "slack_wakes_tests.rs"]
+mod slack_tests;
 
 #[cfg(test)]
 mod agent_pool_tests {

@@ -29,13 +29,13 @@ let lastView: DutiesView = "list";
 
 /**
  * What wakes a bot, as the "Add a duty" tiles offer it (PRO-472). Each ready one opens the editor on its source;
- * Slack, Telegram or WhatsApp and webhooks need a connector, which comes with the channel tickets.
+ * Telegram or WhatsApp and webhooks need a connector, which comes with the channel tickets.
  */
 const WAKES: { label: string; note: string; icon: typeof CalendarClock; group: WakeGroup | null }[] = [
   { label: "A schedule", note: "daily, hourly, cron", icon: CalendarClock, group: "schedule" },
   { label: "GitHub", note: "PR, check, alert, mention", icon: Github, group: "github" },
   { label: "Linear", note: "issue, comment, mention", icon: CircleDot, group: "linear" },
-  { label: "Slack", note: "message, mention, reaction", icon: Hash, group: null },
+  { label: "Slack", note: "direct message, mention", icon: Hash, group: "slack" },
   { label: "Telegram or WhatsApp", note: "a message to this bot", icon: Send, group: null },
   { label: "A webhook", note: "any service that can POST", icon: Link, group: null },
   { label: "Another bot", note: "handoff, question, status", icon: Users, group: "bot" },
@@ -46,7 +46,7 @@ const WAKES: { label: string; note: string; icon: typeof CalendarClock; group: W
 export function wakeIcon(duty: Automation): typeof CalendarClock {
   const wake = wakeOf(duty);
   if (!wake) return CalendarClock;
-  return { github: Github, linear: CircleDot, bot: Users, watch: Hourglass, unknown: Zap }[wakeFamily(wake.source)];
+  return { github: Github, linear: CircleDot, slack: Hash, bot: Users, watch: Hourglass, unknown: Zap }[wakeFamily(wake.source)];
 }
 
 /** The bot's duty settings and notes, read again whenever its duties or their runs change. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCommitAndPushPrompt, buildCreatePrPrompt, buildPullLatestPrompt, githubCompareUrl } from "./gitPrompts";
+import { buildCommitAndPushPrompt, buildCreatePrPrompt, buildPullLatestPrompt, githubCompareUrl, gitlabNewMergeRequestUrl } from "./gitPrompts";
 
 describe("gitPrompts (PRO-253)", () => {
   it("builds a Create PR prompt with commit, push -u, diff review, <80 char title, <=5 sentences, and PR template guidance", () => {
@@ -60,5 +60,26 @@ describe("gitPrompts (PRO-253)", () => {
       "https://github.enterprise.local/team/repo/compare/main...topic?expand=1",
     );
     expect(githubCompareUrl("/local/repo.git", "main", "topic")).toBeNull();
+  });
+});
+
+describe("GitLab's new merge request link", () => {
+  it("keeps the whole project path, nested groups too, from HTTPS and SSH remotes", () => {
+    expect(gitlabNewMergeRequestUrl("https://gitlab.com/acme/app.git", "raccoon/fix-bug")).toBe(
+      "https://gitlab.com/acme/app/-/merge_requests/new?merge_request[source_branch]=raccoon/fix-bug",
+    );
+    expect(gitlabNewMergeRequestUrl("git@gitlab.example.com:acme/platform/app.git", "feat/a b")).toBe(
+      "https://gitlab.example.com/acme/platform/app/-/merge_requests/new?merge_request[source_branch]=feat/a%20b",
+    );
+    expect(gitlabNewMergeRequestUrl("ssh://git@gitlab.example.com/team/sub/repo.git", "topic")).toBe(
+      "https://gitlab.example.com/team/sub/repo/-/merge_requests/new?merge_request[source_branch]=topic",
+    );
+  });
+
+  it("builds nothing without a project path or a branch", () => {
+    expect(gitlabNewMergeRequestUrl("/local/repo.git", "topic")).toBeNull();
+    expect(gitlabNewMergeRequestUrl("https://gitlab.com/app.git", "topic")).toBeNull();
+    expect(gitlabNewMergeRequestUrl("https://gitlab.com/acme/app.git", " ")).toBeNull();
+    expect(gitlabNewMergeRequestUrl(null, "topic")).toBeNull();
   });
 });

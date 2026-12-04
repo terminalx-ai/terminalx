@@ -15,7 +15,7 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 afterEach(cleanup);
 const now = Date.parse("2026-10-18T12:00:00Z");
-const issue: Issue = { provider: "github", id: "571", identifier: "#571", number: 571, title: "Work chip", url: "https://github.com/acme/widgets/issues/571", state: "OPEN", stateType: "open", updatedAt: "2026-10-18T12:00:00Z", labels: [] };
+const issue = { provider: "github", id: "571", identifier: "#571", number: 571, title: "Work chip", url: "https://github.com/acme/widgets/issues/571", state: "OPEN", stateType: "open", updatedAt: "2026-10-18T12:00:00Z", labels: [] } satisfies Issue;
 const author = cloudSessionKey("org", "ws", "author");
 function pipeline(cloud = true): IssuePipeline {
   return { id: "p", projectPath: cloud ? "cloud:org:github.com/acme/widgets" : "/repo", issue, branch: "fix", author: { sessionId: cloud ? author : "author", tabId: "t" }, cloud, autoMerge: false, stopped: false, stage: "work", state: "working", round: 0, maxRounds: 3, securityAreas: [], events: [], created: "", modified: "" };

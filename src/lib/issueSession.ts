@@ -23,7 +23,7 @@ export function issuePrompt(issue: Issue & { description?: string }, comments?: 
   const text = (thread && issue.description != null ? issue.description : issue.body)?.trim();
   const body = text ? `\n\n${text}` : "";
   const discussion = thread?.comments.length ? `\n\n${discussionForPrompt(thread.comments, issue.url, undefined, thread.omitted)}` : "";
-  const provider = issue.provider === "github" ? "GitHub" : "Linear";
+  const provider = issue.provider === "github" ? "GitHub" : issue.provider === "jira" ? "Jira" : "Linear";
   return `Work on ${provider} issue ${issue.identifier}: ${issue.title}${body}${discussion}\n\nIssue link: ${issue.url}\nWhen done, summarise what changed.`;
 }
 

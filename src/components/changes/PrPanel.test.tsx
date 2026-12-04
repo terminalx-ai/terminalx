@@ -1100,3 +1100,80 @@ it("says the branches to choose a base from could not be read, and reads them ag
   expect(await screen.findByRole("option", { name: "release" })).toBeTruthy();
   expect(screen.queryByText(/Couldn’t read the branches/)).toBeNull();
 });
+
+describe("a GitLab project", () => {
+  const mr: PullRequest = { ...openPr, url: "https://gitlab.example.test/acme/app/-/merge_requests/63", mergeQueueEnabled: true, mergeState: "BLOCKED" };
+  const called = (command: string) => mocks.invoke.mock.calls.some(([name]) => name === command);
+
+  it.each([false, true])("says merge request and leaves out reviews, the conversation, stacks and the merge queue (inline=%s)", async (inline) => {
+    panelBackend(() => mr);
+    render(<PrPanel cwd={cwd} branch={followup.head} active busy={false} inline={inline} forge="gitlab" />);
+    await screen.findByText(mr.title);
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: "Add to merge queue" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /centre tab/ })).toBeNull();
+    for (const command of ["pr_conversation", "pr_review_threads", "pr_stack"]) expect(called(command), command).toBe(false);
+    if (inline) expect(screen.getByRole("button", { name: `Open #${mr.number} on GitLab` })).toBeTruthy();
+    else {
+      expect(screen.getByRole("button", { name: "Refresh merge requests" })).toBeTruthy();
+      expect(document.body.textContent).toContain("Open · gitlab.example.test/acme/app");
+      expect(document.body.textContent).not.toContain("merge_requests");
+    }
+  });
+
+  it("offers to create a merge request where GitHub offers a pull request", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "gh_available") return true;
+      if (command === "gh_connection_status") return { state: "connected", details: null };
+      if (command === "git_has_remote") return true;
+      if (command === "work_status") return workStatus("third-branch", 1);
+      if (command === "pr_list") return [];
+      throw Error(command);
+    });
+    render(<PrPanel cwd={cwd} branch="third-branch" active busy={false} forge="gitlab" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create merge request" }));
+    expect(screen.getByRole("textbox", { name: "Merge request title" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create pull request" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Draft" })).toBeNull();
+  });
+
+  it.each([
+    [{ state: "signed_out", details: "Sign in to GitLab with glab auth login. 401 Unauthorized", hostname: "gitlab.example.test" }, "Sign in to GitLab to see merge requests"],
+    [{ state: "missing", details: null, hostname: "" }, "Install GitLab CLI"],
+  ])("asks for glab and its sign-in, not GitHub's, when glab cannot read GitLab (%#)", async (connection, heading) => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "gh_connection_status") return connection;
+      if (command === "git_has_remote") return true;
+      throw Error(command);
+    });
+    render(<PrPanel cwd={cwd} branch="third-branch" active busy={false} forge="gitlabUnavailable" />);
+    expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "GitLab connection" }).textContent).toContain("glab auth login");
+    expect(screen.queryByRole("region", { name: "GitHub connection" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect GitHub" })).toBeNull();
+    const checks = mocks.invoke.mock.calls.filter(([command]) => command === "gh_connection_status").length;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === "gh_connection_status").length).toBeGreaterThan(checks));
+    expect(called("gh_login_start")).toBe(false);
+  });
+
+  it("says what blocks a merge request in GitLab's words, and GitHub's pull requests stay as they were", () => {
+    expect(mergeReadiness({ ...openPr, mergeState: "BLOCKED", mergeBlockedBy: "discussions not resolved" })).toEqual({ ok: false, label: "Blocked: discussions not resolved" });
+    expect(mergeReadiness({ ...openPr, mergeState: "BLOCKED" })).toEqual({ ok: false, label: "Blocked" });
+  });
+
+  it("reads no GitHub reviews or conversation for a merge request while the project check is pending", async () => {
+    panelBackend(() => ({ ...mr, mergeQueueEnabled: false }));
+    render(<PrPanel cwd={cwd} branch={followup.head} active busy={false} />);
+    await screen.findByText(mr.title);
+    await act(async () => {});
+    for (const command of ["pr_conversation", "pr_review_threads"]) expect(called(command), command).toBe(false);
+  });
+
+  it("offers no Mark ready or Draft, which only GitHub has here", async () => {
+    panelBackend(() => ({ ...mr, mergeQueueEnabled: false, isDraft: true }));
+    render(<PrPanel cwd={cwd} branch={followup.head} active busy={false} forge="gitlab" />);
+    await screen.findByText(mr.title);
+    expect(screen.queryByRole("button", { name: "Mark ready" })).toBeNull();
+  });
+});

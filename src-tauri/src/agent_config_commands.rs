@@ -31,6 +31,76 @@ pub async fn set_agent_executable(harness: String, path: Option<String>) -> CmdR
     blocking(move || crate::harness::executables::set(&harness, path.as_deref())).await
 }
 
+// ------------------------------------------------------------------ custom ACP agents
+
+/// The ACP agents the person added in Settings → Agents, each with whether
+/// the person approved it as it is now.
+#[tauri::command]
+pub async fn custom_agents() -> CmdResult<Vec<crate::harness::custom::Listed>> {
+    blocking(|| Ok(crate::harness::custom::listed(&crate::store::settings::load()))).await
+}
+
+/// Add an ACP agent, or change or approve again the one with `agent.id`. It
+/// is checked, then shown in a native dialog with its program, arguments and
+/// variable names, and with their values too when it is an entry from the
+/// settings file that no approval covers; only when the person approves is it saved, and its
+/// digest recorded in the app's approval file (`harness::custom`). This is
+/// the only place that records an approval. `None`: they did not approve,
+/// and nothing was saved.
+#[tauri::command]
+pub async fn custom_agent_save(app: tauri::AppHandle, agent: crate::harness::custom::Draft) -> CmdResult<Option<crate::store::settings::CustomAgent>> {
+    let draft = agent.clone();
+    let (checked, show_values) = blocking(move || {
+        let settings = crate::store::settings::load();
+        if !settings.experimental.custom_agents {
+            return Err("Turn on Custom ACP agents in Settings → Experimental first.".to_owned());
+        }
+        // Approving an entry already in the settings file that no approval
+        // covers: the person may never have seen its values, so they are shown.
+        let show_values = draft.id.as_deref().is_some_and(|id| crate::harness::custom::needs_values(&settings, id));
+        crate::harness::custom::validate(&draft, &settings.agents.custom).map(|checked| (checked, show_values))
+    }).await?;
+    let editing = agent.id.is_some();
+    let title = if editing { "Approve the changed agent" } else { "Approve a new agent" };
+    let message = crate::harness::custom::consent_message(&checked, editing);
+    let revealed = show_values.then(|| crate::harness::custom::consent_with_values(&checked, editing));
+    let answer = crate::commands::cloud_control_question_with_details(app, title.into(), message, revealed, "Approve and save".into()).await;
+    if !matches!(answer, crate::cloud_control::Answer::Accepted) {
+        return Ok(None);
+    }
+    blocking(move || {
+        let mut settings = crate::store::settings::load();
+        if !settings.experimental.custom_agents {
+            return Err("Custom ACP agents were turned off; nothing was saved.".to_owned());
+        }
+        // Checked again against the agents saved now: what is saved is exactly what was approved.
+        let saved = crate::harness::custom::validate(&agent, &settings.agents.custom)?;
+        if saved != checked {
+            return Err("The agents changed while you were approving; nothing was saved. Try again.".to_owned());
+        }
+        match settings.agents.custom.iter_mut().find(|existing| existing.id == saved.id) {
+            Some(existing) => *existing = saved.clone(),
+            None => settings.agents.custom.push(saved.clone()),
+        }
+        // The approval first: if its file cannot be written, nothing is saved.
+        crate::harness::custom::record_approval(&saved, &settings.agents.custom).map_err(|error| format!("{error:#}"))?;
+        crate::store::settings::save(&settings).map_err(|error| format!("{error:#}"))?;
+        Ok(Some(saved))
+    }).await
+}
+
+/// Remove the ACP agent `id`. A tab on it no longer starts.
+#[tauri::command]
+pub async fn custom_agent_remove(id: String) -> CmdResult<()> {
+    blocking(move || {
+        let mut settings = crate::store::settings::load();
+        settings.agents.custom.retain(|agent| agent.id != id);
+        // The approval goes first: an agent left in the file without one does not start.
+        crate::harness::custom::forget_approval(&id, &settings.agents.custom).map_err(|error| format!("{error:#}"))?;
+        crate::store::settings::save(&settings).map_err(|error| format!("{error:#}"))
+    }).await
+}
+
 // ------------------------------------------------------------------ settings files
 
 /// An agent's own settings file, as its row shows it.

@@ -9,7 +9,7 @@ import { addTab, getSessionStore, openWelcome, reopenTab, selectSession } from "
 import { activatePeer, agentTabsOf, endPeer, isShellPeer, noteClosed, offerUndoFor, offersUndo, openPeer, openRowTab, peerIsLive, peerPaneId, peerShell, peerStatus, sessionOfPeer, workspaceRow, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { forgetCloseUndoFor } from "@/lib/closeUndo";
 import { isByHand } from "@/lib/tabFront";
-import { closedTabsOf, dropClosedTab, forgetClosed, getTabState, moveToPane, panesOf, moveKey, refreshTabState, rememberClosed, saveTabLayout, settleLayout, tabKey, type ClosedHere, type TabStore } from "@/lib/tabLayouts";
+import { closedTabsOf, dropClosedTab, forgetClosed, getTabState, moveToPane, newPaneId, nextPaneId, panesOf, moveKey, refreshTabState, rememberClosed, saveTabLayout, settleLayout, tabKey, type ClosedHere, type TabStore } from "@/lib/tabLayouts";
 import { startTabAgent } from "@/lib/tabViews";
 import { openTerminal, type SelectedSessionTab } from "@/lib/terminal";
 
@@ -100,8 +100,8 @@ export function moveTab(row: TabRow, tab: PeerTab, to: number) {
   arrange(row, {}, moveKey(keys, tab.key, target));
 }
 
-/** Split or transfer a tab using the full workspace row, even from a pane menu. */
-export function moveTabToPane(row: TabRow, tab: PeerTab, target: "left" | "right", selected: SelectedSessionTab | null = null) {
+/** Split or transfer a tab using the full workspace row, even from a pane menu. A pane `target` names that is not open yet opens at the right. */
+export function moveTabToPane(row: TabRow, tab: PeerTab, target: string, selected: SelectedSessionTab | null = null) {
   const now = fresh(row);
   const layout = moveToPane(now.layout, now.tabs.map((peer) => peer.key), tab.key, target, selected ? tabKey(selected.kind, selected.id) : null);
   if (layout === now.layout) return;
@@ -110,8 +110,15 @@ export function moveTabToPane(row: TabRow, tab: PeerTab, target: "left" | "right
   else openPeer(now.session.id, tab);
 }
 
-export function otherPane(row: TabRow, tab: PeerTab): "left" | "right" {
-  return panesOf(row.layout, row.tabs.map((peer) => peer.key)).find((pane) => pane.tabs.includes(tab.key))?.id === "right" ? "left" : "right";
+/** The pane after the tab's own, in turn; a new one at the right while there is one pane. Null when there is nowhere to go. */
+export function nextPane(row: TabRow, tab: PeerTab): string | null {
+  return nextPaneId(panesOf(row.layout, row.tabs.map((peer) => peer.key)), tab.key);
+}
+
+/** A new pane at the right for `tab`, while there are fewer than the most panes. */
+export function moveTabToNewPane(row: TabRow, tab: PeerTab, selected: SelectedSessionTab | null = null) {
+  const id = newPaneId(panesOf(row.layout, row.tabs.map((peer) => peer.key)));
+  if (id) moveTabToPane(row, tab, id, selected);
 }
 
 export type TabMove = "left" | "right" | "start" | "end";

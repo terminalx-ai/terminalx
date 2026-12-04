@@ -644,6 +644,25 @@ pub struct AgentSettings {
     /// the PATH (`binpath`). Each path was checked with `--version` when it
     /// was chosen; one that is gone since is not stood in for.
     pub executables: std::collections::BTreeMap<String, String>,
+    /// Agents the person added in Settings → Agents that speak ACP, as
+    /// Cursor's does, each run from its own program. Offered while
+    /// Settings → Experimental → Custom ACP agents is on.
+    pub custom: Vec<CustomAgent>,
+}
+
+/// An agent the person added: the program that speaks ACP and what it is
+/// given. Whether the person approved it is not kept here but in an
+/// app-owned file (`harness::custom`), so editing this file never approves one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomAgent {
+    /// `acp:` and a slug of the name.
+    pub id: String,
+    pub name: String,
+    /// The program's absolute path.
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The idle limits the settings control offers; 0 is "never".
@@ -698,6 +717,7 @@ impl Default for AgentSettings {
             claude_output_style: DEFAULT_CLAUDE_OUTPUT_STYLE.to_string(),
             codex_personality: DEFAULT_CODEX_PERSONALITY.to_string(),
             executables: Default::default(),
+            custom: Vec::new(),
         }
     }
 }
@@ -778,6 +798,22 @@ pub struct ExperimentalSettings {
     /// Off, it stays hidden as `harness::HIDDEN_HARNESSES` has it, and a tab
     /// already on it still runs.
     pub opencode: bool,
+    /// Offer Cursor's agent (`cursor-agent`) again: in Settings → Agents, the
+    /// agent pickers and the model picker. Off, it stays hidden as
+    /// `harness::HIDDEN_HARNESSES` has it, and a tab already on it still runs.
+    /// TerminalX does not install it; the person installs and signs in.
+    pub cursor: bool,
+    /// Agents the person adds in Settings → Agents that speak ACP, each run
+    /// from a program they choose and approve. Off, none is offered and a tab
+    /// on one does not start.
+    pub custom_agents: bool,
+    /// Jira Cloud as a read-only issue tracker beside GitHub and Linear: the
+    /// Issues page lists a Jira project's issues and a session can start from
+    /// one. Off, Jira is not offered and its issues are not read.
+    pub jira: bool,
+    /// GitLab merge requests in the side panel for a project whose remote is
+    /// on GitLab. Off, such a project offers local merges only, as before.
+    pub gitlab: bool,
     /// Bots (PRO-459): AI employees with standing roles. Off, the app shows
     /// nothing of them, its bot commands refuse, and `terminalx bots` says
     /// the feature is off.
@@ -789,6 +825,10 @@ pub struct ExperimentalSettings {
     /// to new Claude Code and Codex tabs (PRO-229). Enabled by default.
     #[serde(default = "default_agent_tools_mcp")]
     pub agent_tools_mcp: bool,
+    /// Add four tools to the built-in MCP server that start, prompt, rename and
+    /// archive sessions (`mcp_server::SESSION_TOOLS`), for new tabs. Off by
+    /// default; the agent's permission mode still decides whether they run.
+    pub agent_session_tools_mcp: bool,
     /// Graphite stacks (PRO-259): detect `gt` stacks in the active local workspace
     /// and run `gt stack sync`. Cloud workspaces are unaffected. When off, TerminalX
     /// never runs `gt`.
@@ -803,9 +843,14 @@ impl Default for ExperimentalSettings {
             orchestrator_runs: false,
             local_vm_tasks: false,
             opencode: false,
+            cursor: false,
+            custom_agents: false,
+            jira: false,
+            gitlab: false,
             bots: false,
             matrix_working_indicator: false,
             agent_tools_mcp: true,
+            agent_session_tools_mcp: false,
             graphite_stacks: false,
         }
     }
@@ -1208,13 +1253,16 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"graphiteStacks":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false}));
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);
         assert!(legacy.experimental.agent_tools_mcp);
         let mcp_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentToolsMcp":false}})).unwrap();
         assert!(!mcp_off.experimental.agent_tools_mcp);
+        assert!(!legacy.experimental.agent_session_tools_mcp, "the session tools start off");
+        let session_tools: Settings = serde_json::from_value(serde_json::json!({"experimental":{"agentSessionToolsMcp":true}})).unwrap();
+        assert!(session_tools.experimental.agent_session_tools_mcp && session_tools.experimental.agent_tools_mcp);
         assert!(!legacy.experimental.matrix_working_indicator);
         let matrix: Settings = serde_json::from_value(serde_json::json!({"experimental":{"matrixWorkingIndicator":true}})).unwrap();
         assert!(matrix.experimental.matrix_working_indicator && !matrix.experimental.native_codex);

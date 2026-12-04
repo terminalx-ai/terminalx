@@ -9,7 +9,7 @@ import { cloudWorkers, mine, remoteWorkers, taken, unavailableText, workersByIss
 const now = Date.parse("2026-10-23T10:00:00Z");
 const projectPath = "cloud:org:github.com/acme/api";
 const key = "cloud:org:ws:author";
-const issue: Issue = { provider: "github", id: "12", identifier: "#12", number: 12, title: "Fix", url: "https://github.com/acme/api/issues/12", state: "OPEN", stateType: "open", labels: [], updatedAt: new Date(now).toISOString() };
+const issue = { provider: "github", id: "12", identifier: "#12", number: 12, title: "Fix", url: "https://github.com/acme/api/issues/12", state: "OPEN", stateType: "open", labels: [], updatedAt: new Date(now).toISOString() } satisfies Issue;
 const session: RuntimeSession = { id: "author", projectPath: "/repo", cwd: "/repo", title: "Fix", created: new Date(now).toISOString(), modified: new Date(now).toISOString(), archived: false, pinned: false, tabs: [], issue };
 function world(): CloudWorkInput {
   const catalog = {

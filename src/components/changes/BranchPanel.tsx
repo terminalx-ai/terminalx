@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { agent, api, errorMessage, git, type BranchOverview, type PullRequest } from "@/lib/api";
 import { localGitSource } from "@/lib/gitSource";
 import { useProjectForge } from "@/lib/projectForge";
+import { isGitlab } from "@/lib/forgeWords";
 import { localMergePrompt } from "@/lib/localMerge";
 import { applyEvent } from "@/lib/agentEvents";
 import { openSettle } from "@/lib/dialogs";
@@ -71,7 +72,10 @@ export function BranchPanel({
   const privacy = useDataPrivacy();
   const session = useSessionSelector((s) => (sessionId ? s.sessions.find((item) => item.id === sessionId) : undefined));
   const forge = useProjectForge(session?.projectPath || cwd);
+  // A forge with pull requests (GitHub's, or GitLab's merge requests): its section shows above the branch.
   const github = forge !== "localOnly";
+  // Faces are looked up on GitHub only for a GitHub project.
+  const githubFaces = github && !isGitlab(forge);
   const localOnly = forge === "localOnly";
   const sending = useRef(false);
   const busy = useSessionSelector((s) => s.sessions.some((item) => item.cwd === cwd && item.tabs.some((tab) => turnLive(tab.status))));
@@ -317,7 +321,7 @@ export function BranchPanel({
 
         {!overview.onBase && overview.hasRemote && github && children}
 
-        <BranchGraph overview={overview} baseName={baseName} branch={branch} who={who} github={github} landed={landed} />
+        <BranchGraph overview={overview} baseName={baseName} branch={branch} who={who} github={githubFaces} landed={landed} />
 
         {/* The base moving on blocks nothing until it conflicts, which is the step above. */}
         {!overview.onBase && overview.behind > 0 && step?.kind !== "conflicts" && (

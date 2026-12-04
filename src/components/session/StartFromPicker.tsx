@@ -124,7 +124,7 @@ export function StartFromPicker({
   const prefs = usePrefs();
   const [tab, setTab] = useState<StartFromTab>(initialTab);
   const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState<"github" | "linear">(prefs.issueProvider ?? "github");
+  const [provider, setProvider] = useState<"github" | "linear">(prefs.issueProvider === "linear" ? "linear" : "github");
   const [branches, setBranches] = useState<BranchInfo[]>([]);
   const [issueResult, setIssueResult] = useState<{ key: string; items: Issue[] } | null>(null);
   const [loading, setLoading] = useState(false);

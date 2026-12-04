@@ -16,7 +16,11 @@ fn short(commit: &str) -> &str {
 /// with `issuePrompt` in `src/lib/issueSession.ts`, which the issue page uses.
 pub fn issue_prompt(issue: &crate::issues::Issue) -> String {
     let body = issue.body.as_deref().map(str::trim).filter(|body| !body.is_empty()).map(|body| format!("\n\n{body}")).unwrap_or_default();
-    let provider = if issue.provider == "github" { "GitHub" } else { "Linear" };
+    let provider = match issue.provider.as_str() {
+        "github" => "GitHub",
+        "jira" => "Jira",
+        _ => "Linear",
+    };
     format!("Work on {provider} issue {}: {}{body}\n\nIssue link: {}\nWhen done, summarise what changed.", issue.identifier, issue.title, issue.url)
 }
 
@@ -519,9 +523,12 @@ mod tests {
             updated_at: String::new(),
             body: Some("  Users get logged out.  ".into()),
             team: None,
+            priority_name: None,
         };
         assert_eq!(issue_prompt(&issue), "Work on Linear issue ENG-42: Fix login timeout\n\nUsers get logged out.\n\nIssue link: https://linear.app/acme/issue/ENG-42\nWhen done, summarise what changed.");
         let bare = crate::issues::Issue { provider: "github".into(), identifier: "#7".into(), body: None, url: "u".into(), ..issue };
         assert_eq!(issue_prompt(&bare), "Work on GitHub issue #7: Fix login timeout\n\nIssue link: u\nWhen done, summarise what changed.");
+        let jira = crate::issues::Issue { provider: "jira".into(), identifier: "ENG-42".into(), url: "https://acme.atlassian.net/browse/ENG-42".into(), ..bare };
+        assert_eq!(issue_prompt(&jira), "Work on Jira issue ENG-42: Fix login timeout\n\nIssue link: https://acme.atlassian.net/browse/ENG-42\nWhen done, summarise what changed.");
     }
 }

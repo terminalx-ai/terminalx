@@ -30,6 +30,39 @@
           ],
           "type": "string"
         },
+        "custom": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "approved": {
+                "description": "Not read: approvals are kept outside this file."
+              },
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "command": {
+                "type": "string"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
         "executables": {
           "additionalProperties": {
             "type": "string"
@@ -96,6 +129,10 @@
     "experimental": {
       "additionalProperties": false,
       "properties": {
+        "agentSessionToolsMcp": {
+          "description": "Add four tools to the built-in MCP tools for new tabs: start a session, send a prompt to another session, rename a session and archive sessions. A tab in plan, manual or accept-edits mode still cannot use them.",
+          "type": "boolean"
+        },
         "agentToolsMcp": {
           "description": "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
           "type": "boolean"
@@ -104,8 +141,24 @@
           "description": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
           "type": "boolean"
         },
+        "cursor": {
+          "description": "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
+          "type": "boolean"
+        },
+        "customAgents": {
+          "description": "Add agents that speak ACP in Settings → Agents: a name, the program, its arguments and its variables. Each runs with your permissions, so TerminalX asks you to approve it when you add or change it, and a changed one does not start until you approve it again.",
+          "type": "boolean"
+        },
+        "gitlab": {
+          "description": "Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself. Off, such a project offers local merges only.",
+          "type": "boolean"
+        },
         "graphiteStacks": {
           "description": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
+          "type": "boolean"
+        },
+        "jira": {
+          "description": "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",
           "type": "boolean"
         },
         "localVmTasks": {

@@ -678,6 +678,30 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.opencode" },
   }),
   defineSetting({
+    id: "experimental.cursor", section: "experimental", title: "Cursor",
+    description: "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
+    searchTerms: ["experimental", "cursor", "cursor-agent", "acp", "agent"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.cursor" },
+  }),
+  defineSetting({
+    id: "experimental.customAgents", section: "experimental", title: "Custom ACP agents",
+    description: "Add agents that speak ACP in Settings → Agents: a name, the program, its arguments and its variables. Each runs with your permissions, so TerminalX asks you to approve it when you add or change it, and a changed one does not start until you approve it again.",
+    searchTerms: ["experimental", "custom", "acp", "agent client protocol", "agent", "command"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.customAgents" },
+  }),
+  defineSetting({
+    id: "experimental.jira", section: "experimental", title: "Jira",
+    description: "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",
+    searchTerms: ["experimental", "jira", "atlassian", "issues", "tracker"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.jira" },
+  }),
+  defineSetting({
+    id: "experimental.gitlab", section: "experimental", title: "GitLab",
+    description: "Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself. Off, such a project offers local merges only.",
+    searchTerms: ["experimental", "gitlab", "merge requests", "pull requests", "forge"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.gitlab" },
+  }),
+  defineSetting({
     id: "experimental.localVmTasks", section: "experimental", title: "Local VM tasks",
     description: LOCAL_VM_TASKS_DESCRIPTION,
     searchTerms: ["experimental", "local vm", "vm", "virtual machine", "computer", "desktop", "tasks", "guest", "linux", "macos"], scope: "user",
@@ -700,6 +724,12 @@ export const SETTINGS_ROWS = [
     description: "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
     searchTerms: ["experimental", "mcp", "agent", "tools", "terminalx", "claude", "codex", "progress", "diff"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentToolsMcp" },
+  }),
+  defineSetting({
+    id: "experimental.agentSessionToolsMcp", section: "experimental", title: "Let agents start and prompt sessions",
+    description: "Add four tools to the built-in MCP tools for new tabs: start a session, send a prompt to another session, rename a session and archive sessions. A tab in plan, manual or accept-edits mode still cannot use them.",
+    searchTerms: ["experimental", "mcp", "agent", "tools", "sessions", "start", "prompt", "send", "rename", "archive", "orchestrate"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.agentSessionToolsMcp" },
   }),
   defineSetting({
     id: "experimental.graphiteStacks", section: "experimental", title: "Graphite stacks",
@@ -1051,6 +1081,18 @@ export const SETTINGS_ROWS = [
     description: "Connect Linear with OAuth or a personal API key for Linear issues.",
     searchTerms: ["integrations", "connections", "linear", "oauth"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#linearApiKey" }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.jira", section: "integrations", title: "Jira",
+    description: "Connect a Jira Cloud site with your e-mail and an API token to read its issues. Shown while Settings → Experimental → Jira is on.",
+    searchTerms: ["integrations", "connections", "jira", "atlassian", "api token"], scope: "user",
+    storage: { kind: "system", location: secretStore }, layout: "content",
+  }),
+  defineSetting({
+    id: "integrations.gitlab", section: "integrations", title: "GitLab",
+    description: "Merge requests go through the GitLab CLI (glab) and its sign-in. Shown while Settings → Experimental → GitLab is on.",
+    searchTerms: ["integrations", "connections", "gitlab", "glab", "merge requests"], scope: "user",
+    storage: { kind: "system", location: "GitLab CLI credentials" }, layout: "content",
   }),
   defineSetting({
     id: "integrations.portForwardingOneAtATime", section: "integrations", title: "One workspace at a time",

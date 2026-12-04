@@ -1547,3 +1547,83 @@ describe("a read that fails (3.5)", () => {
     expect(screen.queryByText(/no worktree/)).toBeNull();
   });
 });
+
+describe("Jira on the Issues page", () => {
+  const jiraOn = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, jira: on });
+  const jiraIssue = { ...issues[0], provider: "jira" as const, id: "ENG-42", identifier: "ENG-42", number: 42, url: "https://acme.atlassian.net/browse/ENG-42", state: "In Progress", labels: [], body: undefined, priorityName: "High" };
+  const providers = () => within(screen.getByRole("radiogroup", { name: "Provider" })).queryAllByRole("radio").map((option) => option.textContent);
+  function jiraBackend(connected: boolean) {
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "jira_status") return connected ? { connected: true, site: "https://acme.atlassian.net", email: "kim@example.com", viewer: "Kim" } : { connected: false };
+      if (command === "issues_list" && args?.provider === "jira") return [jiraIssue];
+      if (command === "issue_details" && args?.provider === "jira") return { ...jiraIssue, description: "From Jira.", capabilities: { workflowStates: false, closeReasons: false, priority: false, multiAssignee: false, maxAssignees: 0, readOnly: true } };
+      if (command === "issue_viewer" && args?.provider === "jira") return { id: "acc-1", name: "Kim" };
+      return base(command, args);
+    });
+  }
+
+  beforeEach(() => resetExperimentalSettingsForTests());
+  afterEach(() => resetExperimentalSettingsForTests());
+
+  it("offers Jira in the provider switch only while its switch is on", async () => {
+    jiraOn(false);
+    const off = render(<IssuesView />);
+    await screen.findByText("Fix login timeout");
+    expect(providers()).toEqual(["GitHub", "Linear"]);
+    off.unmount();
+
+    jiraOn(true);
+    render(<IssuesView />);
+    await screen.findByText("Fix login timeout");
+    expect(providers()).toEqual(["GitHub", "Linear", "Jira"]);
+    act(() => jiraOn(false));
+    await waitFor(() => expect(providers()).toEqual(["GitHub", "Linear"]));
+  });
+
+  it("a stored Jira choice lists GitHub while the switch is off, and never asks Jira", async () => {
+    jiraOn(false);
+    jiraBackend(true);
+    setPrefs({ issueProvider: "jira" });
+    render(<IssuesView />);
+    await screen.findByText("Fix login timeout");
+    const asked = invoke.mock.calls.map(([command, args]) => [command, (args as { provider?: string } | undefined)?.provider]);
+    expect(asked.some(([command, provider]) => command === "jira_status" || provider === "jira")).toBe(false);
+    // The choice is kept for when the switch comes back.
+    expect(getPrefs().issueProvider).toBe("jira");
+  });
+
+  it("asks to connect Jira, then for the project, and shows a Jira issue read only with no pipeline", async () => {
+    jiraOn(true);
+    jiraBackend(false);
+    setPrefs({ issueProvider: "jira" });
+    const view = render(<IssuesView />);
+    expect(await screen.findByTestId("connect-jira")).toBeTruthy();
+    view.unmount();
+
+    jiraBackend(true);
+    render(<IssuesView />);
+    expect(await screen.findByTestId("jira-needs-project")).toBeTruthy();
+    expect(invoke.mock.calls.some(([command, args]) => command === "issues_list" && (args as { provider?: string }).provider === "jira")).toBe(false);
+    const key = screen.getByRole("textbox", { name: "Jira project key" });
+    fireEvent.change(key, { target: { value: "eng" } });
+    fireEvent.keyDown(key, { key: "Enter" });
+    fireEvent.click(await screen.findByText("Fix login timeout"));
+    const listed = invoke.mock.calls.filter(([command, args]) => command === "issues_list" && (args as { provider?: string }).provider === "jira");
+    expect((listed.at(-1)![1] as { filter: IssueFilter }).filter.teamId).toBe("ENG");
+
+    await screen.findByText("From Jira.");
+    expect(screen.getByTestId("issue-read-only-state").textContent).toBe("In Progress");
+    expect(within(screen.getByTestId("issue-read-only-state").parentElement!).getByText("High")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
+    expect(screen.queryByText(MERGE_SWITCH)).toBeNull();
+    expect(screen.getByText(/TerminalX reads Jira issues only/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "New issue" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "create_session")).toBe(true));
+    const req = (invoke.mock.calls.find(([command]) => command === "create_session")![1] as { req: { issue: { provider: string; identifier: string } } }).req;
+    expect(req.issue).toMatchObject({ provider: "jira", identifier: "ENG-42" });
+    expect(startPipeline).not.toHaveBeenCalled();
+  });
+});

@@ -117,7 +117,7 @@ describe("a bot's Duties tab (PRO-471, design 23.05)", () => {
     expect(log.some((line) => line?.includes("Queue time on main · told atlas") && line.includes("$0.21"))).toBe(true);
     const tiles = screen.getAllByTestId("duty-wake") as HTMLButtonElement[];
     expect(tiles.map((tile) => [tile.querySelector("span > span")?.textContent, tile.disabled])).toEqual([
-      ["A schedule", false], ["GitHub", false], ["Linear", false], ["Slack", true], ["Telegram or WhatsApp", true], ["A webhook", true], ["Another bot", false], ["Wait until", false],
+      ["A schedule", false], ["GitHub", false], ["Linear", false], ["Slack", false], ["Telegram or WhatsApp", true], ["A webhook", true], ["Another bot", false], ["Wait until", false],
     ]);
   });
 
@@ -400,6 +400,34 @@ describe("duties that wake on an event (PRO-472)", () => {
     fireEvent.click(save);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.anything()));
     expect(savedInput().wake.source).toEqual({ kind: "watch", target: "file", value: "/Users/me/notes.md" });
+  });
+
+  it("adds one that wakes on a Slack direct message, then on a mention in Slack, and lists them", async () => {
+    tab();
+    fireEvent.click(tile("Slack"));
+    const editor = screen.getByTestId("duty-editor");
+    fill(editor);
+    const kinds = within(editor).getByTestId("duty-wake-kind") as HTMLSelectElement;
+    expect(Array.from(kinds.options).map((option) => [option.value, option.textContent])).toEqual([
+      ["slackMessage", "A Slack direct message to the bot"],
+      ["slackMention", "The bot is mentioned in Slack"],
+    ]);
+    expect(kinds.value).toBe("slackMessage");
+    expect(within(editor).getByTestId("duty-wake-untrusted").textContent).toContain("wakes only for people Argus accepts in Slack, as its chat does");
+    expect(within(editor).getByTestId("duty-wake-untrusted").textContent).toContain("can still be untrusted");
+    fireEvent.change(kinds, { target: { value: "slackMention" } });
+    fireEvent.click(within(editor).getByTestId("duty-save"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.anything()));
+    expect(savedInput().wake).toMatchObject({ source: { kind: "slackMention" }, pollIntervalMinutes: 1, maxRunsPerTick: 1 });
+
+    cleanup();
+    const direct = duty("d10", "Answer Slack", { eventTrigger: { source: { kind: "slackMessage" }, pollIntervalMinutes: 1, maxRunsPerTick: 1 } as unknown as Automation["eventTrigger"] });
+    const mentioned = duty("d11", "Answer mentions", { eventTrigger: { source: { kind: "slackMention" }, pollIntervalMinutes: 1, maxRunsPerTick: 1 } as unknown as Automation["eventTrigger"], created: "2026-11-20T14:00:00Z" });
+    mocks.automations = { ...mocks.automations, automations: [direct, mentioned] };
+    render(<BotDuties bot={argus} onOpenSession={() => {}} />);
+    const rows = screen.getAllByTestId("duty-row").map((row) => row.textContent);
+    expect(rows[0]).toContain("Slack · direct message");
+    expect(rows[1]).toContain("Slack · mentioned");
   });
 
   it("switches an event duty back to a schedule", async () => {
