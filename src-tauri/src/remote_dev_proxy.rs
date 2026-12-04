@@ -882,6 +882,95 @@ impl RemoteDevProxyRegistry {
         list
     }
 
+    pub fn list_all(&self) -> Vec<RemotePortMapping> {
+        let mut list: Vec<RemotePortMapping> = self
+            .entries
+            .read()
+            .values()
+            .map(|e| e.mapping.clone())
+            .collect();
+        list.sort_by(|a, b| a.session_id.cmp(&b.session_id).then_with(|| a.id.cmp(&b.id)));
+        list
+    }
+
+    /// Start a local loopback HTTP or SOCKS5 proxy mapping from a typed request payload.
+    pub async fn start_from_input(
+        &self,
+        input: StartRemoteDevProxyInput,
+    ) -> Result<RemotePortMapping, RemoteDevProxyError> {
+        let session_id = input.session_id.trim().to_owned();
+        if session_id.is_empty() {
+            return Err(RemoteDevProxyError::InvalidSshConfig {
+                reason: "session_id must not be empty".into(),
+            });
+        }
+        let remote_host = input.remote_host.trim().to_owned();
+        if remote_host.is_empty() {
+            return Err(RemoteDevProxyError::InvalidSshConfig {
+                reason: "remote_host must not be empty".into(),
+            });
+        }
+        if input.remote_port == 0 {
+            return Err(RemoteDevProxyError::InvalidSshConfig {
+                reason: "remote_port must be non-zero".into(),
+            });
+        }
+
+        let proto_tag = match input.protocol {
+            ProxyProtocol::Http => "http",
+            ProxyProtocol::Socks5 => "socks5",
+        };
+        let id = input
+            .id
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| format!("{session_id}:{proto_tag}:{}", input.remote_port));
+
+        match input.protocol {
+            ProxyProtocol::Http => {
+                let upstream_port = match input.local_upstream_port {
+                    Some(port) if port > 0 => port,
+                    _ => {
+                        return Err(RemoteDevProxyError::InvalidSshConfig {
+                            reason: "local_upstream_port must be a non-zero port for http proxy".into(),
+                        });
+                    }
+                };
+                let upstream = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), upstream_port);
+                self.start_http_mapping(
+                    id,
+                    session_id,
+                    remote_host,
+                    input.remote_port,
+                    upstream,
+                    input.label,
+                )
+                .await
+            }
+            ProxyProtocol::Socks5 => {
+                let mut policy = ProxyTargetPolicy::loopback_only();
+                if let Some(upstream_port) = input.local_upstream_port {
+                    if upstream_port == 0 {
+                        return Err(RemoteDevProxyError::InvalidSshConfig {
+                            reason: "local_upstream_port must be non-zero when provided".into(),
+                        });
+                    }
+                    let upstream = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), upstream_port);
+                    policy = policy.with_port_route(input.remote_port, upstream);
+                }
+                self.start_socks5_mapping(
+                    id,
+                    session_id,
+                    remote_host,
+                    input.remote_port,
+                    policy,
+                    input.label,
+                )
+                .await
+            }
+        }
+    }
+
     /// Run a TCP health check against a registered mapping's local listener and
     /// update its cached state.
     pub async fn check_mapping_health(
@@ -957,6 +1046,61 @@ impl RemoteDevProxyRegistry {
         for entry in entries {
             entry.cancel.cancel();
             let _ = entry.task.await;
+        }
+    }
+}
+
+/// Request payload for starting a local loopback remote dev server proxy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartRemoteDevProxyInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub session_id: String,
+    pub remote_host: String,
+    pub remote_port: u16,
+    pub protocol: ProxyProtocol,
+    #[serde(default)]
+    pub local_upstream_port: Option<u16>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Desktop Tauri IPC commands for managing local loopback remote dev server proxies.
+#[cfg(feature = "desktop")]
+pub mod commands {
+    use super::*;
+
+    #[tauri::command]
+    pub async fn start_remote_dev_proxy(
+        registry: tauri::State<'_, Arc<RemoteDevProxyRegistry>>,
+        input: StartRemoteDevProxyInput,
+    ) -> Result<RemotePortMapping, String> {
+        registry
+            .start_from_input(input)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    #[tauri::command]
+    pub async fn stop_remote_dev_proxy(
+        registry: tauri::State<'_, Arc<RemoteDevProxyRegistry>>,
+        mapping_id: String,
+    ) -> Result<bool, String> {
+        if mapping_id.trim().is_empty() {
+            return Err("mapping_id must not be empty".into());
+        }
+        Ok(registry.remove_mapping(mapping_id.trim()).await)
+    }
+
+    #[tauri::command]
+    pub fn list_remote_dev_proxies(
+        registry: tauri::State<'_, Arc<RemoteDevProxyRegistry>>,
+        session_id: Option<String>,
+    ) -> Vec<RemotePortMapping> {
+        match session_id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+            Some(sid) => registry.list_for_session(&sid),
+            None => registry.list_all(),
         }
     }
 }
@@ -1265,5 +1409,98 @@ mod tests {
             build_ssh_tunnel_args(&bad),
             Err(RemoteDevProxyError::InvalidSshConfig { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn start_from_input_manages_http_and_socks5_lifecycle_and_listing() {
+        let (echo_addr, echo_cancel, echo_task) = spawn_echo_server().await;
+        let registry = RemoteDevProxyRegistry::new();
+
+        // Start an HTTP proxy mapping via typed input (camelCase JSON round-trip)
+        let http_input: StartRemoteDevProxyInput = serde_json::from_str(&format!(
+            r#"{{
+                "sessionId": "sess-1",
+                "remoteHost": "dev-box.internal",
+                "remotePort": 5173,
+                "protocol": "http",
+                "localUpstreamPort": {},
+                "label": "Vite"
+            }}"#,
+            echo_addr.port()
+        ))
+        .unwrap();
+
+        let http_mapping = registry.start_from_input(http_input).await.unwrap();
+        assert_eq!(http_mapping.id, "sess-1:http:5173");
+        assert_eq!(http_mapping.session_id, "sess-1");
+        assert_eq!(http_mapping.protocol, ProxyProtocol::Http);
+        assert!(http_mapping.local_port > 0);
+        assert!(matches!(http_mapping.state, ProxyMappingState::Active { .. }));
+
+        // Start a SOCKS5 mapping for a second session
+        let socks_mapping = registry
+            .start_from_input(StartRemoteDevProxyInput {
+                id: Some("custom-socks".into()),
+                session_id: "sess-2".into(),
+                remote_host: "gpu-box.internal".into(),
+                remote_port: 3000,
+                protocol: ProxyProtocol::Socks5,
+                local_upstream_port: Some(echo_addr.port()),
+                label: Some("SOCKS5".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(socks_mapping.id, "custom-socks");
+        assert_eq!(socks_mapping.protocol, ProxyProtocol::Socks5);
+
+        // list_all returns both sessions sorted; list_for_session scopes accurately
+        let all = registry.list_all();
+        assert_eq!(all.len(), 2);
+        assert_eq!(registry.list_for_session("sess-1").len(), 1);
+        assert_eq!(registry.list_for_session("sess-2").len(), 1);
+
+        // Removing a mapping stops it cleanly
+        assert!(registry.remove_mapping("sess-1:http:5173").await);
+        assert!(!registry.remove_mapping("sess-1:http:5173").await);
+        assert_eq!(registry.list_all().len(), 1);
+
+        // Validation errors are surfaced cleanly
+        let missing_upstream = registry
+            .start_from_input(StartRemoteDevProxyInput {
+                id: None,
+                session_id: "sess-1".into(),
+                remote_host: "dev-box".into(),
+                remote_port: 3000,
+                protocol: ProxyProtocol::Http,
+                local_upstream_port: None,
+                label: None,
+            })
+            .await;
+        assert!(matches!(
+            missing_upstream,
+            Err(RemoteDevProxyError::InvalidSshConfig { .. })
+        ));
+
+        let empty_session = registry
+            .start_from_input(StartRemoteDevProxyInput {
+                id: None,
+                session_id: "   ".into(),
+                remote_host: "dev-box".into(),
+                remote_port: 3000,
+                protocol: ProxyProtocol::Socks5,
+                local_upstream_port: None,
+                label: None,
+            })
+            .await;
+        assert!(matches!(
+            empty_session,
+            Err(RemoteDevProxyError::InvalidSshConfig { .. })
+        ));
+
+        registry.shutdown_all().await;
+        assert!(registry.list_all().is_empty());
+
+        echo_cancel.cancel();
+        let _ = echo_task.await;
     }
 }

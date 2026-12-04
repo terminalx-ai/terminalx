@@ -1,12 +1,15 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
-import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw } from "@/icons";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { ArrowLeft, ArrowRight, Crosshair, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { BrowserPage } from "@/lib/api";
-import { lastFrame, navigateBrowserPage, sendPageInput, setScreencast, subscribeFrames, useBrowser, watchScreencast } from "@/lib/browser";
+import { elementAtPagePoint, lastFrame, navigateBrowserPage, sendPageInput, setScreencast, subscribeFrames, useBrowser, watchScreencast } from "@/lib/browser";
 import { sendBrowserNotesToComposer, type BrowserAnnotation } from "@/lib/browserAnnotations";
 import { insertText, isFocusEscapeKey, keyEvents, keyForPage, mouseEvent, nextClickCount, toPagePoint, viewportEvent, wheelEvent, wheelPixels, modifiersOf, type PageInputEvent } from "@/lib/browserInput";
+import { injectVisualAnnotationIntoComposer, isArtifactPreviewUrl } from "@/lib/remoteDevProxy";
+import type { ElementAnnotationTarget } from "@/lib/reactFiberAnnotator";
+import { VisualAnnotatorOverlay, type VisualAnnotatorOverlayProps } from "@/components/preview/VisualAnnotatorOverlay";
 import { BrowserAnnotationOverlay } from "./BrowserAnnotationOverlay";
 
 const modifiersFrom = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => ({ altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey });
@@ -28,11 +31,28 @@ import type { SessionEntry } from "@/types/session";
  * `compact` is the side panel's: the toolbar keeps to icons and the footer
  * keeps to the title.
  */
-export function BrowserView({ session, page, active, compact }: { session: Pick<SessionEntry, "id">; page: BrowserPage; active: boolean; compact?: boolean }) {
+export function BrowserView({
+  session,
+  page,
+  active,
+  compact,
+  inspectPoint,
+}: {
+  session: Pick<SessionEntry, "id">;
+  page: BrowserPage;
+  active: boolean;
+  compact?: boolean;
+  /** Optional custom React-Fiber point inspector passed to `VisualAnnotatorOverlay`. */
+  inspectPoint?: VisualAnnotatorOverlayProps["inspectPoint"];
+}) {
   const browser = useBrowser();
   const cast = browser.screencast[page.id];
   const [paused, setPaused] = useState(false);
   const [annotating, setAnnotating] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const [artifactUrl, setArtifactUrl] = useState<string | null>(() =>
+    isArtifactPreviewUrl(page.url) ? page.url : null,
+  );
   const [frozenSrc, setFrozenSrc] = useState("");
   const [notes, setNotes] = useState<BrowserAnnotation[]>([]);
   const [sendingNotes, setSendingNotes] = useState(false);
@@ -48,12 +68,18 @@ export function BrowserView({ session, page, active, compact }: { session: Pick<
   const addressRef = useRef<HTMLInputElement>(null);
   /** The page's size in CSS pixels, from the last frame: what preview points scale to. */
   const pageSize = useRef({ width: 0, height: 0 });
-  const live = active && !paused;
+  const effectiveUrl = artifactUrl ?? page.url;
+  const isArtifact = isArtifactPreviewUrl(effectiveUrl);
+  const live = active && !paused && !isArtifact;
 
   // The address bar follows the page unless the reader is typing in it.
   useEffect(() => {
-    if (!editing) setDraft(page.url);
-  }, [page.url, editing]);
+    setArtifactUrl(isArtifactPreviewUrl(page.url) ? page.url : null);
+  }, [page.url]);
+
+  useEffect(() => {
+    if (!editing) setDraft(effectiveUrl);
+  }, [effectiveUrl, editing]);
 
   useEffect(() => (live ? watchScreencast(page.id) : undefined), [live, page.id]);
 
@@ -114,7 +140,7 @@ export function BrowserView({ session, page, active, compact }: { session: Pick<
     if (!img || !size.width) return null;
     return toPagePoint(clientX, clientY, img.getBoundingClientRect(), size);
   };
-  const interactive = live && hasFrame && cast?.state === "live" && !annotating;
+  const interactive = live && hasFrame && cast?.state === "live" && !annotating && !inspecting;
 
   // The page is laid out at this view's size: on resize, and each time a stream starts (a new connection drops the last size).
   const streaming = live && cast?.state === "live";
@@ -247,22 +273,82 @@ export function BrowserView({ session, page, active, compact }: { session: Pick<
     const url = draft.trim();
     setEditing(false);
     if (!url) return;
+    if (isArtifactPreviewUrl(url)) {
+      setArtifactUrl(url);
+      setError(null);
+      return;
+    }
+    setArtifactUrl(null);
     void run("goto", () => navigateBrowserPage(page.id, "goto", url));
     surfaceRef.current?.focus({ preventScroll: true });
   };
 
-  const status = cast?.state === "error" ? cast.message ?? "Preview failed." : paused ? "Preview paused." : cast?.state === "live" ? null : cast?.state === "ended" ? "Preview ended." : "Starting preview…";
+  const status = isArtifact
+    ? null
+    : cast?.state === "error"
+      ? cast.message ?? "Preview failed."
+      : paused
+        ? "Preview paused."
+        : cast?.state === "live"
+          ? null
+          : cast?.state === "ended"
+            ? "Preview ended."
+            : "Starting preview…";
 
   const toggleAnnotate = () => {
     if (annotating) {
       setAnnotating(false);
       return;
     }
+    setInspecting(false);
     const frame = lastFrame(page.id);
     const snapshot = imgRef.current?.src || (frame ? `data:image/jpeg;base64,${frame.data}` : "");
     setFrozenSrc(snapshot);
     setAnnotating(true);
   };
+
+  const toggleInspect = () => {
+    setInspecting((prev) => {
+      const next = !prev;
+      if (next) setAnnotating(false);
+      return next;
+    });
+  };
+
+  const defaultScreencastInspect = useCallback(
+    async (clientX: number, clientY: number): Promise<ElementAnnotationTarget | null> => {
+      const point = pointAt(clientX, clientY);
+      if (!point) return null;
+      const selector = await elementAtPagePoint(page.id, point.x, point.y);
+      if (!selector) return null;
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      return {
+        componentName: null,
+        source: null,
+        ownerStack: [],
+        tagName: selector.split(/[.#[\s:>]/)[0] || "element",
+        selector,
+        ariaRole: null,
+        ariaName: null,
+        textPreview: null,
+        rect: {
+          x: Math.max(0, clientX - (rect?.left ?? 0) - 24),
+          y: Math.max(0, clientY - (rect?.top ?? 0) - 14),
+          width: 48,
+          height: 28,
+        },
+      };
+    },
+    [page.id],
+  );
+
+  const handleEmitVisualAnnotations = useCallback(
+    (promptBlock: string) => {
+      injectVisualAnnotationIntoComposer(session.id, promptBlock);
+      setInspecting(false);
+    },
+    [session.id],
+  );
 
   const sendNotes = async () => {
     if (!notes.length || sendingNotes) return;
@@ -321,6 +407,21 @@ export function BrowserView({ session, page, active, compact }: { session: Pick<
             placeholder="Enter a URL"
           />
         </div>
+        <WithTooltip label="Inspect React components and send annotations to the composer">
+          <Button
+            type="button"
+            variant={inspecting ? "secondary" : "ghost"}
+            size="xs"
+            aria-label="Inspect elements"
+            aria-pressed={inspecting}
+            onClick={toggleInspect}
+            data-testid="browser-inspect-button"
+            className="h-7 shrink-0 gap-1 px-2 text-xs"
+          >
+            <Crosshair className="size-3.5" />
+            <span>Inspect</span>
+          </Button>
+        </WithTooltip>
         <WithTooltip label="Annotate page and send notes to the agent">
           <Button
             type="button"
@@ -375,20 +476,30 @@ export function BrowserView({ session, page, active, compact }: { session: Pick<
         className="relative flex min-h-0 flex-1 items-start justify-center overflow-hidden bg-well/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         data-testid="browser-surface"
       >
-        <PrivacyImage
-          ref={imgRef}
-          alt={page.title ? `Preview of ${page.title}` : "Page preview"}
-          className={cn(
-            // Laid out at this view's size, the page fills it.
-            "h-full w-full select-none object-contain object-top",
-            interactive ? "cursor-default" : "",
-            // Where the keys go: a ring on the page while it has them.
-            focused && interactive && "ring-1 ring-accent/60",
-            !hasFrame && "hidden",
-          )}
-          draggable={false}
-        />
-        {status && !annotating && (
+        {isArtifact ? (
+          <iframe
+            src={effectiveUrl}
+            title={page.title || effectiveUrl}
+            sandbox="allow-scripts"
+            data-testid="artifact-preview-frame"
+            className="h-full w-full border-0 bg-background"
+          />
+        ) : (
+          <PrivacyImage
+            ref={imgRef}
+            alt={page.title ? `Preview of ${page.title}` : "Page preview"}
+            className={cn(
+              // Laid out at this view's size, the page fills it.
+              "h-full w-full select-none object-contain object-top",
+              interactive ? "cursor-default" : "",
+              // Where the keys go: a ring on the page while it has them.
+              focused && interactive && "ring-1 ring-accent/60",
+              !hasFrame && "hidden",
+            )}
+            draggable={false}
+          />
+        )}
+        {status && !annotating && !inspecting && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
             <Globe className="size-6 text-faint" aria-hidden />
             <span>{status}</span>
@@ -402,7 +513,7 @@ export function BrowserView({ session, page, active, compact }: { session: Pick<
         {annotating && (
           <BrowserAnnotationOverlay
             pageId={page.id}
-            pageUrl={page.url}
+            pageUrl={effectiveUrl}
             pageSize={pageSize.current}
             frozenSrc={frozenSrc}
             notes={notes}
@@ -410,6 +521,17 @@ export function BrowserView({ session, page, active, compact }: { session: Pick<
             onSend={sendNotes}
             onExit={() => setAnnotating(false)}
             sending={sendingNotes}
+            compact={compact}
+          />
+        )}
+        {inspecting && (
+          <VisualAnnotatorOverlay
+            active={inspecting}
+            containerRef={surfaceRef}
+            inspectPoint={inspectPoint ?? (isArtifact ? undefined : defaultScreencastInspect)}
+            pageUrl={effectiveUrl}
+            onEmitToPrompt={handleEmitVisualAnnotations}
+            onClose={() => setInspecting(false)}
             compact={compact}
           />
         )}

@@ -532,6 +532,7 @@ pub fn run() {
     builder
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
+        .manage(Arc::new(remote_dev_proxy::RemoteDevProxyRegistry::new()))
         .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
@@ -1648,6 +1649,9 @@ pub fn run() {
             terminal_host::commands::delete_terminal_snapshot,
             artifact_preview::register_artifact_preview,
             artifact_preview::unregister_artifact_preview,
+            remote_dev_proxy::commands::start_remote_dev_proxy,
+            remote_dev_proxy::commands::stop_remote_dev_proxy,
+            remote_dev_proxy::commands::list_remote_dev_proxies,
             resident_agents::commands::list_resident_personas,
             resident_agents::commands::evaluate_resident_rotation,
             resident_agents::commands::next_habit_occurrences,

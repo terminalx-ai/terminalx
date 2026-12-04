@@ -10,6 +10,14 @@ import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { ArchiveRestore, ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageCircleQuestion, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
+import {
+  bootstrapSwarmFromCommand,
+  MAX_SWARM_WORKERS,
+  notifySwarmLaunched,
+  parseSwarmCommand,
+  swarmCommandProblem,
+} from "@/lib/swarmCommand";
+import type { SwarmSnapshot } from "@/lib/swarmClient";
 import { openSettingRow } from "@/lib/settingsLinks";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -218,6 +226,7 @@ export function Composer({
   autoFocus,
   onOpenCodexTab,
   onAppSlashCommand,
+  onSwarmCreated,
   mentionExtras,
   beforeSend,
   mcpStatus,
@@ -390,6 +399,8 @@ export function Composer({
   onOpenCodexTab?: () => void;
   /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
   onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
+  /** Called after `/swarm <goal>` creates a live Swarm via `swarm_create` (PRO-616). */
+  onSwarmCreated?: (snapshot: SwarmSnapshot) => void;
   /** Extra `@` menu sources and linked-directory controls for local agent tabs (PRO-213). */
   mentionExtras?: {
     shells: readonly TerminalPane[];
@@ -642,7 +653,7 @@ export function Composer({
       ? (!!fileSource || !!mentionExtras || mentioning)
       : token.kind === "snippet"
         ? snippets.length > 0
-        : !!onAppSlashCommand || commands.length > 0 || snippets.length > 0 || !!commandList?.note);
+        : !!onAppSlashCommand || !!onSwarmCreated || commands.length > 0 || snippets.length > 0 || !!commandList?.note);
 
   // Reset terminal output drill-down when the `@` token closes or changes.
   useEffect(() => {
@@ -694,6 +705,7 @@ export function Composer({
         commands,
         snippets,
         includeAppCommands: !!onAppSlashCommand,
+        includeSwarmCommand: Boolean(onSwarmCreated || onAppSlashCommand),
         fastEnabled: tab.fastMode === true,
       });
     }
@@ -718,7 +730,7 @@ export function Composer({
       stacked: true,
     }));
     return [...persons, ...baseMentions.map((entry) => (entry.group ? entry : { ...entry, section: "Files" }))];
-  }, [token, tab.harness, tab.fastMode, tab.id, commands, fileHits, fileSource, snippets, onAppSlashCommand, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
+  }, [token, tab.harness, tab.fastMode, tab.id, commands, fileHits, fileSource, snippets, onAppSlashCommand, onSwarmCreated, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -836,6 +848,8 @@ export function Composer({
   // "/goal" with nothing after it was pressed in a Codex chat: it stays, said wrong, until the text changes (PRO-380, 03.20).
   const [emptyGoal, setEmptyGoal] = useState(false);
   const goalMissing = emptyGoal && isEmptyGoal(draft);
+  const [swarmError, setSwarmError] = useState<"empty" | "invalid_workers" | null>(null);
+  const currentSwarmProblem = swarmError ? swarmCommandProblem(draft, !!sendable.length) : null;
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
   const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
   const useRichEditor = richEditorOverride ?? richComposerPref;
@@ -986,6 +1000,28 @@ export function Composer({
         }
       }
     }
+    const parsedSwarm = parseSwarmCommand(text);
+    if (parsedSwarm !== null) {
+      const problem = swarmCommandProblem(text, !!sendable.length);
+      if (problem) {
+        setSwarmError(problem);
+        return;
+      }
+      setSwarmError(null);
+      try {
+        const snapshot = await bootstrapSwarmFromCommand(text, {
+          rootDir: cwd || ".",
+          defaultModel: tab.model || undefined,
+        });
+        notifySwarmLaunched(snapshot);
+        onSwarmCreated?.(snapshot);
+        onDraftChange("");
+        ref.current?.focus({ preventScroll: true });
+      } catch (error) {
+        showError("Couldn't start swarm", error);
+      }
+      return;
+    }
     const goalProblem = goalCommandProblem(text, tab.harness, !!sendable.length, commands);
     if (goalProblem) {
       // Goals are Codex's (#256): a bare "/goal" says nothing to set, and another agent has none to set.
@@ -1100,7 +1136,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, commands, onOpenCodexTab, onAppSlashCommand, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, onSwarmCreated, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
@@ -1363,7 +1399,7 @@ export function Composer({
         className={cn(
           "relative rounded-2xl bg-composer p-2.5 shadow-surface hairline focus-within:ring-1 focus-within:ring-ring/40",
           // An outline: the box's hairline is a box-shadow, which a ring would replace.
-          goalMissing && "outline outline-1 -outline-offset-1 outline-destructive/70 focus-within:ring-0",
+          (goalMissing || currentSwarmProblem) && "outline outline-1 -outline-offset-1 outline-destructive/70 focus-within:ring-0",
           attach.dragging && "ring-2 ring-accent/60",
         )}
         // What stays in the corner of the window (the clean-up indicator) keeps off this box.
@@ -1559,14 +1595,15 @@ export function Composer({
               setDismissedToken(null);
               if (mentionRefused) setMentionRefused(null);
               if (emptyGoal && !isEmptyGoal(next)) setEmptyGoal(false);
+              if (swarmError && !swarmCommandProblem(next, !!sendable.length)) setSwarmError(null);
             }}
             onSelectCaret={setCaret}
             onKeyDown={onKeyDown}
             onPaste={handleBoxPaste}
             placeholder={placeholder}
             disabled={disabled}
-            ariaInvalid={goalMissing || undefined}
-            ariaDescribedBy={goalMissing ? `${tab.id}-goal-missing` : undefined}
+            ariaInvalid={(goalMissing || !!currentSwarmProblem) || undefined}
+            ariaDescribedBy={goalMissing ? `${tab.id}-goal-missing` : currentSwarmProblem ? `${tab.id}-swarm-problem` : undefined}
             spellCheck={textProps.spellCheck}
             autoCorrect={textProps.autoCorrect}
             autoCapitalize={textProps.autoCapitalize}
@@ -1589,12 +1626,13 @@ export function Composer({
               setDismissedToken(null);
               if (mentionRefused) setMentionRefused(null);
               if (emptyGoal && !isEmptyGoal(e.target.value)) setEmptyGoal(false);
+              if (swarmError && !swarmCommandProblem(e.target.value, !!sendable.length)) setSwarmError(null);
             }}
             onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyDown={onKeyDown}
             disabled={disabled}
-            aria-invalid={goalMissing || undefined}
-            aria-describedby={goalMissing ? `${tab.id}-goal-missing` : undefined}
+            aria-invalid={(goalMissing || !!currentSwarmProblem) || undefined}
+            aria-describedby={goalMissing ? `${tab.id}-goal-missing` : currentSwarmProblem ? `${tab.id}-swarm-problem` : undefined}
             rows={1}
             placeholder={placeholder}
             className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
@@ -1952,6 +1990,13 @@ export function Composer({
         <div id={`${tab.id}-goal-missing`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="goal-missing">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           Type a goal after /goal, like “/goal ship saved views with tests”
+        </div>
+      ) : currentSwarmProblem ? (
+        <div id={`${tab.id}-swarm-problem`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="swarm-problem">
+          <CircleAlert aria-hidden className="size-3 shrink-0" />
+          {currentSwarmProblem === "invalid_workers"
+            ? `Worker count must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
+            : "Type a goal after /swarm, like “/swarm build feature X --workers 3”"}
         </div>
       ) : busy && followUps && alternateKeys && !heldReason && !disabled ? (
         // What Return and the other chord do with a follow-up while the agent works (PRO-380, 03.12).

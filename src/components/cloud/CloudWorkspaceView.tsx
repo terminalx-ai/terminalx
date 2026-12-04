@@ -34,6 +34,7 @@ import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { MachineIcon } from "@/components/machines/connectionStatus";
 import type { PairedMachine } from "@/types/machines";
 import { WorkspacePlaceProvider, type MachinePlace } from "./workspacePlace";
+import { useCloudUnifiedWorkspace } from "./useCloudUnifiedWorkspace";
 
 /**
  * The view of one cloud workspace (its terminals, agent tab, files and Git)
@@ -107,6 +108,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
 function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = false, agentProjects = null, onOpenSession }: WorkspaceViewProps) {
   const { connection } = opened;
   const client = connection.client;
+  const unified = useCloudUnifiedWorkspace(connection);
   const key = workspaceTargetKey(connection.target);
   const agentScope = connection.target.kind === "cloud" ? connection.target : { organizationId: "", workspaceId: key };
   const { terminals, selected } = useCloudTerminals(key);
@@ -294,7 +296,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col" data-unified-rpc-target={unified.targetKey}>
       {(cloudTarget || collab.available) && (
         <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1" data-testid="cloud-collab-bar">
           <ParticipantsBar collabKey={key} you={shared} tabLabel={tabLabel} />
@@ -466,6 +468,10 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
           <CloudAgentSessions
             scope={{ organizationId: agentScope.organizationId, workspaceId: agentScope.workspaceId }}
             client={client}
+            unifiedClient={unified.client}
+            replicaSessions={unified.cachedSessions}
+            replicaStale={unified.isStale}
+            onSessionsHydrated={unified.persistSessions}
             state={state}
             workspaceState={opened.workspaceState}
             collabKey={key}

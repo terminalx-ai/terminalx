@@ -7,6 +7,7 @@
  * and bootstraps a live swarm session via `createSwarm`.
  */
 
+import { useSyncExternalStore } from "react";
 import type { SwarmMachineTarget } from "@/lib/swarmBoard";
 import {
   addSwarmWorker,
@@ -15,6 +16,57 @@ import {
   type SwarmSnapshot,
   type SwarmWorkspaceMode,
 } from "@/lib/swarmClient";
+
+export const SWARM_LAUNCHED_EVENT = "terminalx:swarm-launched";
+
+let activeSwarmId: string | null = null;
+let pendingSwarmOpen = false;
+const activeSwarmListeners = new Set<() => void>();
+
+export function getActiveSwarmId(): string | null {
+  return activeSwarmId;
+}
+
+export function setActiveSwarmId(swarmId: string | null): void {
+  if (activeSwarmId === swarmId) return;
+  activeSwarmId = swarmId;
+  for (const listener of activeSwarmListeners) {
+    listener();
+  }
+}
+
+export function subscribeActiveSwarmId(listener: () => void): () => void {
+  activeSwarmListeners.add(listener);
+  return () => {
+    activeSwarmListeners.delete(listener);
+  };
+}
+
+export function useActiveSwarmId(): string | null {
+  return useSyncExternalStore(subscribeActiveSwarmId, getActiveSwarmId, () => null);
+}
+
+/**
+ * Consume the one-shot flag set when `/swarm` launches a new swarm so a freshly
+ * mounted `RunView` opens directly onto the Swarm Board tab.
+ */
+export function consumePendingSwarmOpen(): boolean {
+  if (!pendingSwarmOpen) return false;
+  pendingSwarmOpen = false;
+  return true;
+}
+
+/**
+ * Mark a newly bootstrapped swarm as active and dispatch a window event so
+ * orchestration views (e.g. `RunView`) can open the live Swarm Board.
+ */
+export function notifySwarmLaunched(snapshot: SwarmSnapshot): void {
+  pendingSwarmOpen = true;
+  setActiveSwarmId(snapshot.swarmId);
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent<SwarmSnapshot>(SWARM_LAUNCHED_EVENT, { detail: snapshot }));
+  }
+}
 
 export const MAX_SWARM_WORKERS = 16;
 
