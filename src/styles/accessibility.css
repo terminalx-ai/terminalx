@@ -81,17 +81,18 @@
 /* ---------- Low contrast (dark palettes) ---------- */
 
 [data-theme="den"][data-mode="dark"][data-low-contrast="true"] {
-  --surface-page: oklch(0.24 0.006 270);
-  --surface-card: oklch(0.275 0.007 270);
-  --surface-raised: oklch(0.258 0.006 270);
-  --surface-muted: oklch(0.31 0.008 270);
-  --surface-selected: oklch(0.33 0.009 270);
-  --ink-strong: oklch(0.84 0.006 80);
-  --ink-muted: oklch(0.75 0.01 270);
-  --ink-faint: oklch(0.72 0.01 270);
-  --hairline: oklch(1 0 0 / 4.5%);
-  --hairline-strong: oklch(1 0 0 / 6%);
-  --border: oklch(1 0 0 / 7.5%);
+  --surface-page: oklch(0.18 0.005 285);
+  --surface-card: oklch(0.22 0.007 285);
+  --surface-raised: oklch(0.2 0.006 285);
+  --surface-muted: oklch(0.25 0.008 285);
+  --surface-selected: oklch(0.275 0.009 285);
+  --ink-strong: oklch(0.86 0.006 285);
+  --ink-muted: oklch(0.74 0.01 285);
+  --ink-faint: oklch(0.7 0.01 285);
+  --hairline: rgb(255 255 255 / 0.05);
+  --hairline-strong: rgb(255 255 255 / 0.07);
+  --border: rgb(255 255 255 / 0.08);
+  --card-edge: rgb(255 255 255 / 0.08);
 }
 
 [data-theme="slate"][data-mode="dark"][data-low-contrast="true"] {

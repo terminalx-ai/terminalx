@@ -22,7 +22,7 @@ export const PopoverContent = forwardRef<
         collisionPadding={collisionPadding}
         {...props}
         aria-labelledby={titleId}
-        className={cn("z-(--z-menu) w-80 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none focus-visible:outline-2 focus-visible:outline-foreground motion-safe:data-[state=open]:animate-menu-in", className)}
+        className={cn("z-(--z-menu) w-80 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain rounded-card bg-popover p-3.5 text-popover-foreground shadow-elevated hairline scrollbar-thin outline-none focus-visible:outline-2 focus-visible:outline-foreground motion-safe:data-[state=open]:animate-menu-in", className)}
       >
         <div className="mb-3 flex items-start justify-between gap-2">
           <h2 id={titleId} className="min-w-0 break-words text-sm font-medium">{label}</h2>

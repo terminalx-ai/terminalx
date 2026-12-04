@@ -1,8 +1,8 @@
 /*
- * Raccoon colour system.
+ * TerminalX colour & geometry system (Onyx workbench default).
  *
  * Three layers, each on its own selector so a token can never be half-set:
- *   :root                      — aliases and things neither theme nor mode change
+ *   :root                      — aliases, geometry and font stacks
  *   [data-mode="dark|light"]   — the neutral ramp for a mode (veils, hairlines, shadows)
  *   [data-theme][data-mode]    — the palette (surfaces, foreground, accents)
  *
@@ -19,24 +19,35 @@
  */
 
 :root {
-  --radius: 0.625rem;
+  --radius: 0.75rem;
   /* The width of a .scrollbar-visible bar; overlays beside one leave it this much room. */
   --scrollbar-size: 10px;
+  --scrollbar-thin-size: 8px;
+
+  /* Inset sheet & pill geometry tokens. */
+  --card-gap: 8px;
+  --card-radius: 12px;
+  --radius-pill: 9999px;
+  --radius-composer: 20px;
+  --radius-dialog: 24px;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 10px);
+  --radius-2xl: calc(var(--radius) + 12px);
 
   --titlebar-h: 38px;
   --sidebar-w: 268px;
   --panel-w: 400px;
 
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans: "Inter Variable", "Inter", "Plus Jakarta Sans", "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* Aliases: palettes set the --surface-* and --ink-* rungs, everything reads these. */
   --background: var(--surface-page);
+  --surface-shell: var(--surface-raised);
+  --surface-frame: var(--surface-page);
+  --surface-sheet: var(--surface-card);
   /* Behind a tab's chat and terminal: the page itself, a shade darker in dark mode. */
   --surface-chat: var(--surface-page);
   /* A terminal's ground, edge to edge: its canvas and the space around it are one colour, never a box. */
@@ -50,13 +61,18 @@
   --muted: var(--surface-muted);
   --muted-foreground: var(--ink-muted);
   --secondary: var(--surface-raised);
-  --secondary-foreground: var(--ink-strong);
+  --secondary-foreground: var(--ink-secondary, var(--ink-strong));
+  --placeholder: var(--ink-placeholder, var(--ink-faint));
+  --link: var(--accent-mention);
   --primary: var(--ink-strong);
   --primary-foreground: var(--surface-page);
   --input: var(--hairline-strong);
   --sidebar: transparent;
   --backdrop-top: var(--surface-page);
   --backdrop-bottom: var(--surface-page);
+  --shadow-sheet: inset 0 0 0 0.5px var(--card-edge);
+  --shadow-hairline: inset 0 0 0 0.5px var(--card-edge);
+  --home-glow: radial-gradient(68% 48% at 50% 0%, color-mix(in oklab, var(--primary) 11%, transparent) 0%, transparent 100%);
 
   --accent-merge: oklch(0.5 0.16 150);
   --accent-merge-fg: oklch(0.99 0 0);
@@ -98,9 +114,10 @@
   --veil-raised: oklch(1 0 0 / 8%);
   --veil-strong: oklch(1 0 0 / 11.5%);
   --veil-selected: oklch(1 0 0 / 9%);
-  --hairline: oklch(1 0 0 / 6%);
-  --hairline-strong: oklch(1 0 0 / 8%);
-  --border: oklch(1 0 0 / 10%);
+  --card-edge: rgb(255 255 255 / 0.10);
+  --hairline: rgb(255 255 255 / 0.08);
+  --hairline-strong: rgb(255 255 255 / 0.10);
+  --border: rgb(255 255 255 / 0.10);
   --surface-well: oklch(0 0 0 / 28%);
   /* An off switch's track: a grey you can see on the page, never the black well (PRO-374). */
   --switch-off: oklch(1 0 0 / 20%);
@@ -112,9 +129,9 @@
   --shadow-card: none;
   --shadow-button: 0 1px 4px oklch(0 0 0 / 40%);
   --vibrancy-alpha: 80%;
-  --scrollbar-thumb: oklch(1 0 0 / 14%);
-  --scrollbar-thumb-visible: oklch(1 0 0 / 30%);
-  --scrollbar-thumb-hover: oklch(1 0 0 / 48%);
+  --scrollbar-thumb: rgb(255 255 255 / 0.20);
+  --scrollbar-thumb-visible: rgb(255 255 255 / 0.30);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 0.46);
   --code-bg: oklch(0 0 0 / 22%);
   --selection: oklch(0.75 0.12 250 / 35%);
   color-scheme: dark;
@@ -131,9 +148,10 @@
   --veil-raised: oklch(0 0 0 / 4%);
   --veil-strong: oklch(0 0 0 / 10%);
   --veil-selected: oklch(0 0 0 / 7%);
-  --hairline: oklch(0 0 0 / 6%);
-  --hairline-strong: oklch(0 0 0 / 9%);
-  --border: oklch(0 0 0 / 11%);
+  --card-edge: rgb(0 0 0 / 0.12);
+  --hairline: rgb(0 0 0 / 0.08);
+  --hairline-strong: rgb(0 0 0 / 0.10);
+  --border: rgb(0 0 0 / 0.12);
   --surface-well: oklch(0 0 0 / 7%);
   --switch-off: oklch(0 0 0 / 22%);
   --surface-thumb: var(--surface-card);
@@ -141,9 +159,9 @@
   --shadow-card: 0 1px 3px oklch(0 0 0 / 6%);
   --shadow-button: 0 1px 4px oklch(0 0 0 / 14%);
   --vibrancy-alpha: 92%;
-  --scrollbar-thumb: oklch(0 0 0 / 16%);
-  --scrollbar-thumb-visible: oklch(0 0 0 / 30%);
-  --scrollbar-thumb-hover: oklch(0 0 0 / 46%);
+  --scrollbar-thumb: rgb(0 0 0 / 0.20);
+  --scrollbar-thumb-visible: rgb(0 0 0 / 0.32);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 0.48);
   --code-bg: oklch(0 0 0 / 4%);
   --selection: oklch(0.6 0.15 250 / 25%);
   color-scheme: light;
@@ -151,7 +169,7 @@
 
 /* ---------- Palettes ---------- */
 
-/* Den — the default. A warm charcoal with an amber accent, like a raccoon's mask. */
+/* Den — default Onyx Dark workbench palette. */
 [data-theme="den"][data-mode="dark"] {
   /* The reader's own status (02.13): In progress amber, In review blue, Done green, Backlog and Canceled grey; each reads at 4.5:1. */
   --status-backlog: #c2c7d0;
@@ -159,29 +177,40 @@
   --status-in-review: #9ccaff;
   --status-done: #9cdeb6;
   --status-canceled: #b4b9c2;
-  --surface-page: oklch(0.205 0.006 270);
-  --surface-card: oklch(0.245 0.007 270);
-  --surface-raised: oklch(0.225 0.006 270);
-  --surface-muted: oklch(0.29 0.008 270);
-  --surface-selected: oklch(0.31 0.009 270);
-  --ink-strong: oklch(0.93 0.005 80);
-  --ink-muted: oklch(0.78 0.01 270);
-  --ink-faint: oklch(0.72 0.01 270);
-  --ring: oklch(0.78 0.13 70);
-  --accent: oklch(0.78 0.13 70);
-  --accent-fg: oklch(0.2 0.03 70);
-  --accent-command: oklch(0.82 0.12 75);
-  --accent-mention: oklch(0.76 0.11 230);
+  --surface-page: oklch(0.1291 0.0026 286);
+  --surface-frame: oklch(0.161 0.0084 285.4);
+  --surface-shell: oklch(0.179 0.0061 285.8);
+  --surface-card: oklch(0.1886 0.008 285.6);
+  --surface-sheet: oklch(0.1886 0.008 285.6);
+  --surface-raised: oklch(0.198 0.01 285.5);
+  --surface-muted: oklch(0.2243 0.0096 285.6);
+  --surface-selected: oklch(0.2414 0.0095 285.7);
+  --surface-terminal: #070708;
+  --sidebar: #111114;
+  --ink-strong: oklch(1 0 0);
+  --ink-secondary: oklch(0.8003 0.0126 281);
+  --ink-muted: oklch(0.7 0.01 280);
+  --ink-faint: oklch(0.675 0.01 280);
+  --ink-placeholder: #636470;
+  --primary: #2F71E3;
+  --primary-foreground: #FFFFFF;
+  --ring: #2F71E3;
+  --accent: #2F71E3;
+  --accent-fg: #FFFFFF;
+  --accent-command: #CAB43E;
+  --accent-mention: #6A9FCB;
+  --link: #6A9FCB;
   --accent-thinking: oklch(0.74 0.09 300);
-  --accent-add: oklch(0.74 0.15 150);
+  --accent-add: #7AAE66;
   --accent-merged: oklch(0.72 0.14 300);
   --accent-merged-fg: oklch(0.2 0.05 300);
-  --destructive: oklch(0.7 0.18 22);
-  --destructive-foreground: oklch(0.15 0.03 22);
-  --warning: oklch(0.82 0.14 80);
-  --info: oklch(0.74 0.11 230);
+  --destructive: #DE5555;
+  --destructive-foreground: #070708;
+  --warning: #CAB43E;
+  --info: #6A9FCB;
 }
 
+/* Den — default Onyx Light workbench palette. */
 [data-theme="den"][data-mode="light"] {
   /* The reader's own status (02.13): In progress amber, In review blue, Done green, Backlog and Canceled grey; each reads at 4.5:1. */
   --status-backlog: #4a515c;
@@ -189,27 +218,36 @@
   --status-in-review: #15477b;
   --status-done: #195232;
   --status-canceled: #4a515c;
-  --surface-page: oklch(0.975 0.003 80);
+  --surface-page: oklch(1 0 0);
+  --surface-shell: oklch(0.9851 0 0);
+  --surface-frame: oklch(0.9707 0.0027 286.4);
   --surface-card: oklch(1 0 0);
-  --surface-raised: oklch(0.955 0.004 80);
-  --surface-muted: oklch(0.935 0.005 80);
-  --surface-selected: oklch(0.891 0.006 80);
-  --ink-strong: oklch(0.22 0.01 270);
-  --ink-muted: oklch(0.41 0.01 270);
-  --ink-faint: oklch(0.48 0.01 270);
-  --ring: oklch(0.51 0.14 65);
-  --accent: oklch(0.51 0.14 65);
-  --accent-fg: oklch(0.99 0 0);
+  --surface-sheet: oklch(1 0 0);
+  --surface-raised: oklch(0.9767 0.0026 286.4);
+  --surface-muted: oklch(0.953 0.004 286.3);
+  --surface-selected: oklch(0.9294 0.0067 286.3);
+  --sidebar: #FAFAFA;
+  --ink-strong: oklch(0.1457 0.0043 285.9);
+  --ink-secondary: oklch(0.32 0.008 280);
+  --ink-muted: oklch(0.45 0.01 280);
+  --ink-faint: oklch(0.5 0.01 280);
+  --ink-placeholder: #8A8B94;
+  --primary: #2F75C3;
+  --primary-foreground: #FFFFFF;
+  --ring: #2F75C3;
+  --accent: #2F75C3;
+  --accent-fg: #FFFFFF;
   --accent-command: oklch(0.55 0.13 70);
-  --accent-mention: oklch(0.5 0.13 240);
+  --accent-mention: #2F75C3;
+  --link: #2F75C3;
   --accent-thinking: oklch(0.5 0.12 300);
-  --accent-add: oklch(0.5 0.15 150);
+  --accent-add: oklch(0.48 0.14 142);
   --accent-merged: oklch(0.5 0.15 300);
-  --accent-merged-fg: oklch(0.99 0 0);
-  --destructive: oklch(0.55 0.2 24);
-  --destructive-foreground: oklch(0.99 0 0);
+  --accent-merged-fg: #FFFFFF;
+  --destructive: oklch(0.52 0.19 24);
+  --destructive-foreground: #FFFFFF;
   --warning: oklch(0.5 0.14 75);
-  --info: oklch(0.5 0.13 240);
+  --info: #2F75C3;
 }
 
 /* Slate — cool neutral greys. */
@@ -381,6 +419,7 @@
 html[data-glass] body {
   --backdrop-top: color-mix(in oklab, var(--surface-page) var(--vibrancy-alpha), transparent);
   --backdrop-bottom: color-mix(in oklab, var(--surface-page) var(--vibrancy-alpha), transparent);
+  --sidebar: transparent;
   --card: var(--veil-card);
   --secondary: var(--veil-raised);
   --muted: var(--veil-raised);

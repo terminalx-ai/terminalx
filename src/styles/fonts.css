@@ -16,7 +16,7 @@
 :root {
   --app-zoom: 1;
   --font-code: var(--font-mono);
-  --font-terminal: "Geist Mono Variable", "Symbols Nerd Font Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-terminal: "JetBrains Mono", "Geist Mono Variable", "Symbols Nerd Font Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --font-code-ligatures: "liga" 0, "calt" 0;
   --font-code-variant-ligatures: none;
 }

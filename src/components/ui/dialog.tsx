@@ -96,15 +96,15 @@ export const DialogContent = React.forwardRef<
   const placed = useConversationPlacement(placement === "center" && anchor === "conversation");
   return (
   <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay data-dialog-overlay className={cn("fixed inset-0 z-(--z-dialog-overlay) bg-black/35 data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out", overlayClassName)} />
+    <DialogPrimitive.Overlay data-dialog-overlay className={cn("fixed inset-0 z-(--z-dialog-overlay) bg-black/45 data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out", overlayClassName)} />
     <DialogPrimitive.Content
       ref={setRef}
       className={cn(
         // Centred by layout (inset-0, auto margins, as tall as its content), not by translate(-50%): WebKit holds a
         // translated layer where it was while the entrance plays, so a dialog that grew as it opened jumped at the end.
         placement === "right"
-          ? "fixed inset-y-0 right-0 z-(--z-dialog) h-full w-full border-l border-hairline bg-popover p-5 text-popover-foreground shadow-surface outline-none data-[state=open]:animate-sheet-in data-[state=closed]:animate-sheet-out"
-          : "fixed inset-0 z-(--z-dialog) m-auto h-fit w-[calc(100%-2rem)] rounded-xl bg-popover p-5 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out",
+          ? "fixed inset-y-0 right-0 z-(--z-dialog) h-full w-full border-l border-card-edge bg-popover p-5 text-popover-foreground shadow-elevated outline-none data-[state=open]:animate-sheet-in data-[state=closed]:animate-sheet-out"
+          : "fixed inset-0 z-(--z-dialog) m-auto h-fit w-[calc(100%-2rem)] rounded-dialog bg-popover p-5 text-popover-foreground shadow-elevated hairline outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out",
         // Should the header and footer alone be taller than the window, the dialog still scrolls as a whole.
         placement === "right" ? "max-h-dvh overflow-y-auto scrollbar-thin" : "max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin",
         layout === "pinned" && "flex flex-col",

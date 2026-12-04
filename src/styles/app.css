@@ -58,7 +58,13 @@
   --color-veil-raised: var(--veil-raised);
   --color-veil-strong: var(--veil-strong);
 
-  /* Calm workbench chrome, grouped surfaces, borders, and status pills. */
+  /* Calm workbench chrome, inset sheets, grouped surfaces, borders, and status pills. */
+  --color-shell: var(--surface-shell);
+  --color-frame: var(--surface-frame);
+  --color-sheet: var(--surface-sheet);
+  --color-card-edge: var(--card-edge);
+  --color-placeholder: var(--placeholder);
+  --color-link: var(--link);
   --color-chrome: var(--surface-chrome);
   --color-surface-subtle: var(--surface-subtle);
   --color-surface-hover: var(--surface-hover);
@@ -85,8 +91,12 @@
   --radius-lg: var(--radius-lg);
   --radius-xl: var(--radius-xl);
   --radius-2xl: var(--radius-2xl);
+  --radius-card: var(--card-radius);
   --radius-control: var(--radius-control);
   --radius-panel: var(--radius-panel);
+  --radius-pill: var(--radius-pill);
+  --radius-composer: var(--radius-composer);
+  --radius-dialog: var(--radius-dialog);
 
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -128,6 +138,8 @@
 
   --shadow-surface: var(--shadow-surface);
   --shadow-card: var(--shadow-card);
+  --shadow-sheet: var(--shadow-sheet);
+  --shadow-hairline: var(--shadow-hairline);
   --shadow-button: var(--shadow-button);
   --shadow-elevated: var(--shadow-elevated);
   --shadow-composer: var(--shadow-composer);
@@ -140,7 +152,7 @@
  */
 :root {
   --radius-control: var(--radius-md);
-  --radius-panel: var(--radius-xl);
+  --radius-panel: var(--card-radius);
   --radius-pill: 9999px;
 
   --space-section: 1.25rem;
@@ -149,16 +161,16 @@
   --chrome-bar-h: 22px;
 
   --border-subtle: var(--hairline);
-  --border-control: var(--hairline-strong);
+  --border-control: var(--card-edge, var(--hairline-strong));
 }
 
 [data-mode="dark"] {
-  --surface-chrome: color-mix(in oklab, var(--surface-page) 88%, var(--surface-raised));
-  --surface-subtle: color-mix(in oklab, var(--surface-card) 56%, transparent);
+  --surface-chrome: var(--surface-shell);
+  --surface-subtle: color-mix(in oklab, var(--surface-card) 64%, transparent);
   --surface-hover: color-mix(in oklab, var(--ink-strong) 5.5%, transparent);
 
-  --shadow-elevated: 0 8px 24px oklch(0 0 0 / 34%), 0 1px 2px oklch(0 0 0 / 26%);
-  --shadow-composer: 0 2px 10px oklch(0 0 0 / 24%), inset 0 1px 0 oklch(1 0 0 / 4%);
+  --shadow-elevated: 0 12px 32px oklch(0 0 0 / 42%), 0 1px 2px oklch(0 0 0 / 28%);
+  --shadow-composer: 0 4px 20px oklch(0 0 0 / 32%), inset 0 0 0 0.5px var(--card-edge);
 
   --pill-working-bg: color-mix(in oklab, var(--info) 14%, transparent);
   --pill-working-fg: var(--info);
@@ -182,12 +194,12 @@
 }
 
 [data-mode="light"] {
-  --surface-chrome: color-mix(in oklab, var(--surface-page) 84%, var(--surface-raised));
+  --surface-chrome: var(--surface-shell);
   --surface-subtle: color-mix(in oklab, var(--surface-card) 82%, var(--surface-raised));
   --surface-hover: color-mix(in oklab, var(--ink-strong) 4.5%, transparent);
 
-  --shadow-elevated: 0 8px 20px oklch(0 0 0 / 7%), 0 1px 3px oklch(0 0 0 / 5%);
-  --shadow-composer: 0 2px 8px oklch(0 0 0 / 5%), 0 0 0 1px oklch(0 0 0 / 4%);
+  --shadow-elevated: 0 10px 28px oklch(0 0 0 / 8%), 0 1px 3px oklch(0 0 0 / 5%);
+  --shadow-composer: 0 2px 12px oklch(0 0 0 / 6%), inset 0 0 0 0.5px var(--card-edge);
 
   --pill-working-bg: color-mix(in oklab, var(--info) 10%, transparent);
   --pill-working-fg: var(--info);
@@ -236,7 +248,7 @@
   }
   body {
     font-family: var(--font-sans);
-    font-size: 13.5px;
+    font-size: var(--type-body, 13.5px);
     line-height: 1.5;
     color: var(--foreground);
     background: linear-gradient(to bottom, var(--backdrop-top), var(--backdrop-bottom));
@@ -244,6 +256,10 @@
     text-rendering: optimizeLegibility;
     user-select: none;
     cursor: default;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--placeholder);
   }
   ::selection {
     background: var(--selection);
@@ -280,22 +296,33 @@
   .no-drag {
     -webkit-app-region: no-drag;
   }
-  .scrollbar-thin {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
-  }
+  /* Persistent subtle 8px inset scrollbar for overflowing lists, sidebars, and panels.
+     Pseudo-elements stay active on WebKit/Chromium by gating standard scrollbar-* to Firefox. */
   .scrollbar-thin::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: var(--scrollbar-thin-size, 8px);
+    height: var(--scrollbar-thin-size, 8px);
   }
   .scrollbar-thin::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
-    border-radius: 999px;
+    border-radius: 9999px;
     border: 2px solid transparent;
     background-clip: padding-box;
+    min-height: 28px;
   }
-  .scrollbar-thin::-webkit-scrollbar-track {
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover,
+  .scrollbar-thin::-webkit-scrollbar-thumb:active {
+    background: var(--scrollbar-thumb-hover);
+    background-clip: padding-box;
+  }
+  .scrollbar-thin::-webkit-scrollbar-track,
+  .scrollbar-thin::-webkit-scrollbar-corner {
     background: transparent;
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    .scrollbar-thin {
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
   }
   /* A bar the reader can see and drag: the chat transcript and the composer (#1287).
      Pseudo-elements only: WebKit (and Chromium) drop every ::-webkit-scrollbar rule once
@@ -336,7 +363,20 @@
     display: none;
   }
   .hairline {
-    box-shadow: inset 0 0 0 1px var(--hairline);
+    box-shadow: var(--shadow-hairline, inset 0 0 0 0.5px var(--card-edge, var(--hairline)));
+  }
+  .tx-inset-sheet {
+    background: var(--surface-sheet);
+    border-radius: var(--card-radius);
+    box-shadow: var(--shadow-sheet);
+  }
+  .tx-home-glow {
+    background-image: var(--home-glow);
+  }
+  .tx-composer-card {
+    background: var(--composer);
+    border-radius: var(--radius-composer);
+    box-shadow: var(--shadow-composer), var(--shadow-hairline);
   }
   .tx-surface-subtle {
     background: var(--surface-subtle);
@@ -351,7 +391,7 @@
     border-radius: var(--radius-panel);
   }
   .tx-elevated {
-    box-shadow: var(--shadow-elevated), inset 0 0 0 1px var(--hairline);
+    box-shadow: var(--shadow-elevated), var(--shadow-hairline);
   }
   .tx-status-pill {
     display: inline-flex;
@@ -517,12 +557,11 @@
 
 /* ---------- Transcript prose ---------- */
 .prose-chat {
-  /* 15px reads without effort at a desk; 14px was small for long replies. Body text a step softer than full white, so
-     what is bold, a heading or a link stands out of it. */
-  font-size: 15px;
-  line-height: 1.7;
+  /* Crisp 14px workbench prose with generous leading; bold, headings, and links stand out cleanly. */
+  font-size: var(--type-prose, 14px);
+  line-height: 1.65;
   overflow-wrap: anywhere;
-  color: color-mix(in oklab, var(--foreground) 86%, transparent);
+  color: color-mix(in oklab, var(--foreground) 88%, transparent);
 }
 /* Pull request prose in the side panel (PRO-395, design 05.08): 12.5px, muted, not chat size. */
 .prose-pr .prose-chat {
