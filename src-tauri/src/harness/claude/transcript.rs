@@ -534,17 +534,39 @@ pub fn decode_value(v: &Value, skip: &HashSet<String>, out: &mut Vec<Payload>) -
                 message: Some(text_of(&v["message"]["content"])),
             });
         }
-        "assistant" if v["isApiErrorMessage"].as_bool() == Some(true) => {
-            out.push(Payload::Error { message: text_of(&v["message"]["content"]), fatal: false, detail: None });
+        "assistant" if v["isApiErrorMessage"].as_bool() == Some(true) || v["error"] == "authentication_failed" => {
+            let text = text_of(&v["message"]["content"]);
+            let message = if v["error"] == "authentication_failed" && !crate::recovery::sign_in_refused(&text) {
+                if text.is_empty() { "authentication_failed".to_string() } else { format!("authentication_failed: {text}") }
+            } else {
+                text
+            };
+            out.push(Payload::Error { message, fatal: false, detail: None });
         }
         "assistant" => decode_assistant(v, out),
-        "system" if v["subtype"] == "api_error" => {
-            let message = v["error"]["message"].as_str().or_else(|| v["message"].as_str()).unwrap_or("Provider request failed");
+        "system" if matches!(v["subtype"].as_str(), Some("api_error" | "api_retry")) => {
+            let status = v["error_status"]
+                .as_u64()
+                .or_else(|| v["error"]["status"].as_u64())
+                .or_else(|| v["apiErrorStatus"].as_u64());
+            let raw_message = v["error"]["message"]
+                .as_str()
+                .or_else(|| v["error"].as_str())
+                .or_else(|| v["message"].as_str())
+                .unwrap_or("Provider request failed");
+            let message = match status {
+                Some(code) if !raw_message.contains(&code.to_string()) => format!("HTTP {code}: {raw_message}"),
+                _ => raw_message.to_string(),
+            };
+            let attempt = v["retryAttempt"].as_u64().or_else(|| v["attempt"].as_u64());
+            let max_retries = v["maxRetries"].as_u64().or_else(|| v["max_retries"].as_u64());
             // The CLI writes one of these per failed attempt and keeps
-            // retrying; only the last attempt is the request failing.
-            match (v["retryAttempt"].as_u64(), v["maxRetries"].as_u64()) {
-                (Some(attempt), Some(max_retries)) => out.push(Payload::ApiRetry { attempt: attempt as u32, max_retries: max_retries as u32, reason: Some(message.into()) }),
-                _ => out.push(Payload::Error { message: message.into(), fatal: false, detail: None }),
+            // retrying; only the last attempt (or a repeated 401/auth retry
+            // loop at attempt >= 3) ends the turn.
+            match (attempt, max_retries) {
+                (Some(attempt), Some(max_retries)) => out.push(Payload::ApiRetry { attempt: attempt as u32, max_retries: max_retries as u32, reason: Some(message) }),
+                (Some(attempt), None) if v["subtype"] == "api_retry" => out.push(Payload::ApiRetry { attempt: attempt as u32, max_retries: u32::MAX, reason: Some(message) }),
+                _ => out.push(Payload::Error { message, fatal: false, detail: None }),
             }
         }
         "system" if v["subtype"] == "compact_boundary" => {

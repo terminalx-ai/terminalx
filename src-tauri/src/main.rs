@@ -15,6 +15,7 @@ static PTY_SUPERVISOR: extern "C" fn(i32, *const *const u8, *const *const u8) = 
 fn main() {
     #[cfg(target_os = "linux")]
     if let Some(code) = raccoon_lib::run_pty_supervisor() { std::process::exit(code); }
+    if let Some(code) = raccoon_lib::ssh_fleet::ssh_askpass::maybe_run() { std::process::exit(code); }
     if let Some(code) = raccoon_lib::run_git_transport_cli() { std::process::exit(code); }
     if raccoon_lib::startup::probe_cli() { return; }
     #[cfg(windows)]

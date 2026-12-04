@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { secretStoreShort, secretStoreWord } from "@/lib/platform";
 import { Loader2, Pencil, Trash2 } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { agentAccounts, SAVED_KEY_ACCOUNT, type AgentAccount, type AgentAccountAgent, type AgentAccounts, type AgentAccountRunningTab } from "@/lib/agentAccounts";
+import { agentAccounts, SAVED_KEY_ACCOUNT, supportsHeadlessSignIn, type AgentAccount, type AgentAccountAgent, type AgentAccounts, type AgentAccountRunningTab } from "@/lib/agentAccounts";
 import { agentLogins, type AgentLoginStatus } from "@/lib/agentLogins";
 import type { AgentReadiness } from "@/lib/agentReadiness";
 import { errorMessage } from "@/lib/api";
@@ -36,7 +36,7 @@ export function tabName(tab: { sessionId: string; tabId: string }): string {
 }
 
 /** One account of an agent in Settings → Agents (#980). */
-export function AgentAccountRow({ harness, agentName, account, localReadiness, login, onView, onChanged }: {
+export function AgentAccountRow({ harness, agentName, account, localReadiness, login, onView, onChanged, onReauthenticated }: {
   harness: AgentAccountAgent;
   agentName: string;
   account: AgentAccount;
@@ -48,6 +48,8 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
   onView: (view: AgentAccounts) => void;
   /** Something new tabs start with changed (`made default`, or it was removed). */
   onChanged: (what: { kind: "default" | "removed"; account: AgentAccount; view: AgentAccounts }) => void;
+  /** Built-in `local` re-authentication finished: refresh local readiness and login state. */
+  onReauthenticated?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(account.label);
@@ -112,6 +114,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
       setMessage(signInMessage(end, agentName));
       if (end.status === "signedInAgain") {
         setChecked((n) => n + 1);
+        if (account.local) onReauthenticated?.();
         onView(await agentAccounts.list(harness));
       }
     } catch (e) {
@@ -128,6 +131,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
     : account.kind === "apiKey" ? (account.id === SAVED_KEY_ACCOUNT && login?.verified ? (login.verified.ok ? "Verified" : "Not verified") : null)
     : readiness ? STATES[readiness.state] : "Checking…";
   const signedIn = account.local ? localReadiness?.state === "ready" : subscription ? readiness?.state === "ready" && !account.missing : login?.verified?.ok !== false;
+  const canSignInAgain = subscription && (added || (account.local && supportsHeadlessSignIn(harness) && localReadiness?.state !== "missing"));
   const locked = !!busy || signIn.busy;
 
   return <li aria-label={account.label} className="border-b border-hairline px-3 py-2.5 last:border-0">
@@ -156,7 +160,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
         {!account.isDefault && <Button size="sm" variant="ghost" className="whitespace-nowrap" aria-label={`Make ${account.label} the default`} disabled={locked || account.missing} onClick={() => void makeDefault()}>
           {busy === "default" ? <Loader2 className="animate-spin" /> : null} Make default
         </Button>}
-        {added && subscription && <Button size="sm" variant="ghost" className="whitespace-nowrap" aria-label={`Sign in again to ${account.label}`} disabled={locked} onClick={() => void signInAgain()}>Sign in again</Button>}
+        {canSignInAgain && <Button size="sm" variant="ghost" className="whitespace-nowrap" aria-label={`Sign in again to ${account.label}`} disabled={locked} onClick={() => void signInAgain()}>Sign in again</Button>}
         {!account.local && <Button size="sm" variant="ghost" className="whitespace-nowrap text-muted-foreground" aria-label={`Remove ${account.label}`} disabled={locked || !!confirming} onClick={() => void askRemove()}>
           {busy === "tabs" ? <Loader2 className="animate-spin" /> : <Trash2 />} Remove
         </Button>}

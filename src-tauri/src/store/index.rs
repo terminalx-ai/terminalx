@@ -178,6 +178,7 @@ pub enum AgentTransport {
     #[default]
     Pty,
     ExperimentalCodexStdio,
+    StructuredStdio,
 }
 
 impl AgentTransport {

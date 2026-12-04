@@ -17,6 +17,7 @@ import { MessageTime } from "./MessageTime";
 import { dividerLabel } from "@/lib/turnDivider";
 import { messageTime } from "@terminalx/portable/transcript";
 import { Markdown } from "./Markdown";
+import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
@@ -263,7 +264,15 @@ function TurnBody({
         const text = prefs.hideSycophanticOpener && index === 0 && firstTextKey === null
           ? stripSycophanticOpener(s.text)
           : s.text;
-        return <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3"><Markdown text={text} streaming linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>;
+        return (
+          <StreamingMarkdownBlock
+            key={`${s.ref.messageId}:${s.ref.index}`}
+            text={text}
+            streaming={!s.done}
+            linkContext={linkContext}
+            webLinksOnly={webLinksOnly}
+          />
+        );
       })}
 
       {working && !streamText.length && !streamThinking.length && !streamingTool && (
@@ -279,6 +288,26 @@ function TurnBody({
 
       {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
+    </div>
+  );
+}
+
+/** Live streaming assistant text paced at 60 Hz with grapheme-safe boundaries. */
+function StreamingMarkdownBlock({
+  text,
+  streaming,
+  linkContext,
+  webLinksOnly,
+}: {
+  text: string;
+  streaming: boolean;
+  linkContext?: { sessionId: string; cwd: string };
+  webLinksOnly?: boolean;
+}) {
+  const revealed = usePacedTextReveal(text, streaming);
+  return (
+    <div className="mb-3">
+      <Markdown text={revealed} streaming={streaming} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} />
     </div>
   );
 }

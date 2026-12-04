@@ -52,7 +52,7 @@ import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
-import { getTerminalState, openTerminal, useTerminals } from "@/lib/terminal";
+import { openTerminal, useTerminals } from "@/lib/terminal";
 import { cn } from "@/lib/cn";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
@@ -83,13 +83,24 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useWorkspaceSetup } from "@/lib/workspaceSetup";
 import { useProjectForge } from "@/lib/projectForge";
 import { isGitlab } from "@/lib/forgeWords";
-import { checkAgentReadiness, useSignInReadiness } from "@/lib/agentReadiness";
-import { AccountGoneNotice, AccountSwitchNote, useAccountSwitch } from "@/components/session/AccountSwitch";
+import { announceReadiness, checkAgentReadiness, useSignInReadiness } from "@/lib/agentReadiness";
+import { AccountGoneNotice, AccountSwitchNote, tabAccountId, useAccountSwitch } from "@/components/session/AccountSwitch";
+import { agentAccounts, supportsHeadlessSignIn, waitForSignIn, type AgentAccountLoginStarted } from "@/lib/agentAccounts";
+import type { InlineSignInPhase, InlineSignInState } from "./InlineSignInAction";
 import { MentionPeopleContext, useMentionPeople } from "@/components/chat/useMentionPeople";
 import { cloudSessionKey, parseCloudWorkspaceKey } from "@/types/target";
 import { markMentionsRead, useMentionMarked } from "@/lib/mentionMarks";
 
-const newLoginIncident = () => ({ loginPane: null as string | null, launched: false, opening: false, consumed: false, cancelled: false, paused: false });
+const newLoginIncident = () => ({
+  attemptId: null as string | null,
+  started: null as AgentAccountLoginStarted | null,
+  pollController: null as AbortController | null,
+  launched: false,
+  opening: false,
+  consumed: false,
+  cancelled: false,
+  paused: false,
+});
 
 const NO_ENTRIES: OutboxEntry[] = [];
 const NO_FOLLOW_UPS: HeldFollowUpInfo[] = [];
@@ -327,7 +338,7 @@ export function TabView({
     }
   }, [events]);
 
-  // One login terminal and one automatic authenticated retry belong to this turn.
+  // One headless OAuth sign-in and one automatic authenticated retry belong to this turn.
   // Replacing or unmounting its view revokes even work already awaiting Stop.
   const initialLogin = useMemo(newLoginIncident,
     [backend.key, backend.generation, session.id, tab.id, tab.harness, conversation, tab.front, loginTurn]);
@@ -336,14 +347,32 @@ export function TabView({
   const currentLogin = useRef(loginIncident);
   currentLogin.current = loginIncident;
   const [loginPending, setLoginPending] = useState<typeof loginIncident | null>(null);
+  const [inlineSignIn, setInlineSignIn] = useState<{
+    incident: typeof initialLogin;
+    phase: InlineSignInPhase;
+    started: AgentAccountLoginStarted | null;
+    error: string | null;
+  } | null>(null);
   const continuationLogin = useRef<typeof loginIncident | null>(null);
+  const abortIncidentAttempt = useCallback((incident: typeof initialLogin) => {
+    incident.pollController?.abort();
+    incident.pollController = null;
+    const attemptId = incident.attemptId;
+    incident.attemptId = null;
+    if (attemptId) void agentAccounts.addCancel(attemptId).catch(() => {});
+  }, []);
   useEffect(() => {
     loginIncident.cancelled = false;
-    return () => { loginIncident.cancelled = true; };
-  }, [loginIncident]);
+    return () => {
+      loginIncident.cancelled = true;
+      abortIncidentAttempt(loginIncident);
+    };
+  }, [loginIncident, abortIncidentAttempt]);
   const cancelLogin = () => {
     currentLogin.current.cancelled = true;
+    abortIncidentAttempt(currentLogin.current);
     setLoginPending(null);
+    setInlineSignIn(null);
   };
   const restoreContinuationLogin = () => {
     const incident = continuationLogin.current;
@@ -718,7 +747,9 @@ export function TabView({
       return;
     }
     const incident = currentLogin.current;
+    abortIncidentAttempt(incident);
     setLoginPending(null);
+    setInlineSignIn(null);
     if (recoveryLock.current) {
       incident.cancelled = true;
       actions.rejected("stop", "in_progress", surface);
@@ -1030,27 +1061,49 @@ export function TabView({
   }, [outbox]);
   const deciding = transcript.pendingAsks.some(ask => log.permissionResponses?.get(ask.requestId) === "sending" || outbox?.deciding(ask.requestId));
 
-  // Signed out of the agent itself (not TerminalX's account): Claude Code signs in
-  // from its own prompt, so its terminal is shown with `/login` typed; Codex signs
-  // in from a command of its own, run in a shell tab. Other agents say how themselves.
-  const signInAgent = !local || recovery !== "signed_out"
+  // Signed out of the agent itself (PRO-610): launch native headless browser /
+  // device-code OAuth with inline copyable URL + live status instead of
+  // kicking the user to Terminal `/login` or opening a `codex login` shell tab.
+  const signInAgent = !local || recovery !== "signed_out" || !supportsHeadlessSignIn(tab.harness)
     ? undefined
-    : ptyFirst && tab.harness === "claude"
-      ? async (incident: typeof loginIncident) => {
-          await enterTerminalView(session, tab);
-          if (!loginCurrent(incident)) throw new Error("Sign-in cancelled");
-          // The command, then Return on its own, as a key and not as pasted text.
-          await pty.write(paneId, "/login");
-          await new Promise((done) => setTimeout(done, 120));
-          if (!loginCurrent(incident)) throw new Error("Sign-in cancelled");
-          await pty.write(paneId, "\r");
+    : async (incident: typeof loginIncident) => {
+        const started = await agentAccounts.signInAgain(tab.harness, tabAccountId(tab));
+        if (!loginCurrent(incident)) {
+          await agentAccounts.addCancel(started.attemptId).catch(() => {});
+          throw new Error("Sign-in cancelled");
         }
-      : tab.harness === "codex"
-        ? async (incident: typeof loginIncident) => {
-            const pane = await openTerminal(session.id, session.cwd, 100, 24, { title: "Codex sign-in", command: "codex login" });
-            incident.loginPane = pane.id;
-          }
-        : undefined;
+        incident.attemptId = started.attemptId;
+        incident.started = started;
+        setInlineSignIn({ incident, phase: "waiting", started, error: null });
+        const controller = new AbortController();
+        incident.pollController = controller;
+        void waitForSignIn(started.attemptId, { signal: controller.signal })
+          .then((finished) => {
+            if (controller.signal.aborted || currentLogin.current !== incident || incident.cancelled) return;
+            incident.attemptId = null;
+            incident.pollController = null;
+            if (finished.status === "signedInAgain" || finished.status === "added") {
+              setInlineSignIn({ incident, phase: "signed_in", started, error: null });
+              announceReadiness(tab.harness, { state: "ready", checkedAt: new Date().toISOString(), version: null });
+            } else if (finished.status === "expired") {
+              incident.launched = false;
+              setLoginPending((cur) => (cur === incident ? null : cur));
+              setInlineSignIn({ incident, phase: "expired", started, error: `${agentLabel} sign-in expired. Click Sign in to start again.` });
+            } else if (finished.status === "failed") {
+              incident.launched = false;
+              setLoginPending((cur) => (cur === incident ? null : cur));
+              setInlineSignIn({ incident, phase: "failed", started, error: finished.message });
+            } else if (finished.status === "cancelled") {
+              incident.launched = false;
+              setLoginPending((cur) => (cur === incident ? null : cur));
+              setInlineSignIn((cur) => (cur?.incident === incident ? null : cur));
+            }
+          })
+          .catch(() => {
+            // Polling error while readiness observer is still active: keep pending
+            // so external readiness or explicit Retry can still verify sign-in.
+          });
+      };
 
   const loginAllowed = useRef(false);
   loginAllowed.current = local && !readOnly && !session.worktreeRemoved && backend.caps.write && !backend.readOnlyReason && !gate?.blocked && !transcript.pendingAsks.length && !continueOpen && !continuationOpen;
@@ -1058,6 +1111,7 @@ export function TabView({
   const refreshLogin = useSignInReadiness(loginPending === loginIncident && loginCurrent(loginIncident) && !recovering ? tab.harness : null, () => {
     const incident = loginIncident;
     if (!loginCurrent(incident) || incident.opening || incident.consumed || recovery !== "signed_out" || recoveryLock.current) return;
+    abortIncidentAttempt(incident);
     setLoginPending(null);
     void recover("retry", "banner", async () => {
       await backend.stop(tab.id);
@@ -1078,24 +1132,6 @@ export function TabView({
       setReplacementLogin({ initial: initialLogin, incident });
     }
     if (!loginCurrent(incident) || incident.opening) return;
-    if (incident.loginPane && !getTerminalState().panes.some(pane => pane.id === incident.loginPane && !pane.exited)) {
-      // Login commands exit on success too. Verify credentials before deciding
-      // that this terminal needs to be opened again.
-      incident.opening = true;
-      const readiness = await checkAgentReadiness(tab.harness);
-      incident.opening = false;
-      if (!loginCurrent(incident) || recoveryLock.current) return;
-      if (readiness.state !== "signed_out") {
-        incident.consumed = false;
-        if (loginPending === incident) await refreshLogin();
-        else setLoginPending(incident);
-        return;
-      }
-      incident.loginPane = null;
-      incident.launched = false;
-      incident.consumed = false;
-      setLoginPending(null);
-    }
     if (incident.launched) {
       // An explicit retry may recover a failed delivery; readiness events
       // alone never re-arm a consumed automatic attempt.
@@ -1104,17 +1140,33 @@ export function TabView({
       else setLoginPending(incident);
       return;
     }
+    if (incident.started) {
+      // A previous headless sign-in ended (expired, failed, or cancelled).
+      // Verify credentials before starting another OAuth flow.
+      incident.opening = true;
+      const readiness = await checkAgentReadiness(tab.harness);
+      incident.opening = false;
+      if (!loginCurrent(incident) || recoveryLock.current) return;
+      if (readiness.state !== "signed_out") {
+        incident.launched = true;
+        incident.consumed = false;
+        if (loginPending === incident) await refreshLogin();
+        else setLoginPending(incident);
+        return;
+      }
+      incident.started = null;
+    }
     incident.launched = true;
     incident.opening = true;
+    setInlineSignIn({ incident, phase: "starting", started: null, error: null });
     const done = actions.start("sign_in");
     try {
       await signInAgent(incident);
-      // Opening a terminal proves nothing about credentials. Readiness probes
-      // while pending, on return, PTY exit, or Retry decide whether the turn can resume.
       if (currentLogin.current === incident && !incident.cancelled) setLoginPending(incident);
       done("ok");
     } catch (e) {
       incident.launched = false;
+      setInlineSignIn((cur) => (cur?.incident === incident ? null : cur));
       if (loginCurrent(incident)) setError(safeError(e));
       done("failed", failure(e));
     } finally { incident.opening = false; }
@@ -1183,6 +1235,22 @@ export function TabView({
     if (lastTurn.work.some(item => item.kind === "error" && item.text === message)) return message;
     if (lastTurn.completed?.status === "error") return lastTurn.finalText;
   }, [lastTurn, recovery]);
+  const activeInlineSignIn = inlineSignIn?.incident === loginIncident && !loginIncident.cancelled ? inlineSignIn : null;
+  const inlineSignInView: InlineSignInState | null = activeInlineSignIn ? {
+    phase: activeInlineSignIn.phase,
+    agentName: agentLabel,
+    started: activeInlineSignIn.started,
+    error: activeInlineSignIn.error,
+    onOpenPage: activeInlineSignIn.started?.attemptId
+      ? () => agentAccounts.openPage(activeInlineSignIn.started!.attemptId)
+      : undefined,
+    onCancel: () => {
+      abortIncidentAttempt(loginIncident);
+      loginIncident.launched = false;
+      setLoginPending(null);
+      setInlineSignIn(null);
+    },
+  } : null;
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-3xl shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
@@ -1198,6 +1266,7 @@ export function TabView({
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
+        inlineSignIn={inlineSignInView}
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
         onContinue={continueElsewhere} orgLimit={orgLimit} />
   );

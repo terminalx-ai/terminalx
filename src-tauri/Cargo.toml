@@ -29,6 +29,7 @@ desktop = [
     "dep:tauri-plugin-window-state",
     "dep:tauri-plugin-global-shortcut",
     "dep:tauri-plugin-notification",
+    "dep:notify-rust",
     "dep:tauri-plugin-updater",
     # Windows and Linux: a link opened while the app runs reaches it, not a second copy.
     "dep:tauri-plugin-single-instance",
@@ -109,6 +110,8 @@ regex = "1"
 # The screen an agent CLI has drawn, kept as it draws: what is in its input
 # box before a prompt is typed into it (#722).
 vt100 = "0.18"
+# Full-featured headless VT/grid terminal emulator for the terminal host (PRO-613).
+alacritty_terminal = "0.26"
 salsa20 = "0.10"
 ignore = "0.4"
 globset = "0.4"
@@ -151,6 +154,7 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"], option
 # Linux keeps secrets in the desktop's keyring (the Secret Service: GNOME Keyring,
 # KWallet), over the D-Bus library the notifications already use (zbus on async-io).
 [target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = { version = "4", optional = true }
 secret-service = { version = "5", default-features = false, features = ["rt-async-io-crypto-rust"], optional = true }
 
 # Owner-only access, process identity and lifetime, and per-user secret
@@ -193,9 +197,9 @@ objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSBu
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"], optional = true }
 objc2-avf-audio = { version = "0.3", features = ["AVAudioEngine", "AVAudioNode", "AVAudioIONode", "AVAudioBuffer", "AVAudioFormat", "AVAudioTime", "AVAudioTypes", "block2"], optional = true }
 block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSBundle", "NSDictionary", "NSNotification", "NSOperation", "block2"], optional = true }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSSet", "NSString", "NSURL", "block2"], optional = true }
 objc2-speech = { version = "0.3", default-features = false, features = ["std", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFTranscription", "SFTranscriptionSegment", "SFErrors", "block2", "objc2-avf-audio"], optional = true }
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings"], optional = true }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"], optional = true }
 transcribe-cpp = { version = "0.2", default-features = false, features = ["metal"], optional = true }
 terminalx-dictation-detector = { path = "src/transcription/native-detector", optional = true }
 

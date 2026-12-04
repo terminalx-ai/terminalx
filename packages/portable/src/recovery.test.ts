@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RECOVERY_MESSAGES, recoveryOffer } from "./recovery";
+import { classifyRecovery, isContextLimitError, RECOVERY_MESSAGES, recoveryOffer } from "./recovery";
 
 describe("the recovery offer the desktop and the phone share", () => {
   it("preserves native delivery uncertainty without inviting an automatic resend", () => {
@@ -57,5 +57,19 @@ describe("the recovery offer the desktop and the phone share", () => {
     expect(recoveryOffer("permission_expired", { asks: 0, native: true }).message).toBe("The permission request expired. Send a message to carry on, or stop the session.");
     // A terminal tab is still sent there.
     expect(recoveryOffer("permission_expired", { asks: 0 }).message).toMatch(/Check the terminal/);
+  });
+
+  it("classifies context overflow as context_limit and keeps Compact-in-place wording intact", () => {
+    for (const msg of ["Prompt is too long", "context_length_exceeded", "context window limit reached"]) {
+      expect(classifyRecovery(msg)).toBe("context_limit");
+    }
+    const offer = recoveryOffer("context_limit", { asks: 0, canSendContinue: true });
+    expect(offer).toMatchObject({
+      title: "Context limit reached",
+      retry: null,
+      sendContinue: false,
+      continueInNewSession: true,
+    });
+    expect(isContextLimitError(offer.message)).toBe(true);
   });
 });

@@ -30,7 +30,7 @@ import type { SessionEntry } from "@/types/session";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
 import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
-import { LazyTabBody, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
+import { LazyTabBody, SplitPaneMenuButton, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
 import { EmptySession } from "./EmptySession";
 import { TabAccountLabel, TabActions } from "./TabStrip";
 import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
@@ -740,8 +740,13 @@ export const SessionView = memo(function SessionView({
   });
   const activeShell = selected?.kind === "terminal" ? shellPanes.find((pane) => pane.id === selected.id) : undefined;
   const tabViews = useTabViews();
-  // The chat or terminal switch: every local tab has it; a cloud tab while its runtime serves the agent's terminal (PRO-86).
-  const terminalOffer = activeTab && !cloud?.locked && !start ? terminalViewOf(backend, activeTab) : null;
+  // Phase 1 (PRO-606): Chat↔Terminal (--resume) handoff is hidden behind
+  // Settings → Experimental (default OFF). Normal workspace shell terminals
+  // remain available side-by-side untouched.
+  const experimentalSwitches = useExperimentalSettings(!cloud);
+  const chatTerminalHandoffEnabled = experimentalSwitches?.experimentalChatTerminalHandoff === true;
+  // The chat or terminal switch: offered only when Experimental Chat↔Terminal handoff is enabled.
+  const terminalOffer = activeTab && !cloud?.locked && !start && chatTerminalHandoffEnabled ? terminalViewOf(backend, activeTab) : null;
   const activeInTerminal = !!activeTab && !!terminalOffer?.available && tabViewIn(tabViews.views, activeTab) === "terminal";
   // A tab that is a terminal (#437) has no live chat to go back to: its other face is the conversation it last held, when it held one.
   const activeIsTerminal = !!activeTab && local && isTerminalTab(activeTab);
@@ -789,12 +794,14 @@ export const SessionView = memo(function SessionView({
   const hasEditors = !filesInPanes && ed.editors.some((e) => e.sessionId === session.id);
   const shownFile = filesInPanes && selected?.kind === "review" ? (ed.editors.find((e) => e.id === selected.id && e.sessionId === session.id && isFileTab(e))?.id ?? null) : null;
   useFileTabShortcuts(session.id, shownFile, filesInPanes);
-  // The same switch as a row of the title bar's '…' menu.
-  const menuTerminalView: SessionMenuTerminalView = {
-    available: !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation),
-    label: activeInTerminal ? viewSwitch.toChat : activeIsTerminal ? viewSwitch.toTerminal : "Open in terminal view",
-    toggle: () => { if (activeTab) void toggleTabView(session, activeTab, viewPlace); },
-  };
+  // The same switch as a row of the title bar's '…' menu (hidden when Experimental handoff is OFF).
+  const menuTerminalView: SessionMenuTerminalView | null = chatTerminalHandoffEnabled
+    ? {
+        available: !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation),
+        label: activeInTerminal ? viewSwitch.toChat : activeIsTerminal ? viewSwitch.toTerminal : "Open in terminal view",
+        toggle: () => { if (activeTab) void toggleTabView(session, activeTab, viewPlace); },
+      }
+    : null;
   // Agents change files when their status changes; the explorer re-reads git then.
   const statusKey = session.tabs.map((t) => t.status).join(",");
 
@@ -1127,6 +1134,13 @@ export const SessionView = memo(function SessionView({
                   <SquareTerminal />
                 </Button>
               </WithTooltip>
+            )}
+            {tabsInPanes && !start && !compact && !paneLayout.showStrip && (
+              <SplitPaneMenuButton
+                workspace={paneLayout.row.workspace}
+                initialKind={selected?.kind === "terminal" ? "terminal" : "chat"}
+                initialPayload={selected?.kind === "terminal" ? { terminalId: selected.id } : selected?.kind === "agent" ? { tabId: selected.id } : undefined}
+              />
             )}
             {!compact && (
               <WithTooltip label={prefs.panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">

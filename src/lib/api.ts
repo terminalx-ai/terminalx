@@ -4194,6 +4194,10 @@ export interface ExperimentalSettings {
   agentSessionToolsMcp?: boolean;
   /** Detect gt stacks in the active local workspace and run gt stack sync (PRO-259). */
   graphiteStacks?: boolean;
+  /** Show the Chat↔Terminal (--resume) handoff toggle on agent tabs (PRO-606). Default OFF. */
+  experimentalChatTerminalHandoff?: boolean;
+  /** Launch new Claude, Codex, and ACP tabs in legacy PTY-first agent mode instead of structured stdio (PRO-606). Default OFF. */
+  experimentalLegacyPtyAgent?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4248,6 +4252,10 @@ export const experimental = {
   setAgentToolsMcp: (agentToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentToolsMcp }),
   setAgentSessionToolsMcp: (agentSessionToolsMcp: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { agentSessionToolsMcp }),
   setGraphiteStacks: (graphiteStacks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { graphiteStacks }),
+  setExperimentalChatTerminalHandoff: (experimentalChatTerminalHandoff: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { experimentalChatTerminalHandoff }),
+  setExperimentalLegacyPtyAgent: (experimentalLegacyPtyAgent: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { experimentalLegacyPtyAgent }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
@@ -4257,6 +4265,50 @@ export const experimental = {
       return false;
     }
   },
+};
+
+export interface StructuredChatCapabilities {
+  structuredDefault: boolean;
+  experimentalChatTerminalHandoff: boolean;
+  experimentalLegacyPtyAgent: boolean;
+  providers: Array<{
+    provider: string;
+    transport: string;
+    tokenStreaming: boolean;
+    thinkingStreaming: boolean;
+    structuredApprovals: boolean;
+    structuredQuestions: boolean;
+    structuredCancel: boolean;
+    pooledServer: boolean;
+    ollamaOverride: boolean;
+    usesPty: boolean;
+  }>;
+  codexPool: {
+    totalServers: number;
+    activeServers: number;
+    idleServers: number;
+    totalLeases: number;
+    evictedTotal: number;
+  };
+  activeSessions: number;
+}
+
+/** Unified structured stdio chat engine commands (PRO-606). */
+export const structuredChat = {
+  start: (config: Record<string, unknown>) => invoke<Record<string, unknown>>("structured_chat_start", { config }),
+  send: (sessionId: string, tabId: string, prompt: string) =>
+    invoke<void>("structured_chat_send", { sessionId, tabId, prompt }),
+  approve: (sessionId: string, tabId: string, requestId: string, decision: Record<string, unknown>) =>
+    invoke<"live" | "message">("structured_chat_approve", { sessionId, tabId, requestId, decision }),
+  cancel: (sessionId: string, tabId: string) =>
+    invoke<boolean>("structured_chat_cancel", { sessionId, tabId }),
+  stop: (sessionId: string, tabId: string) =>
+    invoke<void>("structured_chat_stop", { sessionId, tabId }),
+  capabilities: () => invoke<StructuredChatCapabilities>("structured_chat_capabilities"),
+  replay: (sessionId: string, tabId: string, sinceSeq: number, ackSeq?: number) =>
+    invoke<Record<string, unknown>>("structured_chat_replay", { sessionId, tabId, sinceSeq, ackSeq }),
+  commandOutput: (sessionId: string, tabId: string, callId: string) =>
+    invoke<Record<string, unknown> | null>("structured_chat_command_output", { sessionId, tabId, callId }),
 };
 
 /** Orchestration runs (PRO-274). Approve, stop and edit are the person's: no `terminalx` command approves a run. */

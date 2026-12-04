@@ -24,6 +24,23 @@ vi.mock("lucide-react-native", () => new Proxy({}, {
 // Image paste is a native module: nothing is pasted unless a test says so.
 vi.mock("./modules/paste-image", () => ({ addPasteImageListener: () => () => undefined }));
 
+// Expo runtime native module lookup: native modules are absent in unit tests unless mocked.
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => null,
+  requireNativeModule: (name: string) => {
+    throw new Error(`Native module ${name} is unavailable in test environment`);
+  },
+}));
+
+// Haptics are native: no-op in unit tests unless a test defines its own mock.
+vi.mock("expo-haptics", () => ({
+  ImpactFeedbackStyle: { Light: "light", Medium: "medium", Heavy: "heavy", Soft: "soft", Rigid: "rigid" },
+  NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
+  impactAsync: async () => undefined,
+  notificationAsync: async () => undefined,
+  selectionAsync: async () => undefined,
+}));
+
 // Blurs, gradients and masks are native drawing: nothing in tests.
 vi.mock("expo-blur", () => ({ BlurView: () => null }));
 vi.mock("expo-linear-gradient", () => ({ LinearGradient: () => null }));

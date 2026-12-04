@@ -1,0 +1,196 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CombinedDiffView } from "./CombinedDiffView";
+import {
+  createInlineDiffCommentStore,
+  createReviewedFilesStore,
+  type CombinedDiffFileInput,
+} from "@/lib/diffReview";
+import type { GitSource } from "@/lib/gitSource";
+import type { ChangedFile } from "@/types/session";
+import { getDraft, setDraft } from "@/lib/drafts";
+
+afterEach(cleanup);
+
+const sampleFiles: CombinedDiffFileInput[] = [
+  {
+    path: "src/alpha.ts",
+    status: "modified",
+    before: "const a = 1;\nconst b = 2;\nconst c = 3;\n",
+    after: "const a = 1;\nconst b = 20;\nconst c = 30;\n",
+  },
+  {
+    path: "src/beta.ts",
+    status: "added",
+    before: "",
+    after: "export function greet() {\n  return 'hi';\n}\n",
+  },
+];
+
+describe("CombinedDiffView", () => {
+  it("renders multi-file diffs, toggles Unified/Split, and supports j/k keyboard navigation", () => {
+    const reviewedStore = createReviewedFilesStore("ws-nav");
+    const commentStore = createInlineDiffCommentStore();
+
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-nav"
+        files={sampleFiles}
+        reviewedStore={reviewedStore}
+        commentStore={commentStore}
+      />,
+    );
+
+    expect(screen.getByText("2 files")).toBeTruthy();
+    expect(screen.getByTestId("unified-diff-src/alpha.ts")).toBeTruthy();
+    expect(screen.getByTestId("unified-diff-src/beta.ts")).toBeTruthy();
+
+    // First file active initially; press j -> second file; press k -> back to first.
+    const view = screen.getByTestId("combined-diff-view");
+    expect(screen.getByTestId("combined-file-src/alpha.ts").getAttribute("data-active")).toBe("true");
+    fireEvent.keyDown(view, { key: "j" });
+    expect(screen.getByTestId("combined-file-src/beta.ts").getAttribute("data-active")).toBe("true");
+    fireEvent.keyDown(view, { key: "k" });
+    expect(screen.getByTestId("combined-file-src/alpha.ts").getAttribute("data-active")).toBe("true");
+
+    // Toggle to Split view.
+    fireEvent.click(screen.getByRole("radio", { name: "Split" }));
+    expect(screen.getByTestId("split-diff-src/alpha.ts")).toBeTruthy();
+    expect(screen.getByTestId("split-diff-src/beta.ts")).toBeTruthy();
+  });
+
+  it("tracks reviewed checkboxes and automatically resets with stale badge when a file changes", () => {
+    const reviewedStore = createReviewedFilesStore("ws-stale");
+    const commentStore = createInlineDiffCommentStore();
+
+    const { rerender } = render(
+      <CombinedDiffView
+        workspaceKey="ws-stale"
+        files={sampleFiles}
+        reviewedStore={reviewedStore}
+        commentStore={commentStore}
+      />,
+    );
+
+    const alphaBox = screen.getByRole("checkbox", { name: "Mark src/alpha.ts as reviewed" });
+    fireEvent.click(alphaBox);
+    expect(alphaBox).toHaveProperty("checked", true);
+    expect(screen.getByText("1 / 2 reviewed")).toBeTruthy();
+
+    // Agent edits src/alpha.ts again -> content hash changes -> auto-resets!
+    const updatedFiles: CombinedDiffFileInput[] = [
+      { ...sampleFiles[0], after: "const a = 1;\nconst b = 999;\nconst c = 30;\n" },
+      sampleFiles[1],
+    ];
+    rerender(
+      <CombinedDiffView
+        workspaceKey="ws-stale"
+        files={updatedFiles}
+        reviewedStore={reviewedStore}
+        commentStore={commentStore}
+      />,
+    );
+
+    expect(screen.getByRole("checkbox", { name: "Mark src/alpha.ts as reviewed" })).toHaveProperty(
+      "checked",
+      false,
+    );
+    expect(screen.getByTestId("stale-badge-src/alpha.ts")).toBeTruthy();
+    expect(screen.getByText("0 / 2 reviewed")).toBeTruthy();
+  });
+
+  it("supports multi-line gutter range commenting and sends review comments into chat composer", () => {
+    const reviewedStore = createReviewedFilesStore("ws-comments");
+    const commentStore = createInlineDiffCommentStore();
+    const onSend = vi.fn();
+    setDraft("tab-combined-1", "");
+
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-comments"
+        files={sampleFiles}
+        reviewTabId="tab-combined-1"
+        onSendCommentsToChat={onSend}
+        reviewedStore={reviewedStore}
+        commentStore={commentStore}
+      />,
+    );
+
+    // Click line 2 then Shift-click line 3 in src/alpha.ts (new side).
+    const line2Btn = screen.getByRole("button", { name: "Comment on src/alpha.ts line 2 (new)" });
+    const line3Btn = screen.getByRole("button", { name: "Comment on src/alpha.ts line 3 (new)" });
+    fireEvent.mouseDown(line2Btn, { button: 0 });
+    fireEvent.mouseUp(line2Btn);
+    fireEvent.mouseDown(line3Btn, { button: 0, shiftKey: true });
+    fireEvent.mouseUp(line3Btn);
+
+    const textarea = screen.getByRole("textbox", {
+      name: "Review comment for src/alpha.ts L2-L3",
+    });
+    fireEvent.change(textarea, { target: { value: "Use named constants for 20 and 30." } });
+    fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+
+    expect(screen.getByText("Use named constants for 20 and 30.")).toBeTruthy();
+    expect(screen.getByText("1 pending review comment")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send 1 review comment to Chat" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][0]).toContain("src/alpha.ts:L2-L3");
+    expect(onSend.mock.calls[0][0]).toContain("Use named constants for 20 and 30.");
+
+    // Also verify default reviewTabId draft injection when onSendCommentsToChat is omitted.
+    cleanup();
+    const commentStore2 = createInlineDiffCommentStore();
+    commentStore2.addComment({
+      filePath: "src/beta.ts",
+      side: "new",
+      startLine: 1,
+      endLine: 2,
+      body: "Add JSDoc comment.",
+    });
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-comments-2"
+        files={sampleFiles}
+        reviewTabId="tab-combined-1"
+        reviewedStore={createReviewedFilesStore("ws-comments-2")}
+        commentStore={commentStore2}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send 1 review comment to Chat" }));
+    expect(getDraft("tab-combined-1")).toContain("src/beta.ts:L1-L2");
+    expect(getDraft("tab-combined-1")).toContain("Add JSDoc comment.");
+  });
+
+  it("loads live file contents from GitSource when wired to ChangedFile entries", async () => {
+    const source = {
+      key: "local:/repo",
+      fileContentsAt: vi.fn(async (path: string) =>
+        path === "src/live.ts"
+          ? { before: "const x = 1;\n", after: "const x = 2;\n" }
+          : { before: null, after: "new\n" },
+      ),
+      errorMessage: String,
+    } as unknown as GitSource;
+    const changedFiles: ChangedFile[] = [
+      { path: "src/live.ts", status: "modified", additions: 1, deletions: 1, blobHash: "blob-1" },
+    ];
+
+    render(
+      <CombinedDiffView
+        workspaceKey="local:/repo"
+        source={source}
+        changedFiles={changedFiles}
+        base="base-sha"
+        head="head-sha"
+        reviewedStore={createReviewedFilesStore("ws-live")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("const x = 2;")).toBeTruthy();
+    });
+    expect(source.fileContentsAt).toHaveBeenCalledWith("src/live.ts", "base-sha", "head-sha");
+  });
+});

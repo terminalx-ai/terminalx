@@ -157,7 +157,124 @@ pub fn command_elsewhere(harness: &str, step: Step) -> Result<String> {
     command_for(harness, step, true)
 }
 
+/// Unified login specifications across all 6 supported CLIs (PRO-610):
+/// Claude, Codex, Gemini, OpenCode, Copilot, and Kimi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CliLoginSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub binary: &'static str,
+    pub login: &'static [&'static str],
+    pub login_elsewhere: Option<&'static [&'static str]>,
+    pub probe: &'static str,
+}
+
+/// Login specs for the 6 CLIs supported by TerminalX's unified sign-in flow.
+pub const CLI_LOGIN_SPECS: &[CliLoginSpec] = &[
+    CliLoginSpec {
+        id: "claude",
+        name: "Claude Code",
+        binary: "claude",
+        login: &["auth", "login", "--claudeai"],
+        login_elsewhere: None,
+        probe: "https://claude.ai/install.sh",
+    },
+    CliLoginSpec {
+        id: "codex",
+        name: "Codex",
+        binary: "codex",
+        login: &["login"],
+        login_elsewhere: Some(&["login", "--device-auth"]),
+        probe: "https://chatgpt.com/codex/install.sh",
+    },
+    CliLoginSpec {
+        id: "gemini",
+        name: "Gemini CLI",
+        binary: "gemini",
+        login: &["auth", "login"],
+        login_elsewhere: None,
+        probe: "https://accounts.google.com",
+    },
+    CliLoginSpec {
+        id: "opencode",
+        name: "OpenCode",
+        binary: "opencode",
+        login: &["auth", "login"],
+        login_elsewhere: None,
+        probe: "https://opencode.ai",
+    },
+    CliLoginSpec {
+        id: "copilot",
+        name: "GitHub Copilot",
+        binary: "copilot",
+        login: &["login"],
+        login_elsewhere: Some(&["login", "--device-code"]),
+        probe: "https://github.com",
+    },
+    CliLoginSpec {
+        id: "kimi",
+        name: "Kimi",
+        binary: "kimi",
+        login: &["login"],
+        login_elsewhere: None,
+        probe: "https://code.kimi.com",
+    },
+];
+
+/// Look up the unified login specification for any of the 6 supported CLIs.
+pub fn cli_login_spec(harness: &str) -> Option<CliLoginSpec> {
+    CLI_LOGIN_SPECS.iter().copied().find(|spec| spec.id == harness)
+}
+
+/// Generate a POSIX `BROWSER=` interceptor script that atomically writes the
+/// OAuth URL (`$1`) to `$0.url` for copy-link capture. When `open_browser` is
+/// true (and `TERMINALX_NO_BROWSER_OPEN != 1`), it also opens the URL in the
+/// system browser in the background.
+pub fn browser_capture_script(open_browser: bool) -> String {
+    if !open_browser {
+        return "#!/bin/sh\nprintf '%s' \"$1\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.url\"\n".to_string();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "#!/bin/sh\nprintf '%s' \"$1\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.url\"\nif [ \"${TERMINALX_NO_BROWSER_OPEN:-}\" != \"1\" ] && [ -x /usr/bin/open ]; then\n  /usr/bin/open \"$1\" >/dev/null 2>&1 &\nfi\n".to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "#!/bin/sh\nprintf '%s' \"$1\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.url\"\nif [ \"${TERMINALX_NO_BROWSER_OPEN:-}\" != \"1\" ] && command -v xdg-open >/dev/null 2>&1; then\n  xdg-open \"$1\" >/dev/null 2>&1 &\nfi\n".to_string()
+    }
+}
+
+/// Wrap a POSIX setup-pane login command with `BROWSER=<browser_script>` so the
+/// sign-in link can be captured for copy-link / incognito use.
+#[allow(dead_code)]
+pub fn login_line_with_browser_capture(name: &str, probe: &str, protocols: &str, binary: &Path, login: &[&str], browser_script: &Path) -> String {
+    let mut args = vec![
+        name.to_string(),
+        probe.to_string(),
+        protocols.to_string(),
+        "env".to_string(),
+        format!("BROWSER={}", browser_script.display()),
+        binary.to_string_lossy().into_owned(),
+    ];
+    args.extend(login.iter().map(|word| word.to_string()));
+    wrapped(LOGIN, &args)
+}
+
 fn command_for(harness: &str, step: Step, elsewhere: bool) -> Result<String> {
+    if step == Step::Login {
+        if let Some(cli_spec) = cli_login_spec(harness) {
+            crate::binpath::invalidate();
+            let Some(binary) = crate::binpath::resolve(cli_spec.binary) else { bail!("{} is not installed.", cli_spec.name) };
+            let login = match cli_spec.login_elsewhere {
+                Some(login) if elsewhere => login,
+                _ => cli_spec.login,
+            };
+            if cfg!(windows) {
+                return Ok(windows::login_line(cli_spec.name, cli_spec.probe, &binary, login));
+            }
+            return Ok(login_line(cli_spec.name, cli_spec.probe, PROTOCOLS, &binary, login));
+        }
+    }
     let spec = super::REGISTRY.iter().find(|spec| spec.id == harness && super::visible(spec.id)).context("unknown agent")?;
     let Some(setup) = spec.setup.as_ref() else { bail!("{} cannot be installed from TerminalX. Follow its setup guide.", spec.name) };
     let home = dirs::home_dir().context("no home directory")?;
@@ -514,6 +631,37 @@ mod tests {
         let line = wrapped("echo \"$1\"", &["it's here".into()]);
         let out = std::process::Command::new("/bin/sh").arg("-c").arg(&line).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "it's here\n");
+    }
+
+    #[test]
+    fn unified_login_specs_cover_all_six_clis() {
+        for id in ["claude", "codex", "gemini", "opencode", "copilot", "kimi"] {
+            let spec = cli_login_spec(id).unwrap_or_else(|| panic!("missing login spec for {id}"));
+            assert!(!spec.binary.is_empty());
+            assert!(!spec.login.is_empty());
+            assert!(spec.probe.starts_with("https://"));
+        }
+        assert!(cli_login_spec("unknown").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_capture_script_atomically_writes_url_without_opening_browser() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("capture-browser");
+        std::fs::write(&script, browser_capture_script(false)).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let cli = dir.path().join("fake-cli");
+        std::fs::write(&cli, "#!/bin/sh\n\"$BROWSER\" \"https://claude.ai/oauth/authorize?code=true\"\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let line = login_line_with_browser_capture("Claude Code", "https://claude.ai", "=https", &cli, &["auth", "login"], &script);
+        let status = std::process::Command::new("/bin/sh").args(["-c", &line]).status().unwrap();
+        assert!(status.success());
+        let captured = std::fs::read_to_string(dir.path().join("capture-browser.url")).unwrap();
+        assert_eq!(captured, "https://claude.ai/oauth/authorize?code=true");
     }
 
     #[cfg(unix)]

@@ -33,20 +33,37 @@ fn main() {
     }
 }
 
+#[cfg(feature = "desktop")]
+#[path = "build_paths.rs"]
+mod build_paths;
+
 /// Put the resources and sidecars tauri-build copied where the app looks for
 /// them: beside its executable. tauri-build finds that directory three levels
-/// above `OUT_DIR`, which is right for Cargo's `build/<pkg>-<hash>/out` but one
-/// level short of the `build/<pkg>/<hash>/out` layout newer Cargo uses, where
-/// they land in `build/` instead. Only what the merged config names is moved
-/// across; under the older layout this does nothing.
+/// above `OUT_DIR`, which is one level short of Cargo's `build/<pkg>/<hash>/out`
+/// layout (where they land in `build/`) and misses `CARGO_MANIFEST_DIR/target/<profile>/`
+/// whenever Cargo uses a split `build-dir` (e.g. `~/.cargo/build/<hash>/debug/`).
+/// Mirror every configured resource and sidecar to both the `OUT_DIR` profile
+/// directory and the executed binary's target profile directory when they differ.
 #[cfg(feature = "desktop")]
 fn place_tauri_outputs() {
     use std::path::{Path, PathBuf};
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let package = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
-    let Some(build) = out.parent().and_then(Path::parent) else { return };
-    if build.file_name().and_then(|name| name.to_str()) != Some(package.as_str()) { return; }
-    let (Some(copied), Some(profile)) = (build.parent(), build.parent().and_then(Path::parent)) else { return };
+    let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo CARGO_MANIFEST_DIR"));
+    let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let target_triple = std::env::var("TARGET").ok();
+    let Some(plan) = build_paths::resolve_tauri_output_plan(
+        &out,
+        &package,
+        &manifest_dir,
+        cargo_target_dir.as_deref(),
+        target_triple.as_deref(),
+    ) else {
+        return;
+    };
+    if plan.destinations.is_empty() {
+        return;
+    }
     let config = merged_tauri_config();
     let mut names: Vec<PathBuf> = Vec::new();
     match &config["bundle"]["resources"] {
@@ -62,10 +79,16 @@ fn place_tauri_outputs() {
     }
     for name in names {
         let name = PathBuf::from(name.to_string_lossy().trim_end_matches(['/', '\\']));
-        let from = copied.join(&name);
+        let from = plan.source.join(&name);
         if from.exists() {
-            if let Err(error) = mirror(&from, &profile.join(&name)) {
-                println!("cargo:warning=could not place {} beside the app: {error}", name.display());
+            for destination in &plan.destinations {
+                if let Err(error) = mirror(&from, &destination.join(&name)) {
+                    println!(
+                        "cargo:warning=could not place {} in {}: {error}",
+                        name.display(),
+                        destination.display()
+                    );
+                }
             }
         }
     }

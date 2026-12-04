@@ -2947,7 +2947,7 @@ pub async fn create_session(app: AppHandle, state: State<'_, AppState>, req: cra
     }
     let sessions = state.sessions().map_err(err)?;
     github_work(move || crate::github_process::with_ticket(privacy, || {
-        crate::session_ops::prefer_native_codex_session(&mut req);
+        crate::session_ops::select_default_chat_transport_session(&mut req);
         sessions.create_on(&req, account.as_deref()).map_err(err)
     }))
         .await
@@ -3004,7 +3004,7 @@ pub async fn add_tab(app: AppHandle, state: State<'_, AppState>, session_id: Str
     // The agent account it starts on (#980); none: its session's.
     let account = crate::session_ops::requested_account(account.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::session_ops::prefer_native_codex(&mut tab, false);
+        crate::session_ops::select_default_chat_transport(&mut tab, false);
         let tab = sessions.add_tab_on(&session_id, &tab, account.as_deref()).map_err(err)?;
         announce_session(&app, &session_id);
         Ok(tab)
@@ -3442,7 +3442,7 @@ pub async fn create_quick_chat(app: AppHandle, req: crate::session_ops::OnAccoun
         None => false,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(tab) = &mut req.tab { crate::session_ops::prefer_native_codex(tab, false) }
+        if let Some(tab) = &mut req.tab { crate::session_ops::select_default_chat_transport(tab, false) }
         let mut entry = crate::session_ops::create_quick_chat_blocking_on(&app, req, if older { None } else { account.as_deref() })?;
         if older {
             for tab in &mut entry.tabs { tab.unknown.insert(crate::session_ops::TAB_ACCOUNT_FALLBACK.into(), serde_json::json!("olderRuntime")); }
@@ -4661,11 +4661,13 @@ pub async fn git_branch_here(app: AppHandle, project_path: String, cwd: String, 
 #[tauri::command]
 pub async fn working_changes(cwd: String, hide_whitespace: Option<bool>) -> CmdResult<(String, Vec<git::ChangedFile>)> {
     tauri::async_runtime::spawn_blocking(move || {
-        let p = Path::new(&cwd);
-        let head = git::head_tree(p).map_err(err)?;
-        let snapshot = git::snapshot_tree(p).map_err(err)?;
-        let files = if head == snapshot { Vec::new() } else { git::changes_between_options(p, &head, Some(&snapshot), hide_whitespace.unwrap_or(false)).map_err(err)? };
-        Ok((head, files))
+        crate::git_limiter::with_lane(crate::git_limiter::GitLane::BackgroundPoll, || {
+            let p = Path::new(&cwd);
+            let head = git::head_tree(p).map_err(err)?;
+            let snapshot = git::snapshot_tree(p).map_err(err)?;
+            let files = if head == snapshot { Vec::new() } else { git::changes_between_options(p, &head, Some(&snapshot), hide_whitespace.unwrap_or(false)).map_err(err)? };
+            Ok((head, files))
+        })
     })
     .await
     .map_err(err)?
@@ -4677,7 +4679,9 @@ pub async fn working_change_sets(
     hide_whitespace: Option<bool>,
 ) -> CmdResult<(String, String, Vec<git::ChangedFile>, Vec<git::ChangedFile>)> {
     tauri::async_runtime::spawn_blocking(move || {
-        git::working_change_sets(Path::new(&cwd), hide_whitespace.unwrap_or(false)).map_err(err)
+        crate::git_limiter::with_lane(crate::git_limiter::GitLane::BackgroundPoll, || {
+            git::working_change_sets(Path::new(&cwd), hide_whitespace.unwrap_or(false)).map_err(err)
+        })
     })
     .await
     .map_err(err)?
@@ -5526,6 +5530,35 @@ pub async fn replace_text(
 #[tauri::command]
 pub async fn notification_permission() -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(|| crate::notification_permission::permission().to_string()).await.map_err(err)
+}
+
+/// Combined OS notification status: real permission (`alertSetting` + `alertStyle` on macOS),
+/// Focus / Do Not Disturb state, and whether 1-click OS Notification Settings deep-linking is available (PRO-607).
+#[tauri::command]
+pub async fn notification_os_status() -> CmdResult<crate::notifications_native::NotificationOsStatus> {
+    tauri::async_runtime::spawn_blocking(crate::notifications_native::os_status).await.map_err(err)
+}
+
+/// Dispatch a native OS notification carrying `{ sessionId, tabId, paneId }` for click-to-focus (PRO-607).
+/// Returns `true` when delivered natively, or `false` when running in a non-bundled dev binary / fallback OS.
+#[tauri::command]
+pub async fn show_native_notification(
+    app: AppHandle,
+    request: crate::notifications_native::NativeNotificationRequest,
+) -> CmdResult<bool> {
+    crate::notifications_native::show_native(&app, request).await
+}
+
+/// Open the OS notification settings pane for TerminalX (PRO-607).
+#[tauri::command]
+pub fn open_notification_settings(app: AppHandle) -> CmdResult<()> {
+    crate::notifications_native::open_notification_settings(Some(&app.config().identifier))
+}
+
+/// Clear delivered native OS notifications belonging to `session_id` (PRO-607).
+#[tauri::command]
+pub fn dismiss_session_notifications(session_id: String) {
+    crate::notifications_native::dismiss_session_notifications(&session_id);
 }
 
 /// Whether TerminalX desktop notifications are enabled (`settings.json#notifications`, PRO-147).
@@ -7909,6 +7942,8 @@ pub async fn set_experimental_settings(
     agent_tools_mcp: Option<bool>,
     agent_session_tools_mcp: Option<bool>,
     graphite_stacks: Option<bool>,
+    experimental_chat_terminal_handoff: Option<bool>,
+    experimental_legacy_pty_agent: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -7960,6 +7995,12 @@ pub async fn set_experimental_settings(
     if let Some(on) = graphite_stacks {
         settings.experimental.graphite_stacks = on;
     }
+    if let Some(on) = experimental_chat_terminal_handoff {
+        settings.experimental.experimental_chat_terminal_handoff = on;
+    }
+    if let Some(on) = experimental_legacy_pty_agent {
+        settings.experimental.experimental_legacy_pty_agent = on;
+    }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched
     // on again: their sessions are held to their bots' access once more (PRO-468).
@@ -7969,6 +8010,142 @@ pub async fn set_experimental_settings(
         }
     }
     Ok(settings.experimental.supported_only())
+}
+
+// ------------------------------------------------ structured chat (PRO-606)
+
+#[tauri::command]
+pub async fn structured_chat_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: crate::structured_chat::provider::StructuredSessionConfig,
+) -> CmdResult<crate::structured_chat::StructuredSessionInfo> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    let session_id = config.session_id.clone();
+    let tab_id = config.tab_id.clone();
+    let cb: std::sync::Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync> =
+        std::sync::Arc::new(move |spooled| {
+            let _ = app.emit(
+                "structured_chat_event",
+                &serde_json::json!({
+                    "sessionId": session_id,
+                    "tabId": tab_id,
+                    "spooled": spooled,
+                }),
+            );
+        });
+    tauri::async_runtime::spawn_blocking(move || engine.start_session(config, Some(cb)).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn structured_chat_send(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    prompt: String,
+) -> CmdResult<()> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.send_prompt(&session_id, &tab_id, &prompt).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn structured_chat_approve(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    request_id: String,
+    decision: crate::structured_chat::provider::StructuredDecision,
+) -> CmdResult<String> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || {
+        let dispatch = engine
+            .respond_request(&session_id, &tab_id, &request_id, decision)
+            .map_err(err)?;
+        Ok(match dispatch {
+            crate::structured_chat::runtime_request::ResolutionDispatch::Live { .. } => {
+                "live".to_string()
+            }
+            crate::structured_chat::runtime_request::ResolutionDispatch::FollowUpMessage {
+                ..
+            } => "message".to_string(),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn structured_chat_cancel(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+) -> CmdResult<bool> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || engine.cancel_turn(&session_id, &tab_id).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn structured_chat_stop(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+) -> CmdResult<()> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || engine.stop_session(&session_id, &tab_id).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn structured_chat_capabilities(
+    state: State<'_, AppState>,
+) -> CmdResult<crate::structured_chat::EngineCapabilities> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || {
+        let exp = store::settings::load().experimental.supported_only();
+        Ok(engine.capabilities(&exp))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn structured_chat_replay(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    since_seq: u64,
+    ack_seq: Option<u64>,
+) -> CmdResult<crate::structured_chat::relay_spool::ReplayResult> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(engine.replay_events(&session_id, &tab_id, since_seq, ack_seq))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn structured_chat_command_output(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    call_id: String,
+) -> CmdResult<Option<crate::structured_chat::relay_spool::CommandOutputSnapshot>> {
+    let engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(engine.command_output(&session_id, &tab_id, &call_id))
+    })
+    .await
+    .map_err(err)?
 }
 
 // ---------------------------------------------------------------- bots (PRO-466)

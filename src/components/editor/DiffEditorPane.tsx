@@ -40,9 +40,9 @@ function SingleDiffPane({ entry, visible }: { entry: DiffEditorEntry; visible: b
     const session = s.sessions.find((item) => item.id === entry.sessionId);
     return session?.activeTab ?? session?.tabs[0]?.id;
   });
-  return <ReviewCommentsProvider chrome={false} onAdd={() => { if (tabId) selectSessionTab(entry.sessionId, { kind: "agent", id: tabId }); }} key={source.key} source={source} active={visible} tabId={tabId}><DiffEditorContent entry={entry} visible={visible} /></ReviewCommentsProvider>;
+  return <ReviewCommentsProvider chrome={false} onAdd={() => { if (tabId) selectSessionTab(entry.sessionId, { kind: "agent", id: tabId }); }} key={source.key} source={source} active={visible} tabId={tabId}><DiffEditorContent entry={entry} visible={visible} reviewTabId={tabId ?? null} /></ReviewCommentsProvider>;
 }
-function DiffEditorContent({ entry, visible }: { entry: DiffEditorEntry; visible: boolean }) {
+function DiffEditorContent({ entry, visible, reviewTabId }: { entry: DiffEditorEntry; visible: boolean; reviewTabId?: string | null }) {
   const { range, mode, scope, target, uncommitted, oldPath } = entry.diff;
   const source = useMemo(() => localGitSource(entry.root), [entry.root]);
   const files = useFileSource(undefined, entry.root);
@@ -256,7 +256,7 @@ function DiffEditorContent({ entry, visible }: { entry: DiffEditorEntry; visible
       {(["diff", ...(entire ? ["entire" as const] : [])] as const).map((surface) => <div key={surface} className={cn("absolute inset-0", mode !== surface && "hidden")}>
         {!range ? <p className="p-4 text-sm text-muted-foreground">No snapshots are available for this turn. Open All changes in the Changes panel to review the workspace.</p>
           : tooLarge ? <TooLargeState path={entry.rel} size={pair?.size} onOpenFile={openWhole} />
-          : surface === "diff" && !binary && (pair || (media && diffMediaKind(entry.rel))) ? <FileDiff chrome={false} source={source} path={entry.rel} oldPath={oldPath ?? pair?.originalPath} base={range.base} head={range.head} text={pair ?? undefined} />
+          : surface === "diff" && !binary && (pair || (media && diffMediaKind(entry.rel))) ? <FileDiff chrome={false} source={source} path={entry.rel} oldPath={oldPath ?? pair?.originalPath} base={range.base} head={range.head} text={pair ?? undefined} reviewTabId={reviewTabId} />
           : media || binary ? <p className="p-4 text-sm text-muted-foreground">Binary file changed.{kind !== "text" && " Choose Preview to view the current file."}</p>
           : pair ? <DiffPane workspace={source.key} path={entry.rel} before={pair.before} after={pair.after} base={range.base} originalPath={oldPath ?? pair.originalPath} mode="entire" wrap={options.wrap} hideWhitespace={options.hideWhitespace} />
           : !error && <p role="status" className="p-4 text-sm text-muted-foreground">Loading file diff…</p>}

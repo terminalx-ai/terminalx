@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 #[cfg(test)]
@@ -21,6 +21,12 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 
 use crate::sink::EventSink;
+use crate::terminal_host::emulator::{
+    AlacrittyEmulator, EmulatorSnapshot, TerminalGridEmulator, VisibleProjectionSnapshot,
+};
+use crate::terminal_host::snapshots::{
+    LoadedTerminalSnapshot, SavedSnapshotReceipt, TerminalSnapshotStore,
+};
 
 #[path = "pty_handover.rs"]
 mod handover;
@@ -424,6 +430,9 @@ struct Pane {
     /// [`Terminals::screen`] (e.g., an agent started by hand in a shell, #437).
     screen: Arc<Mutex<vt100::Parser>>,
     screen_active: Arc<AtomicBool>,
+    /// Headless `alacritty_terminal` grid emulator tracking live shell output,
+    /// OSC 7 CWD, title, and ANSI scrollback for encrypted snapshots (PRO-613).
+    emulator: Option<Arc<Mutex<AlacrittyEmulator>>>,
     output_size: Arc<Mutex<OutputSize>>,
     output: Arc<OutputQueue>,
     #[cfg(unix)]
@@ -1014,6 +1023,7 @@ struct ResizeHandles {
     output: Arc<OutputQueue>,
     output_size: Arc<Mutex<OutputSize>>,
     screen: Arc<Mutex<vt100::Parser>>,
+    emulator: Option<Arc<Mutex<AlacrittyEmulator>>>,
     reader: Arc<Mutex<Box<dyn Read + Send>>>,
 }
 
@@ -1026,6 +1036,7 @@ impl ResizeHandles {
             output: pane.output.clone(),
             output_size: pane.output_size.clone(),
             screen: pane.screen.clone(),
+            emulator: pane.emulator.clone(),
             reader: pane.reader.clone(),
         }
     }
@@ -1076,6 +1087,9 @@ fn resize_with_reader(handles: &ResizeHandles, reader: &mut dyn Read, next: Outp
     resize_fd(fd, next)?;
     *size = next;
     set_screen_size(&mut handles.screen.lock().unwrap_or_else(|e| e.into_inner()), next);
+    if let Some(ref emulator) = handles.emulator {
+        emulator.lock().unwrap_or_else(|e| e.into_inner()).resize(next.cols, next.rows);
+    }
     // A zero-byte batch is an ordered completion, even for `sleep`/`tail -f`.
     if !handles.output.send((Vec::new(), next)) { bail!("Terminal output closed."); }
     held.read += 1;
@@ -1159,6 +1173,8 @@ pub struct Terminals {
     emitted: Arc<Emitted>,
     /// Configurable per-pane scrollback limit and across-panes memory guard (PRO-192).
     scrollback_tracker: Arc<ScrollbackTracker>,
+    /// Double-buffered AES-256-GCM encrypted snapshot store for shell terminals (PRO-613).
+    snapshot_store: Mutex<Option<TerminalSnapshotStore>>,
     /// What the reader calls each shell tab ("Terminal 2", or a name they
     /// gave it). Kept here so every window lists the same shells under the
     /// same names; a window's own memory would be known to that window only.
@@ -1276,7 +1292,7 @@ struct Emitted {
 
 impl Default for Terminals {
     fn default() -> Self {
-        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), scrollback_tracker: Arc::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
+        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), scrollback_tracker: Arc::default(), snapshot_store: Mutex::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
     }
 }
 
@@ -1874,8 +1890,28 @@ impl Terminals {
     }
 
     pub fn spawn(&self, sink: Arc<dyn EventSink>, id: &str, spec: PaneSpec<'_>) -> Result<()> {
-        let printed = self.retained.lock().unwrap().get(id).map(|history| history.data.clone()).unwrap_or_default();
-        let result = self.spawn_after(sink, id, spec, printed, None);
+        let mut printed = self.retained.lock().unwrap().get(id).map(|history| history.data.clone()).unwrap_or_default();
+        let mut restored_cwd: Option<String> = None;
+        if printed.is_empty() && is_shell_id(id) {
+            if let Ok(Some(loaded)) = self.load_shell_snapshot(id) {
+                printed = loaded.payload.restore_bytes();
+                if spec.command.is_none() {
+                    if let Some(saved_cwd) = loaded.payload.cwd {
+                        if std::path::Path::new(&saved_cwd).is_dir() {
+                            restored_cwd = Some(saved_cwd);
+                        }
+                    }
+                }
+            }
+        }
+        let effective_spec = PaneSpec {
+            cwd: restored_cwd.as_deref().unwrap_or(spec.cwd),
+            cols: spec.cols,
+            rows: spec.rows,
+            command: spec.command,
+            env: spec.env,
+        };
+        let result = self.spawn_after(sink, id, effective_spec, printed, None);
         if result.is_ok() { self.retained.lock().unwrap().remove(id); }
         result
     }
@@ -2138,6 +2174,16 @@ impl Terminals {
         let own = Arc::new(AtomicU64::new(printed));
         let (rows, cols) = screen.screen().size();
         let output_size = Arc::new(Mutex::new(OutputSize { cols: cols.get(), rows: rows.get() }));
+        let emulator = if is_shell_id(id) {
+            let mut emu = AlacrittyEmulator::new(cols.get(), rows.get(), Some(cwd.clone()));
+            let initial_bytes: Vec<u8> = scrollback.lock().unwrap().iter().copied().collect();
+            if !initial_bytes.is_empty() {
+                emu.feed(&initial_bytes);
+            }
+            Some(Arc::new(Mutex::new(emu)))
+        } else {
+            None
+        };
         let screen = Arc::new(Mutex::new(screen));
         let screen_active = Arc::new(AtomicBool::new(eager_screen_tracking(id)));
         let hold = Arc::new(Hold::default());
@@ -2162,6 +2208,7 @@ impl Terminals {
             let own = own.clone();
             let screen = screen.clone();
             let screen_active = screen_active.clone();
+            let emulator = emulator.clone();
             let emitted = self.emitted.clone();
             let scrollback_tracker = scrollback_tracker.clone();
             let tap = tap.clone();
@@ -2280,6 +2327,19 @@ impl Terminals {
                         }
                         set_screen_size(&mut screen, latest);
                     }
+                    if let Some(ref emulator) = emulator {
+                        let latest = *latest_size.lock().unwrap();
+                        let mut emu = emulator.lock().unwrap_or_else(|e| e.into_inner());
+                        if emu.cols() != size.cols || emu.rows() != size.rows {
+                            emu.resize(size.cols, size.rows);
+                        }
+                        if !acc.is_empty() {
+                            emu.feed(acc);
+                        }
+                        if emu.cols() != latest.cols || emu.rows() != latest.rows {
+                            emu.resize(latest.cols, latest.rows);
+                        }
+                    }
                     let mut dead = Vec::new();
                     for (token, view_tap) in deliveries {
                         let received = (view_tap.lock().unwrap())(acc, Some(size));
@@ -2379,7 +2439,7 @@ impl Terminals {
                 }
             })?;
         }
-        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, output_size, output, cwd, created, hold,
+        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, emulator, output_size, output, cwd, created, hold,
             #[cfg(unix)] reader, #[cfg(unix)] master_fd, #[cfg(unix)] tty });
         self.keep_slot(id, &tap);
         self.changed();
@@ -2517,7 +2577,7 @@ impl Terminals {
 
     fn drop_views(&self, id: &str, gone: impl Fn(&Tapped) -> bool) {
         let Some(slot) = self.taps.lock().unwrap().get(id).cloned() else { return };
-        {
+        let empty = {
             let mut views = slot.0.lock().unwrap();
             let before = views.0.len();
             views.0.retain(|view| !gone(view));
@@ -2525,6 +2585,10 @@ impl Terminals {
                 return;
             }
             slot.1.notify_all();
+            views.0.is_empty()
+        };
+        if empty && is_shell_id(id) {
+            self.persist_shell_snapshot_best_effort(id);
         }
         self.drop_slot_if_unused(id);
     }
@@ -2744,6 +2808,9 @@ impl Terminals {
             pane.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow!("resize: {e}"))?;
             *size = next;
             set_screen_size(&mut pane.screen.lock().unwrap_or_else(|e| e.into_inner()), next);
+            if let Some(ref emulator) = pane.emulator {
+                emulator.lock().unwrap_or_else(|e| e.into_inner()).resize(next.cols, next.rows);
+            }
             pane.output.send((Vec::new(), *size));
             Ok(())
         }
@@ -2774,6 +2841,179 @@ impl Terminals {
             *parser = fresh;
         }
         Some(read(parser.screen()))
+    }
+
+    /// Configure an explicit AES-256-GCM double-buffered snapshot store for shell
+    /// terminal persistence & restoration (used in tests and custom host runtimes).
+    pub fn set_snapshot_store(&self, store: TerminalSnapshotStore) {
+        *self.snapshot_store.lock().unwrap() = Some(store);
+    }
+
+    fn resolve_snapshot_store(&self) -> Option<TerminalSnapshotStore> {
+        let mut guard = self.snapshot_store.lock().unwrap();
+        if let Some(store) = guard.as_ref() {
+            return Some(store.clone());
+        }
+        #[cfg(not(test))]
+        {
+            match TerminalSnapshotStore::open_default() {
+                Ok(store) => {
+                    *guard = Some(store.clone());
+                    Some(store)
+                }
+                Err(err) => {
+                    log::warn!("terminal snapshot store unavailable: {err}");
+                    None
+                }
+            }
+        }
+        #[cfg(test)]
+        {
+            let _ = &mut *guard;
+            None
+        }
+    }
+
+    /// Feed raw PTY bytes directly into a shell pane's `AlacrittyEmulator`.
+    /// Returns `true` when the pane exists and maintains an emulator.
+    pub fn feed_emulator(&self, id: &str, bytes: &[u8]) -> bool {
+        let emulator = self
+            .panes
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|pane| pane.emulator.clone());
+        let Some(emulator) = emulator else {
+            return false;
+        };
+        if !bytes.is_empty() {
+            emulator.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes);
+        }
+        true
+    }
+
+    /// Capture an ANSI-serialized snapshot from a shell pane's `AlacrittyEmulator`.
+    pub fn emulator_snapshot(
+        &self,
+        id: &str,
+        scrollback_rows: Option<usize>,
+    ) -> Option<EmulatorSnapshot> {
+        let (emulator, seq) = {
+            let panes = self.panes.lock().unwrap();
+            let pane = panes.get(id)?;
+            (pane.emulator.clone()?, pane.printed.load(Ordering::Relaxed))
+        };
+        let emu = emulator.lock().unwrap_or_else(|e| e.into_inner());
+        Some(emu.snapshot(seq, scrollback_rows))
+    }
+
+    /// Capture a plain-text visible viewport projection from a shell pane's `AlacrittyEmulator`.
+    pub fn emulator_visible_projection(&self, id: &str) -> Option<VisibleProjectionSnapshot> {
+        let (emulator, seq) = {
+            let panes = self.panes.lock().unwrap();
+            let pane = panes.get(id)?;
+            (pane.emulator.clone()?, pane.printed.load(Ordering::Relaxed))
+        };
+        let emu = emulator.lock().unwrap_or_else(|e| e.into_inner());
+        Some(emu.visible_projection(seq))
+    }
+
+    /// Save an encrypted double-buffered snapshot of a live shell pane's emulator
+    /// state (`scrollback`, `screen_lines`, `snapshot_ansi`, and latest OSC 7 `cwd`).
+    pub fn save_shell_snapshot(&self, id: &str) -> Result<Option<SavedSnapshotReceipt>> {
+        let Some(session_id) = shell_session(id) else {
+            return Ok(None);
+        };
+        let Some(store) = self.resolve_snapshot_store() else {
+            return Ok(None);
+        };
+        let (emulator, fallback_cwd) = {
+            let panes = self.panes.lock().unwrap();
+            let Some(pane) = panes.get(id) else {
+                return Ok(None);
+            };
+            let Some(emulator) = pane.emulator.clone() else {
+                return Ok(None);
+            };
+            (emulator, pane.cwd.clone())
+        };
+        self.save_shell_snapshot_with(&store, session_id, id, &fallback_cwd, &emulator)
+    }
+
+    /// Load the latest authenticated encrypted snapshot for a shell pane (`<session>:<n>`).
+    pub fn load_shell_snapshot(&self, id: &str) -> Result<Option<LoadedTerminalSnapshot>> {
+        let Some(session_id) = shell_session(id) else {
+            return Ok(None);
+        };
+        let Some(store) = self.resolve_snapshot_store() else {
+            return Ok(None);
+        };
+        store
+            .load(session_id, id)
+            .map_err(|e| anyhow!("load terminal snapshot for {id}: {e}"))
+    }
+
+    /// Delete any persisted encrypted snapshots for a shell pane (`<session>:<n>`).
+    pub fn delete_shell_snapshot(&self, id: &str) -> Result<bool> {
+        let Some(session_id) = shell_session(id) else {
+            return Ok(false);
+        };
+        let Some(store) = self.resolve_snapshot_store() else {
+            return Ok(false);
+        };
+        store
+            .delete(session_id, id)
+            .map_err(|e| anyhow!("delete terminal snapshot for {id}: {e}"))
+    }
+
+    fn save_shell_snapshot_with(
+        &self,
+        store: &TerminalSnapshotStore,
+        session_id: &str,
+        pane_id: &str,
+        fallback_cwd: &str,
+        emulator: &Arc<Mutex<AlacrittyEmulator>>,
+    ) -> Result<Option<SavedSnapshotReceipt>> {
+        let saved_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let mut payload = {
+            let emu = emulator.lock().unwrap_or_else(|e| e.into_inner());
+            emu.to_snapshot_payload(session_id, pane_id, 0, Some(500), saved_at_ms)
+        };
+        if payload.cwd.is_none() && !fallback_cwd.is_empty() {
+            payload.cwd = Some(fallback_cwd.to_string());
+        }
+        if payload.title.is_none() {
+            payload.title = self.titles.lock().unwrap().get(pane_id).cloned();
+        }
+        let receipt = store
+            .save(payload)
+            .map_err(|e| anyhow!("save terminal snapshot for {pane_id}: {e}"))?;
+        Ok(Some(receipt))
+    }
+
+    fn persist_shell_snapshot_best_effort(&self, id: &str) {
+        if let Err(err) = self.save_shell_snapshot(id) {
+            log::warn!("failed to persist terminal snapshot for {id}: {err:#}");
+        }
+    }
+
+    fn persist_shell_snapshot_from_pane(&self, id: &str, pane: &Pane) {
+        let Some(session_id) = shell_session(id) else {
+            return;
+        };
+        let Some(ref emulator) = pane.emulator else {
+            return;
+        };
+        let Some(store) = self.resolve_snapshot_store() else {
+            return;
+        };
+        if let Err(err) = self.save_shell_snapshot_with(&store, session_id, id, &pane.cwd, emulator)
+        {
+            log::warn!("failed to persist terminal snapshot on close for {id}: {err:#}");
+        }
     }
 
     pub(crate) fn size(&self, id: &str) -> Result<(u16, u16)> {
@@ -2836,6 +3076,9 @@ impl Terminals {
         }
         self.scrollback_tracker.unregister_live(id);
         if let Some(pane) = self.panes.lock().unwrap().remove(id) {
+            if is_shell_id(id) {
+                self.persist_shell_snapshot_from_pane(id, &pane);
+            }
             pane.group.terminate();
             drop(pane);
         }
@@ -2890,14 +3133,25 @@ impl Terminals {
     /// pane with a reused ID is not part of this operation's snapshot.
     pub(crate) fn begin_stop_all(&self, ids: &[String]) -> Vec<StoppingPane> {
         self.retained.lock().unwrap().retain(|id, _| !ids.contains(id));
-        let groups = {
+        let (groups, removed_panes) = {
             let mut panes = self.panes.lock().unwrap();
             let groups = self.groups.lock().unwrap().iter()
                 .filter(|(id, _)| ids.contains(id))
                 .map(|(id, group)| StoppingPane { id: id.clone(), group: group.clone() }).collect();
-            for id in ids { panes.remove(id); }
-            groups
+            let mut removed = Vec::new();
+            for id in ids {
+                if let Some(pane) = panes.remove(id) {
+                    removed.push((id.clone(), pane));
+                }
+            }
+            (groups, removed)
         };
+        for (id, pane) in removed_panes {
+            if is_shell_id(&id) {
+                self.persist_shell_snapshot_from_pane(&id, &pane);
+            }
+            drop(pane);
+        }
         for id in ids { self.drop_slot_if_unused(id); }
         self.changed();
         groups
@@ -2908,6 +3162,9 @@ impl Terminals {
     pub(crate) fn begin_stop(&self, id: &str) -> Option<StoppingPane> {
         self.retained.lock().unwrap().remove(id);
         let pane = self.panes.lock().unwrap().remove(id)?;
+        if is_shell_id(id) {
+            self.persist_shell_snapshot_from_pane(id, &pane);
+        }
         let group = pane.group.clone();
         group.signal(false);
         drop(pane);

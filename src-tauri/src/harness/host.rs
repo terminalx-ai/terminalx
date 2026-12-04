@@ -267,11 +267,7 @@ impl Host {
                 cmd.env(k, v);
             }
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        crate::process_safety::isolate(&mut cmd);
         let child = cmd.spawn().with_context(|| format!("spawn {}", spec.program.display()))?;
         let pid = child.id();
         if let Some(port) = opencode_port {

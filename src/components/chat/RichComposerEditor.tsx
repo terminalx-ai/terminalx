@@ -10,7 +10,7 @@ import {
 import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap, placeholder as cmPlaceholder, type DecorationSet } from "@codemirror/view";
 import { defaultKeymap, history as cmHistory, historyKeymap } from "@codemirror/commands";
-import { deleteChipBeforeCaret, findComposerChips, type ChipParseContext, type ComposerChipToken } from "@/lib/composerChips";
+import { deleteChipBeforeCaret, findComposerChips, type ChipParseContext, type ComposerChipToken, type PastedSnippetChip } from "@/lib/composerChips";
 import { cn } from "@/lib/cn";
 
 /**
@@ -48,7 +48,11 @@ class ComposerChipWidget extends WidgetType {
           ? "bg-info/15 text-info border-info/30"
           : this.chip.kind === "skill"
             ? "bg-accent/15 text-accent border-accent/30"
-            : "bg-veil-strong text-foreground border-hairline-strong";
+            : this.chip.kind === "thread"
+              ? "bg-warning/15 text-warning border-warning/30"
+              : this.chip.kind === "paste"
+                ? "bg-veil-raised text-foreground border-hairline-strong"
+                : "bg-veil-strong text-foreground border-hairline-strong";
     span.className = cn(
       "tx-composer-chip mx-0.5 inline-flex max-w-[260px] items-center gap-1 truncate rounded-md border px-1.5 py-px align-baseline font-mono text-xs leading-snug select-none",
       tone,
@@ -124,6 +128,8 @@ export interface RichComposerEditorProps {
   commandNames?: ReadonlySet<string>;
   skillNames?: ReadonlySet<string>;
   linkedDirs?: readonly string[];
+  threadLabels?: Readonly<Record<string, string>>;
+  pasteChips?: readonly PastedSnippetChip[];
   className?: string;
 }
 
@@ -151,6 +157,8 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     commandNames,
     skillNames,
     linkedDirs,
+    threadLabels,
+    pasteChips,
     className,
   },
   forwardedRef,
@@ -167,7 +175,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     onSelectCaret,
     onKeyDown,
     onPaste,
-    context: { commandNames, skillNames, linkedDirs } as ChipParseContext,
+    context: { commandNames, skillNames, linkedDirs, threadLabels, pasteChips } as ChipParseContext,
   });
   latestRef.current = {
     value,
@@ -175,7 +183,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     onSelectCaret,
     onKeyDown,
     onPaste,
-    context: { commandNames, skillNames, linkedDirs },
+    context: { commandNames, skillNames, linkedDirs, threadLabels, pasteChips },
   };
 
   const placeholderCompartment = useMemo(() => new Compartment(), []);
@@ -472,9 +480,9 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: decoCompartment.reconfigure(makeDecoExtension({ commandNames, skillNames, linkedDirs })),
+      effects: decoCompartment.reconfigure(makeDecoExtension({ commandNames, skillNames, linkedDirs, threadLabels, pasteChips })),
     });
-  }, [commandNames, skillNames, linkedDirs, decoCompartment, makeDecoExtension]);
+  }, [commandNames, skillNames, linkedDirs, threadLabels, pasteChips, decoCompartment, makeDecoExtension]);
 
   return (
     <div

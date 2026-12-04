@@ -156,10 +156,12 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
           {onContinue && <DropdownMenuItem onSelect={onContinue}><SessionContinue /> Continue in New Session…</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => openPairPhone()}><Smartphone /> Pair a phone…</DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem data-row="terminal-view" disabled={!terminalView?.available} onSelect={() => terminalView?.toggle()}>
-            <SquareTerminal /> {terminalView?.label ?? "Open in terminal view"}
-            {shortcut("session.toggleTerminalView")}
-          </DropdownMenuItem>
+          {terminalView && (
+            <DropdownMenuItem data-row="terminal-view" disabled={!terminalView.available} onSelect={() => terminalView.toggle()}>
+              <SquareTerminal /> {terminalView.label}
+              {shortcut("session.toggleTerminalView")}
+            </DropdownMenuItem>
+          )}
           {!cloud && (
             <DropdownMenuItem data-row="archive" onSelect={() => void archiveSession(session.id, true).catch(failed("Could not archive the session"))}>
               <Archive /> Archive session

@@ -107,6 +107,7 @@ import { TERMINAL_VIEW_OLD_RUNTIME, resetCloudWakes } from "@/lib/sessionBackend
 import { getTabState, layoutOf, resetTabLayouts, saveTabLayout } from "@/lib/tabLayouts";
 import { workspaceRow } from "@/lib/sessionTabs";
 import { resetTabViews } from "@/lib/tabViews";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { addProject, getSessionStore, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import { cloudSessionKey } from "@/types/target";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -204,10 +205,12 @@ beforeEach(async () => {
   setCatalog(workspaceItem("ready"));
   selectSessionTab(KEY, { kind: "agent", id: "t-1" });
   mocks.prefs.shortcuts = {};
+  noteExperimentalSettings({ nativeCodex: false, experimentalChatTerminalHandoff: true });
 });
 
 afterEach(() => {
   cleanup();
+  resetExperimentalSettingsForTests();
   resetCloudAgents();
   resetCloudTerminals();
   resetCloudWakes();

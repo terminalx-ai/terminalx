@@ -399,7 +399,7 @@ impl SessionManager {
             // itself is its business.
             Engine::Cli(p) if p.by_hand.is_none() && self.terminals.is_running(&p.pane_id) => return Ok(()),
             // A headless tab's hand-off terminal.
-            Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => return Ok(()),
+            Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => return Ok(()),
             Engine::Cli(_) => self.became_terminal(&mut rt, Gone::Replaced, None),
             Engine::None => {}
         }
@@ -893,17 +893,42 @@ impl SessionManager {
         let said = (!closing && p.never_got_going()).then(|| self.terminals.program_output(pane)).flatten().and_then(|output| tui::last_words(&output));
         let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
         let turn_was_open = rt.turn_open;
+        let was_resuming = p.command.contains(" --resume ") || p.command.contains(" resume ");
         let early = (!by_hand && !closing && !p.ready.marked() && !p.recorded)
             .then(|| recovery::EarlyExit::read(&self.terminals.read_output(pane).unwrap_or_default()))
             .filter(|exit| turn_was_open || exit.sign_in_refused);
         let failed_to_start = early.is_some();
+        let mut crashed_mid_turn = false;
         if let Some(exit) = early {
-            self.fail_open_turn(&mut rt, &exit);
-            if !turn_was_open {
-                self.sign_in_refused(&rt);
+            // If a corrupted `--resume <id>` crashed immediately on startup (and
+            // not because sign-in was refused), automatically fall back once to
+            // a fresh session by clearing `provider_session_id` so retrying or
+            // resending never loops on the broken resume file.
+            if !exit.sign_in_refused && was_resuming && self.claim_resume_fallback(&rt.key()) {
+                let agent = crate::harness::display_name(&rt.harness);
+                if let Err(error) = index::update_tab(&session, &tab, |t| {
+                    t.provider_session_id = None;
+                    Ok(())
+                }) {
+                    log::warn!("clear corrupted provider_session_id for tab {tab}: {error:#}");
+                }
+                self.cancel_asks(&mut rt);
+                if turn_was_open {
+                    self.end_open_turn(&mut rt, TurnStatus::Aborted, None);
+                }
+                self.release_cli(&mut rt);
+                let text = format!("{agent} could not resume its previous conversation and switched to a fresh session.");
+                self.publish(&mut rt, Payload::Status { text, handoff: None }, None);
+                self.needs_recovery(&mut rt, RecoveryKind::Unsent, crate::recovery_log::Source::Connection);
+                self.announce_tab(&rt);
+            } else {
+                self.fail_open_turn(&mut rt, &exit);
+                if !turn_was_open {
+                    self.sign_in_refused(&rt);
+                }
+                self.release_cli(&mut rt);
+                self.needs_recovery(&mut rt, exit.recovery(), crate::recovery_log::Source::Connection);
             }
-            self.release_cli(&mut rt);
-            self.needs_recovery(&mut rt, exit.recovery(), crate::recovery_log::Source::Connection);
         } else if !follows {
             if by_hand {
                 // Followed, and closed by the app with its pane. If the tab
@@ -929,6 +954,34 @@ impl SessionManager {
             if let Some(kind) = recovery {
                 self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::Connection);
             }
+        } else if !by_hand && !closing && turn_was_open {
+            // Mid-turn crash of an app-managed agent: surface a structured
+            // RecoveryBanner and keep the tab as an agent tab instead of
+            // silently downgrading it to a plain shell terminal.
+            crashed_mid_turn = true;
+            let exit = recovery::EarlyExit::read(&self.terminals.read_output(pane).unwrap_or_default());
+            let kind = rt.recovery.unwrap_or_else(|| exit.recovery());
+            self.cancel_asks(&mut rt);
+            let duration_ms = rt.turn_started_at.map(|t| t.elapsed().as_millis() as u64);
+            let payload = Payload::TurnCompleted {
+                status: TurnStatus::Error,
+                final_text: Some(kind.message().to_string()),
+                usage: None,
+                duration_ms,
+                head: None,
+                auth_failed: kind == RecoveryKind::SignedOut,
+                detail: exit.detail.clone(),
+            };
+            self.apply(&mut rt, payload, None);
+            self.release_cli(&mut rt);
+            let agent = crate::harness::display_name(&rt.harness);
+            let text = match said.as_deref() {
+                Some(said) => format!("{agent} exited before the turn finished: {said}"),
+                None => format!("{agent} exited before the turn finished."),
+            };
+            self.publish(&mut rt, Payload::Status { text, handoff: None }, None);
+            self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::Connection);
+            self.announce_tab(&rt);
         } else {
             self.became_terminal(&mut rt, Gone::Exited, said.as_deref());
         }
@@ -942,7 +995,7 @@ impl SessionManager {
         // The app's own CLI was the pane's process, so the pane went with it:
         // the tab needs a shell to be the terminal it now is. A CLI started
         // by hand leaves the shell it was started from.
-        if follows && !by_hand && !failed_to_start {
+        if follows && !by_hand && !failed_to_start && !crashed_mid_turn {
             if let Err(error) = self.shell_for(&session, &tab) {
                 log::warn!("open a shell in {pane} after its agent exited: {error:#}");
             }

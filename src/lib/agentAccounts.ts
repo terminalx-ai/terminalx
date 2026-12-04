@@ -19,7 +19,22 @@ export const LOCAL_ACCOUNT = "local";
 export const SAVED_KEY_ACCOUNT = "api-key";
 
 export type AgentAccountAgent = "claude" | "codex";
+export type HeadlessSignInHarness = "claude" | "codex" | "gemini" | "opencode" | "copilot" | "kimi";
 export type AgentAccountKind = "subscription" | "apiKey";
+
+/** CLIs that support terminal-free headless OAuth / device-code sign-in (PRO-610). */
+export const HEADLESS_SIGN_IN_HARNESSES: readonly HeadlessSignInHarness[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "opencode",
+  "copilot",
+  "kimi",
+];
+
+export function supportsHeadlessSignIn(harness: string): harness is HeadlessSignInHarness {
+  return (HEADLESS_SIGN_IN_HARNESSES as readonly string[]).includes(harness);
+}
 
 export interface AgentAccount {
   id: string;
@@ -120,17 +135,17 @@ export interface LaunchAccountChoice {
   reason: string | null;
 }
 
-/** A sign-in that has begun: the browser (Claude Code) or a device code (Codex). */
+/** A sign-in that has begun: the browser (Claude/Gemini/OpenCode) or a device code (Codex/Copilot/Kimi). */
 export interface AgentAccountLoginStarted {
   attemptId: string;
-  agent: AgentAccountAgent;
+  agent: HeadlessSignInHarness;
   accountId: string;
-  /** Signing a listed account in again. */
+  /** Signing a listed or local account in again. */
   again: boolean;
   flow: "browser" | "deviceCode";
-  /** The page to finish at, when the CLI gave one. */
+  /** The page to finish at, when the CLI gave one or `$BROWSER` captured it. */
   verificationUrl?: string;
-  /** What to type at the page (Codex). Shown in the dialog only. */
+  /** What to type at the page (Codex/device-code CLIs). Shown inline only. */
   userCode?: string;
   expiresInSeconds: number;
 }
@@ -180,7 +195,11 @@ export const agentAccounts = {
   openPage: (attemptId: string) => invoke<void>("agent_accounts_open_page", { attemptId }),
   addKey: (harness: string, key: string, label: string | null = null) => invoke<AgentAccounts>("agent_accounts_add_key", { harness, key, label }),
   relabel: (harness: string, accountId: string, label: string) => invoke<AgentAccounts>("agent_accounts_relabel", { harness, accountId, label }),
-  signInAgain: (harness: string, accountId: string) => invoke<AgentAccountLoginStarted>("agent_accounts_sign_in_again", { harness, accountId }),
+  signInAgain: (harness: string, accountId: string, options?: { copyOnly?: boolean }) =>
+    invoke<AgentAccountLoginStarted>(
+      "agent_accounts_sign_in_again",
+      options?.copyOnly !== undefined ? { harness, accountId, copyOnly: options.copyOnly } : { harness, accountId },
+    ),
   remove: (harness: string, accountId: string, confirmed = false) => invoke<AgentAccountRemoval>("agent_accounts_remove", { harness, accountId, confirmed }),
   /** The agent's default, or with `projectId` that project's; `null` with a project follows the agent's. */
   setDefault: (harness: string, accountId: string | null, projectId: string | null = null) =>

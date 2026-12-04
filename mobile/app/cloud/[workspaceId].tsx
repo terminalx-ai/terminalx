@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { MessageSquareDashed, Play, Send, Square, Users } from "lucide-react-native";
+import { FileDiff, MessageSquareDashed, Play, Send, Square, Users } from "lucide-react-native";
 import { interruptUnanswered, type AgentEvent } from "@terminalx/portable/events";
 import type { PendingAsk, Turn } from "@terminalx/portable/transcript";
 import { leaseHeldBy, NOTE_MAX_CHARS } from "@terminalx/portable/workspaceCollab";
@@ -32,6 +32,7 @@ import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TurnCard } 
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { linkedText } from "@mobile/ui/LinkedText";
 import { CloudBotQuestions } from "@mobile/ui/CloudBotQuestions";
+import { SessionChangesModal } from "@mobile/components/SessionChangesModal";
 
 /**
  * One cloud workspace: its agent tabs and the conversation of the chosen one.
@@ -154,6 +155,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   // What was typed in the sheet stays when it is closed, until a conversation starts with it.
   const [sheetText, setSheetText] = useConversationState(`cloud:${scope}:start-draft`, "");
   const [waking, setWaking] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(false);
   const [wakeFailure, setWakeFailure] = useState<string | null>(null);
   const [promptNotSent, setPromptNotSent] = useState<string | null>(null);
   const wake = () => {
@@ -213,7 +215,8 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     <Stack.Screen options={{ title, headerShown: false }} />
     <ScreenHeader title={title} onBack={() => router.back()}
       subtitle={<HeaderLine testID="workspace-state-line" text={subtitle} label={[line.tone === "live" ? line.text : line.short, role].filter(Boolean).join(", ")} />}
-      trailing={<>{sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}<WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} /></>} />
+      trailing={<>{!unshared && live ? <GlassIconButton label="Changes / Files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={() => setChangesOpen(true)} /> : null}{sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}<WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} /></>} />
+    <SessionChangesModal visible={changesOpen} title={title} client={live && !unshared ? session.client : null} onClose={() => setChangesOpen(false)} />
     {/* A warning says more than fits under the title, here, with what can be done about it. */}
     {line.tone === "warn" ? <View accessibilityRole="summary" style={[styles.banner, { backgroundColor: `${palette.warning}18` }]}>
       <StatusDot color={palette.warning} />

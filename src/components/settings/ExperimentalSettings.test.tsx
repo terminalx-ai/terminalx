@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   setBots: vi.fn(),
   setMatrixWorkingIndicator: vi.fn(),
   setGraphiteStacks: vi.fn(),
+  setExperimentalChatTerminalHandoff: vi.fn(),
+  setExperimentalLegacyPtyAgent: vi.fn(),
   setAgentSessionToolsMcp: vi.fn(),
   setCursor: vi.fn(),
   setCustomAgents: vi.fn(),
@@ -23,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -48,6 +50,8 @@ beforeEach(() => {
   mocks.setBots.mockReset();
   mocks.setMatrixWorkingIndicator.mockReset();
   mocks.setGraphiteStacks.mockReset();
+  mocks.setExperimentalChatTerminalHandoff.mockReset();
+  mocks.setExperimentalLegacyPtyAgent.mockReset();
   mocks.setAgentSessionToolsMcp.mockReset();
   mocks.setCursor.mockReset();
   mocks.setCustomAgents.mockReset();
@@ -272,6 +276,28 @@ describe("Settings → Experimental: Graphite stacks (PRO-259)", () => {
     await waitFor(() => expect(mocks.setGraphiteStacks).toHaveBeenCalledWith(true));
     await waitFor(() => expect(gtSwitch().getAttribute("aria-checked")).toBe("true"));
     expect(mocks.setNativeCodex).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings → Experimental: Chat↔Terminal handoff & Legacy PTY agent mode (PRO-606)", () => {
+  const handoffSwitch = () => screen.getByRole("switch", { name: "Chat↔Terminal handoff" });
+  const legacyPtySwitch = () => screen.getByRole("switch", { name: "Legacy PTY agent mode" });
+
+  it("defaults both switches OFF and persists toggling each independently", async () => {
+    mocks.setExperimentalChatTerminalHandoff.mockResolvedValue({ nativeCodex: false, experimentalChatTerminalHandoff: true });
+    mocks.setExperimentalLegacyPtyAgent.mockResolvedValue({ nativeCodex: false, experimentalLegacyPtyAgent: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(handoffSwitch().hasAttribute("disabled")).toBe(false));
+    expect(handoffSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(legacyPtySwitch().getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(handoffSwitch());
+    await waitFor(() => expect(mocks.setExperimentalChatTerminalHandoff).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(handoffSwitch().getAttribute("aria-checked")).toBe("true"));
+
+    fireEvent.click(legacyPtySwitch());
+    await waitFor(() => expect(mocks.setExperimentalLegacyPtyAgent).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(legacyPtySwitch().getAttribute("aria-checked")).toBe("true"));
   });
 });
 

@@ -13,7 +13,15 @@ const __subscribe_listeners = (listener: () => void) => { listeners.add(listener
 let booted: Promise<void> | null = null;
 
 function set(next: Partial<ExperimentalSettings>) {
-  current = { nativeCodex: false, orchestratorRuns: false, localVmTasks: false, ...current, ...next };
+  current = {
+    nativeCodex: false,
+    orchestratorRuns: false,
+    localVmTasks: false,
+    experimentalChatTerminalHandoff: false,
+    experimentalLegacyPtyAgent: false,
+    ...current,
+    ...next,
+  };
   for (const listener of [...listeners]) listener();
 }
 

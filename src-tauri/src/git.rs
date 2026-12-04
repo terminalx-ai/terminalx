@@ -190,6 +190,7 @@ pub fn run(cwd: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub(crate) fn run_command(command: &mut Command, args: &[&str]) -> Result<String> {
+    let _permit = crate::git_limiter::acquire_current();
     let out = command.args(args).output().with_context(|| format!("git {}", args.join(" ")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -285,7 +286,7 @@ pub fn raw(cwd: &Path, args: &[&str]) -> Option<(i32, String)> {
     let mut command = if transfer { let mut command = git(); command.current_dir(cwd); command } else { git_in(cwd, args) };
     command.args(args);
     let out = if transfer { crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket()).ok()? }
-        else { command.output().ok()? };
+        else { let _permit = crate::git_limiter::acquire_current(); command.output().ok()? };
     Some((out.status.code()?, String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
@@ -293,6 +294,7 @@ pub fn raw(cwd: &Path, args: &[&str]) -> Option<(i32, String)> {
 /// Missing promised objects are errors, never an implicit network request.
 pub(crate) fn inspect_output(cwd: &Path, args: &[&str]) -> Result<std::process::Output> {
     anyhow::ensure!(!transfer_args(args), "a transfer is not a local Git inspection");
+    let _permit = crate::git_limiter::acquire_current();
     git_in(cwd, args).args(args).output().with_context(|| format!("git {}", args.join(" ")))
 }
 
@@ -1030,7 +1032,10 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
         }
         let mut c = git_in(cwd, &["add"]);
         c.env("GIT_INDEX_FILE", &tmp).args(["add", "-A", "--", "."]);
-        let o = c.output()?;
+        let o = {
+            let _permit = crate::git_limiter::acquire_current();
+            c.output()?
+        };
         if !o.status.success() {
             bail!("snapshot add: {}", String::from_utf8_lossy(&o.stderr));
         }
@@ -1044,7 +1049,10 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
                 .arg("--literal-pathspecs")
                 .args(["add", "-f", "--"])
                 .args(chunk);
-            let output = c.output()?;
+            let output = {
+                let _permit = crate::git_limiter::acquire_current();
+                c.output()?
+            };
             if !output.status.success() {
                 bail!("snapshot file: {}", String::from_utf8_lossy(&output.stderr));
             }
@@ -1055,14 +1063,20 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
                 .arg("--literal-pathspecs")
                 .args(["update-index", "--force-remove", "--"])
                 .args(chunk);
-            let output = c.output()?;
+            let output = {
+                let _permit = crate::git_limiter::acquire_current();
+                c.output()?
+            };
             if !output.status.success() {
                 bail!("snapshot file: {}", String::from_utf8_lossy(&output.stderr));
             }
         }
         let mut c = git_in(cwd, &["write-tree"]);
         c.env("GIT_INDEX_FILE", &tmp).args(["write-tree"]);
-        let o = c.output()?;
+        let o = {
+            let _permit = crate::git_limiter::acquire_current();
+            c.output()?
+        };
         if !o.status.success() {
             bail!("write-tree: {}", String::from_utf8_lossy(&o.stderr));
         }

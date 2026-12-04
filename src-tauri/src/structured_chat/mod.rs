@@ -1,0 +1,920 @@
+//! Structured-default chat engine for TerminalX (`PRO-606`).
+//!
+//! Pure-Rust engine shared by both desktop `raccoon` and headless
+//! `terminalx-serve` (zero WebView/GUI dependencies). Routes default Chat
+//! sessions over structured stdio:
+//! - Claude Code persistent `stream-json` NDJSON (`claude_stdio`)
+//! - Pooled `codex app-server` JSON-RPC (`codex_pool`)
+//! - ACP stdio for OpenCode / Gemini / Pi + Ollama local endpoint override (`acp_stdio`)
+//! - `ProviderRelaySpool` (`seq` + `acked_seq`) & unpersisted 16 KiB `CommandOutputHub` (`relay_spool`)
+//! - Unified `RuntimeRequestStore` with `live -> message` recovery (`runtime_request`)
+
+pub mod acp_stdio;
+pub mod claude_stdio;
+pub mod codex_pool;
+pub mod provider;
+pub mod relay_spool;
+pub mod runtime_request;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+
+use crate::store::settings::ExperimentalSettings;
+use crate::structured_chat::acp_stdio::AcpStdioDriver;
+use crate::structured_chat::claude_stdio::ClaudeStdioDriver;
+use crate::structured_chat::codex_pool::{
+    CodexPoolStats, CodexServerPool, PooledCodexDriver, SharedCodexServer,
+    DEFAULT_CODEX_POOL_IDLE_TTL, DEFAULT_CODEX_POOL_MAX_SERVERS,
+};
+use crate::structured_chat::provider::{
+    ProviderCapabilities, ProviderKind, StructuredDecision, StructuredEvent, StructuredProvider,
+    StructuredSessionConfig, StructuredTurnStatus,
+};
+use crate::structured_chat::relay_spool::{
+    CommandOutputHub, CommandOutputSnapshot, ProviderRelaySpool, ReplayResult, SpooledEvent,
+    SpoolCursorSnapshot,
+};
+use crate::structured_chat::runtime_request::{
+    ResolutionDispatch, RuntimeRequest, RuntimeRequestResolution, RuntimeRequestStore,
+};
+
+/// Canonical key for a chat tab managed by [`StructuredChatEngine`].
+pub fn tab_key(session_id: &str, tab_id: &str) -> String {
+    format!("{session_id}:{tab_id}")
+}
+
+/// Whether a new Chat tab should run on the structured stdio engine by default.
+///
+/// Default is `true` for all supported Chat providers whenever
+/// `Settings → Experimental → Legacy PTY agent mode` is `false` (default OFF).
+pub fn should_use_structured_default(harness: &str, experimental: &ExperimentalSettings) -> bool {
+    if experimental.experimental_legacy_pty_agent {
+        return false;
+    }
+    !harness.trim().is_empty()
+}
+
+/// Summary of the structured chat engine's capabilities and live pool state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCapabilities {
+    pub structured_default: bool,
+    pub experimental_chat_terminal_handoff: bool,
+    pub experimental_legacy_pty_agent: bool,
+    pub providers: Vec<ProviderCapabilities>,
+    pub codex_pool: CodexPoolStats,
+    pub active_sessions: usize,
+}
+
+/// Summary returned when starting a structured chat session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredSessionInfo {
+    pub session_key: String,
+    pub provider: String,
+    pub transport: String,
+    pub provider_session_id: Option<String>,
+    pub alive: bool,
+    pub spool: SpoolCursorSnapshot,
+}
+
+/// Lightweight per-tab state held inside `session::Engine::StructuredStdio`.
+#[derive(Debug, Clone)]
+pub struct TabStructuredState {
+    pub session_key: String,
+    pub provider: ProviderKind,
+    pub provider_session_id: Option<String>,
+}
+
+type EventCallback = Arc<dyn Fn(&SpooledEvent) + Send + Sync>;
+
+struct StructuredSessionEntry {
+    config: Mutex<StructuredSessionConfig>,
+    driver: Mutex<Option<Arc<dyn StructuredProvider>>>,
+    spool: Arc<ProviderRelaySpool>,
+    callback: Mutex<Option<EventCallback>>,
+}
+
+/// Unified pure-Rust structured chat engine orchestrator.
+pub struct StructuredChatEngine {
+    codex_pool: Arc<CodexServerPool<SharedCodexServer>>,
+    requests: Arc<RuntimeRequestStore>,
+    command_outputs: Arc<CommandOutputHub>,
+    sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
+}
+
+impl Default for StructuredChatEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StructuredChatEngine {
+    pub fn new() -> Self {
+        Self {
+            codex_pool: Arc::new(CodexServerPool::new(
+                DEFAULT_CODEX_POOL_MAX_SERVERS,
+                DEFAULT_CODEX_POOL_IDLE_TTL,
+            )),
+            requests: Arc::new(RuntimeRequestStore::new()),
+            command_outputs: Arc::new(CommandOutputHub::default()),
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn codex_pool(&self) -> &Arc<CodexServerPool<SharedCodexServer>> {
+        &self.codex_pool
+    }
+
+    pub fn requests(&self) -> &Arc<RuntimeRequestStore> {
+        &self.requests
+    }
+
+    pub fn command_outputs(&self) -> &Arc<CommandOutputHub> {
+        &self.command_outputs
+    }
+
+    /// Start (or attach to an already-live) structured stdio session for a tab.
+    pub fn start_session(
+        &self,
+        config: StructuredSessionConfig,
+        on_event: Option<EventCallback>,
+    ) -> anyhow::Result<StructuredSessionInfo> {
+        let key = tab_key(&config.session_id, &config.tab_id);
+        let entry = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    Arc::new(StructuredSessionEntry {
+                        config: Mutex::new(config.clone()),
+                        driver: Mutex::new(None),
+                        spool: Arc::new(ProviderRelaySpool::default()),
+                        callback: Mutex::new(on_event.clone()),
+                    })
+                })
+                .clone();
+            if on_event.is_some() {
+                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
+            }
+            *entry.config.lock().unwrap_or_else(|e| e.into_inner()) = config.clone();
+            entry
+        };
+
+        // Reuse existing live driver if already started.
+        if let Some(existing) = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            if existing.is_alive() {
+                let caps = existing.capabilities();
+                return Ok(StructuredSessionInfo {
+                    session_key: key,
+                    provider: caps.provider,
+                    transport: caps.transport,
+                    provider_session_id: existing.provider_session_id(),
+                    alive: true,
+                    spool: entry.spool.snapshot(),
+                });
+            }
+        }
+
+        let driver = self.spawn_driver(&key, &config, &entry)?;
+        let caps = driver.capabilities();
+        let provider_session_id = driver
+            .provider_session_id()
+            .or_else(|| config.provider_session_id.clone());
+        *entry.driver.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver);
+
+        Ok(StructuredSessionInfo {
+            session_key: key,
+            provider: caps.provider,
+            transport: caps.transport,
+            provider_session_id,
+            alive: true,
+            spool: entry.spool.snapshot(),
+        })
+    }
+
+    fn spawn_driver(
+        &self,
+        session_key: &str,
+        config: &StructuredSessionConfig,
+        entry: &Arc<StructuredSessionEntry>,
+    ) -> anyhow::Result<Arc<dyn StructuredProvider>> {
+        let spool = Arc::clone(&entry.spool);
+        let requests = Arc::clone(&self.requests);
+        let outputs = Arc::clone(&self.command_outputs);
+        let entry_ref = Arc::clone(entry);
+        let sk_event = session_key.to_string();
+
+        let dispatch_event = move |ev: StructuredEvent| {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            match &ev {
+                StructuredEvent::CommandOutputDelta { call_id, chunk } => {
+                    let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
+                    outputs.append(&cmd_key, chunk);
+                }
+                StructuredEvent::ToolResult { call_id, .. } => {
+                    let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
+                    outputs.finish(&cmd_key);
+                }
+                StructuredEvent::RuntimeRequest { request } => {
+                    requests.register(request.clone());
+                }
+                StructuredEvent::RuntimeRequestResolved { request_id, reason } => {
+                    requests.cancel(
+                        request_id,
+                        reason.as_deref().unwrap_or("resolved_by_provider"),
+                        now_ms,
+                    );
+                }
+                StructuredEvent::TurnStarted {
+                    provider_session_id: Some(psid),
+                    ..
+                } => {
+                    entry_ref
+                        .config
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .provider_session_id = Some(psid.clone());
+                }
+                _ => {}
+            }
+
+            // CommandOutputDelta stays unpersisted in CommandOutputHub; all
+            // other structured events are sequenced into ProviderRelaySpool.
+            if !matches!(ev, StructuredEvent::CommandOutputDelta { .. }) {
+                let spooled = spool.push(ev, now_ms);
+                if let Some(cb) = entry_ref
+                    .callback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    cb(&spooled);
+                }
+            }
+        };
+
+        let sk_exit = session_key.to_string();
+        let reqs_exit = Arc::clone(&self.requests);
+        let spool_exit = Arc::clone(&entry.spool);
+        let entry_exit = Arc::clone(entry);
+
+        let on_exit = move |code: Option<i32>, stderr: String| {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let psid = entry_exit
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .provider_session_id
+                .clone()
+                .unwrap_or_else(|| sk_exit.clone());
+            let reason = match code {
+                Some(0) => "provider process exited".to_string(),
+                Some(c) if !stderr.is_empty() => format!("provider exited ({c}): {stderr}"),
+                Some(c) => format!("provider exited ({c})"),
+                None => "provider process terminated".to_string(),
+            };
+            let recovery = reqs_exit.on_process_died(&psid, &reason, now_ms);
+            // Also sweep any request stored under raw session_key fallback id.
+            if psid != sk_exit {
+                let _ = reqs_exit.on_process_died(&sk_exit, &reason, now_ms);
+            }
+            if !recovery.recovered_to_message.is_empty() {
+                let spooled = spool_exit.push(
+                    StructuredEvent::Status {
+                        text: format!(
+                            "Recovered {} pending question(s) for follow-up delivery after restart",
+                            recovery.recovered_to_message.len()
+                        ),
+                    },
+                    now_ms,
+                );
+                if let Some(cb) = entry_exit
+                    .callback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    cb(&spooled);
+                }
+            }
+            if code.is_some_and(|c| c != 0) {
+                let spooled = spool_exit.push(
+                    StructuredEvent::TurnFailed {
+                        turn_id: None,
+                        message: reason,
+                        recoverable: true,
+                    },
+                    now_ms,
+                );
+                if let Some(cb) = entry_exit
+                    .callback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    cb(&spooled);
+                }
+            }
+        };
+
+        match &config.provider {
+            ProviderKind::Claude => {
+                let driver = ClaudeStdioDriver::spawn(config, dispatch_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::Codex => {
+                let driver =
+                    PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?;
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::OpenCode
+            | ProviderKind::Gemini
+            | ProviderKind::Pi
+            | ProviderKind::Acp(_) => {
+                let driver = AcpStdioDriver::spawn(config, dispatch_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+        }
+    }
+
+    /// Send a prompt on an active structured session (auto-restarting the
+    /// structured driver on its saved `provider_session_id` if it exited).
+    pub fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: &str) -> anyhow::Result<()> {
+        let key = tab_key(session_id, tab_id);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("structured session '{key}' is not started"))?;
+
+        let driver = {
+            let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+            let needs_spawn = guard.as_ref().is_none_or(|d| !d.is_alive());
+            if needs_spawn {
+                let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let fresh = self.spawn_driver(&key, &cfg, &entry)?;
+                *guard = Some(Arc::clone(&fresh));
+                fresh
+            } else {
+                Arc::clone(guard.as_ref().unwrap())
+            }
+        };
+        driver.send_prompt(prompt)
+    }
+
+    /// Answer a pending approval or question request.
+    ///
+    /// If the request is `Live`, answers directly on the provider wire. If the
+    /// originating process died while waiting for input (`live -> message`
+    /// recovery), delivers the formatted answer as a follow-up prompt on the
+    /// resumed structured session.
+    pub fn respond_request(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        request_id: &str,
+        decision: StructuredDecision,
+    ) -> anyhow::Result<ResolutionDispatch> {
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let resolution: RuntimeRequestResolution = decision.into();
+        let dispatch = self.requests.resolve(request_id, resolution.clone(), now_ms)?;
+        let key = tab_key(session_id, tab_id);
+
+        match &dispatch {
+            ResolutionDispatch::Live { .. } => {
+                let driver = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&key)
+                    .and_then(|e| e.driver.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                    .ok_or_else(|| anyhow::anyhow!("no active structured driver for '{key}'"))?;
+                driver.respond_request(request_id, &resolution)?;
+            }
+            ResolutionDispatch::FollowUpMessage {
+                formatted_message, ..
+            } => {
+                self.send_prompt(session_id, tab_id, formatted_message)?;
+            }
+        }
+        Ok(dispatch)
+    }
+
+    /// Cancel an in-flight turn cleanly over structured protocol (zero PTY
+    /// Ctrl-C / Esc keystroke injection).
+    pub fn cancel_turn(&self, session_id: &str, tab_id: &str) -> anyhow::Result<bool> {
+        let key = tab_key(session_id, tab_id);
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let _ = self
+            .requests
+            .cancel_session(&key, "cancelled_by_user", now_ms);
+
+        let entry = match self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            Some(e) => e,
+            None => return Ok(false),
+        };
+        let driver = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match driver {
+            Some(d) => d.cancel_turn(),
+            None => Ok(false),
+        }
+    }
+
+    /// Stop and remove a structured session cleanly.
+    pub fn stop_session(&self, session_id: &str, tab_id: &str) -> anyhow::Result<()> {
+        let key = tab_key(session_id, tab_id);
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let _ = self
+            .requests
+            .cancel_session(&key, "session_stopped", now_ms);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        if let Some(entry) = entry {
+            if let Some(driver) = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                driver.close()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replay events strictly after `since_seq`, optionally advancing `acked_seq`.
+    pub fn replay_events(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        since_seq: u64,
+        ack_seq: Option<u64>,
+    ) -> ReplayResult {
+        let key = tab_key(session_id, tab_id);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        match entry {
+            Some(e) => {
+                if let Some(ack) = ack_seq {
+                    e.spool.ack(ack);
+                }
+                e.spool.replay_since(since_seq)
+            }
+            None => ReplayResult {
+                events: Vec::new(),
+                gap_detected: false,
+                oldest_available_seq: None,
+                head_seq: 0,
+                acked_seq: 0,
+            },
+        }
+    }
+
+    /// Fetch the unpersisted 16 KiB live command output tail for a tool call.
+    pub fn command_output(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        call_id: &str,
+    ) -> Option<CommandOutputSnapshot> {
+        let cmd_key = CommandOutputHub::command_key(&tab_key(session_id, tab_id), call_id);
+        self.command_outputs.snapshot(&cmd_key)
+    }
+
+    /// Pending runtime requests for a session tab.
+    pub fn pending_requests(&self, session_id: &str, tab_id: &str) -> Vec<RuntimeRequest> {
+        self.requests
+            .pending_for_session(&tab_key(session_id, tab_id))
+    }
+
+    /// Check whether a structured session driver is currently alive.
+    pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
+        let key = tab_key(session_id, tab_id);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .and_then(|e| e.driver.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .is_some_and(|d| d.is_alive())
+    }
+
+    /// Query engine capabilities and experimental flags.
+    pub fn capabilities(&self, experimental: &ExperimentalSettings) -> EngineCapabilities {
+        let active_sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        EngineCapabilities {
+            structured_default: !experimental.experimental_legacy_pty_agent,
+            experimental_chat_terminal_handoff: experimental.experimental_chat_terminal_handoff,
+            experimental_legacy_pty_agent: experimental.experimental_legacy_pty_agent,
+            providers: vec![
+                ClaudeStdioDriver::capabilities_static(),
+                PooledCodexDriver::capabilities_static(),
+                AcpStdioDriver::capabilities_static(&ProviderKind::OpenCode),
+                AcpStdioDriver::capabilities_static(&ProviderKind::Gemini),
+                AcpStdioDriver::capabilities_static(&ProviderKind::Pi),
+            ],
+            codex_pool: self.codex_pool.stats(),
+            active_sessions,
+        }
+    }
+
+    /// Shut down all active structured sessions and evict all pooled servers.
+    pub fn shutdown_all(&self) {
+        let entries: Vec<Arc<StructuredSessionEntry>> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, v)| v)
+            .collect();
+        for entry in entries {
+            if let Some(driver) = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = driver.close();
+            }
+        }
+        let evicted = self
+            .codex_pool
+            .evict_idle_at(std::time::Instant::now() + DEFAULT_CODEX_POOL_IDLE_TTL, |_| {
+                false
+            });
+        for srv in evicted {
+            srv.retire();
+        }
+    }
+}
+
+/// Convert a [`StructuredEvent`] into Raccoon's native [`crate::events::Payload`]
+/// list so structured chat tabs flow directly into the existing transcript,
+/// sidebar status, and approval/question UI cards.
+pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::events::Payload> {
+    use crate::events::{
+        BlockRef, Delta, Payload, PermissionOption, PermissionOptionKind, Question, QuestionOption,
+        ToolResult, ToolType, TurnStatus, Usage,
+    };
+    use crate::structured_chat::runtime_request::RuntimeRequestKind;
+
+    match event {
+        StructuredEvent::TokenDelta { text, block_id } => vec![Payload::Delta(Delta::TextDelta {
+            block: BlockRef {
+                message_id: block_id.clone().unwrap_or_else(|| "structured".into()),
+                index: 0,
+            },
+            text: text.clone(),
+        })],
+        StructuredEvent::ThinkingDelta { text, block_id } => {
+            vec![Payload::Delta(Delta::ThinkingDelta {
+                block: BlockRef {
+                    message_id: block_id.clone().unwrap_or_else(|| "structured".into()),
+                    index: 0,
+                },
+                text: text.clone(),
+            })]
+        }
+        StructuredEvent::ToolUse {
+            call_id,
+            name,
+            input,
+            ..
+        } => vec![Payload::ToolCallStarted {
+            call_id: call_id.clone(),
+            name: name.clone(),
+            tool_type: ToolType::from_tool_name(name),
+            input: input.clone(),
+            title: None,
+        }],
+        StructuredEvent::ToolResult {
+            call_id,
+            output,
+            is_error,
+            exit_code,
+        } => vec![Payload::ToolCallCompleted {
+            call_id: call_id.clone(),
+            result: ToolResult {
+                text: output.clone(),
+                is_error: *is_error,
+                structured: None,
+                exit_code: *exit_code,
+                images: Vec::new(),
+                safety_check: None,
+            },
+        }],
+        StructuredEvent::CommandOutputDelta { .. } => Vec::new(),
+        StructuredEvent::RuntimeRequest { request } => match request.kind {
+            RuntimeRequestKind::Question => vec![Payload::QuestionsAsked {
+                request_id: request.request_id.clone(),
+                tool_use_id: request
+                    .tool_use_id
+                    .clone()
+                    .unwrap_or_else(|| request.request_id.clone()),
+                questions: request
+                    .questions
+                    .iter()
+                    .map(|q| Question {
+                        question: q.prompt.clone(),
+                        header: q.header.clone(),
+                        multi_select: q.multi_select,
+                        options: q
+                            .options
+                            .iter()
+                            .map(|o| QuestionOption {
+                                label: o.label.clone(),
+                                description: o.description.clone(),
+                            })
+                            .collect(),
+                        free_text: q.free_text,
+                        secret: q.secret,
+                    })
+                    .collect(),
+            }],
+            RuntimeRequestKind::Approval | RuntimeRequestKind::Secret => {
+                let mut options = vec![PermissionOption {
+                    id: "allow".into(),
+                    label: "Allow".into(),
+                    kind: PermissionOptionKind::AllowOnce,
+                }];
+                if request.can_allow_session {
+                    options.push(PermissionOption {
+                        id: "allow_session".into(),
+                        label: "Allow for session".into(),
+                        kind: PermissionOptionKind::AllowSession,
+                    });
+                }
+                options.push(PermissionOption {
+                    id: "deny".into(),
+                    label: "Deny".into(),
+                    kind: PermissionOptionKind::Deny,
+                });
+                vec![Payload::PermissionRequested {
+                    request_id: request.request_id.clone(),
+                    tool_use_id: request
+                        .tool_use_id
+                        .clone()
+                        .unwrap_or_else(|| request.request_id.clone()),
+                    tool_name: request
+                        .tool_name
+                        .clone()
+                        .unwrap_or_else(|| "Tool".into()),
+                    input: request.input.clone(),
+                    cwd: None,
+                    title: Some(request.title.clone()),
+                    description: None,
+                    reason: None,
+                    agent_id: None,
+                    agent_type: None,
+                    options,
+                }]
+            }
+        },
+        StructuredEvent::RuntimeRequestResolved { request_id, reason } => {
+            vec![Payload::PermissionDecided {
+                request_id: request_id.clone(),
+                tool_use_id: None,
+                allowed: false,
+                label: reason.clone().unwrap_or_else(|| "Resolved".into()),
+                automatic: true,
+            }]
+        }
+        StructuredEvent::TurnStarted {
+            provider_session_id,
+            model,
+            ..
+        } => vec![Payload::TurnStarted {
+            model: model.clone(),
+            provider_session_id: provider_session_id.clone(),
+            prompt_seq: None,
+            started_by: None,
+            initiating_prompt: None,
+        }],
+        StructuredEvent::TurnCompleted {
+            status,
+            final_text,
+            usage,
+            ..
+        } => vec![Payload::TurnCompleted {
+            status: match status {
+                StructuredTurnStatus::Completed => TurnStatus::Ok,
+                StructuredTurnStatus::Interrupted => TurnStatus::Aborted,
+                StructuredTurnStatus::Failed => TurnStatus::Error,
+            },
+            final_text: final_text.clone(),
+            usage: usage.as_ref().map(|u| Usage {
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cache_read_tokens: u.cache_read_tokens,
+                cache_write_tokens: u.cache_write_tokens,
+                duration_ms: None,
+                context_used: u.context_used,
+                context_max: u.context_window,
+                cost_usd: u.cost_usd,
+                model: None,
+                effort: None,
+                fast: None,
+            }),
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+            detail: None,
+        }],
+        StructuredEvent::TurnFailed { message, .. } => vec![
+            Payload::Error {
+                message: message.clone(),
+                fatal: false,
+                detail: None,
+            },
+            Payload::TurnCompleted {
+                status: TurnStatus::Error,
+                final_text: None,
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+                detail: Some(message.clone()),
+            },
+        ],
+        StructuredEvent::AuthRequired { message, .. } => vec![
+            Payload::Recovery {
+                kind: Some(crate::recovery::RecoveryKind::SignedOut),
+            },
+            Payload::TurnCompleted {
+                status: TurnStatus::Error,
+                final_text: None,
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: true,
+                detail: Some(message.clone()),
+            },
+        ],
+        StructuredEvent::Status { text } => vec![Payload::Status {
+            text: text.clone(),
+            handoff: None,
+        }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_is_default_unless_legacy_pty_flag_is_on() {
+        let default_exp = ExperimentalSettings::default();
+        assert!(!default_exp.experimental_chat_terminal_handoff);
+        assert!(!default_exp.experimental_legacy_pty_agent);
+        assert!(should_use_structured_default("claude", &default_exp));
+        assert!(should_use_structured_default("codex", &default_exp));
+        assert!(should_use_structured_default("opencode", &default_exp));
+
+        let legacy_on = ExperimentalSettings {
+            experimental_legacy_pty_agent: true,
+            ..Default::default()
+        };
+        assert!(!should_use_structured_default("claude", &legacy_on));
+        assert!(!should_use_structured_default("codex", &legacy_on));
+    }
+
+    #[test]
+    fn engine_capabilities_report_zero_pty_for_all_structured_providers() {
+        let engine = StructuredChatEngine::new();
+        let caps = engine.capabilities(&ExperimentalSettings::default());
+        assert!(caps.structured_default);
+        assert!(!caps.experimental_chat_terminal_handoff);
+        assert!(!caps.experimental_legacy_pty_agent);
+        assert!(caps.providers.len() >= 5);
+        for p in &caps.providers {
+            assert!(!p.uses_pty, "provider {} must not use PTY", p.provider);
+            assert!(p.token_streaming);
+            assert!(p.structured_cancel);
+        }
+        assert!(caps
+            .providers
+            .iter()
+            .any(|p| p.provider == "codex" && p.pooled_server));
+        assert!(caps
+            .providers
+            .iter()
+            .any(|p| p.provider == "opencode" && p.ollama_override));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_claude_stdio_roundtrip_streams_and_approves_without_pty() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_claude = dir.path().join("fake-claude.sh");
+        // Emits init, token delta, control_request, waits for control_response, then result.
+        std::fs::write(
+            &fake_claude,
+            r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"cl-test-1","model":"claude-sonnet-4-6"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      echo '{"type":"stream_event","event":{"type":"message_start"}}'
+      echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Working... "}}}'
+      echo '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu-1","input":{"command":"echo hi"}}}'
+      ;;
+    *'"type":"control_response"'*)
+      echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done!"}}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"Working... Done!"}'
+      exit 0
+      ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let engine = StructuredChatEngine::new();
+        let cfg = StructuredSessionConfig {
+            session_id: "s-live".into(),
+            tab_id: "t-live".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(fake_claude),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: None,
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+        };
+
+        let info = engine.start_session(cfg, None).unwrap();
+        assert_eq!(info.transport, "claude_stream_json_stdio");
+        engine.send_prompt("s-live", "t-live", "Say hi").unwrap();
+
+        // Wait until the approval control_request arrives in the spool.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if !engine.pending_requests("s-live", "t-live").is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for control_request");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Approve over live wire!
+        let dispatch = engine
+            .respond_request("s-live", "t-live", "req-1", StructuredDecision::AllowOnce)
+            .unwrap();
+        assert!(matches!(dispatch, ResolutionDispatch::Live { .. }));
+
+        // Wait for TurnCompleted in the relay spool.
+        let mut saw_completed = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let replay = engine.replay_events("s-live", "t-live", 0, None);
+            if replay
+                .events
+                .iter()
+                .any(|e| matches!(e.event, StructuredEvent::TurnCompleted { .. }))
+            {
+                saw_completed = true;
+                let tokens: String = replay
+                    .events
+                    .iter()
+                    .filter_map(|e| match &e.event {
+                        StructuredEvent::TokenDelta { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(tokens, "Working... Done!");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_completed, "expected TurnCompleted after approval");
+        engine.stop_session("s-live", "t-live").unwrap();
+    }
+}

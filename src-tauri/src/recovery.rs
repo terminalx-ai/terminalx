@@ -11,7 +11,31 @@ use serde::{Deserialize, Serialize};
 /// `Unsent` is a launch finding the CLI never took the tab's last prompt
 /// (#663): the conversation starts without it, and the reader can send it
 /// again. It is never what an error classifies as.
-pub enum RecoveryKind { Capacity, UsageLimit, Tool, Timeout, DeliveryUnconfirmed, Unsent, Disconnected, PermissionExpired, SignedOut, Failed }
+pub enum RecoveryKind { Capacity, UsageLimit, ContextLimit, Tool, Timeout, DeliveryUnconfirmed, Unsent, Disconnected, PermissionExpired, SignedOut, Failed }
+
+/// True when provider/CLI text reports reaching the model's context window limit.
+pub fn is_context_limit(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    if [
+        "prompt is too long",
+        "context_length_exceeded",
+        "context length exceeded",
+        "context-length-exceeded",
+        "maximum context length",
+        "conversation is too long",
+        "input is too long",
+        "context limit",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+    {
+        return true;
+    }
+    if text.contains("context window") && ["full", "exceeded", "limit"].iter().any(|w| text.contains(w)) {
+        return true;
+    }
+    text.contains("exceeds") && text.contains("context")
+}
 
 impl RecoveryKind {
     pub fn classify(message: &str) -> Self {
@@ -20,6 +44,11 @@ impl RecoveryKind {
         // signs in, so retrying first only fails the same way.
         if ["run /login", "authentication_failed", "oauth token has expired", "run codex login", "agent is signed out"].iter().any(|s| text.contains(s)) {
             Self::SignedOut
+        } else if is_context_limit(&text) {
+            // Classify context overflow before UsageLimit so phrases like
+            // "context window limit reached" unlock "Compact in place" instead
+            // of being misclassified as a plan quota limit or generic error.
+            Self::ContextLimit
         } else
         // The user's own plan ran out, not the provider: retrying before the
         // reset fails the same way.
@@ -37,6 +66,7 @@ impl RecoveryKind {
         match self {
             Self::Capacity => "The provider is at capacity. Retry or choose another available model.",
             Self::UsageLimit => "Your plan's usage limit is reached. Wait for it to reset, or continue on another model.",
+            Self::ContextLimit => "This chat reached the model's context limit. Compact the conversation to free up room here, or continue in a new session.",
             Self::Tool => "A tool or command failed. Review its outcome before continuing.",
             Self::Timeout => "No progress was confirmed before the timeout. The process outcome is unknown.",
             Self::DeliveryUnconfirmed => "Prompt delivery could not be confirmed. Check the terminal: if your message is still in the agent's input, press Enter there to send it. To resend instead, stop the session, then press Up in the composer to recall your message.",
@@ -327,8 +357,112 @@ impl EarlyExit {
 
     /// What it leaves the tab needing.
     pub fn recovery(&self) -> RecoveryKind {
-        if self.sign_in_refused { RecoveryKind::SignedOut } else { RecoveryKind::Failed }
+        if self.sign_in_refused {
+            RecoveryKind::SignedOut
+        } else if self.detail.as_deref().is_some_and(is_context_limit) {
+            RecoveryKind::ContextLimit
+        } else {
+            RecoveryKind::Failed
+        }
     }
+}
+
+/// Compute a stable fingerprint of meaningful terminal screen content, stripping
+/// ANSI escape sequences, spinner glyphs, and ticking elapsed-time counters so
+/// spinner-only redraws never mask a genuinely stalled turn.
+pub fn semantic_screen_fingerprint(raw: &str) -> u64 {
+    let plain = plain_text(raw);
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut feed = |b: u8| {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    };
+    let mut in_word = false;
+    for token in plain.split_whitespace() {
+        // Strip common Braille/block/ASCII spinner glyphs and lone elapsed
+        // counters (e.g. "12s", "1m", "00:42", "(45s)") that tick without real
+        // semantic progress.
+        let cleaned: String = token
+            .chars()
+            .filter(|c| !matches!(
+                c,
+                '\u{2800}'..='\u{28FF}'
+                    | '◐' | '◓' | '◑' | '◒'
+                    | '◴' | '◷' | '◶' | '◵'
+                    | '◰' | '◳' | '◲' | '◱'
+                    | '✶' | '✸' | '✹' | '✺' | '✻' | '✼' | '✽' | '✢' | '✳' | '✴' | '·'
+            ))
+            .collect();
+        if cleaned.is_empty() || matches!(cleaned.as_str(), "|" | "/" | "-" | "\\") {
+            continue;
+        }
+        let core = cleaned.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | '.'));
+        if is_elapsed_timer_token(core) {
+            continue;
+        }
+        if in_word {
+            feed(b' ');
+        }
+        for b in cleaned.bytes() {
+            feed(b);
+        }
+        in_word = true;
+    }
+    hash
+}
+
+fn is_elapsed_timer_token(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    // Match "12s", "1m", "2h", "450ms", "1m23s", or "01:23".
+    if token.contains(':') && token.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+        return token.bytes().any(|b| b.is_ascii_digit());
+    }
+    let mut seen_digit = false;
+    let mut saw_unit = false;
+    let bytes = token.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            seen_digit = true;
+            i += 1;
+        } else if seen_digit && bytes[i] == b'm' && bytes.get(i + 1) == Some(&b's') {
+            saw_unit = true;
+            i += 2;
+        } else if seen_digit && matches!(bytes[i], b's' | b'm' | b'h') {
+            saw_unit = true;
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    seen_digit && saw_unit
+}
+
+/// Returns true when an existing JSONL transcript/rollout file is empty or
+/// corrupted (contains no valid JSON object records, or has trailing invalid
+/// non-JSON garbage that causes `--resume` to crash on startup).
+pub fn is_corrupted_jsonl(path: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return true;
+    };
+    let mut valid_objects = 0usize;
+    let mut invalid_lines = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<serde_json::Value>(trimmed) {
+            Ok(serde_json::Value::Object(_)) => valid_objects += 1,
+            _ => invalid_lines += 1,
+        }
+    }
+    valid_objects == 0 || invalid_lines > 0
 }
 
 /// How long closing a tab waits for its agent to exit before it gives up
@@ -407,6 +541,18 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
     recovery.or(open.then_some(RecoveryKind::Disconnected))
 }
 
+/// Claude refreshes a rejected login before its second attempt, and on a dead
+/// login gives up after that. A 401/auth failure still retried at attempt >= 3
+/// is a blind retry loop that will never clear without re-authentication
+/// (PRO-610).
+pub const AUTH_RETRY_LOOP_THRESHOLD: u32 = 3;
+
+/// Whether a provider `ApiRetry` indicates a stuck 401 / auth retry loop that
+/// should be aborted immediately and transitioned to `RecoveryKind::SignedOut`.
+pub fn is_auth_retry_loop(attempt: u32, reason: Option<&str>) -> bool {
+    attempt >= AUTH_RETRY_LOOP_THRESHOLD && reason.is_some_and(sign_in_refused)
+}
+
 /// What ends a turn or stops the agent getting any further. A tool or command
 /// that failed is neither: the agent reads the result and carries on, and a
 /// turn that ends badly says so itself.
@@ -418,7 +564,16 @@ pub fn failure(payload: &Payload) -> Option<RecoveryKind> {
         Payload::TurnCompleted { status: TurnStatus::Error, final_text, .. } => Some(RecoveryKind::classify(final_text.as_deref().unwrap_or(""))),
         // Some providers emit rate-limit warnings while requests still succeed.
         Payload::RateLimited { status, .. } if status.as_deref() == Some("rejected") => Some(RecoveryKind::UsageLimit),
-        Payload::ApiRetry { attempt, max_retries, reason } if attempt >= max_retries => Some(RecoveryKind::classify(reason.as_deref().unwrap_or(""))),
+        // Break Claude's blind 401/auth retry loop at attempt >= 3 instead of
+        // waiting for max_retries exhaustion (PRO-610).
+        Payload::ApiRetry { attempt, reason, .. } if is_auth_retry_loop(*attempt, reason.as_deref()) => Some(RecoveryKind::SignedOut),
+        Payload::ApiRetry { attempt, max_retries, reason } if attempt >= max_retries => Some(
+            if reason.as_deref().is_some_and(sign_in_refused) {
+                RecoveryKind::SignedOut
+            } else {
+                RecoveryKind::classify(reason.as_deref().unwrap_or(""))
+            },
+        ),
         _ => None,
     }
 }
@@ -531,7 +686,12 @@ pub fn sanitize(payload: &mut Payload) {
             result.structured = None;
             result.images.clear();
         }
-        Payload::ApiRetry { reason, .. } => *reason = reason.as_ref().map(|s| RecoveryKind::classify(s).message().into()),
+        Payload::ApiRetry { reason, .. } => {
+            *reason = reason.as_ref().map(|s| {
+                let kind = if sign_in_refused(s) { RecoveryKind::SignedOut } else { RecoveryKind::classify(s) };
+                kind.message().into()
+            });
+        }
         Payload::RateLimited { message, status, window, .. } => {
             let rejected = status.as_deref() == Some("rejected");
             *message = Some(if rejected { RecoveryKind::UsageLimit } else { RecoveryKind::Capacity }.message().into());
@@ -930,6 +1090,57 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn claude_401_retry_loop_breaker_aborts_at_attempt_3_and_transitions_to_signed_out() {
+        // Attempts 1 and 2 are allowed so Claude can refresh a rotated token.
+        assert!(!is_auth_retry_loop(1, Some("HTTP 401: Unauthorized")));
+        assert!(!is_auth_retry_loop(2, Some("HTTP 401: Unauthorized")));
+        assert_eq!(
+            failure(&Payload::ApiRetry { attempt: 2, max_retries: 10, reason: Some("HTTP 401: Unauthorized".into()) }),
+            None
+        );
+
+        // Attempt >= 3 on 401 / auth failure breaks the retry loop immediately even with retries left.
+        assert!(is_auth_retry_loop(3, Some("HTTP 401: Unauthorized")));
+        assert!(is_auth_retry_loop(4, Some("authentication_failed")));
+        assert_eq!(
+            failure(&Payload::ApiRetry { attempt: 3, max_retries: 10, reason: Some("HTTP 401: Unauthorized".into()) }),
+            Some(RecoveryKind::SignedOut)
+        );
+
+        // Non-auth retries (e.g. 429 capacity) do NOT trip the auth retry-loop breaker.
+        assert!(!is_auth_retry_loop(3, Some("429 overloaded")));
+        assert_eq!(
+            failure(&Payload::ApiRetry { attempt: 3, max_retries: 10, reason: Some("429 overloaded".into()) }),
+            None
+        );
+
+        // End-to-end Claude stream-json `system/api_retry` decoding -> SignedOut recovery.
+        let mut payloads = Vec::new();
+        crate::harness::claude::transcript::decode_line(
+            r#"{"type":"system","subtype":"api_retry","attempt":3,"error_status":401,"error":"authentication_failed","max_retries":10}"#,
+            &Default::default(),
+            &mut payloads,
+        );
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(failure(&payloads[0]), Some(RecoveryKind::SignedOut));
+        sanitize(&mut payloads[0]);
+        assert!(matches!(
+            &payloads[0],
+            Payload::ApiRetry { reason: Some(reason), .. } if reason == RecoveryKind::SignedOut.message()
+        ));
+
+        // Legacy `system/api_error` with `error.status = 401` and `retryAttempt >= 3` also trips.
+        let mut legacy = Vec::new();
+        crate::harness::claude::transcript::decode_line(
+            r#"{"type":"system","subtype":"api_error","retryAttempt":3,"maxRetries":10,"error":{"status":401,"message":"Invalid bearer token"}}"#,
+            &Default::default(),
+            &mut legacy,
+        );
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(failure(&legacy[0]), Some(RecoveryKind::SignedOut));
+    }
+
+    #[test]
     fn recovery_batch_lifecycle_tests_1() {
         silence_only_pauses_work_and_never_expires_a_permission();
         unconfirmed_withdrawal_does_not_restore_a_legacy_unsent_claim();
@@ -947,6 +1158,68 @@ mod lifecycle_tests {
         warning_limits_are_not_terminal_but_rejected_requests_are();
         a_spent_plan_keeps_its_reset_time_and_window_but_not_the_provider_text();
         a_lapsed_sign_in_is_its_own_kind_and_keeps_no_provider_text();
+    }
+
+    #[test]
+    fn context_limit_classification_and_sanitization_unblocks_compact_in_place() {
+        for raw in [
+            "Prompt is too long",
+            "context_length_exceeded: max 200000 tokens",
+            "Your context window limit reached",
+            "This conversation is too long; please compact",
+            "Input exceeds the model's context window",
+        ] {
+            assert_eq!(RecoveryKind::classify(raw), RecoveryKind::ContextLimit, "{raw}");
+            let mut err = Payload::Error { message: raw.into(), fatal: false, detail: None };
+            sanitize(&mut err);
+            assert!(
+                matches!(&err, Payload::Error { message, .. } if message == RecoveryKind::ContextLimit.message() && is_context_limit(message)),
+                "sanitized error must keep context-limit wording: {err:?}"
+            );
+            let mut done = Payload::TurnCompleted {
+                status: TurnStatus::Error,
+                final_text: Some(raw.into()),
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+                detail: None,
+            };
+            sanitize(&mut done);
+            assert_eq!(failure(&done), Some(RecoveryKind::ContextLimit));
+            assert!(
+                matches!(&done, Payload::TurnCompleted { final_text: Some(msg), .. } if msg == RecoveryKind::ContextLimit.message()),
+                "sanitized turn_completed must preserve ContextLimit: {done:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn semantic_screen_fingerprint_ignores_ansi_spinners_and_timers_but_detects_real_growth() {
+        let frame1 = "\x1b[2K\r\x1b[33m⠋\x1b[0m Thinking... (12s)";
+        let frame2 = "\x1b[2K\r\x1b[33m⠙\x1b[0m Thinking... (13s)";
+        let frame3 = "\x1b[2K\r\x1b[33m⠹\x1b[0m Thinking... (01:24)";
+        assert_eq!(semantic_screen_fingerprint(frame1), semantic_screen_fingerprint(frame2));
+        assert_eq!(semantic_screen_fingerprint(frame1), semantic_screen_fingerprint(frame3));
+
+        let real_progress = "\x1b[2K\rCompiling raccoon v0.2.45\n\x1b[33m⠸\x1b[0m Thinking... (14s)";
+        assert_ne!(semantic_screen_fingerprint(frame1), semantic_screen_fingerprint(real_progress));
+    }
+
+    #[test]
+    fn corrupted_jsonl_detector_flags_empty_and_truncated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("valid.jsonl");
+        std::fs::write(&valid, "{\"type\":\"user\",\"text\":\"hi\"}\n{\"type\":\"assistant\"}\n").unwrap();
+        assert!(!is_corrupted_jsonl(&valid));
+
+        let empty = dir.path().join("empty.jsonl");
+        std::fs::write(&empty, "\n   \n").unwrap();
+        assert!(is_corrupted_jsonl(&empty));
+
+        let truncated = dir.path().join("truncated.jsonl");
+        std::fs::write(&truncated, "{\"type\":\"user\"}\n{\"type\":\"assistant\", \"broken\": ").unwrap();
+        assert!(is_corrupted_jsonl(&truncated));
     }
 
     #[test]

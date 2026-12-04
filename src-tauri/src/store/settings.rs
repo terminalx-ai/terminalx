@@ -833,6 +833,15 @@ pub struct ExperimentalSettings {
     /// and run `gt stack sync`. Cloud workspaces are unaffected. When off, TerminalX
     /// never runs `gt`.
     pub graphite_stacks: bool,
+    /// Chat↔Terminal (`--resume`) handoff view toggle (PRO-606): default OFF
+    /// in Phase 1 so Chat runs over structured stdio without exposing agent PTY
+    /// handoff controls. Normal workspace shell terminals remain unaffected.
+    #[serde(alias = "chatTerminalHandoff")]
+    pub experimental_chat_terminal_handoff: bool,
+    /// Legacy PTY-first agent mode (PRO-606): default OFF in Phase 1. When off,
+    /// new Claude/Codex/ACP Chat sessions route through structured stdio.
+    #[serde(alias = "legacyPtyAgent")]
+    pub experimental_legacy_pty_agent: bool,
 }
 
 impl Default for ExperimentalSettings {
@@ -852,6 +861,8 @@ impl Default for ExperimentalSettings {
             agent_tools_mcp: true,
             agent_session_tools_mcp: false,
             graphite_stacks: false,
+            experimental_chat_terminal_handoff: false,
+            experimental_legacy_pty_agent: false,
         }
     }
 }

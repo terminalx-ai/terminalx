@@ -13,6 +13,8 @@
   "experimental.bots": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
   "experimental.cursor": "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
   "experimental.customAgents": "Add agents that speak ACP in Settings → Agents: a name, the program, its arguments and its variables. Each runs with your permissions, so TerminalX asks you to approve it when you add or change it, and a changed one does not start until you approve it again.",
+  "experimental.experimentalChatTerminalHandoff": "Show the Chat↔Terminal (--resume) handoff toggle on agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+  "experimental.experimentalLegacyPtyAgent": "Launch new Claude, Codex, and ACP chat tabs in the legacy PTY-first agent engine instead of structured stdio. Off by default.",
   "experimental.gitlab": "Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself. Off, such a project offers local merges only.",
   "experimental.graphiteStacks": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
   "experimental.jira": "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",

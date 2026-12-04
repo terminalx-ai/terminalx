@@ -43,6 +43,7 @@ const { SHORTCUT_ACTIONS, bindingsOf, keycaps, saveShortcut } = await import("@/
 const { openLinkIssue, openRenameSession } = await import("@/lib/dialogs");
 const { SessionView } = await import("./SessionView");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
+const { noteExperimentalSettings, resetExperimentalSettingsForTests } = await import("@/lib/experimentalSettings");
 
 const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 const openMenu = (element: HTMLElement) => fireEvent.pointerDown(element, { button: 0, ctrlKey: false, pointerType: "mouse" });
@@ -66,12 +67,13 @@ async function show() {
 beforeEach(() => {
   localStorage.clear();
   backend.reset();
+  noteExperimentalSettings({ nativeCodex: false, experimentalChatTerminalHandoff: true });
   vi.mocked(openRenameSession).mockClear();
   vi.mocked(openLinkIssue).mockClear();
   setPrefs({ tabStrip: false, panelOpen: false, shortcuts: {} });
 });
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); resetExperimentalSettingsForTests(); });
 
 describe("the title bar's session menu", () => {
   it("holds the designed rows in the designed order", async () => {

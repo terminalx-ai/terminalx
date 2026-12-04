@@ -132,6 +132,7 @@ pub(crate) mod platform_profile;
 #[cfg(feature = "desktop")]
 mod dictation;
 mod notification_permission;
+pub mod notifications_native;
 #[cfg(feature = "desktop")]
 mod transparency;
 #[cfg(feature = "desktop")]
@@ -159,6 +160,8 @@ mod branch_overview;
 mod branch_rename;
 mod branch_step;
 mod git;
+mod git_limiter;
+mod checkpoint_worker;
 mod github_pat;
 mod linear_oauth;
 mod fork_allocation;
@@ -188,6 +191,7 @@ mod merge_conflicts;
 mod pr_associations;
 mod github_identity;
 mod ssh_containment;
+pub mod ssh_fleet;
 mod harness;
 pub mod hooks;
 mod idle_agents;
@@ -250,6 +254,7 @@ pub mod machine_pair;
 pub mod full_disk_access;
 pub mod keep_awake;
 pub mod power;
+pub mod process_safety;
 mod project_start;
 mod project_templates;
 mod pty;
@@ -292,6 +297,8 @@ mod recovery_log;
 mod continuation;
 pub mod skills;
 mod skill_install;
+pub mod structured_chat;
+pub mod terminal_host;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -347,6 +354,8 @@ pub struct AppState {
     pub computer: Arc<computer::ComputerService>,
     /// The built-in browser: agent-browser sessions, pages and profiles.
     pub browser: Arc<browser::BrowserRuntime>,
+    /// Unified pure-Rust structured chat engine (PRO-606).
+    pub structured_chat: Arc<structured_chat::StructuredChatEngine>,
     manager: std::sync::Mutex<Option<session::SessionManager>>,
     runtime: std::sync::Mutex<Option<Arc<local_runtime::desktop::Desktop>>>,
     runtime_error: std::sync::Mutex<String>,
@@ -503,6 +512,7 @@ pub fn run() {
         stats_usage: Arc::new(stats::StatsUsageStore::default()),
         computer: computer.clone(),
         browser: browser.clone(),
+        structured_chat: Arc::new(structured_chat::StructuredChatEngine::new()),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
         runtime_error: std::sync::Mutex::new("The background runtime is not attached.".into()),
@@ -592,6 +602,8 @@ pub fn run() {
             // A runtime that cannot verify this window is relaunched by it (PRO-486).
             #[cfg(target_os = "macos")]
             local_runtime::window_consent::install_for(app.handle());
+            #[cfg(target_os = "macos")]
+            notifications_native::install_delegate(app.handle());
             machines.configure(Arc::new(app.handle().clone()), &app.config().identifier)?;
             machine_connections.watch(app.handle().clone());
             #[cfg(desktop)]
@@ -1403,6 +1415,10 @@ pub fn run() {
             commands::fork_turn,
             commands::dictation_available,
             commands::notification_permission,
+            commands::notification_os_status,
+            commands::show_native_notification,
+            commands::open_notification_settings,
+            commands::dismiss_session_notifications,
             commands::dictation_start,
             commands::dictation_stop,
             commands::update_project,
@@ -1613,6 +1629,22 @@ pub fn run() {
             computer::computer_permission_status,
             computer::computer_open_permission,
             computer::computer_reset_permissions,
+            ssh_fleet::commands::discover_ssh_hosts,
+            ssh_fleet::commands::deploy_remote_serve,
+            ssh_fleet::commands::rank_machine_routes,
+            ssh_fleet::commands::select_fleet_host,
+            ssh_fleet::commands::prepare_thread_handoff,
+            commands::structured_chat_start,
+            commands::structured_chat_send,
+            commands::structured_chat_approve,
+            commands::structured_chat_cancel,
+            commands::structured_chat_stop,
+            commands::structured_chat_capabilities,
+            commands::structured_chat_replay,
+            commands::structured_chat_command_output,
+            terminal_host::commands::save_terminal_snapshot,
+            terminal_host::commands::load_terminal_snapshot,
+            terminal_host::commands::delete_terminal_snapshot,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -1715,6 +1747,7 @@ pub fn run() {
                 state.keep_awake.stop();
                 if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                 state.browser.shutdown();
+                state.structured_chat.shutdown_all();
             }
         });
 }
@@ -1812,6 +1845,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "machines_disconnect"
             | "machines_remove"
             | "cloud_agent_purge_workspace"
+            | "deploy_remote_serve"
     )
 }
 

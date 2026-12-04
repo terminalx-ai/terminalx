@@ -101,6 +101,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "experimental.agentToolsMcp",
   "experimental.agentSessionToolsMcp",
   "experimental.graphiteStacks",
+  "experimental.experimentalChatTerminalHandoff",
+  "experimental.experimentalLegacyPtyAgent",
   "experimental.intro",
   "orchestrator.requireApproval",
   "orchestrator.workersPerRun",

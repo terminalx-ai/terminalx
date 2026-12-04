@@ -32,6 +32,8 @@ export function ExperimentalTab() {
   const [agentToolsMcp, setAgentToolsMcp] = useState<boolean | null>(null);
   const [agentSessionToolsMcp, setAgentSessionToolsMcp] = useState<boolean | null>(null);
   const [graphiteStacks, setGraphiteStacks] = useState<boolean | null>(null);
+  const [chatTerminalHandoff, setChatTerminalHandoff] = useState<boolean | null>(null);
+  const [legacyPtyAgent, setLegacyPtyAgent] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState<{ localVmTasks?: string; bots?: string }>({});
 
@@ -69,6 +71,8 @@ export function ExperimentalTab() {
         setAgentToolsMcp(settings?.agentToolsMcp ?? true);
         setAgentSessionToolsMcp(settings?.agentSessionToolsMcp ?? false);
         setGraphiteStacks(settings?.graphiteStacks ?? false);
+        setChatTerminalHandoff(settings?.experimentalChatTerminalHandoff ?? false);
+        setLegacyPtyAgent(settings?.experimentalLegacyPtyAgent ?? false);
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -85,6 +89,8 @@ export function ExperimentalTab() {
         setAgentToolsMcp(true);
         setAgentSessionToolsMcp(false);
         setGraphiteStacks(false);
+        setChatTerminalHandoff(false);
+        setLegacyPtyAgent(false);
         setError(errorMessage(e));
       });
     return () => {
@@ -95,7 +101,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
@@ -110,6 +116,8 @@ export function ExperimentalTab() {
       if (live && typeof event.payload?.agentToolsMcp === "boolean") setAgentToolsMcp(event.payload.agentToolsMcp);
       if (live && typeof event.payload?.agentSessionToolsMcp === "boolean") setAgentSessionToolsMcp(event.payload.agentSessionToolsMcp);
       if (live && typeof event.payload?.graphiteStacks === "boolean") setGraphiteStacks(event.payload.graphiteStacks);
+      if (live && typeof event.payload?.experimentalChatTerminalHandoff === "boolean") setChatTerminalHandoff(event.payload.experimentalChatTerminalHandoff);
+      if (live && typeof event.payload?.experimentalLegacyPtyAgent === "boolean") setLegacyPtyAgent(event.payload.experimentalLegacyPtyAgent);
     }).catch(() => null);
     return () => {
       live = false;
@@ -323,6 +331,34 @@ export function ExperimentalTab() {
     }
   };
 
+  const changeChatTerminalHandoff = async (on: boolean) => {
+    const before = chatTerminalHandoff;
+    setChatTerminalHandoff(on);
+    setError(null);
+    try {
+      const saved = await experimental.setExperimentalChatTerminalHandoff(on);
+      setChatTerminalHandoff(saved.experimentalChatTerminalHandoff ?? false);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setChatTerminalHandoff(before);
+      setError(errorMessage(e));
+    }
+  };
+
+  const changeLegacyPtyAgent = async (on: boolean) => {
+    const before = legacyPtyAgent;
+    setLegacyPtyAgent(on);
+    setError(null);
+    try {
+      const saved = await experimental.setExperimentalLegacyPtyAgent(on);
+      setLegacyPtyAgent(saved.experimentalLegacyPtyAgent ?? false);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setLegacyPtyAgent(before);
+      setError(errorMessage(e));
+    }
+  };
+
   const vmOff = unsupported.localVmTasks;
   const botsOff = unsupported.bots;
 
@@ -370,6 +406,12 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.graphiteStacks"
         control={<Switch aria-label="Graphite stacks" checked={graphiteStacks ?? false} disabled={graphiteStacks === null} onCheckedChange={(on) => void changeGraphiteStacks(on)} />}
+      />
+      <RegisteredSetting setting="experimental.experimentalChatTerminalHandoff"
+        control={<Switch aria-label="Chat↔Terminal handoff" checked={chatTerminalHandoff ?? false} disabled={chatTerminalHandoff === null} onCheckedChange={(on) => void changeChatTerminalHandoff(on)} />}
+      />
+      <RegisteredSetting setting="experimental.experimentalLegacyPtyAgent"
+        control={<Switch aria-label="Legacy PTY agent mode" checked={legacyPtyAgent ?? false} disabled={legacyPtyAgent === null} onCheckedChange={(on) => void changeLegacyPtyAgent(on)} />}
       />
       <RegisteredSetting setting="experimental.intro"
         control={<Switch aria-label="Intro" checked={prefs.introSlides} onCheckedChange={(on) => setPrefs({ introSlides: on })} />}

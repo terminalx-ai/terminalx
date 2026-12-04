@@ -66,7 +66,7 @@ impl Source for LiveSource {
                 let leader = match &rt.engine {
                     Engine::Cli(cli) => self.0.terminals.pid(&cli.pane_id),
                     Engine::None => None,
-                    Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
+                    Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
                 };
                 (rt.background.clone(), leader)
             };

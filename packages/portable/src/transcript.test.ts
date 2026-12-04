@@ -378,6 +378,28 @@ it("keeps the runtime checkpoint identity when a queued prompt becomes a new tur
   expect(turns[2].prompt).toBeUndefined();
 });
 
+it("attaches async post-turn turn_checkpoint arriving after turn_completed without opening an empty turn", () => {
+  const payloads: Payload[] = [
+    { type: "user_message", text: "Edit file", queued: false },
+    { type: "turn_completed", status: "ok", authFailed: false },
+    { type: "turn_checkpoint", seq: 1, base: "base-sha", head: "head-sha" },
+  ];
+  const events: AgentEvent[] = payloads.map((payload, i) => ({
+    id: `async-cp-${i}`,
+    sessionId: "s",
+    tabId: "t",
+    harness: "claude",
+    seq: i + 1,
+    ts: "2026-12-03T00:00:00Z",
+    payload,
+  }));
+  const turns = buildTranscript(events, false).turns;
+  expect(turns).toHaveLength(1);
+  expect(turns[0].checkpointSeq).toBe(1);
+  expect(turns[0].prompt?.baseline).toBe("base-sha");
+  expect(turns[0].completed?.head).toBe("head-sha");
+});
+
 describe("attached files (PRO-290)", () => {
   const event = (seq: number, payload: Payload): AgentEvent => ({
     id: `files-${seq}`, seq, sessionId: "s", tabId: "t", harness: "claude", ts: "2026-11-13T14:31:00Z", messageTs: "2026-11-13T14:31:00Z", payload,

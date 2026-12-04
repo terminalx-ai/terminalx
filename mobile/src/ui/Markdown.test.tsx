@@ -6,10 +6,17 @@ import { Markdown } from "./Markdown";
 
 // Exercise real native primitives through their web adapter; formatting and
 // horizontal scrolling must be visible in the rendered output, not a mock.
+const clipboardMock = vi.hoisted(() => ({ setStringAsync: vi.fn(async () => true) }));
+const hapticsMock = vi.hoisted(() => ({
+  impactAsync: vi.fn(async () => undefined),
+  ImpactFeedbackStyle: { Light: "light" },
+}));
 vi.mock("react-native", () => vi.importActual("react-native-web"));
-vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
+vi.mock("expo-clipboard", () => clipboardMock);
+vi.mock("expo-haptics", () => hapticsMock);
 vi.mock("./theme", () => ({ useTheme: () => ({ palette: {
   ink: "#222222", muted: "#777777", accent: "#a96f27", raised: "#eeeeee", border: "#cccccc", card: "#ffffff", page: "#fafafa",
+  info: "#1e40af", success: "#14532d", warning: "#78350f", danger: "#991b1b",
 } }) }));
 
 let root: Root;
@@ -73,4 +80,30 @@ it("renders Codex file citations as the desktop does: a file chip for an output,
   // The output is a bordered chip; a citation in a sentence is not.
   const box = (index: number) => getComputedStyle(container.querySelectorAll('[role="link"]')[index].parentElement!.parentElement!).borderTopWidth;
   expect([box(0), box(1)]).toEqual(["1px", "0px"]);
+});
+
+it("renders a copyable code fence with language badge, copies text, and triggers haptics", async () => {
+  clipboardMock.setStringAsync.mockClear();
+  hapticsMock.impactAsync.mockClear();
+  await render("```rust\nfn main() {}\n```");
+  expect(container.textContent).toContain("rust");
+  const copyBtn = container.querySelector('[aria-label="Copy code"]') as HTMLElement | null;
+  expect(copyBtn).not.toBeNull();
+  await act(async () => {
+    copyBtn!.click();
+    await Promise.resolve();
+  });
+  expect(clipboardMock.setStringAsync).toHaveBeenCalledWith("fn main() {}");
+  expect(hapticsMock.impactAsync).toHaveBeenCalledWith("light");
+  expect(container.textContent).toContain("Copied");
+});
+
+it("renders GitHub-style alert callouts with semantic labels while keeping normal blockquotes intact", async () => {
+  await render("> [!WARNING]\n> Check credentials before pushing.\n\n> Plain quote");
+  const callout = container.querySelector('[aria-label="Warning callout"]');
+  expect(callout).not.toBeNull();
+  expect(callout?.textContent).toContain("Warning");
+  expect(callout?.textContent).toContain("Check credentials before pushing.");
+  expect(callout?.textContent).not.toContain("[!WARNING]");
+  expect(container.textContent).toContain("Plain quote");
 });

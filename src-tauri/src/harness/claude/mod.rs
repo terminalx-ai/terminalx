@@ -76,10 +76,12 @@ pub fn ask_initialize(cwd: &Path, extra: &[&str]) -> Result<Value> {
     probe(&program, cwd, extra)
 }
 
-/// How long a probe and what it started are given to leave on SIGTERM
-/// before SIGKILL.
+/// How long a probe leader is given to exit cleanly on leader-only SIGTERM
+/// before SIGKILLing its process group. Raised to 60s (PRO-610) so Claude Code
+/// is never SIGKILLed mid-OAuth refresh rotation while its macOS Keychain
+/// `security -i` child is persisting a newly rotated refresh token.
 #[cfg(unix)]
-const PROBE_EXIT: Duration = Duration::from_secs(2);
+pub(crate) const PROBE_EXIT: Duration = Duration::from_secs(60);
 
 fn probe(program: &Path, cwd: &Path, extra: &[&str]) -> Result<Value> {
     let mut command = Command::new(program);
@@ -98,55 +100,27 @@ fn probe(program: &Path, cwd: &Path, extra: &[&str]) -> Result<Value> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // A group of its own, so the MCP servers it starts on the way end with
-    // it (#696). Killed alone, the CLI left them to launchd in the app's own
-    // group, a gigabyte of servers that nothing would ever stop.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    // Isolate in its own session/group with a clean signal mask so MCP servers
+    // end with the probe (#696) and blocked SIGCHLD never hangs Tokio children.
+    crate::process_safety::isolate(&mut command);
     let mut child = command.spawn().context("spawn claude for its initialize reply")?;
     let reply = initialize_reply(&mut child);
-    // Whatever happened above, neither the child nor anything it started
-    // outlives the question.
+    // Whatever happened above, retire the leader gracefully (allowing any
+    // in-flight OAuth refresh write to finish) and then clear its group.
     end_probe(&mut child);
     reply
 }
 
-/// SIGTERM to the probe's whole group, so the CLI can stop its servers as it
-/// leaves; SIGKILL to whatever is still there after [`PROBE_EXIT`]. The leader
-/// is reaped while it is waited on: a zombie still counts as the group's.
+/// Gracefully retire the probe leader (stdin EOF -> leader-only SIGTERM up to
+/// [`PROBE_EXIT`]), then SIGKILL the process group so no MCP servers outlive it.
 #[cfg(unix)]
 fn end_probe(child: &mut Child) {
-    let group = -(child.id() as i32);
-    let gone = || {
-        // SAFETY: signal 0 only asks whether the probe's own group is there.
-        unsafe { libc::kill(group, 0) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
-    };
-    // SAFETY: the group was made for this child at spawn and is its own.
-    unsafe { libc::kill(group, libc::SIGTERM) };
-    let deadline = std::time::Instant::now() + PROBE_EXIT;
-    loop {
-        let reaped = matches!(child.try_wait(), Ok(Some(_)));
-        if reaped && gone() {
-            return;
-        }
-        if std::time::Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // SAFETY: as above; a group that has emptied meanwhile answers ESRCH.
-    unsafe { libc::kill(group, libc::SIGKILL) };
-    let _ = child.kill();
-    let _ = child.wait();
+    crate::process_safety::retire_child_with_grace(child, crate::process_safety::EXIT_GRACE, PROBE_EXIT);
 }
 
 #[cfg(not(unix))]
 fn end_probe(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    crate::process_safety::terminate(child);
 }
 
 fn initialize_reply(child: &mut Child) -> Result<Value> {
@@ -259,5 +233,11 @@ mod tests {
             argv.windows(2).any(|pair| pair == ["--setting-sources", "user"]),
             "background probe must pass --setting-sources user: {argv:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_exit_grace_is_60s_to_protect_oauth_refresh_rotation() {
+        assert_eq!(PROBE_EXIT, Duration::from_secs(60));
     }
 }

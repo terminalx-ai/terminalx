@@ -323,6 +323,31 @@ describe("Agents · several accounts (#980)", () => {
     expect(within(account("ada@work.example · team")).queryByText(/signed in again/)).toBeNull();
   });
 
+  it("offers terminal-free Sign in again on the built-in local Claude and Codex account row (PRO-610)", async () => {
+    twoAccounts();
+    show();
+    const localRow = await screen.findByRole("listitem", { name: "This Mac's login" });
+    const readinessBefore = calls("check_agent_readiness").length;
+    ending = [{ status: "waiting" }, { status: "signedInAgain", account: { ...view("claude").accounts[0] } }];
+    fireEvent.click(within(localRow).getByRole("button", { name: "Sign in again to This Mac's login" }));
+    expect(await within(localRow).findByText("This Mac's login is signed in again.", {}, { timeout: 3000 })).toBeTruthy();
+    expect(calls("agent_accounts_sign_in_again")).toEqual([{ harness: "claude", accountId: "local" }]);
+    await waitFor(() => expect(calls("check_agent_readiness").length).toBeGreaterThan(readinessBefore));
+
+    // Codex local account uses device-code flow without spawning a terminal.
+    added.codex = [{ id: SIDE, kind: "subscription", email: "ada@side.example", plan: "plus" }];
+    cleanup();
+    ending = [{ status: "waiting" }];
+    show([codex]);
+    const codexLocal = await screen.findByRole("listitem", { name: "This Mac's login" });
+    fireEvent.click(within(codexLocal).getByRole("button", { name: "Sign in again to This Mac's login" }));
+    const progress = await within(codexLocal).findByRole("status", { name: "Signing in to Codex" });
+    await waitFor(() => expect(within(progress).getByLabelText("Sign-in code").textContent).toBe("ABCD-1234"));
+    expect(calls("agent_accounts_sign_in_again")).toContainEqual({ harness: "codex", accountId: "local" });
+    fireEvent.click(within(progress).getByRole("button", { name: "Cancel sign-in" }));
+    await waitFor(() => expect(calls("agent_accounts_add_cancel")).toEqual([{ attemptId: "att-1" }]));
+  });
+
   it("relabels an account inline, and keeps the old label on Escape", async () => {
     twoAccounts();
     show();

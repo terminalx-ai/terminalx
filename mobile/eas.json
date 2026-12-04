@@ -5,6 +5,7 @@
   },
   "build": {
     "development": {
+      "channel": "development",
       "env": {
         "APP_VARIANT": "development"
       },
@@ -18,12 +19,14 @@
       }
     },
     "preview": {
+      "channel": "preview",
       "distribution": "internal",
       "android": {
         "buildType": "apk"
       }
     },
     "production": {
+      "channel": "production",
       "distribution": "store",
       "android": {
         "buildType": "app-bundle"

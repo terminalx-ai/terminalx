@@ -1,0 +1,14 @@
+//! PRO-608: 1-Click SSH Cloud VM Auto-Deploy, Remote Auth & Multi-Instance Fleet Federation.
+//!
+//! All core logic compiles cleanly both in the full desktop build (`desktop` feature)
+//! and in the headless `terminalx-serve` workspace build (`--no-default-features`).
+
+pub mod deploy;
+pub mod environment_driver;
+pub mod federation;
+pub mod remote_auth;
+pub mod ssh_askpass;
+pub mod ssh_config;
+
+#[cfg(feature = "desktop")]
+pub mod commands;

@@ -1,7 +1,15 @@
 import type { ImageInput } from "@/lib/api";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { EMPTY_HELD_QUEUE } from "@terminalx/portable/heldQueue";
-export { heldQueueFrom } from "@terminalx/portable/heldQueue";
+export {
+  enqueueHeldIdempotent,
+  heldQueueFrom,
+  markHeldDeliveryUncertain,
+  reconcileHeldAfterCrash,
+  resolveUncertainHeld,
+  resumeHeldWithToken,
+  UNCERTAIN_DELIVERY_MESSAGE,
+} from "@terminalx/portable/heldQueue";
 import type { FileRef, HeldQueue } from "@/types/events";
 
 export type HeldQueueChange =

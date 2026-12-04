@@ -425,6 +425,7 @@ impl Rig {
             turn_usage: Default::default(),
             turn_by_command: false,
             signed_out_in_turn: false,
+            auth_retry_loop_aborted: false,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: now,
@@ -1499,28 +1500,41 @@ fn the_watcher_runs_a_pending_settings_restart_after_closing_the_turn() {
     assert_eq!(rig.observer.completed.lock().unwrap().len(), 1);
 }
 
-/// A single step longer than the limit — a long build, a long generation —
-/// with the terminal drawing throughout is work, not a stall.
+/// A single step longer than the limit with real semantic progress
+/// (transcript growth / structured events) is work, not a stall, whereas
+/// raw terminal redraws alone (e.g. an ANSI spinner) MUST NOT mask a stall.
 fn a_long_step_with_live_terminal_output_is_not_a_stall() {
     let rig = Rig::new();
     rig.start_turn();
-    // No event for three times the limit, and the pane drawing all the while.
-    for _ in 0..6 {
+    // Spinner-only redraws (`pane_draws` with no semantic progress) must still
+    // trip the 300s stall watchdog once `PATIENCE.stall` elapses.
+    for _ in 0..2 {
         rig.advance(PATIENCE.stall / 2);
         rig.pane_draws();
         rig.tick();
     }
-    assert_eq!(rig.recovery(), None);
-    assert_eq!(rig.status(), TabStatus::InProgress);
-    assert!(!rig.kinds().iter().any(|k| k == "recovery"), "no banner was ever raised: {:?}", rig.kinds());
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout), "ANSI spinner redraws alone must not mask a stall");
 
-    // The pane stops too, and the limit is counted from when it did.
-    rig.advance(PATIENCE.stall - MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), None);
-    rig.advance(MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    // A fresh turn with real semantic progress (transcript / event activity)
+    // stays InProgress well past `PATIENCE.stall`.
+    let rig2 = Rig::new();
+    rig2.start_turn();
+    for _ in 0..6 {
+        rig2.advance(PATIENCE.stall / 2);
+        rig2.stamp();
+        rig2.tick();
+    }
+    assert_eq!(rig2.recovery(), None);
+    assert_eq!(rig2.status(), TabStatus::InProgress);
+    assert!(!rig2.kinds().iter().any(|k| k == "recovery"), "no banner was ever raised: {:?}", rig2.kinds());
+
+    // Once semantic progress stops, the limit is counted from when it did.
+    rig2.advance(PATIENCE.stall - MOMENT);
+    rig2.tick();
+    assert_eq!(rig2.recovery(), None);
+    rig2.advance(MOMENT);
+    rig2.tick();
+    assert_eq!(rig2.recovery(), Some(RecoveryKind::Timeout));
 }
 
 /// Nothing from the agent on any channel: the warning is still raised, at
@@ -1970,8 +1984,9 @@ fn a_transcript_end_is_acted_on_exactly_when_the_hooks_time_is_up() {
     assert_eq!(rig.completed_turns(), 1);
 }
 
-/// The warning was raised on a quiet pane; then the pane drew again. The
-/// banner goes away and the tab is working again, without any hook.
+/// The warning was raised on a quiet pane; spinner redraws alone do NOT clear
+/// it, while real semantic progress (transcript / event activity) takes the
+/// banner away and returns the tab to InProgress.
 fn a_raised_warning_clears_itself_when_the_terminal_shows_progress() {
     let rig = Rig::new();
     rig.pane_draws();
@@ -1980,14 +1995,15 @@ fn a_raised_warning_clears_itself_when_the_terminal_shows_progress() {
     rig.tick();
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
 
-    // Time alone does not take it back: what the pane drew before the
-    // warning is not progress since.
-    rig.advance(PATIENCE.stall);
+    // Time or spinner-only redraws do not take it back.
+    rig.advance(MOMENT);
+    rig.pane_draws();
     rig.tick();
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
 
+    // Real semantic progress (activity / transcript growth) disproves the stall.
     rig.advance(MOMENT);
-    rig.pane_draws();
+    rig.stamp();
     rig.tick();
     assert_eq!(rig.recovery(), None);
     assert_eq!(rig.status(), TabStatus::InProgress);

@@ -1,18 +1,91 @@
-import { memo, useMemo, type ReactNode } from "react";
-import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Token, Tokens } from "marked";
 import { decodeHTML } from "entities";
+import * as Clipboard from "expo-clipboard";
+import * as Haptics from "expo-haptics";
+import { Check, Copy } from "lucide-react-native";
 import { codexFileCitationLabel, isCodexFileOutput } from "@terminalx/portable/codexCitations";
 import { useTheme, type Palette } from "./theme";
 import { ChatLink, LinkedText, linkedText } from "./LinkedText";
 import { MarkdownTable } from "./MarkdownTable";
 import { markdownTokens, type CitationToken } from "./markdown-blocks";
+import { useStreamingTextReveal } from "./textReveal";
+
+export type CalloutKind = "NOTE" | "TIP" | "IMPORTANT" | "WARNING" | "CAUTION";
+
+export interface ExtractedCallout {
+  kind: CalloutKind;
+  label: string;
+  tokens: Token[];
+}
+
+const CALLOUT_LABELS: Record<CalloutKind, string> = {
+  NOTE: "Note",
+  TIP: "Tip",
+  IMPORTANT: "Important",
+  WARNING: "Warning",
+  CAUTION: "Caution",
+};
+
+const CALLOUT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\n?|$)/i;
+
+/**
+ * Detects GitHub-style alert callouts (`> [!NOTE]`, `> [!WARNING]`, etc.)
+ * inside a blockquote token and returns the callout metadata + remaining tokens.
+ */
+export function extractCallout(token: Tokens.Blockquote): ExtractedCallout | null {
+  const inner = token.tokens;
+  if (!inner || inner.length === 0) return null;
+  const first = inner[0];
+  if (first.type !== "paragraph" && first.type !== "text") return null;
+
+  const rawText = first.text ?? "";
+  const match = CALLOUT_RE.exec(rawText);
+  if (!match) return null;
+
+  const kind = match[1].toUpperCase() as CalloutKind;
+  const remainder = rawText.slice(match[0].length);
+  const restTokens: Token[] = [];
+  if (remainder.trim().length > 0) {
+    restTokens.push(...markdownTokens(remainder));
+  }
+  restTokens.push(...inner.slice(1));
+
+  return {
+    kind,
+    label: CALLOUT_LABELS[kind],
+    tokens: restTokens,
+  };
+}
+
+function calloutAccentColor(kind: CalloutKind, palette: Palette): string {
+  switch (kind) {
+    case "NOTE":
+      return palette.info ?? palette.accent;
+    case "TIP":
+      return palette.success ?? palette.accent;
+    case "IMPORTANT":
+      return palette.accent;
+    case "WARNING":
+      return palette.warning ?? palette.accent;
+    case "CAUTION":
+      return palette.danger ?? palette.accent;
+  }
+}
 
 // Parse markdown once per changed text, then draw native views. No WebView or
 // HTML is involved, including for streamed text and nested table/list content.
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({
+  text,
+  streaming = false,
+}: {
+  text: string;
+  streaming?: boolean;
+}) {
   const { palette } = useTheme();
-  const tokens = useMemo(() => markdownTokens(text), [text]);
+  const displayText = useStreamingTextReveal(text, streaming);
+  const tokens = useMemo(() => markdownTokens(displayText), [displayText]);
   return <View style={styles.blocks}>{blocks(tokens, palette)}</View>;
 });
 
@@ -20,6 +93,59 @@ export const MarkdownBlock = memo(function MarkdownBlock({ token }: { token: Tok
   const { palette } = useTheme();
   return <View style={styles.blocks}>{blocks([token], palette)}</View>;
 });
+
+function CodeFenceBlock({ language, text, palette }: { language?: string; text: string; palette: Palette }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const onCopy = useCallback(() => {
+    void Clipboard.setStringAsync(text)
+      .then(() => {
+        setCopied(true);
+        if (timerRef.current !== null) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => setCopied(false), 1800);
+        if (typeof Haptics.impactAsync === "function" && Haptics.ImpactFeedbackStyle) {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+  }, [text]);
+
+  const badge = language?.split(/\s/)[0]?.trim() || "";
+
+  return (
+    <View style={[styles.codeBlock, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+      <View style={[styles.codeHeader, { borderColor: palette.border }]}>
+        <Text style={[styles.language, { color: palette.muted }]}>{badge || "code"}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={copied ? "Copied code" : "Copy code"}
+          hitSlop={6}
+          onPress={onCopy}
+          style={styles.copyButton}
+        >
+          {copied ? (
+            <Check size={13} color={palette.success ?? palette.accent} />
+          ) : (
+            <Copy size={13} color={palette.muted} />
+          )}
+          <Text style={[styles.copyLabel, { color: copied ? (palette.success ?? palette.accent) : palette.muted }]}>
+            {copied ? "Copied" : "Copy"}
+          </Text>
+        </Pressable>
+      </View>
+      <ScrollView horizontal accessibilityLabel="Code block" contentContainerStyle={styles.codeContent}>
+        <LinkedText style={[styles.code, { color: palette.ink }]}>{text}</LinkedText>
+      </ScrollView>
+    </View>
+  );
+}
 
 function blocks(tokens: Token[] | undefined, palette: Palette): ReactNode[] {
   return (tokens ?? []).map((token, index) => {
@@ -33,19 +159,29 @@ function blocks(tokens: Token[] | undefined, palette: Palette): ReactNode[] {
         return <Text key={index} selectable style={[styles.body, { color: palette.ink }]}>{token.tokens ? inline(token.tokens, palette) : linkedText(token.text)}</Text>;
       }
       case "code":
-        return <View key={index} style={[styles.codeBlock, { backgroundColor: palette.raised, borderColor: palette.border }]}>
-          {token.lang ? <Text style={[styles.language, { color: palette.muted }]}>{token.lang.split(/\s/)[0]}</Text> : null}
-          <ScrollView horizontal accessibilityLabel="Code block" contentContainerStyle={styles.codeContent}>
-            <LinkedText style={[styles.code, { color: palette.ink }]}>{token.text}</LinkedText>
-          </ScrollView>
-        </View>;
+        return <CodeFenceBlock key={index} language={token.lang} text={token.text} palette={palette} />;
       case "list":
         return <View key={index} style={styles.list}>{token.items.map((item: Tokens.ListItem, itemIndex: number) => <View key={itemIndex} style={styles.listItem}>
           <Text style={[styles.body, styles.marker, { color: palette.muted }]}>{item.task ? item.checked ? "☑" : "☐" : token.ordered ? `${Number(token.start) + itemIndex}.` : "•"}</Text>
           <View style={[styles.blocks, styles.listBody]}>{blocks(item.tokens, palette)}</View>
         </View>)}</View>;
-      case "blockquote":
+      case "blockquote": {
+        const callout = extractCallout(token as Tokens.Blockquote);
+        if (callout) {
+          const accent = calloutAccentColor(callout.kind, palette);
+          return (
+            <View
+              key={index}
+              accessibilityLabel={`${callout.label} callout`}
+              style={[styles.callout, { borderColor: accent, backgroundColor: palette.raised }]}
+            >
+              <Text style={[styles.calloutLabel, { color: accent }]}>{callout.label}</Text>
+              {callout.tokens.length > 0 ? <View style={styles.blocks}>{blocks(callout.tokens, palette)}</View> : null}
+            </View>
+          );
+        }
         return <View key={index} style={[styles.blocks, styles.quote, { borderColor: palette.accent }]}>{blocks(token.tokens, palette)}</View>;
+      }
       case "table":
         return <MarkdownTable key={index} table={token as Tokens.Table} renderCell={(cell) => inline(cell.tokens, palette)} />;
       case "hr":
@@ -110,13 +246,32 @@ const styles = StyleSheet.create({
   inlineCode: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13 },
   code: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13, lineHeight: 20 },
   codeBlock: { borderRadius: 10, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  codeHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   codeContent: { padding: 12 },
-  language: { fontSize: 11, paddingHorizontal: 12, paddingTop: 8 },
+  language: { fontSize: 11, fontWeight: "600", textTransform: "lowercase" },
+  copyButton: { flexDirection: "row", alignItems: "center", gap: 5 },
+  copyLabel: { fontSize: 11, fontWeight: "600" },
   list: { gap: 6 },
   listItem: { flexDirection: "row", gap: 8 },
   marker: { minWidth: 24, textAlign: "right" },
   listBody: { flex: 1 },
   quote: { borderLeftWidth: 3, paddingLeft: 12 },
+  callout: {
+    borderLeftWidth: 3,
+    borderRadius: 8,
+    borderCurve: "continuous",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 6,
+  },
+  calloutLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
   rule: { height: StyleSheet.hairlineWidth },
   fileChip: { alignSelf: "flex-start", maxWidth: "100%", borderRadius: 8, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 6 },
   fileChipLink: { textDecorationLine: "none" },

@@ -2847,6 +2847,58 @@ sleep 600
     rig.chat_says("typed: hello");
 }
 
+#[cfg(unix)]
+#[test]
+fn permanently_occupied_input_box_times_out_and_moves_prompt_to_held_queue() {
+    struct ResetTimeout;
+    impl Drop for ResetTimeout {
+        fn drop(&mut self) {
+            INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(1_500, std::sync::atomic::Ordering::SeqCst);
+    let _reset = ResetTimeout;
+
+    let rig = Rig::of(CliKind::Codex, "");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness/codex/fixtures");
+    rig.run_in_pane_sized(
+        &format!(
+            r#"stty raw -echo
+printf '\033]0;CLI-IS-UP\007'
+cat '{question}'
+printf '\033]0;STUCK\007'
+sleep 600
+"#,
+            question = fixtures.join("resume_cwd_question.bin").display(),
+        ),
+        300,
+        40,
+    );
+    rig.pane_says(&["STUCK"]);
+    assert!(!rig.compose("bounded prompt", 0), "sent while idle");
+    let seq = rig.type_composed("bounded prompt");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let rt = rig.rt.lock().unwrap();
+        if rt.recovery == Some(RecoveryKind::DeliveryUnconfirmed) && !rt.held_queue.items.is_empty() {
+            break;
+        }
+        drop(rt);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let rt = rig.rt.lock().unwrap();
+    assert_eq!(
+        rt.recovery,
+        Some(RecoveryKind::DeliveryUnconfirmed),
+        "occupied input timeout must surface actionable recovery instead of hanging forever"
+    );
+    assert!(rt.held_queue.paused, "fallback held queue must be paused");
+    assert_eq!(rt.held_queue.items.len(), 1);
+    assert_eq!(rt.held_queue.items[0].text, "bounded prompt");
+    assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
+}
+
 /// Test 2 of #722: a transcript with two prompts that follow the same
 /// record. Claude Code dropped the first before answering it and took the
 /// second in its place: the first is marked replaced, never answered, and

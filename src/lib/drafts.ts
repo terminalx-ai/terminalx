@@ -10,6 +10,24 @@ let nextRevision = 0;
 const listeners = new Map<string, Set<() => void>>();
 /** Told of every change, e.g. to keep a cloud tab's draft with its cache. */
 const changes = new Set<(tabId: string, text: string) => void>();
+const injectionListeners = new Map<string, Set<() => void>>();
+
+/** Notify the active composer for `tabId` that external content (e.g. diff review comments) was injected into its draft. */
+export function notifyDraftInjected(tabId: string): void {
+  for (const listener of injectionListeners.get(tabId) ?? []) listener();
+}
+
+/** Subscribe to external draft injections targeting `tabId` so the mounted composer can focus and move its caret. */
+export function onDraftInjected(tabId: string, listener: () => void): () => void {
+  let set = injectionListeners.get(tabId);
+  if (!set) injectionListeners.set(tabId, (set = new Set()));
+  set.add(listener);
+  return () => {
+    const cur = injectionListeners.get(tabId);
+    cur?.delete(listener);
+    if (!cur?.size) injectionListeners.delete(tabId);
+  };
+}
 
 export function getDraft(tabId: string): string {
   return drafts.get(tabId) ?? "";
