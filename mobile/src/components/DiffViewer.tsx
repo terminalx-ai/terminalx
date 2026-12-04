@@ -648,7 +648,7 @@ export function DiffViewer({
   wrap = false,
 }: DiffViewerProps) {
   const { palette, name: themeName } = useTheme();
-  const scheme = useColorScheme();
+  const scheme = typeof useColorScheme === "function" ? useColorScheme() : "dark";
   const isLight = scheme === "light" && themeName !== "Ember";
   const tones = useMemo(() => diffTones(isLight), [isLight]);
 

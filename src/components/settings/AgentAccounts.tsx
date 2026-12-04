@@ -94,7 +94,7 @@ export function AgentAccountsSection({ harness, agentName, accounts, localReadin
     </div>
     <ul aria-label={`${agentName} accounts`} className="mt-2 rounded-lg border border-hairline">
       {view!.accounts.map((account) => <AgentAccountRow key={account.id} harness={harness} agentName={agentName} account={account}
-        localReadiness={localReadiness} login={login} onView={accounts.take} onChanged={changed} />)}
+        localReadiness={localReadiness} login={login} onView={accounts.take} onChanged={changed} onReauthenticated={onChanged} />)}
     </ul>
     <p className="mt-1.5 text-xs text-faint">The default is what new tabs use; choose another one when you start a session.{harness === "claude" ? ` ${MCP_NOTE}` : ""}</p>
     {adding && add}

@@ -69,7 +69,7 @@ export interface CodeViewProps {
   accessibilityLabel?: string;
 }
 
-export const MONO_FONT = Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" });
+export const MONO_FONT = Platform?.select?.({ ios: "Menlo", android: "monospace", default: "monospace" }) ?? "monospace";
 
 const ROW_HEIGHT = 20;
 const HUNK_HEIGHT = 28;
@@ -326,7 +326,7 @@ export function CodeView({
   accessibilityLabel = "Code viewer",
 }: CodeViewProps) {
   const { palette: themePalette, name: themeName } = useTheme();
-  const scheme = useColorScheme();
+  const scheme = typeof useColorScheme === "function" ? useColorScheme() : "dark";
   const isLight = scheme === "light" && themeName !== "Ember";
   const hasSigns = useMemo(() => rows.some((row) => row.sign !== undefined), [rows]);
 

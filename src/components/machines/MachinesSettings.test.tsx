@@ -88,6 +88,7 @@ beforeEach(async () => {
     }
     if (command === "machines_account_list") return { signedIn: false };
     if (command === "machines_activity") return activity;
+    if (command === "discover_ssh_hosts") return [];
     if (command === "machines_disconnect" || command === "machines_let_back") {
       const held = command === "machines_disconnect" ? Date.now() : null;
       view = { ...view, status: { ...view.status!, computers: view.status!.computers.map((one) => (one.id === args.id ? { ...one, connected: false, route: null, disconnectedAt: held } : one)) } };

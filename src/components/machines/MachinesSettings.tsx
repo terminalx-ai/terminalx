@@ -29,6 +29,7 @@ import { runningText, useRunningSessions } from "./useRunningSessions";
 import { MachinePage } from "./MachinePage";
 import { UpdateButton, useUpdateAction } from "./MachineUpdate";
 import { RemoveMachineDialog } from "./RemoveMachineDialog";
+import { SshFleetSection } from "./SshFleetSection";
 import { takeMachinePageRequest, useMachinePageRequest } from "@/lib/machinePage";
 
 const heading = "text-sm font-semibold";
@@ -138,6 +139,7 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
           <YourMachines onOpen={onOpen} />
         </section>
       </RegisteredSetting>
+      <SshFleetSection machineId={view?.status?.machineId ?? null} />
       <RegisteredSetting setting="machines.computers">
         <section className="mt-6">
           <h3 className={heading}>Computers that can operate {thisComputer}</h3>
