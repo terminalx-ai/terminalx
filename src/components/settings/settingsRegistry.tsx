@@ -157,7 +157,7 @@ export const SETTINGS_ROWS = [
   defineSetting({
     id: "about.updates", section: "about", title: "Updates",
     description: "Beta gets builds earlier. Either way nothing installs without your say-so.",
-    searchTerms: ["about", "updates"], scope: "user",
+    searchTerms: ["about", "updates", "channel", "release", "rollout", "canary", "downgrade", "beta", "stable"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.updateChannel" },
   }),
   defineSetting({
@@ -271,7 +271,7 @@ export const SETTINGS_ROWS = [
   defineSetting({
     id: "about.checkUpdates", section: "about", title: "Check for updates",
     description: "Check for a new version and choose when to install it.",
-    searchTerms: ["about", "check", "for", "updates"], scope: "user",
+    searchTerms: ["about", "check", "for", "updates", "rollout", "canary", "release", "safety", "watchdog", "remote update"], scope: "user",
     storage: { kind: "action", location: "Signed update feed" }, layout: "content",
   }),
   defineSetting({

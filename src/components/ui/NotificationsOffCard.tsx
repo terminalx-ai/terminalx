@@ -169,17 +169,27 @@ export function NotificationsOffCard() {
     <div
       role="alert"
       data-notifications-off
-      className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-popover p-3 text-sm shadow-surface hairline animate-fade-in"
+      className="pointer-events-auto flex items-start gap-3 rounded-xl bg-popover p-3.5 text-sm text-popover-foreground tx-elevated animate-fade-in"
     >
       {/* Amber, as screen 17.12 draws it. PRO-400's table asked for the muted colour; the owner kept the screen's. */}
-      <BellSlash data-notifications-off-icon className="mt-0.5 size-4 shrink-0 text-warning" />
+      <span
+        aria-hidden
+        className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-control border border-pill-waiting-border bg-pill-waiting-bg"
+      >
+        <BellSlash data-notifications-off-icon className="size-3.5 text-warning" />
+      </span>
       <div className="min-w-0 flex-1">
-        <div className="font-medium">Notifications are off for TerminalX</div>
-        <div className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="font-medium tracking-[-0.01em] text-foreground">
+            Notifications are off for TerminalX
+          </div>
+          <span className="tx-status-pill tx-pill-waiting text-2xs">Action needed</span>
+        </div>
+        <div className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
           “{title}” needs your approval, but {family === "macos" ? "macOS blocks TerminalX banners and the dock badge" : `${currentProfile.osName} blocks TerminalX notifications`}.
         </div>
         {!canOpenDirectly && (
-          <div className="mt-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <div className="mt-1.5 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
             Enable notifications for TerminalX in your desktop environment’s Settings › Notifications.
           </div>
         )}
@@ -188,9 +198,9 @@ export function NotificationsOffCard() {
             {feedback}
           </p>
         )}
-        <div className="mt-2.5 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {canOpenDirectly && (
-            <Button variant="outline" size="sm" className="border" onClick={() => void handleOpenSettings()}>
+            <Button variant="outline" size="sm" className="border-border-control bg-surface-subtle hover:bg-surface-hover" onClick={() => void handleOpenSettings()}>
               {openSettingsLabel}
             </Button>
           )}
@@ -203,7 +213,7 @@ export function NotificationsOffCard() {
         type="button"
         aria-label="Dismiss"
         onClick={clearNotificationsOff}
-        className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground"
+        className="rounded-control p-1 text-faint outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <X className="size-3.5" />
       </button>
@@ -279,26 +289,63 @@ export function NotificationSettingsStatusCard({
     if (!result.ok) setFeedback(result.message);
   };
 
+  const statusPill = isDenied
+    ? { label: "Blocked", tone: "tx-pill-waiting" }
+    : isAsk
+      ? { label: "Not set", tone: "tx-pill-waiting" }
+      : isDnd
+        ? { label: "Paused", tone: "tx-pill-neutral" }
+        : status.permission === "granted"
+          ? { label: "Allowed", tone: "tx-pill-success" }
+          : null;
+
+  const iconContainerClass = isDenied || isAsk
+    ? "border-pill-waiting-border bg-pill-waiting-bg text-warning"
+    : isDnd
+      ? "border-pill-neutral-border bg-pill-neutral-bg text-muted-foreground"
+      : status.permission === "granted"
+        ? "border-pill-success-border bg-pill-success-bg text-add"
+        : "border-border-subtle bg-background/70 text-muted-foreground";
+
   return (
     <div
       data-notification-settings-status={status.permission}
       data-notification-dnd={isDnd ? "true" : "false"}
       role={isDenied ? "alert" : "status"}
-      className="mb-3 flex items-start justify-between gap-3 rounded-lg bg-muted/40 px-3 py-2.5 text-xs hairline"
+      className={
+        isDenied
+          ? "mb-3 flex flex-wrap items-center justify-between gap-3 rounded-panel border border-pill-waiting-border bg-surface-subtle px-3.5 py-3 text-xs"
+          : "mb-3 flex flex-wrap items-center justify-between gap-3 tx-card-calm px-3.5 py-3 text-xs"
+      }
     >
-      <div className="flex min-w-0 items-start gap-2">
-        {isDenied ? (
-          <BellSlash className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
-        ) : isDnd ? (
-          <Moon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        ) : (
-          <Bell className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        )}
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <span
+          aria-hidden
+          className={`mt-0.5 grid size-6 shrink-0 place-items-center rounded-control border ${iconContainerClass}`}
+        >
+          {isDenied ? (
+            <BellSlash className="size-3.5" aria-hidden />
+          ) : isDnd ? (
+            <Moon className="size-3.5" aria-hidden />
+          ) : (
+            <Bell className="size-3.5" aria-hidden />
+          )}
+        </span>
         <div className="min-w-0">
-          <div className="font-medium text-foreground">{headline}</div>
-          <div className="mt-0.5 text-muted-foreground [overflow-wrap:anywhere]">{detail}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-foreground">{headline}</span>
+            {statusPill && (
+              <span
+                data-notification-status-pill
+                className={`tx-status-pill ${statusPill.tone} text-2xs`}
+              >
+                {statusPill.label}
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{detail}</div>
           {feedback && (
-            <p className="mt-1 text-destructive [overflow-wrap:anywhere]">{feedback}</p>
+            <p className="mt-1.5 text-destructive [overflow-wrap:anywhere]">{feedback}</p>
           )}
         </div>
       </div>
@@ -307,7 +354,7 @@ export function NotificationSettingsStatusCard({
           type="button"
           variant="outline"
           size="sm"
-          className="shrink-0 border"
+          className="shrink-0 border-border-control bg-background/75 hover:bg-surface-hover"
           onClick={() => void handleOpenSettings()}
         >
           Open System Notification Settings

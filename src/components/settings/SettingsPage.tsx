@@ -113,17 +113,17 @@ interface Destination {
 
 // Menu rows (design 09.02): 32px, inset 8px from both edges with rounded corners, text 16px in.
 const navClass = (selected: boolean) => cn(
-  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-  selected ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-selected/50 hover:text-foreground",
+  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-control px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+  selected ? "bg-selected font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
 );
 /** What an open row lists beneath it, indented along a hairline (design 11.02, 11.15). */
-const NESTED_CLASS = "ml-[15px] grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px border-l border-hairline py-0.5 pl-2";
+const NESTED_CLASS = "ml-[15px] grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px border-l border-border-subtle py-0.5 pl-2";
 
 /** Projects or Organizations in the menu: one row with its count, opening and closing what it lists (design 11.14). */
 /** "1 invite" beside Organizations while invitations wait (PRO-175, 12.20). */
 function InviteBadge({ count, className }: { count: number; className?: string }) {
   if (!count) return null;
-  return <span className={cn("shrink-0 rounded-[4px] bg-[#f2766b]/15 px-1.5 text-2xs leading-4 text-[#f2766b]", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
+  return <span className={cn("tx-status-pill tx-pill-error shrink-0 text-2xs tabular-nums", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
 }
 
 function MenuGroupRow({ label, icon: Icon, count, open, controls, onToggle, invites = 0 }: { label: string; icon: LucideIcon; count: number; open: boolean; controls: string; onToggle: () => void; invites?: number }) {
@@ -140,8 +140,8 @@ function MenuGroupRow({ label, icon: Icon, count, open, controls, onToggle, invi
 /** One of a project's or an organization's pages, under its open row. */
 function MenuPageRow({ label, icon: Icon, current, onClick }: { label: string; icon: LucideIcon; current: boolean; onClick: () => void }) {
   return <button type="button" aria-current={current ? "page" : undefined} onClick={onClick}
-    className={cn("flex h-7 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-      current ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-selected/50 hover:text-foreground")}>
+    className={cn("flex h-7 w-full min-w-0 items-center gap-2.5 rounded-control px-2.5 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+      current ? "bg-selected font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground")}>
     <Icon aria-hidden className="size-3.5 shrink-0" />
     <span className="truncate">{label}</span>
   </button>;
@@ -423,20 +423,20 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     // reads as the sidebar changing what it lists rather than a different screen.
     <SettingsLeaveGuardContext.Provider value={leaveGuards}>
     <main className="flex h-full min-w-0 flex-1 bg-background" aria-label="Settings">
-      <aside className="flex h-full min-h-0 w-(--sidebar-w) shrink-0 flex-col border-r border-hairline">
+      <aside className="flex h-full min-h-0 w-(--sidebar-w) shrink-0 flex-col border-r border-border-subtle bg-chrome">
         {/* Design 09.02: "← Back to app" with its esc key, right of the traffic lights. The page is named by <main>. */}
-        <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center justify-between gap-1 pr-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }}>
+        <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center justify-between gap-0.5 pr-1.5" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }}>
           <h1 className="sr-only">Settings</h1>
-          <NavigationButtons />
+          <NavigationButtons className="flex shrink-0 items-center [&_button]:size-5" />
           <button type="button" aria-label="Back to app" aria-keyshortcuts="Escape" onClick={close}
-            className="flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
-            <ArrowLeft aria-hidden className="size-3.5" />
-            <span>Back to app</span>
-            <kbd aria-hidden className="rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">esc</kbd>
+            className="flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+            <ArrowLeft aria-hidden className="size-3 shrink-0" />
+            <span className="whitespace-nowrap">Back to app</span>
+            <kbd aria-hidden className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 font-sans text-2xs leading-4 text-faint">esc</kbd>
           </button>
         </div>
         {/* Search heads the menu, as it does the things it searches. */}
-          <div className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-md bg-well px-2.5 hairline focus-within:ring-1 focus-within:ring-ring/40">
+          <div className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-2.5 transition-colors hover:border-border-control focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/20">
           <Search className="size-3.5 shrink-0 text-faint" />
           <input
             ref={inputRef}
@@ -586,12 +586,12 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
             {/* Design 09.31: the query as the page title, the count and the keys beneath it, then the rows by page. */}
             <h2 id="settings-results-title" className="break-words text-xl font-semibold tracking-tight">Results for “{query.trim()}”</h2>
             {results.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{settingsSearchSummary(results)} · ↑↓ to move · ↵ opens the setting · esc clears</p>}
-            <div ref={resultsRef} id="settings-search-results" role="grid" aria-label="Settings search results" className="mt-2">
+            <div ref={resultsRef} id="settings-search-results" role="grid" aria-label="Settings search results" className="mt-3">
               {pages.map((page) => {
                 const Icon = SECTION_ICONS[page.section];
                 return (
                   <div key={page.section} role="rowgroup" aria-labelledby={`settings-results-${page.section}`}>
-                    <div id={`settings-results-${page.section}`} className="mb-1 mt-4 px-3 text-xs uppercase tracking-[.08em] text-faint">{page.title}</div>
+                    <div id={`settings-results-${page.section}`} className="mb-1.5 mt-4 px-3 text-2xs font-medium uppercase tracking-[0.07em] text-faint">{page.title}</div>
                     {page.matches.map((match) => {
                       const index = results.indexOf(match);
                       const current = selected === index;
@@ -605,8 +605,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           onMouseEnter={() => setSelected(index)}
                           onClick={() => open(match)}
                           className={cn(
-                            "flex w-full cursor-default items-center gap-5 rounded-lg px-3 py-2.5 text-left outline-none",
-                            current ? "bg-selected ring-1 ring-accent/40" : "hover:bg-veil-raised",
+                            "flex w-full cursor-default items-center gap-5 rounded-panel px-3.5 py-2.5 text-left outline-none transition-colors",
+                            current ? "bg-selected ring-1 ring-accent/35" : "hover:bg-surface-hover",
                           )}
                         >
                           <div role="gridcell" className="flex min-w-0 flex-1 items-center gap-5">
@@ -644,13 +644,13 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               </div>
             </SettingControlSlots.Provider>
             {/* Design 09.33. */}
-            {!results.length && <div role="status" className="py-6 text-center">
-              <p className="text-sm text-muted-foreground">No settings match “{query.trim()}”</p>
-              <p className="mt-1 text-xs text-faint">Try fewer letters, or <button type="button" className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => choose("shortcuts")}>search keyboard shortcuts</button>.</p>
+            {!results.length && <div role="status" className="tx-card-calm mt-4 px-4 py-8 text-center">
+              <p className="text-sm font-medium text-foreground">No settings match “{query.trim()}”</p>
+              <p className="mt-1 text-xs text-muted-foreground">Try fewer letters, or <button type="button" className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => choose("shortcuts")}>search keyboard shortcuts</button>.</p>
             </div>}
           </div>}
-          <div hidden={searching} data-search-page={section} className={cn("mx-auto w-full px-6 pt-2 pb-12", section === "stats" ? "max-w-[58rem]" : "max-w-[48rem]")} key={`${section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}>
-            <div className={cn("flex flex-wrap items-start justify-between gap-3", (section === "repositories" && project) || organization ? "mb-3" : "mb-5")}>
+          <div hidden={searching} data-search-page={section} className={cn("mx-auto w-full px-6 pt-3 pb-12", section === "stats" ? "max-w-[58rem]" : "max-w-[48rem]")} key={`${section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}>
+            <div className={cn("flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4", (section === "repositories" && project) || organization ? "mb-3" : "mb-5")}>
               {section === "repositories" && project ? <div className="min-w-0 flex-1 basis-48">
                 {/* One title a page, the page's name, with the project beneath it (design 11.02, 11.10). */}
                 <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" className="break-words text-xl font-semibold tracking-tight outline-none">{pageLabel}</h2>
@@ -663,7 +663,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               {/* A page's own buttons beside its title (settingsHeaderActions.tsx). */}
               <div ref={setHeaderSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
             </div>
-            {leaveWarning && <p role="alert" className="mb-3 text-sm text-destructive">Save your changes before leaving Settings. If a save is in progress, wait for it to finish.</p>}
+            {leaveWarning && <p role="alert" className="mb-3 rounded-control border border-pill-error-border bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg">Save your changes before leaving Settings. If a save is in progress, wait for it to finish.</p>}
             <SettingsHeaderSlotProvider value={headerSlot}>
               <SettingControlSlots.Provider value={searching ? slots : null}>
                 <Suspense fallback={<div className="py-6 text-xs text-faint">Loading section…</div>}>

@@ -3,6 +3,7 @@ import { useSettingsFile } from "@/lib/settingsFile";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { FlaskConical } from "@/icons";
 import { Switch } from "@/components/ui/controls";
 import { errorMessage, experimental, type ExperimentalSettings } from "@/lib/api";
 import { noteExperimentalSettings } from "@/lib/experimentalSettings";
@@ -382,6 +383,22 @@ export function ExperimentalTab() {
 
   return (
     <div className="flex flex-col" data-testid="experimental-settings">
+      <div className="tx-card-calm mb-3 flex items-start gap-2.5 px-3.5 py-3 text-xs text-muted-foreground">
+        <span
+          aria-hidden
+          className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-control border border-border-subtle bg-background/75 text-muted-foreground"
+        >
+          <FlaskConical className="size-3.5" />
+        </span>
+        <div className="min-w-0 leading-relaxed">
+          <span className="font-medium text-foreground">Opt-in previews.</span>{" "}
+          Experimental capabilities start off by default and apply cleanly when enabled.
+        </div>
+      </div>
+
+      <div className="pt-1 pb-1 text-2xs font-medium uppercase tracking-[0.07em] text-faint">
+        Agent runtimes &amp; workflows
+      </div>
       <RegisteredSetting setting="experimental.nativeCodex"
         control={<Switch aria-label="Native Codex" checked={nativeCodex ?? false} disabled={nativeCodex === null} onCheckedChange={(on) => void change(on)} />}
       />
@@ -425,21 +442,46 @@ export function ExperimentalTab() {
       <RegisteredSetting setting="experimental.graphiteStacks"
         control={<Switch aria-label="Graphite stacks" checked={graphiteStacks ?? false} disabled={graphiteStacks === null} onCheckedChange={(on) => void changeGraphiteStacks(on)} />}
       />
+      <RegisteredSetting setting="experimental.computerUseOwnApp"
+        control={<Switch aria-label="Computer Use on TerminalX" checked={computerUseOwnApp ?? true} disabled={computerUseOwnApp === null} onCheckedChange={(on) => void changeComputerUseOwnApp(on)} />}
+      />
+
+      <div className="mt-5 flex items-center gap-2 pb-1">
+        <span className="text-2xs font-medium uppercase tracking-[0.07em] text-faint">
+          Terminal &amp; handoff
+        </span>
+        <span className="tx-status-pill tx-pill-neutral text-2xs">Off by default</span>
+      </div>
       <RegisteredSetting setting="experimental.experimentalChatTerminalHandoff"
         control={<Switch aria-label="Chat↔Terminal handoff" checked={chatTerminalHandoff ?? false} disabled={chatTerminalHandoff === null} onCheckedChange={(on) => void changeChatTerminalHandoff(on)} />}
       />
       <RegisteredSetting setting="experimental.experimentalLegacyPtyAgent"
         control={<Switch aria-label="Legacy PTY agent mode" checked={legacyPtyAgent ?? false} disabled={legacyPtyAgent === null} onCheckedChange={(on) => void changeLegacyPtyAgent(on)} />}
       />
-      <RegisteredSetting setting="experimental.computerUseOwnApp"
-        control={<Switch aria-label="Computer Use on TerminalX" checked={computerUseOwnApp ?? true} disabled={computerUseOwnApp === null} onCheckedChange={(on) => void changeComputerUseOwnApp(on)} />}
-      />
+
+      <div className="mt-5 pb-1 text-2xs font-medium uppercase tracking-[0.07em] text-faint">
+        Onboarding &amp; guidance
+      </div>
       <RegisteredSetting setting="experimental.intro"
         control={<Switch aria-label="Intro" checked={prefs.introSlides} onCheckedChange={(on) => setPrefs({ introSlides: on })} />}
       />
       <NudgePreference />
-      {(vmOff || botsOff) && <p data-testid="experimental-unsupported-note" className="pb-2 text-xs text-muted-foreground">{[vmOff, botsOff].filter(Boolean).join(" ")}</p>}
-      {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+      {(vmOff || botsOff) && (
+        <p
+          data-testid="experimental-unsupported-note"
+          className="mt-3 tx-card-calm px-3 py-2.5 text-xs leading-relaxed text-muted-foreground"
+        >
+          {[vmOff, botsOff].filter(Boolean).join(" ")}
+        </p>
+      )}
+      {error && (
+        <p
+          role="alert"
+          className="mt-3 rounded-control border border-pill-error-border bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg"
+        >
+          {error}
+        </p>
+      )}
     </div>
   );
 }
