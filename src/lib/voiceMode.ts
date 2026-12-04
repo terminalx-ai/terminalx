@@ -9,6 +9,8 @@
  * - Voice-only `speak` tool call and `<speak>` directive extraction
  */
 
+import { invoke } from "@tauri-apps/api/core";
+
 export type VoiceModePhase =
   | "idle"
   | "listening"
@@ -765,4 +767,72 @@ export function createVoiceModeController(
     interrupt: (resumeListening) =>
       dispatch({ type: "INTERRUPT", resumeListening }),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Desktop Tauri IPC Bridges (`voice_model_status`, `format_voice_speak_output`)
+// ---------------------------------------------------------------------------
+
+export interface VoiceModelStatusEntry {
+  id: string;
+  role: string;
+  relativePath: string;
+  installed: boolean;
+  verified: boolean;
+  byteLength: number | null;
+  error: string | null;
+}
+
+export interface VoiceRuntimeReadiness {
+  modelsRoot: string;
+  localOnnxReady: boolean;
+  vadReady: boolean;
+  sttReady: boolean;
+  ttsReady: boolean;
+  activeVadModelId: string | null;
+  activeSttModelId: string | null;
+  activeTtsModelId: string | null;
+  models: VoiceModelStatusEntry[];
+}
+
+export interface FormattedSpeechOutput {
+  spokenText: string;
+  chunks: string[];
+  omittedCodeBlocks: number;
+  replacedUrls: number;
+  replacedPaths: number;
+  truncated: boolean;
+}
+
+export function toVoiceModelReadinessSummary(
+  status: VoiceRuntimeReadiness,
+): VoiceModelReadinessSummary {
+  return {
+    localOnnxReady: Boolean(status.localOnnxReady),
+    vadReady: Boolean(status.vadReady),
+    sttReady: Boolean(status.sttReady),
+    ttsReady: Boolean(status.ttsReady),
+    activeVadModelId: status.activeVadModelId ?? null,
+    activeSttModelId: status.activeSttModelId ?? null,
+    activeTtsModelId: status.activeTtsModelId ?? null,
+  };
+}
+
+export async function invokeVoiceModelStatus(
+  modelsDir?: string | null,
+): Promise<VoiceRuntimeReadiness> {
+  return invoke<VoiceRuntimeReadiness>("voice_model_status", {
+    modelsDir: modelsDir ?? null,
+  });
+}
+
+export async function invokeFormatVoiceSpeakOutput(
+  text: string,
+  options?: { maxChunkChars?: number | null; maxTotalChars?: number | null },
+): Promise<FormattedSpeechOutput> {
+  return invoke<FormattedSpeechOutput>("format_voice_speak_output", {
+    text,
+    maxChunkChars: options?.maxChunkChars ?? null,
+    maxTotalChars: options?.maxTotalChars ?? null,
+  });
 }

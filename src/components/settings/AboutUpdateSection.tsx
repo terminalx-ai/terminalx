@@ -1,33 +1,166 @@
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { ExternalLink, Loader2, RefreshCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { RegisteredSetting } from "./settingsRegistry";
 import { RestartWhenIdleRow } from "./GeneralBehaviorSettings";
-import { setPrefs, usePrefs } from "@/lib/prefs";
-import { checkForUpdate, installUpdate, retryUpdateInstall, useUpdate } from "@/lib/updates";
+import { ReleaseRolloutCard } from "./ReleaseRolloutCard";
+import { usePrefs } from "@/lib/prefs";
+import {
+  checkForUpdate,
+  evaluateDesktopRollout,
+  getOrCreateInstallId,
+  installUpdate,
+  planDesktopRemoteUpdate,
+  retryUpdateInstall,
+  switchUpdateChannel,
+  useUpdate,
+} from "@/lib/updates";
+import {
+  createUiHangWatchdog,
+  type OrgUpdatePolicy,
+  type ReleaseChannel,
+  type RemoteUpdatePlanRequest,
+  type UiHangWatchdog,
+} from "@/lib/releaseSafety";
 import { openManualDownload } from "@/lib/updateErrors";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { repoFile } from "@/lib/repo";
 import { openSendFeedback } from "@/lib/localDiagnostics";
 
+function useUiHangWatchdog() {
+  const watchdogRef = useRef<UiHangWatchdog | null>(null);
+  if (!watchdogRef.current) {
+    watchdogRef.current = createUiHangWatchdog();
+  }
+  const watchdog = watchdogRef.current;
+
+  useEffect(() => {
+    watchdog.start();
+    return () => {
+      watchdog.stop();
+    };
+  }, [watchdog]);
+
+  const subscribe = useCallback(
+    (listener: () => void) => watchdog.subscribe(listener),
+    [watchdog],
+  );
+
+  return useSyncExternalStore(
+    subscribe,
+    watchdog.getSnapshot,
+    watchdog.getSnapshot,
+  );
+}
+
 /**
- * Updates and Help rows for Settings → About (PRO-304).
+ * Updates and Help rows for Settings → About (PRO-304 / PRO-618).
  *
  * Shows a "Checking…" state on the check control, surfaces failed installs with
  * "Last install didn't finish · still on <version>" alongside "Download from
  * terminalx.ai" and "Install and relaunch", exposes "Restart to update when idle",
- * and groups Documentation, Send feedback, and Diagnostics under Help.
+ * mounts the PRO-618 ReleaseRolloutCard (canary gating, downgrade guard, 2-phase
+ * remote update status, UI hang watchdog), and groups Documentation, Send feedback,
+ * and Diagnostics under Help.
  */
-export function AboutUpdatesSection({ version }: { version: string }) {
+export function AboutUpdatesSection({
+  version,
+  orgPolicy = null,
+  stableVersion,
+  remoteUpdatePlan,
+}: {
+  version: string;
+  orgPolicy?: OrgUpdatePolicy | null;
+  stableVersion?: string;
+  remoteUpdatePlan?: RemoteUpdatePlanRequest | null;
+}) {
   const prefs = usePrefs();
-  const { state, lastFailure, lastInstallFailure, retryableVersion } = useUpdate();
+  const {
+    state,
+    lastFailure,
+    lastInstallFailure,
+    retryableVersion,
+    remoteUpdatePhase,
+  } = useUpdate();
+  const watchdog = useUiHangWatchdog();
+  const installId = useMemo(() => getOrCreateInstallId(), []);
   const checking = state.kind === "checking";
   const installing = state.kind === "installing";
   const availableVersion = state.kind === "available"
     ? state.update.version
     : (lastInstallFailure?.targetVersion ?? retryableVersion);
+  const availablePublishedAt = state.kind === "available"
+    ? ((state.update as { publishedAt?: string; date?: string }).publishedAt
+      ?? (state.update as { date?: string }).date)
+    : undefined;
   const showFailedInstall = Boolean(lastInstallFailure && !installing && state.kind !== "choosing");
   const showFailedDownload = Boolean(state.kind === "error" && lastFailure?.stage === "download" && !showFailedInstall);
+  const effectiveCurrentVersion = version || "0.0.0";
+
+  const handleChannelChange = useCallback(
+    (nextChannel: ReleaseChannel, options?: { allowDowngradeWithReset?: boolean }) => {
+      switchUpdateChannel(nextChannel, {
+        currentVersion: version || undefined,
+        targetVersion: nextChannel === "stable" ? (stableVersion ?? availableVersion ?? undefined) : (availableVersion ?? undefined),
+        allowDowngradeWithReset: options?.allowDowngradeWithReset ?? false,
+      });
+    },
+    [version, stableVersion, availableVersion],
+  );
+
+  const handleCheckRollout = useCallback(() => {
+    void evaluateDesktopRollout({
+      installId,
+      currentVersion: effectiveCurrentVersion,
+      targetVersion: availableVersion ?? effectiveCurrentVersion,
+      currentChannel: prefs.updateChannel,
+      targetChannel: prefs.updateChannel,
+      publishedAt: availablePublishedAt,
+      manualCheck: true,
+      orgPolicy,
+    });
+    void checkForUpdate();
+  }, [installId, effectiveCurrentVersion, availableVersion, prefs.updateChannel, availablePublishedAt, orgPolicy]);
+
+  const handleApplyRemoteUpdate = useCallback(
+    (_token: string) => {
+      if (remoteUpdatePlan) {
+        void planDesktopRemoteUpdate({
+          ...remoteUpdatePlan,
+          applyImmediately: true,
+        });
+        return;
+      }
+      if (remoteUpdatePhase && remoteUpdatePhase.phase === "prepared") {
+        void planDesktopRemoteUpdate({
+          prepare: {
+            rollout: {
+              installId,
+              currentVersion: effectiveCurrentVersion,
+              currentChannel: prefs.updateChannel,
+              targetVersion: remoteUpdatePhase.targetVersion,
+              targetChannel: remoteUpdatePhase.targetChannel,
+              publishedAt: remoteUpdatePhase.preparedAt,
+              manualCheck: true,
+              orgPolicy,
+            },
+            requestedByDevice: remoteUpdatePhase.requestedByDevice,
+            payloadBytes: [],
+            signature: {
+              sha256Hex: remoteUpdatePhase.sha256Hex,
+              ed25519PublicKey: "",
+              ed25519SignatureBase64: "",
+            },
+          },
+          applyImmediately: true,
+        });
+        return;
+      }
+      void installUpdate();
+    },
+    [remoteUpdatePlan, remoteUpdatePhase, installId, effectiveCurrentVersion, prefs.updateChannel, orgPolicy],
+  );
 
   return (
     <>
@@ -37,7 +170,7 @@ export function AboutUpdatesSection({ version }: { version: string }) {
           <Segmented
             aria-label="Update channel"
             value={prefs.updateChannel}
-            onChange={(v) => setPrefs({ updateChannel: v })}
+            onChange={(v) => handleChannelChange(v, { allowDowngradeWithReset: true })}
             options={[
               { value: "stable", label: "Stable" },
               { value: "beta", label: "Beta" },
@@ -126,6 +259,20 @@ export function AboutUpdatesSection({ version }: { version: string }) {
           )}
         </div>
       </RegisteredSetting>
+      <ReleaseRolloutCard
+        installId={installId}
+        currentVersion={effectiveCurrentVersion}
+        currentChannel={prefs.updateChannel}
+        targetVersion={availableVersion ?? effectiveCurrentVersion}
+        stableVersion={stableVersion}
+        publishedAt={availablePublishedAt}
+        orgPolicy={orgPolicy}
+        remoteUpdate={remoteUpdatePhase ?? { phase: "idle" }}
+        watchdog={watchdog}
+        onChannelChange={(nextChannel, opts) => handleChannelChange(nextChannel, opts)}
+        onCheckRollout={handleCheckRollout}
+        onApplyRemoteUpdate={handleApplyRemoteUpdate}
+      />
     </>
   );
 }

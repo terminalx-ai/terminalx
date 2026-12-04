@@ -1857,7 +1857,7 @@ describe("the composer's model picker (PRO-397)", () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["model-picker", "permission-mode", "Context 31% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "Send"]);
+    expect(order).toEqual(["model-picker", "permission-mode", "Context 31% used", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-voice-mode-toggle", "Send"]);
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
     expect(screen.getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByText("31%").closest("button")?.getAttribute("aria-label")).toBe("Context 31% used");
