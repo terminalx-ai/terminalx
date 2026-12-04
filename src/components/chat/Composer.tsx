@@ -53,6 +53,7 @@ import { files as filesApi, type ClaudeSubagent, type FileHit, type FileInput, t
 import type { TerminalPane } from "@/lib/terminal";
 import type { TabEntry } from "@/types/session";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
+import { useVoiceModeSession, VoiceModeToggleButton, VoiceModeTray } from "@/components/voice/VoiceModeToggle";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
@@ -1138,6 +1139,14 @@ export function Composer({
     finishComposerSend(sendScope, operation);
   }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, onSwarmCreated, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
 
+  const voiceMode = useVoiceModeSession({
+    disabled,
+    turns,
+    onSubmitTranscript: (transcript) => {
+      void send(false, transcript);
+    },
+  });
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
     // Screen 03.17: Backspace on an empty composer removes the last linked-directory chip.
@@ -1366,6 +1375,7 @@ export function Composer({
       {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
       {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
+      <VoiceModeTray session={voiceMode} />
       {reviewsReady > 0 && (
         <div data-testid="review-comments-ready" className="mb-2 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <MessageSquare aria-hidden className="size-3.5 shrink-0 text-mention" />
@@ -1927,6 +1937,7 @@ export function Composer({
               />
             )}
             {!isNarrow && <MicButton dictation={dictation} disabled={disabled} />}
+            {!isNarrow && <VoiceModeToggleButton session={voiceMode} disabled={disabled} />}
             <ComposerOptionsMenu
               disabled={disabled}
               narrow={isNarrow}

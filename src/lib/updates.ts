@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { check, type Update } from "@/lib/nativeUpdater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { errorMessage, localRuntime, type LocalRuntimeWorkItem } from "@/lib/api";
-import { getPrefs, subscribePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
 import { fileManager, isMac, isWindows } from "@/lib/platform";
 import { isAppIdleForUpdate, subscribeIdleActivity } from "@/lib/idleUpdate";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
@@ -14,6 +14,20 @@ import {
   plainInstallError,
   revealInstalledApp,
 } from "@/lib/updateErrors";
+import {
+  evaluateCanaryEligibility,
+  evaluateChannelDowngrade,
+  invokeEvaluateReleaseRollout,
+  invokePlanRemoteUpdate,
+  type CanaryEligibilitySummary,
+  type DowngradeWarning,
+  type OrgUpdatePolicy,
+  type ReleaseChannel,
+  type RemoteUpdatePhase,
+  type RemoteUpdatePlanRequest,
+  type RemoteUpdatePlanResponse,
+  type RolloutEvaluationResult,
+} from "@/lib/releaseSafety";
 
 /**
  * The app's own update, shared by every place that shows it: the sidebar's
@@ -51,6 +65,7 @@ export interface UpdateFailure {
 const FIRST_CHECK_MS = 15_000;
 const EVERY_MS = 4 * 60 * 60 * 1000;
 const DISMISSED_KEY = "raccoon.update.dismissed";
+const INSTALL_ID_KEY = "raccoon.update.installId";
 const CHECKING_TOAST_KEY = "update:already-checking";
 const FAILURE_TOAST_KEY = "update:failure";
 
@@ -59,8 +74,18 @@ let dismissed: string | null = readDismissed();
 let lastAvailable: Update | null = null;
 let lastFailure: UpdateFailure | null = null;
 let lastInstallFailure: UpdateFailure | null = null;
+let lastRolloutResult: RolloutEvaluationResult | null = null;
+let remoteUpdatePhase: RemoteUpdatePhase | null = null;
+let deferredRolloutReason: string | null = null;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+export interface UpdateRolloutGuardResult {
+  allowed: boolean;
+  canary: CanaryEligibilitySummary | null;
+  downgrade: DowngradeWarning | null;
+  reason: string | null;
+}
 
 export interface UpdateSnapshot {
   state: UpdateState;
@@ -68,10 +93,22 @@ export interface UpdateSnapshot {
   lastFailure: UpdateFailure | null;
   lastInstallFailure: UpdateFailure | null;
   retryableVersion: string | null;
+  lastRolloutResult: RolloutEvaluationResult | null;
+  remoteUpdatePhase: RemoteUpdatePhase | null;
+  deferredRolloutReason: string | null;
 }
 
 /** What React reads: replaced on every change, the corner card's dismissal included. */
-let snapshot: UpdateSnapshot = { state, dismissed, lastFailure, lastInstallFailure, retryableVersion: null };
+let snapshot: UpdateSnapshot = {
+  state,
+  dismissed,
+  lastFailure,
+  lastInstallFailure,
+  retryableVersion: null,
+  lastRolloutResult: null,
+  remoteUpdatePhase: null,
+  deferredRolloutReason: null,
+};
 
 // Retire discovered updates and deferred choices on activation. An off/on
 // round trip cannot resume an earlier check or installation decision.
@@ -82,6 +119,9 @@ subscribeDataPrivacy(() => {
     lastAvailable = null;
     lastFailure = null;
     lastInstallFailure = null;
+    lastRolloutResult = null;
+    remoteUpdatePhase = null;
+    deferredRolloutReason = null;
     dismissErrorKey(CHECKING_TOAST_KEY);
     dismissErrorKey(FAILURE_TOAST_KEY);
     emit({ kind: "idle" });
@@ -96,8 +136,212 @@ function publish() {
     lastFailure,
     lastInstallFailure,
     retryableVersion: lastAvailable?.version ?? null,
+    lastRolloutResult,
+    remoteUpdatePhase,
+    deferredRolloutReason,
   };
   for (const listener of listeners) listener();
+}
+
+export function getOrCreateInstallId(): string {
+  try {
+    const existing = localStorage.getItem(INSTALL_ID_KEY);
+    if (existing && existing.trim().length > 0) return existing.trim();
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(INSTALL_ID_KEY, generated);
+    return generated;
+  } catch {
+    return "terminalx-desktop-local";
+  }
+}
+
+export function getLastRolloutResult(): RolloutEvaluationResult | null {
+  return lastRolloutResult;
+}
+
+export function getRemoteUpdatePhase(): RemoteUpdatePhase | null {
+  return remoteUpdatePhase;
+}
+
+export function getDeferredRolloutReason(): string | null {
+  return deferredRolloutReason;
+}
+
+export function setRemoteUpdatePhase(phase: RemoteUpdatePhase | null): void {
+  remoteUpdatePhase = phase;
+  publish();
+}
+
+/**
+ * Evaluates PRO-618 canary eligibility (5% SHA-256 bucket + 24h cooldown) and
+ * SemVer / channel downgrade protection before surfacing or installing a release.
+ */
+export function evaluateUpdateRolloutGuard(params: {
+  installId?: string;
+  currentVersion?: string | null;
+  targetVersion: string;
+  currentChannel?: ReleaseChannel;
+  targetChannel?: ReleaseChannel;
+  publishedAt?: string | null;
+  now?: string | Date;
+  manualCheck?: boolean;
+  urgentSecurityFix?: boolean;
+  allowDowngradeWithReset?: boolean;
+  orgPolicy?: OrgUpdatePolicy | null;
+}): UpdateRolloutGuardResult {
+  const currentChannel = params.currentChannel ?? getPrefs().updateChannel;
+  const targetChannel = params.targetChannel ?? currentChannel;
+
+  const downgrade = params.currentVersion
+    ? evaluateChannelDowngrade({
+        currentVersion: params.currentVersion,
+        fromChannel: currentChannel,
+        targetVersion: params.targetVersion,
+        toChannel: targetChannel,
+        allowDowngradeWithReset: params.allowDowngradeWithReset ?? false,
+      })
+    : null;
+
+  const canary = params.publishedAt
+    ? evaluateCanaryEligibility({
+        installId: params.installId ?? getOrCreateInstallId(),
+        targetVersion: params.targetVersion,
+        targetChannel,
+        publishedAt: params.publishedAt,
+        now: params.now,
+        canaryThresholdBps: params.orgPolicy?.canaryPercentageBps ?? undefined,
+        cooldownHours: params.orgPolicy?.postPublishCooldownHours ?? undefined,
+        manualCheck: params.manualCheck,
+        urgentSecurityFix: params.urgentSecurityFix,
+      })
+    : null;
+
+  if (downgrade?.blocked) {
+    return {
+      allowed: false,
+      canary,
+      downgrade,
+      reason: downgrade.resetWarning,
+    };
+  }
+
+  if (canary && !canary.eligible) {
+    return {
+      allowed: false,
+      canary,
+      downgrade,
+      reason: canary.reason,
+    };
+  }
+
+  return {
+    allowed: true,
+    canary,
+    downgrade,
+    reason: null,
+  };
+}
+
+/**
+ * Switches the preferred release channel, blocking `beta -> stable` or SemVer
+ * downgrades unless the caller explicitly sets `allowDowngradeWithReset: true`.
+ */
+export function switchUpdateChannel(
+  nextChannel: ReleaseChannel,
+  options: {
+    currentVersion?: string | null;
+    targetVersion?: string | null;
+    allowDowngradeWithReset?: boolean;
+  } = {},
+): { changed: boolean; downgrade: DowngradeWarning | null } {
+  const fromChannel = getPrefs().updateChannel;
+  if (nextChannel === fromChannel) {
+    return { changed: false, downgrade: null };
+  }
+  const downgrade =
+    options.currentVersion && options.targetVersion
+      ? evaluateChannelDowngrade({
+          currentVersion: options.currentVersion,
+          fromChannel,
+          targetVersion: options.targetVersion,
+          toChannel: nextChannel,
+          allowDowngradeWithReset: options.allowDowngradeWithReset ?? false,
+        })
+      : null;
+
+  if (downgrade?.blocked) {
+    return { changed: false, downgrade };
+  }
+
+  setPrefs({ updateChannel: nextChannel });
+  return { changed: true, downgrade };
+}
+
+/**
+ * Queries the Rust `evaluate_release_rollout` command (PRO-618) and stores the
+ * result in the shared update snapshot.
+ */
+export async function evaluateDesktopRollout(params: {
+  installId?: string;
+  currentVersion: string;
+  targetVersion?: string;
+  currentChannel?: ReleaseChannel;
+  targetChannel?: ReleaseChannel;
+  publishedAt?: string;
+  manualCheck?: boolean;
+  urgentSecurityFix?: boolean;
+  allowDowngradeWithReset?: boolean;
+  orgPolicy?: OrgUpdatePolicy | null;
+}): Promise<RolloutEvaluationResult | null> {
+  if (privacyEnabled()) return null;
+  const generation = privacyGeneration;
+  const channel = params.currentChannel ?? getPrefs().updateChannel;
+  try {
+    const result = await invokeEvaluateReleaseRollout({
+      installId: params.installId ?? getOrCreateInstallId(),
+      currentVersion: params.currentVersion,
+      currentChannel: channel,
+      targetVersion: params.targetVersion ?? params.currentVersion,
+      targetChannel: params.targetChannel ?? channel,
+      publishedAt: params.publishedAt ?? new Date().toISOString(),
+      manualCheck: params.manualCheck ?? true,
+      urgentSecurityFix: params.urgentSecurityFix ?? false,
+      allowDowngradeWithReset: params.allowDowngradeWithReset ?? false,
+      orgPolicy: params.orgPolicy ?? null,
+    });
+    if (!admitted(generation) || !result) return null;
+    lastRolloutResult = result;
+    publish();
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Runs the 2-phase mobile-triggered remote desktop update planner (`plan_remote_update`)
+ * and publishes the resulting phase (`prepared` / `draining` / `readyToApply` / `rejected`).
+ */
+export async function planDesktopRemoteUpdate(
+  request: RemoteUpdatePlanRequest,
+): Promise<RemoteUpdatePlanResponse | null> {
+  if (privacyEnabled()) return null;
+  const generation = privacyGeneration;
+  try {
+    const response = await invokePlanRemoteUpdate(request);
+    if (!admitted(generation) || !response) return null;
+    remoteUpdatePhase = response.applied ?? response.prepared;
+    publish();
+    return response;
+  } catch (error) {
+    if (!admitted(generation)) return null;
+    remoteUpdatePhase = { phase: "rejected", reason: errorMessage(error) };
+    publish();
+    return null;
+  }
 }
 
 function readDismissed(): string | null {
@@ -132,7 +376,17 @@ export function getLastInstallFailure(): UpdateFailure | null {
  * Asking for a manual check while one is already running raises the
  * "Already checking for updates" toast and starts no second check (PRO-304).
  */
-export async function checkForUpdate({ quiet = false }: { quiet?: boolean } = {}): Promise<UpdateState> {
+export async function checkForUpdate({
+  quiet = false,
+  currentVersion,
+  allowDowngradeWithReset = false,
+  orgPolicy = null,
+}: {
+  quiet?: boolean;
+  currentVersion?: string;
+  allowDowngradeWithReset?: boolean;
+  orgPolicy?: OrgUpdatePolicy | null;
+} = {}): Promise<UpdateState> {
   if (privacyEnabled()) return state;
   if (state.kind === "checking") {
     if (!quiet) {
@@ -154,15 +408,37 @@ export async function checkForUpdate({ quiet = false }: { quiet?: boolean } = {}
     emit({ kind: "checking" });
   }
   try {
-    const update = await check({ headers: { "X-Raccoon-Channel": getPrefs().updateChannel } });
+    const channel = getPrefs().updateChannel;
+    const update = await check({ headers: { "X-Raccoon-Channel": channel } });
     if (!admitted(generation)) return state;
     dismissErrorKey(CHECKING_TOAST_KEY);
     if (update?.version) {
+      const metadata = update as Update & { date?: string | null; publishedAt?: string | null };
+      const publishedAt = metadata.publishedAt ?? metadata.date ?? null;
+      const guard = evaluateUpdateRolloutGuard({
+        currentVersion,
+        targetVersion: update.version,
+        currentChannel: channel,
+        targetChannel: channel,
+        publishedAt,
+        manualCheck: !quiet,
+        allowDowngradeWithReset,
+        orgPolicy,
+      });
+      if (!guard.allowed) {
+        deferredRolloutReason = guard.reason;
+        lastAvailable = null;
+        lastFailure = null;
+        emit(quiet ? before : { kind: "none" });
+        return state;
+      }
+      deferredRolloutReason = null;
       lastAvailable = update;
       lastFailure = null;
       emit({ kind: "available", update });
       void maybeInstallWhenIdle();
     } else {
+      deferredRolloutReason = null;
       lastAvailable = null;
       lastFailure = null;
       emit({ kind: "none" });
@@ -349,6 +625,9 @@ export function useUpdate(): {
   lastFailure: UpdateFailure | null;
   lastInstallFailure: UpdateFailure | null;
   retryableVersion: string | null;
+  lastRolloutResult: RolloutEvaluationResult | null;
+  remoteUpdatePhase: RemoteUpdatePhase | null;
+  deferredRolloutReason: string | null;
 } {
   const current = useSyncExternalStore(
     __subscribe_listeners,
@@ -361,6 +640,9 @@ export function useUpdate(): {
     lastFailure: current.lastFailure,
     lastInstallFailure: current.lastInstallFailure,
     retryableVersion: current.retryableVersion,
+    lastRolloutResult: current.lastRolloutResult,
+    remoteUpdatePhase: current.remoteUpdatePhase,
+    deferredRolloutReason: current.deferredRolloutReason,
   };
 }
 

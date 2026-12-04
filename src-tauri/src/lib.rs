@@ -153,6 +153,7 @@ mod media_types;
 mod attachments;
 pub mod artifacts;
 pub mod artifact_preview;
+pub mod enterprise_secrets;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
 mod artifacts_commands;
@@ -295,11 +296,13 @@ mod recovery;
 mod reply_block;
 mod recovery_log;
 mod continuation;
+pub mod release_hardening;
 pub mod resident_agents;
 pub mod skills;
 pub mod structured_chat;
 pub mod swarm_board;
 pub mod terminal_host;
+pub mod voice_duplex;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -1664,6 +1667,12 @@ pub fn run() {
             swarm_board::commands::swarm_update_plan,
             swarm_board::commands::swarm_update_member_state,
             swarm_board::commands::swarm_kill_worker,
+            voice_duplex::commands::voice_model_status,
+            voice_duplex::commands::format_voice_speak_output,
+            enterprise_secrets::parse_op_secret_ref,
+            enterprise_secrets::evaluate_dpop_scope_narrowing,
+            release_hardening::commands::evaluate_release_rollout,
+            release_hardening::commands::plan_remote_update,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());

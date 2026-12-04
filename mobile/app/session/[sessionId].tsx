@@ -26,6 +26,7 @@ import { showChoices } from "@mobile/ui/choices";
 import { Glass } from "@mobile/ui/glass";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
 import { useDictation } from "@mobile/ui/useDictation";
+import { useTwoWayVoice } from "@mobile/ui/useTwoWayVoice";
 import { Waveform } from "@mobile/ui/Waveform";
 import { conversationKey, providerName } from "@mobile/data/conversations";
 import { agentConversations } from "@mobile/data/session-navigation";
@@ -503,6 +504,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
 
   // Speaking into the composer: what is said goes after what was already typed.
   const typedBefore = useRef("");
+  const twoWayVoice = useTwoWayVoice();
   const dictation = useDictation((said) => {
     draftEdited.current = true;
     setHeld(false);
@@ -510,11 +512,16 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     setDraft(next);
     setSendFailure(null);
     scheduleDraftSave(next);
+  }, {
+    onVolumeLevel: (level) => {
+      if (twoWayVoice.active) twoWayVoice.handleInputVolume(level);
+    },
   });
   const beginDictation = async () => { typedBefore.current = draft.trimEnd(); await dictation.start(); };
   // Cancelled, what was said goes: the draft is what it was before.
   const cancelDictation = () => {
     dictation.cancel();
+    if (twoWayVoice.active) twoWayVoice.interrupt(true);
     setDraft(typedBefore.current);
     scheduleDraftSave(typedBefore.current);
   };
@@ -526,6 +533,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     if (!text && !attachments.length) return;
     // What was heard is in the draft already: a result still on its way would come after the send.
     if (dictation.listening) dictation.cancel();
+    if (twoWayVoice.active) twoWayVoice.markProcessing();
     if (!connected && !released) {
       // Held, and sent once the phone connects, even if this chat is left: the box keeps it meanwhile, and editing it takes it back.
       draftEdited.current = true;
