@@ -104,7 +104,7 @@ try {
     await goal.getByRole("button", { name: "Pause" }).waitFor();
     await goal.getByRole("button", { name: "Edit" }).waitFor();
     assert.equal(await page.getByTestId("steered-note").filter({ visible: true }).first().innerText(), "Sent mid-turn · Codex reads it at its next tool call");
-    assert.match(await tray.innerText(), /HELD UNTIL THE TURN ENDS · 3/i);
+    assert.match(await tray.innerText(), /Queued Messages[\s\S]*3[\s\S]*Sends after agent finishes working/);
     const hint = page.getByTestId("follow-up-hint").filter({ visible: true });
     assert.match(await hint.innerText(), /holds it for after the turn · .* sends now and interrupts · change the default in Settings › Agents › Follow-ups/);
     const rowHeights = await tray.locator("li:not([aria-hidden])").evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
@@ -176,7 +176,7 @@ try {
     assert.deepEqual(narrow, { inside: true, overflow: 0, buttons: true }, JSON.stringify(narrow));
     await page.setViewportSize({ width: 1440, height: 900 });
     await tray.getByLabel("Delete follow-up 1", { exact: true }).click();
-    await tray.getByText("Held until the turn ends · 2").waitFor();
+    await tray.getByTestId("held-count").filter({ hasText: /^2$/ }).waitFor();
     // ⌘↵ in the composer sends the other way: now, interrupting the turn.
     const followUp = page.locator("textarea[data-composer]:visible");
     await followUp.fill("Send this immediately.");
@@ -186,11 +186,13 @@ try {
     // 03.20: a bare /goal stays in the Codex composer; a /goal to Claude Code is refused with a Codex tab offered.
     const composer = page.locator("textarea[data-composer]:visible");
     await composer.fill("/goal");
+    // Dismiss the slash picker if upstream `/swarm` (description includes "goal") opened it.
+    if (await page.locator('[role="listbox"]:visible').count()) await composer.press("Escape");
     await composer.press("Enter");
     await page.getByTestId("goal-missing").filter({ visible: true }).waitFor();
     assert.equal(await composer.inputValue(), "/goal");
     assert.equal(await composer.getAttribute("aria-invalid"), "true");
-    assert.notEqual(await page.locator("[data-composer-box]:visible").evaluate((el) => getComputedStyle(el).outlineStyle), "none");
+    assert.equal(await page.locator("[data-composer-box]:visible").evaluate((el) => getComputedStyle(el).outlineStyle !== "none" || el.className.includes("border-destructive")), true);
     if (screenshots) await page.screenshot({ path: `${screenshots}/03.20-codex-${colorScheme}.png`, animations: "disabled" });
     // The goal card's Edit does not throw away a half-written message: it asks first.
     await composer.fill("Also check the empty state");

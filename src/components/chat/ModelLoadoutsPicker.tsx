@@ -128,10 +128,10 @@ export function ModelLoadoutsPicker({
                 data-testid={`loadout-slot-${slotNumber}`}
                 data-active={isActive ? "true" : "false"}
                 className={cn(
-                  "group flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs transition-colors",
+                  "group flex items-center gap-1.5 rounded-control px-1.5 py-1 text-xs transition-colors",
                   isActive
                     ? "bg-accent/12 text-foreground ring-1 ring-accent/30"
-                    : "hover:bg-veil-raised",
+                    : "hover:bg-surface-hover",
                 )}
               >
                 <kbd
@@ -139,8 +139,8 @@ export function ModelLoadoutsPicker({
                   className={cn(
                     "inline-flex size-4.5 shrink-0 items-center justify-center rounded border font-mono text-2xs font-medium",
                     isActive
-                      ? "border-accent/40 bg-accent/20 text-accent"
-                      : "border-hairline bg-veil-raised text-muted-foreground",
+                      ? "border-accent/40 bg-accent/15 text-accent"
+                      : "border-border-control bg-surface-subtle text-muted-foreground",
                   )}
                 >
                   {slotNumber}
@@ -154,9 +154,9 @@ export function ModelLoadoutsPicker({
                       onClick={() => onApplySlot(slot, slotNumber)}
                       data-testid={`loadout-slot-apply-${slotNumber}`}
                       title={`Apply Slot ${slotNumber}: ${formatLoadoutSummary(slot)}`}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none disabled:opacity-50"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline disabled:opacity-50"
                     >
-                      <span className="shrink-0 rounded bg-veil-strong px-1 py-px text-2xs font-medium text-muted-foreground">
+                      <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs font-medium text-muted-foreground">
                         {providerDisplayName(slot.provider)}
                       </span>
                       <span className="min-w-0 flex-1 truncate font-medium text-foreground">
@@ -206,7 +206,7 @@ export function ModelLoadoutsPicker({
 
       {/* Unified Provider-Agnostic Model List & Favorites */}
       {!compact && (models.length > 0 || favorites.length > 0) && (
-        <div className="space-y-1.5 border-t border-hairline pt-2">
+        <div className="space-y-1.5 border-t border-border-subtle pt-2">
           {models.length > 0 && (
             <div className="relative">
               <Search
@@ -220,7 +220,7 @@ export function ModelLoadoutsPicker({
                 placeholder="Search models across providers…"
                 aria-label="Search unified models"
                 data-testid="loadout-picker-search"
-                className="w-full rounded-md border border-hairline bg-transparent py-1 pl-6.5 pr-2 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring"
+                className="w-full rounded-control border border-border-control bg-surface-subtle/60 py-1 pl-6.5 pr-2 text-xs text-foreground placeholder:text-faint outline-none transition-colors focus:border-ring focus:ring-1 focus:ring-ring/30"
               />
             </div>
           )}
@@ -234,7 +234,7 @@ export function ModelLoadoutsPicker({
               {favorites.map((fav) => (
                 <div
                   key={`${fav.provider}::${fav.model}`}
-                  className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs hover:bg-veil-raised"
+                  className="flex items-center gap-1.5 rounded-control px-1.5 py-1 text-xs transition-colors hover:bg-surface-hover"
                 >
                   <button
                     type="button"
@@ -246,9 +246,9 @@ export function ModelLoadoutsPicker({
                         label: fav.label ?? prettyModelId(fav.model),
                       })
                     }
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline"
                   >
-                    <span className="shrink-0 rounded bg-veil-strong px-1 text-2xs text-muted-foreground">
+                    <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-muted-foreground">
                       {providerDisplayName(fav.provider)}
                     </span>
                     <span className="truncate text-foreground">{fav.label ?? prettyModelId(fav.model)}</span>
@@ -258,7 +258,7 @@ export function ModelLoadoutsPicker({
                     aria-label={`Remove ${fav.label ?? fav.model} from favorites`}
                     data-testid={`favorite-toggle-${fav.provider}-${fav.model}`}
                     onClick={() => toggleFavoriteModel(fav)}
-                    className="inline-flex size-5 items-center justify-center rounded text-warning hover:bg-veil-strong"
+                    className="inline-flex size-5 items-center justify-center rounded text-warning transition-colors hover:bg-veil-strong"
                   >
                     <Star aria-hidden className="size-3 fill-current" />
                   </button>
@@ -268,7 +268,7 @@ export function ModelLoadoutsPicker({
           )}
 
           {models.length > 0 && (
-            <div className="max-h-48 space-y-0.5 overflow-y-auto" data-testid="loadout-unified-list">
+            <div className="max-h-48 space-y-0.5 overflow-y-auto scrollbar-thin" data-testid="loadout-unified-list">
               {filteredModels.length === 0 ? (
                 <div className="px-2 py-2 text-xs text-muted-foreground" data-testid="loadout-no-match">
                   No models match “{query.trim()}”
@@ -284,17 +284,17 @@ export function ModelLoadoutsPicker({
                       key={`${choice.provider}::${choice.model}`}
                       data-testid={`unified-model-${choice.provider}-${choice.model}`}
                       className={cn(
-                        "flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors",
-                        isCurrent ? "bg-veil-strong text-foreground" : "hover:bg-veil-raised",
+                        "flex items-center gap-1.5 rounded-control px-1.5 py-1 text-xs transition-colors",
+                        isCurrent ? "bg-veil-strong text-foreground" : "hover:bg-surface-hover",
                       )}
                     >
                       <button
                         type="button"
                         disabled={disabled}
                         onClick={() => onSelectModel?.(choice)}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline"
                       >
-                        <span className="shrink-0 rounded bg-veil-strong px-1 py-px text-2xs text-muted-foreground">
+                        <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-muted-foreground">
                           {providerDisplayName(choice.provider)}
                         </span>
                         <span className="min-w-0 flex-1 truncate font-medium text-foreground">

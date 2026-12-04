@@ -42,7 +42,16 @@ afterEach(() => { for (const toast of getErrorToasts()) dismissError(toast.id); 
 it("collapses, edits without pausing, keeps attachments inline, reorders from the keyboard, deletes, pauses and resumes", async () => {
   const changed = vi.fn();
   render(<TrayWith changed={changed} />);
-  expect(screen.getByText("Held until the turn ends · 3")).toBeTruthy();
+  expect(screen.getByText("Queued Messages")).toBeTruthy();
+  expect(screen.getByTestId("held-count").textContent).toBe("3");
+  expect(screen.getByText("Sends after agent finishes working")).toBeTruthy();
+  // Row actions follow the Send now -> Edit -> Delete order with crisp tooltips.
+  const firstRowButtons = within(screen.getAllByRole("listitem")[0]).getAllByRole("button");
+  expect(firstRowButtons.slice(-3).map(btn => [btn.getAttribute("aria-label"), btn.getAttribute("title")])).toEqual([
+    ["Send follow-up 1 now", "Send now"],
+    ["Edit follow-up 1", "Edit"],
+    ["Delete follow-up 1", "Delete"],
+  ]);
   fireEvent.click(screen.getByRole("button", { name: "Hide held follow-ups" }));
   expect(screen.queryByText("second")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Show held follow-ups" }));

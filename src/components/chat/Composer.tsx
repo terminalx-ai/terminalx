@@ -869,14 +869,15 @@ export function Composer({
   const [expandedPasteId, setExpandedPasteId] = useState<string | null>(null);
   const sessionStashes = useSessionStashes(tab.id);
   const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
-  const [localTurnTrack, setLocalTurnTrack] = useState<TurnTrackMode>(() => defaultTurnTrackForFollowUps(followUps));
+  const [localTurnTrackOverride, setLocalTurnTrackOverride] = useState<TurnTrackMode | null>(null);
   useEffect(() => {
-    if (turnTrack === undefined) setLocalTurnTrack(defaultTurnTrackForFollowUps(followUps));
+    setLocalTurnTrackOverride(null);
   }, [followUps, turnTrack, tab.id]);
-  const activeTurnTrack: TurnTrackMode = turnTrack ?? localTurnTrack;
+  const hasExplicitTurnTrack = turnTrack !== undefined || localTurnTrackOverride !== null;
+  const activeTurnTrack: TurnTrackMode = turnTrack ?? localTurnTrackOverride ?? defaultTurnTrackForFollowUps(followUps);
   const setTurnTrack = useCallback(
     (next: TurnTrackMode) => {
-      if (turnTrack === undefined) setLocalTurnTrack(next);
+      if (turnTrack === undefined) setLocalTurnTrackOverride(next);
       onTurnTrackChange?.(next);
     },
     [turnTrack, onTurnTrackChange],
@@ -1068,7 +1069,29 @@ export function Composer({
     const previews = sendable.flatMap((a) => (a.image && a.previewUrl ? [{ url: a.previewUrl, name: a.name }] : []));
     const fileNames = sendable.flatMap((a) => (a.file ? [{ name: a.name, ...(a.size != null ? { size: a.size } : {}) }] : []));
     const afterSeq = sentAfter?.() ?? 0;
-    const operation = beginComposerSend(sendScope, { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq });
+    // When the user hasn't explicitly picked a TurnTrackPill mode, keep the default direct send path
+    // whenever followUps is unconfigured (e.g. cloud tabs without heldQueue) or followUps === "now"
+    // without live steering support (preserves #727 Sending… + onSend).
+    const useDefaultDirectSend =
+      busy &&
+      !hasExplicitTurnTrack &&
+      !alternate &&
+      (followUps === undefined || (followUps === "now" && !effectiveCanSteer));
+    const resolvedAction = useDefaultDirectSend
+      ? "send"
+      : resolveTurnTrackAction({
+          busy,
+          track: activeTurnTrack,
+          alternateModifier: alternate,
+          canSteer: effectiveCanSteer,
+          followUps,
+        });
+    // Enqueued follow-ups go directly into HeldQueueTray rather than rendering a transient SendingMessage bubble.
+    const pendingPayload =
+      busy && resolvedAction === "queue"
+        ? null
+        : { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq };
+    const operation = beginComposerSend(sendScope, pendingPayload);
     if (!operation) return;
     dismissSetupCheckCoach(tab.id);
     // The message goes to the chat at once, drawn as sending, and the composer
@@ -1087,13 +1110,6 @@ export function Composer({
     }
     const images = attach.setAside();
     ref.current?.focus({ preventScroll: true });
-    const resolvedAction = resolveTurnTrackAction({
-      busy,
-      track: activeTurnTrack,
-      alternateModifier: alternate,
-      canSteer: effectiveCanSteer,
-      followUps,
-    });
     const effectiveAlternate = alternate
       ? true
       : busy && activeTurnTrack !== defaultTurnTrackForFollowUps(followUps)
@@ -1139,7 +1155,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, onSwarmCreated, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, onSwarmCreated, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
 
   const voiceMode = useVoiceModeSession({
     disabled,
@@ -1293,7 +1309,15 @@ export function Composer({
   };
 
   const alternateKeys = joinKeycaps(keysOf("composer.sendAlternate"));
-  const sendLabel = busy && followUps === "hold" ? "Hold until the turn ends" : "Send";
+  const sendLabel = !busy
+    ? "Send"
+    : activeTurnTrack === "queue"
+      ? "Queue until the turn ends"
+      : activeTurnTrack === "interrupt"
+        ? "Interrupt and send now"
+        : followUps === "hold"
+          ? "Hold until the turn ends"
+          : "Send";
   const sendHint = busy && followUps && alternateKeys
     ? `${sendLabel} · ${alternateKeys} ${followUps === "hold" ? "interrupts and sends" : "holds until the turn ends"}`
     : sendLabel;
@@ -1409,10 +1433,9 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-2xl bg-composer p-2.5 shadow-surface hairline focus-within:ring-1 focus-within:ring-ring/40",
-          // An outline: the box's hairline is a box-shadow, which a ring would replace.
-          (goalMissing || currentSwarmProblem) && "outline outline-1 -outline-offset-1 outline-destructive/70 focus-within:ring-0",
-          attach.dragging && "ring-2 ring-accent/60",
+          "relative rounded-2xl border border-border-subtle bg-composer p-2.5 shadow-composer transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
+          attach.dragging && "border-accent/60 ring-2 ring-accent/35",
         )}
         // What stays in the corner of the window (the clean-up indicator) keeps off this box.
         data-composer-box
@@ -1474,7 +1497,7 @@ export function Composer({
         )}
         <AttachmentChips attach={attach} />
         {pasteChips.length > 0 && (
-          <div className="mb-1.5 space-y-1 px-1" data-testid="paste-chips-bar" aria-label="Pasted snippets">
+          <div className="mb-1.5 space-y-1.5 px-1" data-testid="paste-chips-bar" aria-label="Pasted snippets">
             <div className="flex flex-wrap items-center gap-1.5">
               {pasteChips.map((chip) => {
                 const isPreviewOpen = expandedPasteId === chip.id;
@@ -1482,7 +1505,7 @@ export function Composer({
                   <span
                     key={chip.id}
                     data-testid={`paste-chip-${chip.id}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline-strong bg-veil-raised px-2 py-0.5 text-xs text-foreground"
+                    className="inline-flex max-w-full items-center gap-1 rounded-control border border-border-control bg-surface-subtle px-2 py-0.5 text-xs text-foreground transition-colors"
                   >
                     <FileText aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                     <button
@@ -1491,7 +1514,7 @@ export function Composer({
                       aria-expanded={isPreviewOpen}
                       data-testid={`paste-chip-preview-toggle-${chip.id}`}
                       title="Toggle snippet preview"
-                      className="max-w-[220px] truncate text-left font-mono text-2xs hover:underline"
+                      className="max-w-[220px] truncate text-left font-mono text-2xs hover:underline focus-visible:outline-none focus-visible:underline"
                     >
                       {chip.label}
                     </button>
@@ -1507,7 +1530,7 @@ export function Composer({
                         if (expandedPasteId === chip.id) setExpandedPasteId(null);
                         requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                       }}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-veil-strong hover:text-foreground"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
                     >
                       <Maximize2 className="size-2.5" aria-hidden />
                     </button>
@@ -1522,7 +1545,7 @@ export function Composer({
                         setPasteChips(removed.chips);
                         if (expandedPasteId === chip.id) setExpandedPasteId(null);
                       }}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-veil-strong hover:text-foreground"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
                     >
                       <X className="size-2.5" aria-hidden />
                     </button>
@@ -1533,7 +1556,7 @@ export function Composer({
             {expandedPasteId && pasteChips.some((chip) => chip.id === expandedPasteId) && (
               <pre
                 data-testid="paste-chip-preview"
-                className="max-h-32 overflow-auto rounded-md border border-hairline bg-background/70 p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
+                className="max-h-32 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-surface-subtle/75 p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words"
               >
                 {pasteChips.find((chip) => chip.id === expandedPasteId)?.preview}
               </pre>
@@ -1595,6 +1618,31 @@ export function Composer({
         {attach.notice && (
           <div className="mb-1 px-1.5 text-xs text-warning" role="status" data-testid="attach-notice">
             {attach.notice}
+          </div>
+        )}
+        {showTurnTrackPill && (
+          <div
+            data-testid="turn-track-bar"
+            className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-1 pb-2"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-2xs font-medium text-muted-foreground">Follow-up</span>
+              <TurnTrackPill
+                value={activeTurnTrack}
+                onChange={setTurnTrack}
+                canSteer={effectiveCanSteer}
+                steerDisabledReason={compacting ? "Steering is unavailable while compacting context" : undefined}
+                queuedCount={queuedCount}
+                disabled={disabled || sending}
+              />
+            </div>
+            <span className="hidden min-w-0 truncate text-2xs text-faint sm:inline">
+              {activeTurnTrack === "interrupt"
+                ? "Interrupts the active turn and sends now"
+                : activeTurnTrack === "steer" && effectiveCanSteer
+                  ? "Guides the running turn without stopping it"
+                  : "Holds until the current turn finishes"}
+            </span>
           </div>
         )}
         {useRichEditor ? (
@@ -1809,43 +1857,47 @@ export function Composer({
                   onToggle={onSetFastMode}
                 />
               )}
-              <DropdownMenuSeparator />
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger data-testid="model-picker-loadouts">
-                  <span className="flex-1">Loadouts (1–5)</span>
-                  <span className="ml-auto pl-3 font-mono text-2xs text-faint">Alt+1–5</span>
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-72 p-2">
-                  <ModelLoadoutsPicker
-                    currentProvider={tab.harness}
-                    currentModel={model?.id ?? tab.model}
-                    currentEffort={tab.effort ?? model?.defaultEffort ?? null}
-                    currentLabel={modelName}
-                    models={unifiedModelChoices}
-                    disabled={!!modelLock}
-                    onApplySlot={(slot, slotNumber) => {
-                      handleApplyModelLoadout(slot, slotNumber);
-                      modelMenu.root.onOpenChange(false);
-                    }}
-                    onSelectModel={(choice) => {
-                      if (choice.provider === tab.harness) {
-                        pickModel(choice.model);
-                      } else {
-                        handleApplyModelLoadout(
-                          {
-                            provider: choice.provider,
-                            model: choice.model,
-                            effort: choice.defaultEffort ?? null,
-                            label: choice.label,
-                          },
-                          1,
-                        );
-                      }
-                      modelMenu.root.onOpenChange(false);
-                    }}
-                  />
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
+              {(onApplyModelLoadout || onApplyFavouriteSlot || (unifiedModels && unifiedModels.length > 0)) && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger data-testid="model-picker-loadouts">
+                      <span className="flex-1">Loadouts (1–5)</span>
+                      <span className="ml-auto pl-3 font-mono text-2xs text-faint">Alt+1–5</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-72 p-2">
+                      <ModelLoadoutsPicker
+                        currentProvider={tab.harness}
+                        currentModel={model?.id ?? tab.model}
+                        currentEffort={tab.effort ?? model?.defaultEffort ?? null}
+                        currentLabel={modelName}
+                        models={unifiedModelChoices}
+                        disabled={!!modelLock}
+                        onApplySlot={(slot, slotNumber) => {
+                          handleApplyModelLoadout(slot, slotNumber);
+                          modelMenu.root.onOpenChange(false);
+                        }}
+                        onSelectModel={(choice) => {
+                          if (choice.provider === tab.harness) {
+                            pickModel(choice.model);
+                          } else {
+                            handleApplyModelLoadout(
+                              {
+                                provider: choice.provider,
+                                model: choice.model,
+                                effort: choice.defaultEffort ?? null,
+                                label: choice.label,
+                              },
+                              1,
+                            );
+                          }
+                          modelMenu.root.onOpenChange(false);
+                        }}
+                      />
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                </>
+              )}
                 </>
               )}
             </DropdownMenuContent>
@@ -1865,17 +1917,6 @@ export function Composer({
               onChoose: (mode) => chooseMode(tab.harness, mode, onSetMode),
             }}
           />
-
-          {showTurnTrackPill && (
-            <TurnTrackPill
-              value={activeTurnTrack}
-              onChange={setTurnTrack}
-              canSteer={effectiveCanSteer}
-              steerDisabledReason={compacting ? "Steering is unavailable while compacting context" : undefined}
-              queuedCount={queuedCount}
-              disabled={disabled || sending}
-            />
-          )}
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {mcpStatus}
@@ -1963,6 +2004,9 @@ export function Composer({
               onRestoreStash={restoreLatestStash}
               onToggleSideQuestion={onAskSideQuestion ? () => setSideQuestionOpen((prev) => !prev) : undefined}
               sideQuestionOpen={sideQuestionOpen}
+              onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
+              voiceModeActive={voiceMode.state.enabled}
+              voiceBarOpen={voiceMode.open}
             />
             {beforeSend}
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}

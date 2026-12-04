@@ -450,9 +450,10 @@ export function VoiceModeToggleButton({
         aria-label={active ? "End voice mode" : "Toggle full-duplex voice mode"}
         data-testid="composer-voice-mode-toggle"
         className={cn(
+          "shrink-0 transition-colors",
           active
-            ? "bg-accent/15 text-accent hover:bg-accent/20 hover:text-accent"
-            : "text-muted-foreground hover:text-foreground",
+            ? "bg-accent/15 text-accent ring-1 ring-accent/30 hover:bg-accent/20 hover:text-accent"
+            : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
         )}
         onClick={session.toggleOpen}
       >
@@ -473,6 +474,7 @@ export function VoiceModeTray({ session }: { session: VoiceModeSession }) {
       onChangeInputMode={session.setInputMode}
       onPushToTalkDown={session.pushToTalkDown}
       onPushToTalkUp={session.pushToTalkUp}
+      onClose={session.toggleOpen}
       className="mb-2"
     />
   );

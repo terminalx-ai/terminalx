@@ -131,7 +131,7 @@ export function TurnTrackPill({
       data-testid="turn-track-pill"
       data-track={effectiveValue}
       className={cn(
-        "inline-flex items-center rounded-full border border-hairline bg-veil-raised p-0.5 text-2xs",
+        "inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle p-0.5 text-2xs",
         disabled && "pointer-events-none opacity-55",
         className,
       )}
@@ -143,10 +143,10 @@ export function TurnTrackPill({
         const Icon = option.id === "queue" ? Clock : option.id === "steer" ? CornerDownRight : Zap;
         const activeTone =
           option.id === "interrupt"
-            ? "bg-warning/20 text-warning shadow-xs"
+            ? "bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-pill-waiting-border shadow-xs"
             : option.id === "steer"
-              ? "bg-accent/20 text-accent shadow-xs"
-              : "bg-background text-foreground shadow-xs";
+              ? "bg-accent/15 text-accent ring-1 ring-accent/30 shadow-xs"
+              : "bg-composer text-foreground ring-1 ring-border-control shadow-xs";
 
         return (
           <button
@@ -164,8 +164,8 @@ export function TurnTrackPill({
             onKeyDown={(event) => handleKeyDown(event, option.id)}
             className={cn(
               "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              checked ? activeTone : "text-muted-foreground hover:text-foreground",
-              isDisabled && "cursor-not-allowed opacity-45 hover:text-muted-foreground",
+              checked ? activeTone : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+              isDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-muted-foreground",
             )}
           >
             <Icon aria-hidden className="size-2.5 shrink-0" />
@@ -173,7 +173,7 @@ export function TurnTrackPill({
             {option.id === "queue" && queuedCount > 0 && (
               <span
                 data-testid="turn-track-queue-count"
-                className="ml-0.5 inline-flex min-w-3.5 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground"
+                className="ml-0.5 inline-flex min-w-3.5 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground tabular-nums"
               >
                 {queuedCount}
               </span>
