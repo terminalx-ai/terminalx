@@ -910,7 +910,7 @@ impl SessionManager {
                     t.provider_session_id = None;
                     Ok(())
                 }) {
-                    log::warn!("clear corrupted provider_session_id for {session}/{tab}: {error:#}");
+                    log::warn!("clear corrupted provider_session_id for tab {tab}: {error:#}");
                 }
                 self.cancel_asks(&mut rt);
                 if turn_was_open {
