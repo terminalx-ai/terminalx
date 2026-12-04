@@ -26,8 +26,8 @@ pub use discovery::{cached_models, discover_acp_models, invalidate_cache};
 pub use protocol::{AcpParseOutput, AcpProtocol};
 
 use crate::structured_chat::provider::{
-    apply_custom_route_env, OllamaOverrideConfig, ProviderCapabilities, ProviderKind, StdioChild,
-    StructuredEvent, StructuredProvider, StructuredSessionConfig,
+    apply_custom_route_env, apply_login_path, OllamaOverrideConfig, ProviderCapabilities,
+    ProviderKind, StdioChild, StructuredEvent, StructuredProvider, StructuredSessionConfig,
 };
 use crate::structured_chat::runtime_request::RuntimeRequestResolution;
 
@@ -113,7 +113,7 @@ pub fn build_acp_command(config: &StructuredSessionConfig) -> Command {
     let dialect = dialect_for(&config.provider);
     let binary = resolve_provider_binary(&config.provider, config.binary.as_ref())
         .unwrap_or_else(|| PathBuf::from(config.provider.default_binary()));
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::new(&binary);
     cmd.current_dir(&config.cwd);
 
     // Dialect env scrubbing runs first so explicit config.env / routes can layer on top.
@@ -137,6 +137,7 @@ pub fn build_acp_command(config: &StructuredSessionConfig) -> Command {
     for (k, v) in &config.env {
         cmd.env(k, v);
     }
+    apply_login_path(&mut cmd, &binary, &config.env);
     if let Some(ollama) = &config.ollama {
         apply_ollama_env(&mut cmd, ollama);
     }
