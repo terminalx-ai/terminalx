@@ -128,6 +128,28 @@ pub struct TerminalSnapshotPayload {
     pub saved_at_ms: u64,
 }
 
+impl TerminalSnapshotPayload {
+    /// Extract replayable ANSI/plain-text scrollback bytes suitable for seeding
+    /// a reopened shell terminal's scrollback buffer and headless emulator.
+    pub fn restore_bytes(&self) -> Vec<u8> {
+        if let Some(ansi) = &self.snapshot_ansi {
+            if !ansi.trim().is_empty() {
+                let mut bytes = ansi.as_bytes().to_vec();
+                if !bytes.ends_with(b"\n") {
+                    bytes.extend_from_slice(b"\r\n");
+                }
+                return bytes;
+            }
+        }
+        let mut combined = String::new();
+        for line in self.scrollback_lines.iter().chain(self.screen_lines.iter()) {
+            combined.push_str(line);
+            combined.push_str("\r\n");
+        }
+        combined.into_bytes()
+    }
+}
+
 /// Which double-buffer slot holds a given snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,6 +203,17 @@ pub struct TerminalSnapshotStore {
 }
 
 impl TerminalSnapshotStore {
+    /// Open the default encrypted snapshot store rooted under `<store_root>/terminal-snapshots`.
+    pub fn open_default() -> Result<Self, SnapshotError> {
+        let root = crate::store::root()
+            .map_err(|e| SnapshotError::Io(io::Error::other(e.to_string())))?
+            .join("terminal-snapshots");
+        let dir = crate::store::ensure_dir(root)
+            .map_err(|e| SnapshotError::Io(io::Error::other(e.to_string())))?;
+        let key = SnapshotKey::load_or_create(&dir.join("snapshot.key"))?;
+        Self::new(dir, key)
+    }
+
     /// Create a snapshot store rooted at `root` using the provided 256-bit key.
     pub fn new(root: impl Into<PathBuf>, key: SnapshotKey) -> Result<Self, SnapshotError> {
         let root = root.into();

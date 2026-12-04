@@ -1,4 +1,5 @@
 import { localCommands } from "@/lib/localCommands";
+import { onDraftInjected } from "@/lib/drafts";
 import { captureReviewSend, markReviewsSent, pendingReviewCount, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
 import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
@@ -505,6 +506,19 @@ export function Composer({
 
   // autoFocus follows the selected tab, so a switch re-fits before paint.
   useLayoutEffect(fit, [fit, draft, autoFocus]);
+
+  // Focus and place caret at the end when external review comments or image annotations inject into this tab's draft (PRO-612).
+  useEffect(() => onDraftInjected(tab.id, () => {
+    requestAnimationFrame(() => {
+      const el = ref.current;
+      if (!el || !(el instanceof HTMLTextAreaElement) || el.disabled) return;
+      el.focus({ preventScroll: true });
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+      setCaret(end);
+      fit();
+    });
+  }), [tab.id, fit]);
 
   // A hidden textarea is laid out at 0×0. The observer fires when it gains a
   // box and when its width changes (lines re-wrap). Resizing the observed

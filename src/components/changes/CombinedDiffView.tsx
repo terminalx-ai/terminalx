@@ -222,11 +222,15 @@ export function CombinedDiffView({
     }
   };
 
+  const canSendToChat = Boolean(onSendCommentsToChat || reviewTabId);
+
   const handleSendToChat = (prompt: string, sentComments: readonly InlineDiffComment[]) => {
     if (onSendCommentsToChat) {
       onSendCommentsToChat(prompt, sentComments);
     } else if (reviewTabId) {
       injectDiffCommentsIntoComposer(reviewTabId, sentComments);
+    } else {
+      return;
     }
     commentApi.markSent(sentComments.map((c) => c.id));
     setSendNotice(
@@ -366,6 +370,7 @@ export function CombinedDiffView({
       {/* Pending review comments bar */}
       <PendingReviewCommentsBar
         comments={commentApi.comments}
+        disabled={!canSendToChat}
         onSendToChat={handleSendToChat}
         onCopyPrompt={handleCopyPrompt}
         onClearAll={() => commentApi.clear()}

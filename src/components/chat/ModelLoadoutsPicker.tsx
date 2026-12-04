@@ -116,7 +116,7 @@ export function ModelLoadoutsPicker({
             <Keyboard aria-hidden className="size-3" />
             Loadouts (1–5)
           </span>
-          <span className="font-mono text-[10px] text-faint">Alt+1–5</span>
+          <span className="font-mono text-2xs text-faint">Alt+1–5</span>
         </div>
         <div className="flex flex-col gap-0.5">
           {LOADOUT_SLOT_INDICES.map((slotNumber) => {
@@ -137,7 +137,7 @@ export function ModelLoadoutsPicker({
                 <kbd
                   aria-hidden
                   className={cn(
-                    "inline-flex size-4.5 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-medium",
+                    "inline-flex size-4.5 shrink-0 items-center justify-center rounded border font-mono text-2xs font-medium",
                     isActive
                       ? "border-accent/40 bg-accent/20 text-accent"
                       : "border-hairline bg-veil-raised text-muted-foreground",
@@ -156,7 +156,7 @@ export function ModelLoadoutsPicker({
                       title={`Apply Slot ${slotNumber}: ${formatLoadoutSummary(slot)}`}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none disabled:opacity-50"
                     >
-                      <span className="shrink-0 rounded bg-veil-strong px-1 py-px text-[10px] font-medium text-muted-foreground">
+                      <span className="shrink-0 rounded bg-veil-strong px-1 py-px text-2xs font-medium text-muted-foreground">
                         {providerDisplayName(slot.provider)}
                       </span>
                       <span className="min-w-0 flex-1 truncate font-medium text-foreground">
@@ -248,7 +248,7 @@ export function ModelLoadoutsPicker({
                     }
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                   >
-                    <span className="shrink-0 rounded bg-veil-strong px-1 text-[10px] text-muted-foreground">
+                    <span className="shrink-0 rounded bg-veil-strong px-1 text-2xs text-muted-foreground">
                       {providerDisplayName(fav.provider)}
                     </span>
                     <span className="truncate text-foreground">{fav.label ?? prettyModelId(fav.model)}</span>
@@ -294,7 +294,7 @@ export function ModelLoadoutsPicker({
                         onClick={() => onSelectModel?.(choice)}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
                       >
-                        <span className="shrink-0 rounded bg-veil-strong px-1 py-px text-[10px] text-muted-foreground">
+                        <span className="shrink-0 rounded bg-veil-strong px-1 py-px text-2xs text-muted-foreground">
                           {providerDisplayName(choice.provider)}
                         </span>
                         <span className="min-w-0 flex-1 truncate font-medium text-foreground">

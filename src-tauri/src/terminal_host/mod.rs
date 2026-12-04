@@ -12,3 +12,6 @@ pub mod snapshots;
 
 #[cfg(feature = "desktop")]
 pub mod commands;
+
+#[cfg(test)]
+mod pty_wiring_tests;

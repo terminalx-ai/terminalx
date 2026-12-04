@@ -1,20 +1,11 @@
 //! Tauri IPC commands for AES-256-GCM double-buffered encrypted terminal snapshots.
 
 use super::snapshots::{
-    LoadedTerminalSnapshot, SavedSnapshotReceipt, SnapshotKey, TerminalSnapshotPayload,
-    TerminalSnapshotStore,
+    LoadedTerminalSnapshot, SavedSnapshotReceipt, TerminalSnapshotPayload, TerminalSnapshotStore,
 };
 
 fn default_snapshot_store() -> Result<TerminalSnapshotStore, String> {
-    let dir = crate::store::ensure_dir(
-        crate::store::root()
-            .map_err(|e| e.to_string())?
-            .join("terminal-snapshots"),
-    )
-    .map_err(|e| e.to_string())?;
-    let key = SnapshotKey::load_or_create(&dir.join("snapshot.key"))
-        .map_err(|e| e.to_string())?;
-    TerminalSnapshotStore::new(dir, key).map_err(|e| e.to_string())
+    TerminalSnapshotStore::open_default().map_err(|e| e.to_string())
 }
 
 #[tauri::command]

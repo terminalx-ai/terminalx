@@ -9,7 +9,7 @@
  */
 
 import { useSyncExternalStore } from "react";
-import { getDraft, setDraft } from "@/lib/drafts";
+import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
 
 // ---------------------------------------------------------------------------
 // Hashing & Stable File Anchors
@@ -1379,5 +1379,6 @@ export function injectDiffCommentsIntoComposer(
   const existing = getDraft(tabId);
   const combined = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
   setDraft(tabId, combined);
+  notifyDraftInjected(tabId);
   return prompt;
 }

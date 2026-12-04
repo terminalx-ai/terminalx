@@ -173,7 +173,7 @@ export function TurnTrackPill({
             {option.id === "queue" && queuedCount > 0 && (
               <span
                 data-testid="turn-track-queue-count"
-                className="ml-0.5 inline-flex min-w-3.5 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-[10px] leading-tight text-foreground"
+                className="ml-0.5 inline-flex min-w-3.5 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground"
               >
                 {queuedCount}
               </span>

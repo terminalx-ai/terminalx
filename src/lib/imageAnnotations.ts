@@ -4,7 +4,7 @@
  * and serialize deterministically into structured prompt context for agents.
  */
 
-import { getDraft, setDraft } from "@/lib/drafts";
+import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
 
 export interface NormalizedPoint {
   /** Horizontal coordinate in [0, 1] from the image's left edge. */
@@ -317,5 +317,6 @@ export function injectImageAnnotationsIntoComposer(
   const existing = getDraft(tabId);
   const combined = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
   setDraft(tabId, combined);
+  notifyDraftInjected(tabId);
   return prompt;
 }

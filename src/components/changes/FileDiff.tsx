@@ -16,6 +16,7 @@ import { bindingText } from "@/lib/shortcuts";
 import { DiffPane } from "./DiffPane";
 import { EmptyState } from "./EmptyState";
 import { ImageRegionAnnotator } from "./ImageRegionAnnotator";
+import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 
 /** What a read returns in place of a file over the text preview limit. */
 export const TOO_LARGE = "<file too large to show>";
@@ -76,12 +77,16 @@ type FileDiffProps = {
   staging?: { staged: boolean; disabled?: boolean; onHunk: (index: number) => void };
   /** A centre editor also needs this snapshot for Entire file and disk-change warnings. */
   text?: { before: string; after: string };
+  /** Active chat tab id for injecting image region annotations directly into the session composer. */
+  reviewTabId?: string | null;
+  /** Optional callback override when sending image region annotations to chat. */
+  onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
 };
 export function FileDiff(props: FileDiffProps) {
   return <FileDiffContent key={JSON.stringify([props.source.key, props.path, props.oldPath, props.base, props.head, props.revision, props.staging?.staged])} {...props} />;
 }
 
-function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, staging, chrome = true, stats, onOpenFile, size }: FileDiffProps) {
+function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, staging, chrome = true, stats, onOpenFile, size, reviewTabId, onSendImageAnnotationsToChat }: FileDiffProps) {
   const fileKey = diffFileKey(source.key, path);
   const options = useDiffOptions(fileKey);
   const kind = diffMediaKind(path);
@@ -177,6 +182,14 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       </div>
     </div>}
     {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}
+    {!chrome && kind === "image" && pair?.kind === "media" && pair.after && (
+      <div className="flex shrink-0 justify-end border-b border-hairline px-3 py-1">
+        <Button size="xs" variant={annotatingImage ? "accent" : "secondary"} aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
+          <Crosshair />
+          {annotatingImage ? "Done annotating" : "Annotate"}
+        </Button>
+      </div>
+    )}
     {copyStatus && <p role="status" className={cn("px-3 py-1 text-xs", copyStatus === "Copied file" ? "sr-only" : "text-muted-foreground")}>{copyStatus}</p>}
     {error ? <div role="alert" className="p-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
       : !pair ? <div role="status" className="p-3 text-xs">Loading file diff…</div>
@@ -190,6 +203,8 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
             alt={`Annotate ${path}`}
             imageId={path}
             imageLabel={path}
+            reviewTabId={reviewTabId}
+            onSendToChat={onSendImageAnnotationsToChat}
           />
         </div>
       )

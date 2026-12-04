@@ -196,7 +196,7 @@ export function SideQuestionDrawer({
                 </div>
               ))}
               {snapshot.truncated && (
-                <div className="text-[10px] text-faint">
+                <div className="text-2xs text-faint">
                   Trimmed to latest {snapshot.includedTurnCount} of {snapshot.sourceTurnCount} turns to keep side questions fast.
                 </div>
               )}

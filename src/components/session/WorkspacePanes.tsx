@@ -11,15 +11,35 @@ import { isTerminalTab } from "@/lib/tabFront";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useShortcutKeys } from "@/lib/hotkeys";
 import { Kbd } from "@/components/ui/tooltip";
-import { MessageSquare, SquareTerminal } from "@/icons";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/menu";
+import { Columns2, FileDiff, Maximize2, MessageSquare, Minimize2, Plus, Rows2, SquareTerminal, X } from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
-import { useTerminals, type SelectedSessionTab } from "@/lib/terminal";
+import { openTerminal, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
+import { useTabLogEvents } from "@/lib/agentEvents";
 import type { SessionEntry } from "@/types/session";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
+import { SplitPaneTree, type SplitPaneRenderContext } from "@/components/layout/SplitPaneTree";
+import type { PaneKind, PaneLeafNode, SplitDirection } from "@/lib/paneTree";
+import {
+  createSplitPaneLeaf,
+  defaultPaneTitle,
+  openWorkspaceSplitPane,
+  setWorkspaceSplitTree,
+  updateWorkspaceSplitLeaf,
+  useWorkspaceSplitTree,
+} from "@/lib/workspaceSplitTree";
 import { EmptySession } from "./EmptySession";
 import { TabView } from "./TabView";
 import { TabActions } from "./TabStrip";
@@ -27,6 +47,198 @@ import { WorkspaceTabStrip, stripTabId } from "./WorkspaceTabStrip";
 
 const BrowserView = lazy(() => import("@/components/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
 const ReviewTab = lazy(() => import("@/components/editor/EditorSplit").then((m) => ({ default: m.ReviewTab })));
+const ChangesPanel = lazy(() => import("@/components/changes/ChangesPanel").then((m) => ({ default: m.ChangesPanel })));
+
+const SPLIT_PANE_KINDS: readonly { kind: PaneKind; label: string }[] = [
+  { kind: "terminal", label: "Terminal" },
+  { kind: "diff", label: "Diff" },
+  { kind: "chat", label: "Chat" },
+];
+
+function PaneKindIcon({ kind, className = "size-3 shrink-0" }: { kind: PaneKind; className?: string }) {
+  if (kind === "terminal") return <SquareTerminal className={className} aria-hidden />;
+  if (kind === "diff") return <FileDiff className={className} aria-hidden />;
+  return <MessageSquare className={className} aria-hidden />;
+}
+
+/**
+ * Dropdown trigger to enter or extend multi-pane `SplitPaneTree` layout mode
+ * (PRO-613), allowing horizontal/vertical splits with Terminal, Diff, or Chat panes.
+ */
+export function SplitPaneMenuButton({
+  workspace,
+  initialKind = "chat",
+  initialTitle,
+  initialPayload,
+  className,
+}: {
+  workspace: string;
+  initialKind?: PaneKind;
+  initialTitle?: string;
+  initialPayload?: Record<string, unknown>;
+  className?: string;
+}) {
+  const splitTree = useWorkspaceSplitTree(workspace);
+
+  const triggerSplit = (direction: SplitDirection, newKind: PaneKind) => {
+    openWorkspaceSplitPane(workspace, {
+      initialKind,
+      initialTitle,
+      initialPayload,
+      direction,
+      newKind,
+    });
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="split-pane-trigger"
+          aria-label="Split pane"
+          title="Split pane"
+          aria-pressed={splitTree !== null}
+          className={cn(
+            "flex h-7 items-center justify-center rounded-md px-1.5 text-xs text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+            splitTree !== null && "bg-veil-strong text-foreground",
+            className,
+          )}
+        >
+          <Columns2 className="size-3.5" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-48">
+        <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
+        {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+          <DropdownMenuItem
+            key={`h-${kind}`}
+            data-testid={`split-horizontal-${kind}`}
+            onSelect={() => triggerSplit("horizontal", kind)}
+          >
+            <Columns2 />
+            Split right · {label}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Split vertically</DropdownMenuLabel>
+        {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+          <DropdownMenuItem
+            key={`v-${kind}`}
+            data-testid={`split-vertical-${kind}`}
+            onSelect={() => triggerSplit("vertical", kind)}
+          >
+            <Rows2 />
+            Split down · {label}
+          </DropdownMenuItem>
+        ))}
+        {splitTree !== null && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-testid="split-exit-layout"
+              onSelect={() => setWorkspaceSplitTree(workspace, null)}
+            >
+              <X />
+              Exit split layout
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function SplitDiffPaneBody({
+  session,
+  activeAgentTab,
+  remote,
+}: {
+  session: SessionEntry;
+  activeAgentTab: TabEntry | null;
+  remote?: RemotePaneParts;
+}) {
+  const log = useTabLogEvents(
+    remote ? remote.cloud.backend.logSessionId : session.id,
+    activeAgentTab?.id ?? "",
+  );
+  const live = activeAgentTab?.status === "in_progress" || activeAgentTab?.status === "waiting";
+  return (
+    <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading diff…</div>}>
+      <ChangesPanel
+        sessionId={session.id}
+        cwd={remote ? remote.cloud.root : session.cwd}
+        reviewTabId={activeAgentTab?.id ?? null}
+        source={remote?.cloud.gitSource}
+        events={log.events}
+        version={log.version}
+        active
+        live={live}
+      />
+    </Suspense>
+  );
+}
+
+function SplitTerminalPaneBody({
+  workspace,
+  leaf,
+  session,
+  row,
+  focused,
+  remote,
+}: {
+  workspace: string;
+  leaf: PaneLeafNode;
+  session: SessionEntry;
+  row: TabRow;
+  focused: boolean;
+  remote?: RemotePaneParts;
+}) {
+  const [opening, setOpening] = useState(false);
+  const boundId = typeof leaf.payload?.terminalId === "string" ? leaf.payload.terminalId : null;
+  const fallbackTab = row.tabs.find((tab) => tab.kind === "terminal");
+  const terminalId = boundId ?? fallbackTab?.id ?? null;
+
+  if (terminalId) {
+    if (remote) {
+      return <RemoteTerminal cloud={remote.cloud} id={terminalId} active />;
+    }
+    return <TerminalView id={terminalId} visible focused={focused} shell />;
+  }
+
+  return (
+    <div
+      data-testid={`split-terminal-empty-${leaf.id}`}
+      className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground"
+    >
+      <SquareTerminal className="size-5 text-faint" aria-hidden />
+      <span>No shell terminal attached to this pane yet.</span>
+      {!remote && (
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={opening}
+          data-testid={`split-open-terminal-${leaf.id}`}
+          onClick={() => {
+            setOpening(true);
+            void openTerminal(session.id, session.cwd)
+              .then((pane) => {
+                updateWorkspaceSplitLeaf(workspace, leaf.id, {
+                  title: pane.title ?? "Terminal",
+                  payload: { terminalId: pane.id },
+                });
+              })
+              .catch(() => {})
+              .finally(() => setOpening(false));
+          }}
+        >
+          <Plus className="size-3" aria-hidden />
+          {opening ? "Opening terminal…" : "Open shell terminal"}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 /** Stable, keyed tab bodies share a grid: moving a tab never remounts its chat,
  * composer or xterm. Both visible terminals observe their own changing boxes. */
@@ -108,6 +320,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   const [resizing, setResizing] = useState<number | null>(null);
   const ratio = resizing ?? paneRatio(row.layout);
   const views = useTabViews();
+  const splitTree = useWorkspaceSplitTree(row.workspace);
   const latest = useRef({ row, keys, selectedKey });
   latest.current = { row, keys, selectedKey };
 
@@ -162,6 +375,212 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
     const box = root.current!.getBoundingClientRect();
     return Math.max(0.2, Math.min(0.8, (x - box.left) / box.width));
   };
+
+  const activeAgentPeer =
+    row.tabs.find((tab) => tab.kind === "agent" && tab.key === selectedKey) ??
+    row.tabs.find((tab) => tab.kind === "agent");
+  const activeAgentTab = activeAgentPeer?.kind === "agent" ? activeAgentPeer.tab : (session.tabs.find((t) => t.id === session.activeTab) ?? session.tabs[0] ?? null);
+  const activeAgentOwner = activeAgentPeer ? (row.sessions.find((owner) => owner.id === activeAgentPeer.sessionId) ?? session) : session;
+
+  if (splitTree !== null) {
+    const renderSplitLeaf = (leaf: PaneLeafNode, ctx: SplitPaneRenderContext) => {
+      const nextQuickKind: PaneKind = leaf.kind === "chat" ? "terminal" : leaf.kind === "terminal" ? "diff" : "terminal";
+      const leafTabId = typeof leaf.payload?.tabId === "string" ? leaf.payload.tabId : null;
+      const leafAgentPeer = leafTabId
+        ? row.tabs.find((tab) => tab.kind === "agent" && tab.id === leafTabId)
+        : activeAgentPeer;
+      const leafTab = leafAgentPeer?.kind === "agent" ? leafAgentPeer.tab : activeAgentTab;
+      const leafOwner = leafAgentPeer ? (row.sessions.find((owner) => owner.id === leafAgentPeer.sessionId) ?? session) : activeAgentOwner;
+
+      return (
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <div
+            data-testid={`split-pane-header-${leaf.id}`}
+            className={cn(
+              "flex h-7 shrink-0 items-center gap-1 border-b border-hairline px-2 text-xs",
+              ctx.isFocused ? "bg-veil-raised text-foreground" : "bg-well/50 text-muted-foreground",
+            )}
+          >
+            <PaneKindIcon kind={leaf.kind} className="size-3 shrink-0" />
+            <span className="min-w-0 flex-1 truncate font-medium">
+              {leaf.title ?? defaultPaneTitle(leaf.kind)}
+            </span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                data-testid={`split-pane-h-${leaf.id}`}
+                aria-label="Split pane horizontally"
+                title="Split right"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  ctx.onSplit("horizontal", createSplitPaneLeaf(nextQuickKind));
+                }}
+                className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+              >
+                <Columns2 className="size-3" aria-hidden />
+              </button>
+              <button
+                type="button"
+                data-testid={`split-pane-v-${leaf.id}`}
+                aria-label="Split pane vertically"
+                title="Split down"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  ctx.onSplit("vertical", createSplitPaneLeaf(nextQuickKind));
+                }}
+                className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+              >
+                <Rows2 className="size-3" aria-hidden />
+              </button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    data-testid={`split-pane-add-${leaf.id}`}
+                    aria-label="Add split pane"
+                    title="Add pane…"
+                    onClick={(e) => e.stopPropagation()}
+                    className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+                  >
+                    <Plus className="size-3" aria-hidden />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-44">
+                  <DropdownMenuLabel>Split right</DropdownMenuLabel>
+                  {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+                    <DropdownMenuItem
+                      key={`leaf-h-${kind}`}
+                      onSelect={() => ctx.onSplit("horizontal", createSplitPaneLeaf(kind))}
+                    >
+                      <Columns2 />
+                      {label}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>Split down</DropdownMenuLabel>
+                  {SPLIT_PANE_KINDS.map(({ kind, label }) => (
+                    <DropdownMenuItem
+                      key={`leaf-v-${kind}`}
+                      onSelect={() => ctx.onSplit("vertical", createSplitPaneLeaf(kind))}
+                    >
+                      <Rows2 />
+                      {label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {ctx.canClose && (
+                <button
+                  type="button"
+                  data-testid={`split-pane-zoom-${leaf.id}`}
+                  aria-label={ctx.isZoomed ? "Restore pane" : "Zoom pane"}
+                  aria-pressed={ctx.isZoomed}
+                  title={ctx.isZoomed ? "Restore split layout" : "Zoom pane"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    ctx.onToggleZoom();
+                  }}
+                  className={cn(
+                    "grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground",
+                    ctx.isZoomed && "bg-veil-strong text-foreground",
+                  )}
+                >
+                  {ctx.isZoomed ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
+                </button>
+              )}
+              {ctx.canClose ? (
+                <button
+                  type="button"
+                  data-testid={`split-pane-close-${leaf.id}`}
+                  aria-label="Close pane"
+                  title="Close pane"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    ctx.onClose();
+                  }}
+                  className="grid size-5 place-items-center rounded text-faint hover:bg-veil-strong hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="split-pane-exit"
+                  aria-label="Exit split view"
+                  title="Exit split view"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setWorkspaceSplitTree(row.workspace, null);
+                  }}
+                  className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-veil-strong hover:text-foreground"
+                >
+                  Exit split
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {leaf.kind === "diff" ? (
+              <SplitDiffPaneBody session={session} activeAgentTab={activeAgentTab} remote={remote} />
+            ) : leaf.kind === "terminal" ? (
+              <SplitTerminalPaneBody
+                workspace={row.workspace}
+                leaf={leaf}
+                session={session}
+                row={row}
+                focused={ctx.isFocused}
+                remote={remote}
+              />
+            ) : leafTab ? (
+              remote ? (
+                <TabView
+                  session={leafOwner}
+                  tab={leafTab}
+                  active
+                  focused={ctx.isFocused}
+                  continuationOpen={continuationOpen}
+                  backend={remote.cloud.backend}
+                  gitSource={remote.cloud.gitSource}
+                  workspace={remote.cloud.removableWorkspace}
+                />
+              ) : (
+                <>
+                  <EnvironmentNotice id={leafTab.pane ?? `tab:${leafTab.id}`} active={tabViewIn(views.views, leafTab) !== "terminal"} />
+                  <TabView
+                    session={leafOwner}
+                    tab={leafTab}
+                    active
+                    focused={ctx.isFocused}
+                    continuationOpen={continuationOpen}
+                    workspace={localRemovableWorkspace(leafOwner)}
+                  />
+                </>
+              )
+            ) : (
+              remote ? remote.empty : <EmptySession session={session} />
+            )}
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div
+        ref={root}
+        data-testid="workspace-panes"
+        data-split-mode="tree"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        <SplitPaneTree
+          state={splitTree}
+          onChange={(next) => setWorkspaceSplitTree(row.workspace, next)}
+          renderPane={renderSplitLeaf}
+          className="min-h-0 flex-1"
+        />
+      </div>
+    );
+  }
+
   return (
     <div ref={root} data-testid="workspace-panes" className="relative grid min-h-0 min-w-0 flex-1 overflow-hidden"
       style={{ gridTemplateColumns: split ? `minmax(0, ${ratio}fr) 5px minmax(0, ${1 - ratio}fr)` : "minmax(0, 1fr)", gridTemplateRows: showStrip ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)" }}>
@@ -174,11 +593,27 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
             accounts={!remote}
             end={(() => {
               const shown = row.tabs.find((tab) => tab.key === (split ? pane.active : selectedKey));
-              if (shown?.kind !== "agent") return null;
-              // A remote tab has the switch only while its runtime serves the agent's terminal; the header says why when it does not.
-              const toggle = row.remote ? row.remote.terminalView(shown.tab) : undefined;
-              if (toggle === null) return null;
-              return <TerminalViewSwitch session={row.sessions.find((owner) => owner.id === shown.sessionId) ?? session} tab={shown.tab} onToggle={toggle} />;
+              const viewSwitch = (() => {
+                if (shown?.kind !== "agent") return null;
+                // A remote tab has the switch only while its runtime serves the agent's terminal; the header says why when it does not.
+                const toggle = row.remote ? row.remote.terminalView(shown.tab) : undefined;
+                if (toggle === null) return null;
+                return <TerminalViewSwitch session={row.sessions.find((owner) => owner.id === shown.sessionId) ?? session} tab={shown.tab} onToggle={toggle} />;
+              })();
+              const splitTrigger = index === 0 ? (
+                <SplitPaneMenuButton
+                  workspace={row.workspace}
+                  initialKind={shown?.kind === "terminal" ? "terminal" : "chat"}
+                  initialPayload={shown?.kind === "terminal" ? { terminalId: shown.id } : shown?.kind === "agent" ? { tabId: shown.id } : undefined}
+                />
+              ) : null;
+              if (!viewSwitch && !splitTrigger) return null;
+              return (
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {viewSwitch}
+                  {splitTrigger}
+                </div>
+              );
             })()} />
         </div>
       ))}
